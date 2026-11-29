@@ -38,6 +38,7 @@ data class PcHostInfo(
     val mac: String = "",
     val broadcast: String = "255.255.255.255",
     val permissionLevel: String = "operate", // "observe" | "operate" | "admin"
+    val allowForeground: Boolean = false,
     val engine: String = "", // "native-go" | "node" | ""
     val hasToken: Boolean = false,
     val tokenPreview: String = "",
@@ -100,6 +101,7 @@ data class PcHostInfo(
             mac = o.optString("mac"),
             broadcast = o.optString("broadcast", "255.255.255.255"),
             permissionLevel = o.optString("permissionLevel", "operate"),
+            allowForeground = o.optBoolean("allowForeground"),
             engine = o.optString("engine"),
             hasToken = o.optBoolean("hasToken", false),
             tokenPreview = o.optString("tokenPreview"),
@@ -130,6 +132,7 @@ data class PcHostDraft(
     val mac: String = "",
     val broadcast: String = "255.255.255.255",
     val permissionLevel: String = "operate",
+    val allowForeground: Boolean = false,
     val token: String = "",
     val setDefault: Boolean = true,
 ) {
@@ -152,6 +155,7 @@ data class PcHostDraft(
         .put("mac", mac.trim())
         .put("broadcast", broadcast.trim().ifBlank { "255.255.255.255" })
         .put("permissionLevel", permissionLevel)
+        .put("allowForeground", allowForeground)
         .put("setDefault", setDefault)
         .apply { if (token.isNotBlank()) put("token", token.trim()) }
 
@@ -162,6 +166,7 @@ data class PcHostDraft(
             pairId = h.pairId, sshAlias = h.sshAlias, sshPort = h.sshPort,
             tls = h.tls, tlsFingerprint = h.tlsFingerprint, mac = h.mac,
             broadcast = h.broadcast, permissionLevel = h.permissionLevel,
+            allowForeground = h.allowForeground,
             token = "", setDefault = h.isDefault,
         )
 

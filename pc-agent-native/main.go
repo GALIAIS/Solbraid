@@ -23,15 +23,16 @@ import (
 const agentVersion = "2.0.0-ultimate"
 
 type DesktopAgent struct {
-	cfg            *AgentConfig
-	cfgDir         string
-	stopFile       string
-	auditFile      string
-	ephemeral      bool
-	tlsFingerprint string
-	auth           *AuthVerifier
-	backend        OSBackend
-	auditMu        sync.Mutex
+	cfg              *AgentConfig
+	cfgDir           string
+	stopFile         string
+	auditFile        string
+	ephemeral        bool
+	dedicatedDesktop bool
+	tlsFingerprint   string
+	auth             *AuthVerifier
+	backend          OSBackend
+	auditMu          sync.Mutex
 }
 
 func newDesktopAgent(cfg *AgentConfig, cfgDir string, ephemeral bool, backend OSBackend) *DesktopAgent {
@@ -74,6 +75,17 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 	if a.stopFileExists() && method != "agent/ping" && method != "agent/capabilities" {
 		return http.StatusForbidden, nil, fmt.Errorf("电脑端急停文件生效中（%s），删除该文件后恢复操控", a.stopFile)
 	}
+	if action, ok := strings.CutPrefix(method, "workspace/"); ok {
+		if !a.dedicatedDesktop {
+			return http.StatusForbidden, nil, fmt.Errorf("请在专用电脑或虚拟机内以 --dedicated-desktop 启动 PC Agent")
+		}
+		switch action {
+		case "screenshot", "ui_tree", "window", "mouse", "keyboard":
+			method = "pc/" + action
+		default:
+			return http.StatusNotFound, nil, fmt.Errorf("未知独立桌面操作")
+		}
+	}
 	pol := requiredPolicyFor(method, params)
 	if tierRank(a.cfg.PermissionLevel) < tierRank(pol.Tier) {
 		return http.StatusForbidden, nil, fmt.Errorf("电脑端当前权限档位为 %s，拒绝执行需要 %s 权限的 %s", a.cfg.PermissionLevel, pol.Tier, method)
@@ -104,18 +116,20 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 			"tls":                 a.cfg.TLS,
 			"tlsFingerprint":      a.tlsFingerprint,
 			"mjpegStream":         true,
+			"dedicatedDesktop":    a.dedicatedDesktop,
 		}, nil
 
 	case "agent/capabilities":
 		return http.StatusOK, map[string]any{
-			"ok":          true,
-			"version":     agentVersion,
-			"engine":      "native-go",
-			"backend":     a.backend.Name(),
-			"platform":    runtime.GOOS,
-			"arch":        runtime.GOARCH,
-			"mjpegStream": true,
-			"autoTls":     a.cfg.TLS,
+			"ok":               true,
+			"version":          agentVersion,
+			"engine":           "native-go",
+			"backend":          a.backend.Name(),
+			"platform":         runtime.GOOS,
+			"arch":             runtime.GOARCH,
+			"mjpegStream":      true,
+			"autoTls":          a.cfg.TLS,
+			"dedicatedDesktop": a.dedicatedDesktop,
 		}, nil
 
 	case "pc/screenshot":
@@ -152,8 +166,8 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 	case "pc/clipboard":
 		res, err := a.backend.ClipboardAction(params)
 		return statusFromErr(res, err)
-	case "pc/browser":
-		res, err := handleBrowserCDP(params, a.cfg.CDPPort)
+	case "pc/browser", "pc/background_browser":
+		res, err := handleBrowserCDPMode(params, a.cfg.CDPPort, method == "pc/background_browser")
 		return statusFromErr(res, err)
 	default:
 		return http.StatusNotFound, nil, fmt.Errorf("未知电脑代理方法：%s", method)
@@ -414,10 +428,19 @@ func main() {
 	uninstallSvc := flag.Bool("uninstall-service", false, "卸载开机自启服务")
 	printPairJSON := flag.Bool("print-pair-json", false, "仅输出当前配对 JSON 后退出")
 	versionFlag := flag.Bool("version", false, "打印版本号")
+	dedicated := flag.Bool("dedicated-desktop", false, "将本次运行所在的桌面专供已配对的 Agent 操作")
+	newSandbox := flag.Bool("windows-sandbox", false, "在本机启动新的 Windows Sandbox 并在其中运行 PC Agent")
 	flag.Parse()
 
 	if *versionFlag {
 		fmt.Printf("solbraid-desktop %s (%s/%s)\n", agentVersion, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	if *newSandbox {
+		if err := launchWindowsSandbox(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -489,6 +512,7 @@ func main() {
 	backend := newOSBackend()
 	defer backend.Close()
 	agent := newDesktopAgent(cfg, *cfgDirFlag, *ephemeralFlag, backend)
+	agent.dedicatedDesktop = *dedicated
 	agent.tlsFingerprint = tlsFP
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", cfg.Host, cfg.Port))
@@ -526,6 +550,9 @@ func main() {
 	fmt.Println("========================================")
 	fmt.Printf("Solbraid Native Desktop Agent %s 已启动\n", agentVersion)
 	fmt.Printf("引擎: %s | 平台: %s/%s | 主机: %s\n", backend.Name(), runtime.GOOS, runtime.GOARCH, host)
+	if *dedicated {
+		fmt.Println("此桌面已设为 Agent 专用。按 Ctrl+C 停止。")
+	}
 	fmt.Printf("监听: %s | 权限档位: %s\n", formatBannerAddr(cfg, tlsFP), cfg.PermissionLevel)
 	if cfg.RelayURL != "" {
 		fmt.Printf("公网中继: %s (pairId=%s)\n", cfg.RelayURL, cfg.PairID)

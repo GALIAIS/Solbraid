@@ -243,22 +243,74 @@ func findBrowserExe(pref string) string {
 	return ""
 }
 
-func handleBrowserCDP(params map[string]any, defaultPort int) (map[string]any, error) {
+func privateBrowserPort(profile string) (int, error) {
+	data, err := os.ReadFile(filepath.Join(profile, "DevToolsActivePort"))
+	if err != nil {
+		return 0, err
+	}
+	var port int
+	var browserPath string
+	if _, err := fmt.Sscan(string(data), &port, &browserPath); err != nil || port < 1 || port > 65535 || !strings.HasPrefix(browserPath, "/devtools/browser/") {
+		return 0, fmt.Errorf("后台浏览器端点无效")
+	}
+	base := fmt.Sprintf("127.0.0.1:%d", port)
+	response, err := (&http.Client{Timeout: 1500 * time.Millisecond}).Get("http://" + base + "/json/version")
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	var version struct {
+		URL string `json:"webSocketDebuggerUrl"`
+	}
+	if json.NewDecoder(response.Body).Decode(&version) != nil || version.URL != "ws://"+base+browserPath {
+		return 0, fmt.Errorf("后台浏览器已更换")
+	}
+	return port, nil
+}
+
+func handleBrowserCDPMode(params map[string]any, defaultPort int, isolated bool) (map[string]any, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return browserCDPAt(params, defaultPort, isolated, home)
+}
+
+func browserCDPAt(params map[string]any, defaultPort int, isolated bool, home string) (map[string]any, error) {
 	act := strings.ToLower(strings.TrimSpace(paramStr(params, "action", "tabs")))
 	port := paramInt(params, "cdpPort", defaultPort)
 	if port < 1024 || port > 65535 {
 		port = 9222
+	}
+	var err error
+	privateProfile := filepath.Join(home, ".solbraid-pc-agent", "headless-browser")
+	if isolated && act != "launch" {
+		port, err = privateBrowserPort(privateProfile)
+		if err != nil {
+			return nil, fmt.Errorf("后台浏览器未连接，请先启动后台浏览器")
+		}
 	}
 	if act == "launch" {
 		exe := findBrowserExe(paramStr(params, "browser", "auto"))
 		if exe == "" {
 			return nil, fmt.Errorf("未找到 Chrome/Edge，请手动以 --remote-debugging-port=%d 启动", port)
 		}
-		home, _ := os.UserHomeDir()
 		profile := filepath.Join(home, ".solbraid-pc-agent", fmt.Sprintf("cdp-profile-%d", port))
-		_ = os.MkdirAll(profile, 0o755)
+		if isolated {
+			port = 0
+			profile = privateProfile
+		}
+		if err := os.MkdirAll(profile, 0o700); err != nil {
+			return nil, err
+		}
 		args := []string{fmt.Sprintf("--remote-debugging-port=%d", port), "--user-data-dir=" + profile, "--no-first-run"}
+		if isolated {
+			args = append(args, "--headless=new", "--disable-background-mode")
+		}
 		if u := paramStr(params, "url", ""); u != "" {
+			if strings.HasPrefix(u, "-") {
+				return nil, fmt.Errorf("浏览器地址无效")
+			}
 			args = append(args, u)
 		}
 		cmd := exec.Command(exe, args...)
@@ -266,6 +318,26 @@ func handleBrowserCDP(params map[string]any, defaultPort int) (map[string]any, e
 			return nil, err
 		}
 		go func() { _ = cmd.Wait() }()
+		if isolated {
+			var lastErr error
+			for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+				if ready, err := privateBrowserPort(profile); err == nil {
+					if tabs, err := fetchCdpTargets(ready); err == nil {
+						list := make([]map[string]any, 0, len(tabs))
+						for _, t := range tabs {
+							list = append(list, map[string]any{"id": t.ID, "title": t.Title, "url": t.URL})
+						}
+						return map[string]any{"ok": true, "tabs": list}, nil
+					} else {
+						lastErr = err
+					}
+				} else {
+					lastErr = err
+				}
+			}
+			_ = cmd.Process.Kill()
+			return nil, fmt.Errorf("后台浏览器启动超时: %w", lastErr)
+		}
 		return map[string]any{"ok": true, "launched": exe, "cdpPort": port, "profileDir": profile}, nil
 	}
 
@@ -289,12 +361,17 @@ func handleBrowserCDP(params map[string]any, defaultPort int) (map[string]any, e
 		}
 		defer resp.Body.Close()
 		var created map[string]any
-		_ = json.NewDecoder(resp.Body).Decode(&created)
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&created) != nil || paramStr(created, "id", "") == "" {
+			return nil, fmt.Errorf("无法创建浏览器标签页")
+		}
 		return map[string]any{"ok": true, "id": created["id"], "url": u}, nil
 	}
 
 	var target *cdpTarget
 	tid := paramStr(params, "targetId", "")
+	if isolated && tid == "" {
+		return nil, fmt.Errorf("请选择后台标签页并提供 targetId")
+	}
 	for i := range tabs {
 		if tid == "" || tabs[i].ID == tid {
 			target = &tabs[i]

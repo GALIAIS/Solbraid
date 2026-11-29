@@ -122,7 +122,7 @@ func requiredPolicyFor(method string, params map[string]any) actionPolicy {
 	case "agent/ping", "agent/capabilities", "pc/screenshot":
 		return actionPolicy{Tier: "observe"}
 	case "pc/ui_tree":
-		if paramStr(params, "clickName", "") != "" {
+		if paramStr(params, "clickName", "") != "" || paramStr(params, "clickNodeId", "") != "" {
 			return actionPolicy{Tier: "operate"}
 		}
 		return actionPolicy{Tier: "observe"}
@@ -167,7 +167,7 @@ func requiredPolicyFor(method string, params map[string]any) actionPolicy {
 			return actionPolicy{Tier: "admin", HighRisk: true}
 		}
 		return actionPolicy{Tier: "operate"}
-	case "pc/browser":
+	case "pc/browser", "pc/background_browser":
 		if act == "" || act == "tabs" || act == "read" || act == "screenshot" {
 			return actionPolicy{Tier: "observe"}
 		}

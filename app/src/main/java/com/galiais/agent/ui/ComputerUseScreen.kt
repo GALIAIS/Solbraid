@@ -532,7 +532,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
                                         Text(
-                                            "点击「刷新画面」捕获远程桌面，支持双指缩放平移与精准触控操作",
+                                            "点「刷新画面」查看远程桌面，可用双指缩放或平移。",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = Color(0xFFB8C0CC),
                                             textAlign = TextAlign.Center,
@@ -658,12 +658,11 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
             "audit" -> {
                 CrispCard(padding = PaddingValues(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("安全护栏机制", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text("权限与急停", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                         Text(
-                            "• 每次 RPC 强制校验 256-bit 令牌 HMAC-SHA256 + ±120s 时间戳 + 一次性 Nonce 防重放。\n" +
-                                "• 三档权限：只读观察（observe） / 常规操控（operate） / 完全管理（admin）。\n" +
-                                "• 高危操作（关机/重启/锁屏/强杀进程/删除文件/破坏性命令）触发手机端全局强审批弹窗。\n" +
-                                "• 手机右上角「急停」或电脑端创建 ~/.solbraid-pc-agent/STOP 文件立即切断控制权。",
+                            "电脑代理可设为只读、常规操控或管理。\n" +
+                                "关机、重启、锁屏、结束进程、删除文件等高风险操作需在手机上确认。\n" +
+                                "点「急停」，或在电脑上创建 ~/.solbraid-pc-agent/STOP 文件，可停止操控。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )

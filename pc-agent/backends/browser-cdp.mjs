@@ -67,19 +67,44 @@ function findBrowserExecutable(pref = "auto") {
   return candidates.find(p => p && fs.existsSync(p)) || null;
 }
 
-export async function handleBrowserCdp(params = {}, defaultPort = 9222) {
+async function privateEndpoint(profile) {
+  const [portText, browserPath] = (await fs.promises.readFile(path.join(profile, "DevToolsActivePort"), "utf8")).trim().split(/\r?\n/);
+  const port = Number(portText);
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !browserPath?.startsWith("/devtools/browser/")) throw new Error("后台浏览器端点无效");
+  const res = await fetch(`http://127.0.0.1:${port}/json/version`, {signal: AbortSignal.timeout(1500)});
+  if ((await res.json()).webSocketDebuggerUrl !== `ws://127.0.0.1:${port}${browserPath}`) throw new Error("后台浏览器已更换");
+  return port;
+}
+
+export async function handleBrowserCdp(params = {}, defaultPort = 9222, isolated = false) {
   const act = String(params.action || "tabs").trim().toLowerCase();
-  const port = Math.max(1024, Math.min(65535, Number(params.cdpPort) || defaultPort || 9222));
+  let port = Math.max(1024, Math.min(65535, Number(params.cdpPort) || defaultPort || 9222));
+  const privateProfile = path.join(os.homedir(), ".solbraid-pc-agent", "headless-browser");
+  if (isolated && act !== "launch") {
+    try { port = await privateEndpoint(privateProfile); }
+    catch { throw new Error("后台浏览器未连接，请先启动后台浏览器"); }
+  }
 
   if (act === "launch") {
     const exe = findBrowserExecutable(params.browser || "auto");
     if (!exe) throw new Error("未在系统常规目录找到 Chrome 或 Edge，请手动使用 --remote-debugging-port=9222 启动浏览器");
-    const profileDir = path.join(os.homedir(), ".solbraid-pc-agent", `cdp-profile-${port}`);
+    const profileDir = isolated ? privateProfile : path.join(os.homedir(), ".solbraid-pc-agent", `cdp-profile-${port}`);
     fs.mkdirSync(profileDir, {recursive: true});
-    const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${profileDir}`, "--no-first-run"];
+    const args = [`--remote-debugging-port=${isolated ? 0 : port}`, `--user-data-dir=${profileDir}`, "--no-first-run"];
+    if (isolated) args.push("--headless=new", "--disable-background-mode");
+    if (params.url && String(params.url).startsWith("-")) throw new Error("浏览器地址无效");
     if (params.url) args.push(String(params.url));
-    const child = spawn(exe, args, {detached: true, stdio: "ignore"});
+    const child = spawn(exe, args, {detached: true, stdio: "ignore", windowsHide: true});
+    await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
     child.unref();
+    if (isolated) {
+      for (let i = 0; i < 80; i++) {
+        try { port = await privateEndpoint(profileDir); return {ok: true, tabs: await fetchCdpTargets(port).then(ts => ts.map(t => ({id:t.id, title:t.title, url:t.url})))}; }
+        catch { await new Promise(resolve => setTimeout(resolve, 100)); }
+      }
+      child.kill();
+      throw new Error("后台浏览器启动超时");
+    }
     return {ok: true, launched: exe, cdpPort: port, profileDir};
   }
 
@@ -101,9 +126,11 @@ export async function handleBrowserCdp(params = {}, defaultPort = 9222) {
     const url = String(params.url || "about:blank");
     const r = await fetch(`http://127.0.0.1:${port}/json/new?${encodeURIComponent(url)}`, {method: "PUT", signal: AbortSignal.timeout(6000)});
     const tab = await r.json().catch(() => ({}));
+    if (!r.ok || !tab.id) throw new Error("无法创建浏览器标签页");
     return {ok: true, id: tab.id, url: tab.url || url, title: tab.title || ""};
   }
 
+  if (isolated && !params.targetId) throw new Error("请选择后台标签页并提供 targetId");
   const target = (params.targetId ? tabs.find(t => t.id === params.targetId) : tabs[0]);
   if (!target || !target.webSocketDebuggerUrl) throw new Error("未找到可用的浏览器页面标签");
   const wsUrl = target.webSocketDebuggerUrl;

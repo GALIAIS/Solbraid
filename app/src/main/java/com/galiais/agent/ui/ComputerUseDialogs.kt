@@ -66,6 +66,7 @@ internal fun PcHostEditorSheet(
     var tlsFingerprint by remember { mutableStateOf(initDraft.tlsFingerprint) }
     var mac by remember { mutableStateOf(initDraft.mac) }
     var permissionLevel by remember { mutableStateOf(initDraft.permissionLevel) }
+    var allowForeground by remember { mutableStateOf(initDraft.allowForeground) }
     var token by remember { mutableStateOf(initDraft.token) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -102,6 +103,7 @@ internal fun PcHostEditorSheet(
                     tlsFingerprint = tlsFingerprint.trim(),
                     mac = mac.trim(),
                     permissionLevel = permissionLevel,
+                    allowForeground = allowForeground,
                     token = token.trim(),
                     setDefault = initial?.isDefault ?: true,
                 )
@@ -220,6 +222,7 @@ internal fun PcHostEditorSheet(
             onSelect = { permissionLevel = it },
         )
         Text("目标操作系统", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        SettingsToggleRow(title = "允许 Agent 控制当前桌面", subtitle = "关闭时，网页使用后台浏览器，桌面操作需要在专用电脑或虚拟机内以 --dedicated-desktop 启动代理。", checked = allowForeground, onCheckedChange = { allowForeground = it })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("auto" to "自动", "windows" to "Windows", "macos" to "macOS", "linux" to "Linux").forEach { (id, label) ->
                 SelectableChip(label, selected = osVal == id, onClick = { osVal = id })

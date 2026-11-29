@@ -1,0 +1,15 @@
+FROM golang:1.26-alpine AS build
+WORKDIR /src
+COPY go.mod *.go ./
+RUN CGO_ENABLED=0 go build -trimpath -o /solbraid-desktop .
+
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends xvfb xauth openbox mousepad xdotool wmctrl scrot x11-utils x11-xserver-utils xclip dbus-x11 at-spi2-core python3-pyatspi fonts-dejavu-core && useradd -m -u 10001 desktop
+COPY --from=build /solbraid-desktop /usr/local/bin/
+COPY workspace-session.sh /usr/local/bin/
+RUN chmod 755 /usr/local/bin/workspace-session.sh
+USER desktop
+WORKDIR /home/desktop
+EXPOSE 29840
+ENTRYPOINT ["xvfb-run","-a","-s","-screen 0 1280x800x24 -nolisten tcp","dbus-run-session","--","/usr/local/bin/workspace-session.sh"]
+CMD ["mousepad"]

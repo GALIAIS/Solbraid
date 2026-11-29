@@ -793,7 +793,7 @@ const TOOLS = [
         hostId: {type: "string", description: "目标电脑主机 ID"},
         action: {type: "string", enum: ["tabs", "open", "navigate", "read", "eval", "click", "type", "screenshot", "launch"], description: "CDP 操作"},
         cdpPort: {type: "integer", description: "CDP 调试端口（默认 9222）"},
-        targetId: {type: "string", description: "目标标签页 ID（留空自动取首个页面）"},
+        targetId: {type: "string", description: "使用 launch、open 或 tabs 返回的标签页 ID。后台页面操作必须指定此值。"},
         url: {type: "string", description: "open/navigate 目标网址"},
         selector: {type: "string", description: "click/type 的 CSS 选择器"},
         text: {type: "string", description: "type 填入的文本"},

@@ -40,6 +40,7 @@ function parseCliArgs(argv) {
     else if (a === "--cdp-port") opts.cdpPort = Number(argv[++i]);
     else if (a === "--config-dir") opts.configDir = argv[++i];
     else if (a === "--ephemeral") opts.ephemeralConfig = true;
+    else if (a === "--dedicated-desktop") opts.dedicatedDesktop = true;
   }
   return opts;
 }
@@ -58,7 +59,7 @@ function requiredTierFor(method, params = {}) {
   const act = String(params?.action || "").toLowerCase();
   if (method === "agent/ping") return {tier: "observe", highRisk: false};
   if (method === "pc/screenshot") return {tier: "observe", highRisk: false};
-  if (method === "pc/ui_tree") return {tier: params?.clickName ? "operate" : "observe", highRisk: false};
+  if (method === "pc/ui_tree") return {tier: params?.clickName || params?.clickNodeId ? "operate" : "observe", highRisk: false};
   if (method === "pc/window") return {tier: (!act || act === "list" || act === "active") ? "observe" : "operate", highRisk: false};
   if (method === "pc/mouse" || method === "pc/keyboard") return {tier: "operate", highRisk: false};
   if (method === "pc/clipboard") return {tier: act === "set" ? "operate" : "observe", highRisk: false};
@@ -83,7 +84,7 @@ function requiredTierFor(method, params = {}) {
     }
     return {tier: "operate", highRisk: false};
   }
-  if (method === "pc/browser") {
+  if (method === "pc/browser" || method === "pc/background_browser") {
     return {tier: (!act || ["tabs", "read", "screenshot"].includes(act)) ? "observe" : "operate", highRisk: false};
   }
   return {tier: "operate", highRisk: false};
@@ -163,6 +164,12 @@ export function createPcAgentApp(options = {}) {
     if (fs.existsSync(stopFile) && method !== "agent/ping") {
       throw Object.assign(new Error(`电脑端急停文件生效中（${stopFile}），删除该文件后恢复操控`), {status: 403});
     }
+    if (method.startsWith("workspace/")) {
+      if (!options.dedicatedDesktop) throw Object.assign(new Error("请在专用电脑或虚拟机内以 --dedicated-desktop 启动 PC Agent"), {status: 403});
+      const action = method.slice("workspace/".length);
+      if (!["screenshot", "ui_tree", "window", "mouse", "keyboard"].includes(action)) throw new Error("未知独立桌面操作");
+      method = "pc/" + action;
+    }
     const reqPolicy = requiredTierFor(method, params);
     if (tierRank(config.permissionLevel) < tierRank(reqPolicy.tier)) {
       throw Object.assign(
@@ -185,6 +192,7 @@ export function createPcAgentApp(options = {}) {
           user: os.userInfo().username,
           permissionLevel: config.permissionLevel,
           emergencyStopActive: fs.existsSync(stopFile),
+          dedicatedDesktop: options.dedicatedDesktop === true,
           pairId: config.pairId,
         };
       case "pc/screenshot":
@@ -208,7 +216,8 @@ export function createPcAgentApp(options = {}) {
       case "pc/clipboard":
         return await backend.clipboardAction(params);
       case "pc/browser":
-        return await handleBrowserCdp(params, config.cdpPort);
+      case "pc/background_browser":
+        return await handleBrowserCdp(params, config.cdpPort, method === "pc/background_browser");
       default:
         throw Object.assign(new Error(`未知电脑代理方法：${method}`), {status: 404});
     }

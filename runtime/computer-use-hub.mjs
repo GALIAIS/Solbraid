@@ -619,6 +619,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
         mac: String(params.mac ?? prev?.mac ?? "").trim(),
         broadcast: String(params.broadcast ?? prev?.broadcast ?? "255.255.255.255").trim(),
         permissionLevel,
+        allowForeground: params.allowForeground === undefined ? prev?.allowForeground === true : params.allowForeground === true,
         token,
         updatedAt: Date.now(),
       };
@@ -766,6 +767,13 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     const generation = stopGeneration;
 
     const host = await resolveHost(params.hostId);
+    const background = origin === "mcp" && host.allowForeground !== true;
+    const dedicated = background && ["screenshot", "ui_tree", "window", "mouse", "keyboard"].includes(toolAction);
+    if (background && !dedicated && !["browser", "files"].includes(toolAction) &&
+        !(toolAction === "system" && ["info", "monitors", "battery"].includes(String(params.action || "info"))) &&
+        !(toolAction === "process" && ["list", "top"].includes(String(params.action || "list")))) {
+      throw new Error("此主机仅允许后台操作。请使用后台浏览器，或在主机设置中开启「允许 Agent 控制当前桌面」。");
+    }
     const policy = classifyPcActionPolicy(toolAction, params);
     const assertControlActive = () => {
       if (stateCache?.emergencyStop || generation !== stopGeneration) throw new Error("电脑操控已停止，请重新发起操作");
@@ -839,7 +847,8 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
       : 45_000;
     try {
       const {hostId: _hid, ...forwardParams} = effectiveParams || {};
-      const {via, data} = await callPcRpc(host, `pc/${toolAction}`, forwardParams, rpcTimeout, assertControlActive);
+      const rpc = dedicated ? `workspace/${toolAction}` : background && toolAction === "browser" ? "pc/background_browser" : `pc/${toolAction}`;
+      const {via, data} = await callPcRpc(host, rpc, forwardParams, rpcTimeout, assertControlActive);
       await appendAudit({action: toolAction, hostId: host.id, via, params: redactParamsForAudit(forwardParams), ms: Date.now() - started, ok: true});
       if (data && typeof data === "object" && typeof data.imageBase64 === "string" && data.imageBase64.length > 0) {
         const {imageBase64, mimeType, ...rest} = data;
