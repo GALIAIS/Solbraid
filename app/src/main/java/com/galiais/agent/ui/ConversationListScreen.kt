@@ -52,6 +52,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -136,8 +137,14 @@ fun ConversationListScreen(
         }
     }
     var exportingDir by remember { mutableStateOf<String?>(null) }
-    var searching by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var expandedLists by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    val duplicateProjectNames = remember(summaries, settings.projects) {
+        (settings.projects.asSequence() + summaries.asSequence().mapNotNull { it.cwd })
+            .map { it.trim().trimEnd('/').ifEmpty { "/" } }.distinct()
+            .groupingBy(::projectDisplayName).eachCount().filterValues { it > 1 }.keys
+    }
     var codexSearchHits by remember { mutableStateOf<List<ConversationSummary>>(emptyList()) }
     var searchingCodex by remember { mutableStateOf(false) }
     var syncingAgy by remember { mutableStateOf(false) }
@@ -447,6 +454,7 @@ fun ConversationListScreen(
                         ProjectGroupHeader(
                             path = dir,
                             sessionCount = sessions.size,
+                            showParent = projectDisplayName(dir) in duplicateProjectNames,
                             expanded = expanded,
                             hasRunning = sessions.any { it.running },
                             hasPending = sessions.any { it.key in pendingKeys },
@@ -509,8 +517,11 @@ fun ConversationListScreen(
                                 }
                             }
                         } else {
+                            val hasMore = sessions.size > PROJECT_PREVIEW_COUNT
+                            val showAll = query.isNotBlank() || dir in expandedLists
+                            val visibleCount = if (showAll) sessions.size else minOf(sessions.size, PROJECT_PREVIEW_COUNT)
                             items(
-                                count = sessions.size,
+                                count = visibleCount,
                                 key = { idx -> "conv-${dir}-${sessions[idx].key.route}" },
                                 contentType = { "conversation_row" },
                             ) { idx ->
@@ -534,10 +545,10 @@ fun ConversationListScreen(
                                 } else {
                                     Modifier.fillMaxWidth().padding(start = if (layoutMode == "grouped") 4.dp else 10.dp)
                                 }
-                                val groupPos = if (layoutMode == "grouped" && sessions.size > 1) {
+                                val groupPos = if (layoutMode == "grouped" && visibleCount > 1) {
                                     when (idx) {
                                         0 -> CardGroupPos.FIRST
-                                        sessions.lastIndex -> CardGroupPos.LAST
+                                        visibleCount - 1 -> CardGroupPos.LAST
                                         else -> CardGroupPos.MIDDLE
                                     }
                                 } else CardGroupPos.SINGLE
@@ -551,6 +562,15 @@ fun ConversationListScreen(
                                         searchQuery = query,
                                         groupPosition = groupPos,
                                     )
+                                }
+                            }
+                            if (hasMore && query.isBlank()) {
+                                item(key = "project-more-$dir", contentType = "project_more") {
+                                    TextButton(onClick = {
+                                        expandedLists = ArrayList(if (showAll) expandedLists - dir else expandedLists + dir)
+                                    }) {
+                                        Text(if (showAll) "收起" else "展开其余 ${sessions.size - visibleCount} 个会话")
+                                    }
                                 }
                             }
                         }
@@ -867,6 +887,8 @@ internal fun ConversationOverflowMenu(
         }
     }
 }
+
+private const val PROJECT_PREVIEW_COUNT = 5
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable

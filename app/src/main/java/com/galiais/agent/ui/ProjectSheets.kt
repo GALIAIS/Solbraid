@@ -74,6 +74,7 @@ const val UNASSIGNED_PROJECT = "__unassigned__"
 fun ProjectGroupHeader(
     path: String,
     sessionCount: Int,
+    showParent: Boolean,
     expanded: Boolean,
     hasRunning: Boolean,
     hasPending: Boolean,
@@ -138,8 +139,8 @@ fun ProjectGroupHeader(
                     if (hasRunning) StatusProgressArc(G.warning, size = 12.5.dp, strokeWidth = 1.7.dp)
                     else if (hasPending) StatusGlyph(StatusVisual.WARNING, G.warning, size = 13.5.dp)
                 }
-                Text(
-                    projectShortPath(path),
+                if (showParent && isRealDir) Text(
+                    projectShortPath(path.substringBeforeLast('/').ifEmpty { "/" }),
                     fontFamily = Mono,
                     fontSize = 11.sp,
                     color = G.inkSubtle,

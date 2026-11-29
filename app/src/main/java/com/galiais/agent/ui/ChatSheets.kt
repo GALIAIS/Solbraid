@@ -180,6 +180,10 @@ fun SessionInfoSheet(
     onExportSave: () -> Unit,
     onOpenDirectory: (() -> Unit)?,
     onDelete: () -> Unit,
+    onViewDiffs: (() -> Unit)? = null,
+    onViewArtifacts: (() -> Unit)? = null,
+    pluginActions: List<com.galiais.agent.engine.HostPluginUiSlot> = emptyList(),
+    onPluginAction: (com.galiais.agent.engine.HostPluginUiSlot) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     var claudeMcp by remember(key) { mutableStateOf<List<McpServerSummary>>(emptyList()) }
@@ -210,6 +214,21 @@ fun SessionInfoSheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            if (onViewDiffs != null || onViewArtifacts != null || pluginActions.isNotEmpty()) {
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    onViewDiffs?.let { show ->
+                        SheetActionRow(GaliaisIcons.FileDiff, "查看全部改动", onClick = { onDismiss(); show() })
+                    }
+                    onViewArtifacts?.let { show ->
+                        SheetActionRow(GaliaisIcons.Layers, "查看会话产物", onClick = { onDismiss(); show() })
+                    }
+                    pluginActions.forEach { slot ->
+                        SheetActionRow(GaliaisIcons.Plug, slot.label.ifBlank { slot.badge.ifBlank { slot.id } },
+                            onClick = { onDismiss(); onPluginAction(slot) })
+                    }
+                }
             }
 
             state?.tokenUsage?.let { usage -> TokenUsageCard(usage) }

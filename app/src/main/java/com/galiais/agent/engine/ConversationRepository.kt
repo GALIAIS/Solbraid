@@ -757,7 +757,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         val current = state(key) ?: return false
         val cursor = current.historyCursor ?: return false
         if (!current.loaded || current.reverting || loadingJobs[key]?.isActive == true) return false
-        val job = launchOperation("读取历史失败") {
+        val job = scope.launch {
             update(key) { it.copy(loadingEarlier = true, historyError = null) }
             try {
                 val page = adapter(key.engine).loadEarlier(key, cursor)
@@ -774,7 +774,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                 if (state(key)?.historyCursor == cursor) update(key) {
                     it.copy(loadingEarlier = false, historyError = error.localizedMessage ?: "读取历史失败")
                 }
-                throw error
+                Log.w("GALIAIS", "读取会话历史分页失败", error)
             }
         }
         trackLoad(key, job)

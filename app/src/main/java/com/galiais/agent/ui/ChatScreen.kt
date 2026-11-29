@@ -116,6 +116,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -344,7 +345,7 @@ fun ChatScreen(
 
     val activeProvider = settings.provider(state?.providerId)
     val fileEdits = remember(state?.items) {
-        state?.items?.filterIsInstance<TimelineItem.FileEdit>()?.flatMap { it.changes } ?: emptyList()
+        state?.items?.filterIsInstance<TimelineItem.FileEdit>()?.filter { it.status == com.galiais.agent.engine.ItemStatus.COMPLETED }?.flatMap { it.changes }.orEmpty()
     }
     // 异步在后台线程增量提取会话产物，避免温进会话首帧同步扫全历史正则导致掉帧。
     val conversationArtifacts by produceState<List<ChatArtifact>>(
@@ -364,7 +365,8 @@ fun ChatScreen(
         }
     }
     val hasEarlierHistory = state?.historyCursor != null
-    val hasDiffs = hasEarlierHistory || !state?.turnDiff.isNullOrBlank() || fileEdits.isNotEmpty()
+    // 只反映当前已加载的改动；更早历史中的改动由各入口通过 hasEarlierHistory 单独判断。
+    val hasDiffs = !state?.turnDiff.isNullOrBlank() || fileEdits.isNotEmpty()
     val diffHistoryCache = remember(key, state?.historyCursor, state?.reverting) { DiffHistoryCache() }
     var inspectedEarlierEdits by remember(diffHistoryCache) { mutableStateOf(emptyList<FileDiff>()) }
     var inspectedDiffPages by remember(diffHistoryCache) { mutableIntStateOf(0) }
@@ -1134,7 +1136,7 @@ fun ChatScreen(
                 onBack()
             }
             "review" -> app.conversations.startReview(key)
-            "diff" -> if (hasDiffs) showDiffs = true else app.conversations.notify("当前会话还没有文件改动")
+            "diff" -> if (hasDiffs || hasEarlierHistory) showDiffs = true else app.conversations.notify("当前会话还没有文件改动")
             "preview" -> showPreview = true
             "export" -> copyMarkdownArchive()
             else -> {
@@ -1182,6 +1184,9 @@ fun ChatScreen(
         topBar = {
             Surface(color = if (D.material) MaterialTheme.colorScheme.surface else G.canvas) {
                 Column(Modifier.fillMaxWidth().statusBarsPadding()) {
+                    val windowWidth = LocalWindowInfo.current.containerSize.width
+                    val headerWidth = with(LocalDensity.current) { windowWidth.toDp() / fontScale.coerceAtLeast(1f) }
+                    val showResultShortcuts = headerWidth >= 360.dp
                     Row(
                         modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(start = 4.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1237,7 +1242,7 @@ fun ChatScreen(
                                 }
                             }
                         }
-                        if (conversationArtifacts.isNotEmpty() || hasEarlierHistory) {
+                        if (showResultShortcuts && conversationArtifacts.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .clip(D.chipShape)
@@ -1248,12 +1253,12 @@ fun ChatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Icon(GaliaisIcons.Layers, contentDescription = null, tint = G.artifact, modifier = Modifier.size(13.dp))
-                                Text(if (hasEarlierHistory) "产物" else "${conversationArtifacts.size}", style = MaterialTheme.typography.labelSmall, color = G.artifact, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Text(if (hasEarlierHistory) "产物" else "产物 ${conversationArtifacts.size}", style = MaterialTheme.typography.labelSmall, color = G.artifact, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
-                        if (hasDiffs) {
+                        if (showResultShortcuts && hasDiffs) {
                             val editedFileCount = remember(fileEdits) { fileEdits.map { it.path }.distinct().size }
-                            val diffPillLabel = if (editedFileCount > 0 && !hasEarlierHistory) "$editedFileCount" else "改动"
+                            val diffPillLabel = if (editedFileCount > 0 && !hasEarlierHistory) "改动 $editedFileCount" else "改动"
                             Row(
                                 modifier = Modifier
                                     .clip(D.chipShape)
@@ -1268,7 +1273,7 @@ fun ChatScreen(
                                 Text(diffPillLabel, style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
-                        pluginTopBarSlots.take(2).forEach { slot ->
+                        if (headerWidth >= 600.dp) pluginTopBarSlots.take(2).forEach { slot ->
                             TagPill(
                                 text = slot.badge.ifBlank { slot.label.ifBlank { slot.id } },
                                 fg = G.accent,
@@ -1281,8 +1286,7 @@ fun ChatScreen(
                         }
                     }
                     val readingHistory = state == null || (!state.loaded && state.historyError == null)
-                    val prefetchingInBackground = state?.loadingEarlier == true && list.canScrollBackward
-                    HeaderProgressSlot(runtime.ready && (readingHistory || prefetchingInBackground || state.reverting || editSubmitting))
+                    HeaderProgressSlot(runtime.ready && (readingHistory || state.reverting || editSubmitting))
                     val arenaSiblings = state?.arenaGroupId?.let { arenaGroups[it] }.orEmpty()
                     if (arenaSiblings.size > 1) {
                         Row(
@@ -1601,7 +1605,7 @@ fun ChatScreen(
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                 ) {
                     TagPill(
-                        text = "历史加载失败，点此或下拉重试",
+                        text = "历史加载失败，下拉重试",
                         fg = G.danger,
                         bg = G.surface,
                         border = G.danger.copy(alpha = 0.35f),
@@ -2829,6 +2833,10 @@ fun ChatScreen(
             key = key,
             state = state,
             provider = activeProvider,
+            onViewDiffs = if (hasDiffs || hasEarlierHistory) ({ showDiffs = true }) else null,
+            onViewArtifacts = if (conversationArtifacts.isNotEmpty() || hasEarlierHistory) ({ showArtifactsDrawer = true }) else null,
+            pluginActions = pluginTopBarSlots,
+            onPluginAction = { slot -> triggerPluginUiSlot(slot) },
             onSwitchProviderModel = { showModelSheet = true },
             onRename = { renaming = true },
             onCompact = { app.conversations.compact(key) },

@@ -27,7 +27,8 @@ internal class DiffHistoryCache {
             val page = pages[requestCursor] ?: run {
                 val raw = load(requestCursor)
                 val extracted = withContext(Dispatchers.Default) {
-                    val edits = raw.items.filterIsInstance<TimelineItem.FileEdit>()
+                    // 与当前改动列表一致，只统计已完成的文件改动。
+                    val edits = raw.items.filterIsInstance<TimelineItem.FileEdit>().filter { it.status == ItemStatus.COMPLETED }
                     Page(edits, raw.nextCursor, edits.sumOf { item -> item.changes.sumOf { it.diff.length.toLong() } })
                 }
                 check(extracted.next !in seen) { "历史分页标识重复" }
