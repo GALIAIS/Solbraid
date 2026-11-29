@@ -8,6 +8,7 @@ import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
 import {AcpStreamStallError} from "../runtime/acp-driver.mjs";
+import {parsePlanSteps} from "../runtime/plan-progress.mjs";
 
 export async function testStreamCompletion() {
   if (process.platform === "win32") return;
@@ -24,7 +25,7 @@ export async function testStreamCompletion() {
     const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
       fs, path, process, HOME: home, spawn, createInterface,
       setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError,
-      agyModelOptions, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
+      agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
       writeAgyCustomSettings: () => settingsGate,
     });
     const binary = path.join(home, "agy-fixture");
@@ -37,6 +38,8 @@ export async function testStreamCompletion() {
       {step_type: "thought", state: "ERROR", thought_delta: "Interrupted"},
       {step_type: "agent_response", state: "DONE", thinking_delta: "Reasoning inside a response"},
       {step_type: "agent_response", state: "DONE", text_delta: "After tool"},
+      {step_type: "plan", steps: [{id: "a", title: "Inspect", status: "finished"}, {id: "b", content: "Implement", state: "in-progress"}]},
+      {step_type: "plan", steps: []},
     ];
     await fs.writeFile(binary, `#!/usr/bin/env node
 const emit = value => process.stdout.write(JSON.stringify(value) + "\\n");
@@ -67,10 +70,14 @@ emit({event: "result", result: {response: "Fallback response", status: "SUCCESS"
       "agent_thought_chunk", "agent_thought_complete",
       "agent_thought_chunk", "agent_thought_complete", "agent_message_complete",
       "agent_message_chunk", "agent_thought_complete", "agent_message_complete",
+      "plan", "plan",
       "agent_thought_complete", "agent_message_complete",
     ]);
     assert.equal(updates[1].content.text, "done");
     assert.equal(updates[6].title, "update_focus");
+    assert.deepEqual(JSON.parse(JSON.stringify(updates.filter(update => update.sessionUpdate === "plan").map(update => update.entries))), [
+      [{id: "a", step: "Inspect", status: "completed"}, {id: "b", step: "Implement", status: "in_progress"}], [],
+    ]);
     updates.length = 0;
     const fallback = await driver.prompt("fallback", "fallback");
     assert.equal(fallback.text, "Fallback response");

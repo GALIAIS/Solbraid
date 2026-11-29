@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -72,6 +75,9 @@ import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.HostPluginUiSlot
 import com.galiais.agent.engine.ItemStatus
 import com.galiais.agent.engine.PlanStep
+import com.galiais.agent.engine.PlanStepDisplayState
+import com.galiais.agent.engine.displayState
+import com.galiais.agent.engine.normalizePlanStepStatus
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.computeStats
 import com.galiais.agent.engine.extractArtifactsFromItems
@@ -964,18 +970,23 @@ fun PlanChecklistCard(
     explanation: String?,
     modifier: Modifier = Modifier,
     focusText: String? = null,
+    executing: Boolean = false,
+    awaitingApproval: Boolean = false,
+    compact: Boolean = false,
     onDismiss: (() -> Unit)? = null,
 ) {
     val stats = remember(steps) { steps.computeStats() }
     val activeStep = remember(steps) {
-        steps.firstOrNull {
-            val s = it.status.lowercase()
-            s == "in_progress" || s == "inprogress" || s == "running"
-        }
+        steps.firstOrNull { normalizePlanStepStatus(it.status) == "in_progress" }
     }
-    var open by remember { mutableStateOf(false) }
-    LaunchedEffect(stats.allSettled) {
-        if (stats.allSettled) open = false
+    var open by rememberSaveable { mutableStateOf(true) }
+    val expanded = open && !compact
+    val stepList = rememberLazyListState()
+    val activeIndex = steps.indexOf(activeStep)
+    LaunchedEffect(activeIndex, expanded, steps.size) {
+        if (expanded && activeIndex >= 0 && stepList.layoutInfo.visibleItemsInfo.none { it.index == activeIndex }) {
+            stepList.animateScrollToItem(activeIndex)
+        }
     }
     val animatedProgress by animateFloatAsState(
         targetValue = stats.progress,
@@ -999,7 +1010,7 @@ fun PlanChecklistCard(
     }
     val headerText = activeStep?.activeForm?.takeIf { it.isNotBlank() }
         ?: focusText?.takeIf { !stats.allSettled && it.isNotBlank() }
-        ?: activeStep?.step?.takeIf { !open && it.isNotBlank() }
+        ?: activeStep?.step?.takeIf { !expanded && it.isNotBlank() }
         ?: explanation?.takeIf { it.isNotBlank() }
         ?: if (stats.allSettled) "全部步骤已结束" else "执行步骤"
 
@@ -1019,11 +1030,11 @@ fun PlanChecklistCard(
     ) {
         Column {
             Row(
-                modifier = Modifier.clickable { open = !open }.padding(horizontal = 13.dp, vertical = 9.dp),
+                modifier = Modifier.clickable(enabled = !compact) { open = !open }.padding(horizontal = 13.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (activeStep != null) {
+                if (activeStep != null && executing) {
                     StatusProgressArc(G.accent, size = 14.dp, strokeWidth = 1.9.dp)
                 } else {
                     Icon(
@@ -1068,7 +1079,7 @@ fun PlanChecklistCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    AnimatedChevron(expanded = open)
+                    if (!compact) AnimatedChevron(expanded = expanded)
                 }
                 if (stats.allSettled && onDismiss != null) {
                     Box(
@@ -1083,7 +1094,7 @@ fun PlanChecklistCard(
                 }
             }
             // 细进度条：平滑反映整体执行进度（含 skipped 终态统计）
-            if (open) Box(Modifier.fillMaxWidth().height(2.dp).background(G.surfaceSubtle)) {
+            if (expanded) Box(Modifier.fillMaxWidth().height(2.dp).background(G.surfaceSubtle)) {
                 Box(
                     Modifier
                         .fillMaxWidth(animatedProgress)
@@ -1091,24 +1102,34 @@ fun PlanChecklistCard(
                         .background(barColor),
                 )
             }
-            AnimatedExpandable(expanded = open) {
-                Column(
+            AnimatedExpandable(expanded = expanded) {
+                LazyColumn(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = 220.dp)
-                        .verticalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp, vertical = 9.dp),
+                    state = stepList,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    steps.forEach { step ->
-                        val s = step.status.lowercase()
-                        val isActive = s == "in_progress" || s == "inprogress" || s == "running"
-                        val isDone = s == "completed" || s == "done"
-                        val isFailed = s == "failed" || s == "error"
-                        val isSkipped = s == "skipped" || s == "cancelled" || s == "canceled"
+                    itemsIndexed(steps, key = { index, step -> "${step.id ?: step.step}:$index" }) { index, step ->
+                        val display = step.displayState(executing)
+                        val isActive = display == PlanStepDisplayState.RUNNING
+                        val isPaused = display == PlanStepDisplayState.PAUSED
+                        val isDone = display == PlanStepDisplayState.COMPLETED
+                        val isFailed = display == PlanStepDisplayState.FAILED
+                        val isSkipped = display == PlanStepDisplayState.SKIPPED
+                        val statusLabel = when (display) {
+                            PlanStepDisplayState.RUNNING -> "执行中"
+                            PlanStepDisplayState.PAUSED -> if (awaitingApproval) "等待确认" else "待继续"
+                            PlanStepDisplayState.COMPLETED -> "已完成"
+                            PlanStepDisplayState.FAILED -> "失败"
+                            PlanStepDisplayState.SKIPPED -> "已跳过"
+                            PlanStepDisplayState.PENDING -> "待执行"
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .semantics { stateDescription = statusLabel }
                                 .clip(D.shape(8.dp))
                                 .background(
                                     when {
@@ -1125,6 +1146,7 @@ fun PlanChecklistCard(
                                 when {
                                     isDone -> StatusGlyph(StatusVisual.SUCCESS, G.success, size = 14.5.dp)
                                     isActive -> StatusGlyph(StatusVisual.RUNNING, G.accent, size = 14.5.dp)
+                                    isPaused -> StatusGlyph(StatusVisual.PENDING, G.warning, size = 14.5.dp)
                                     isFailed -> StatusGlyph(StatusVisual.DANGER, G.danger, size = 14.5.dp)
                                     isSkipped -> StatusGlyph(StatusVisual.SKIPPED, G.inkSubtle, size = 14.5.dp)
                                     else -> StatusGlyph(StatusVisual.PENDING, G.borderStrong, size = 14.5.dp)
@@ -1132,7 +1154,7 @@ fun PlanChecklistCard(
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
-                                    step.step,
+                                    "${index + 1}. ${step.step}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                                     textDecoration = if (isDone || isSkipped) TextDecoration.LineThrough else TextDecoration.None,
@@ -1152,7 +1174,9 @@ fun PlanChecklistCard(
                                     )
                                 }
                             }
-                            if (isSkipped) {
+                            if (isPaused) {
+                                TagPill(statusLabel, fg = G.warning, bg = G.warningTint)
+                            } else if (isSkipped) {
                                 TagPill("已跳过", fg = G.inkSubtle, bg = G.surfaceSubtle, border = G.border)
                             } else if (isFailed) {
                                 TagPill("失败", fg = G.danger, bg = G.dangerTint)

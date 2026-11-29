@@ -520,7 +520,7 @@ function historyBlock(block) {
 
 // 首屏只重放前序的会话状态变更，避免把早期对话、命令输出和附件送到手机。
 function priorHistoryState(messages, end) {
-  const state = [], taskCreates = new Set();
+  const state = [], taskTools = new Set();
   const latest = new Map();
   for (let i = 0; i < end; i++) {
     const m = messages[i];
@@ -532,10 +532,10 @@ function priorHistoryState(messages, end) {
     }
     if (!Array.isArray(m.message?.content)) continue;
     const blocks = m.message.content.filter(b => {
-      if (b?.type === "tool_result") return taskCreates.delete(b.tool_use_id);
+      if (b?.type === "tool_result") return taskTools.delete(b.tool_use_id);
       if (b?.type !== "tool_use") return false;
-      if (b.name === "TaskCreate") taskCreates.add(b.id);
-      if (["TodoWrite", "TaskCreate", "TaskUpdate", "EnterPlanMode", "ExitPlanMode"].includes(b.name)) return true;
+      if (["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList"].includes(b.name)) taskTools.add(b.id);
+      if (["TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "EnterPlanMode", "ExitPlanMode"].includes(b.name)) return true;
       const path = String(b.input?.file_path || b.input?.path || "").toLowerCase().replaceAll("\\", "/");
       return ["Write", "Edit"].includes(b.name) &&
         (path.includes("/.claude/plans/") || /(?:^|\/)(?:plan|implementation_plan)\.md$/.test(path));

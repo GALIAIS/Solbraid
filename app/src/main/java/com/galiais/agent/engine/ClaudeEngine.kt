@@ -32,8 +32,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
     private val turnTtftSum = mutableMapOf<String, Long>()
     private val turnTtftCount = mutableMapOf<String, Int>()
     private val turnGenMsSum = mutableMapOf<String, Long>()
-    private val claudeTasks = mutableMapOf<String, MutableList<PlanStep>>()
-    private val pendingTaskCreateTool = mutableMapOf<String, Pair<String, Int>>()
+    private val claudeTasks = mutableMapOf<String, ClaudePlanTracker>()
     private val latestPlanFile = mutableMapOf<String, Pair<String, String>>()
 
     private fun key(sessionId: String) = ConversationKey(EngineKind.CLAUDE, sessionId)
@@ -93,6 +92,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         val model: String?,
         val permissionMode: String?,
         val usage: TokenUsage?,
+        val taskTracker: ClaudePlanTracker,
     )
 
     override suspend fun load(key: ConversationKey) {
@@ -103,7 +103,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         val current = repo.state(key)
         val livePlan = current?.plan !== before?.plan
         if (!livePlan) {
-            claudeTasks[key.id] = history.plan.toMutableList()
+            history.taskTracker.inheritPending(claudeTasks[key.id])
+            claudeTasks[key.id] = history.taskTracker
             if (history.planFile != null) latestPlanFile[key.id] = history.planFile else latestPlanFile.remove(key.id)
         }
         repo.update(key) { base ->
@@ -145,14 +146,12 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     items.add(item)
                 }
             }
-            val tasks = mutableListOf<PlanStep>()
+            val tasks = ClaudePlanTracker()
             var planExplanation: String? = null
-            val localPendingTaskCreate = HashMap<String, Int>()
             var localLatestPlan: Pair<String, String>? = null
             var curModel = initModel
             var curPermMode = initPermMode
             var curTokenUsage: TokenUsage? = null
-            val taskIdRe = Regex("""(?:Task\s*#|id["']?\s*[:=]\s*["']?)([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
 
             for ((index, message) in (prior + messages).withIndex()) {
                 showItem = index >= prior.size
@@ -224,46 +223,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                                     val tInput = block.optJSONObject("input")
                                     val toolUseId = block.optString("id")
                                     when {
-                                        tName == "TodoWrite" && tInput != null -> {
-                                            val todos = tInput.arr("todos").objects().mapNotNull { t ->
-                                                val label = t.str("content") ?: t.str("activeForm") ?: return@mapNotNull null
-                                                PlanStep(label, normalizePlanStepStatus(t.optString("status", "pending")), t.str("id"), t.str("activeForm"), t.str("priority"))
-                                            }
-                                            tasks.clear(); tasks.addAll(todos)
-                                            if (todos.isNotEmpty()) planExplanation = "Claude Code 任务清单"
-                                        }
-                                        tName == "TaskCreate" && tInput != null -> {
-                                            val subject = tInput.str("subject") ?: tInput.str("description") ?: tInput.str("content")
-                                            if (!subject.isNullOrBlank()) {
-                                                val nextId = tInput.str("id") ?: (tasks.size + 1).toString()
-                                                val idx = tasks.size
-                                                tasks += PlanStep(subject, normalizePlanStepStatus(tInput.optString("status", "pending")), nextId, tInput.str("activeForm"), tInput.str("priority"))
-                                                if (toolUseId.isNotBlank()) localPendingTaskCreate[toolUseId] = idx
-                                                planExplanation = "Claude Code 任务清单"
-                                            }
-                                        }
-                                        tName == "TaskUpdate" && tInput != null -> {
-                                            val taskId = tInput.str("taskId") ?: tInput.str("id")
-                                            val rawStatus = tInput.str("status")
-                                            val idx = when {
-                                                taskId == null -> -1
-                                                else -> tasks.indexOfFirst { it.id == taskId }.takeIf { it >= 0 }
-                                                    ?: taskId.toIntOrNull()?.minus(1)?.takeIf { it in tasks.indices }
-                                                    ?: -1
-                                            }
-                                            if (idx >= 0) {
-                                                if (rawStatus.equals("deleted", ignoreCase = true)) tasks.removeAt(idx)
-                                                else {
-                                                    val old = tasks[idx]
-                                                    tasks[idx] = old.copy(
-                                                        step = tInput.str("subject") ?: tInput.str("content") ?: old.step,
-                                                        status = rawStatus?.let(::normalizePlanStepStatus) ?: old.status,
-                                                        activeForm = tInput.str("activeForm") ?: old.activeForm,
-                                                        priority = tInput.str("priority") ?: old.priority,
-                                                    )
-                                                }
-                                                planExplanation = if (tasks.isEmpty()) null else "Claude Code 任务清单"
-                                            }
+                                        tName in CLAUDE_PLAN_TOOLS && tInput != null -> {
+                                            tasks.toolUse(toolUseId, tName, tInput)
                                         }
                                         tName == "EnterPlanMode" -> curPermMode = "plan"
                                         tName == "ExitPlanMode" -> {
@@ -312,7 +273,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                                     if (tName == "mcp__galiais__$DELEGATE_TO_CODEX" || tName == "mcp__galiais__delegate_to_agent") {
                                         val targetId = tInput?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "codex"
                                         upsertLocal(TimelineItem.Delegation(toolUseId, EngineKind.of(targetId), tInput?.optString("task") ?: "", null, null, ItemStatus.COMPLETED))
-                                    } else if (tName !in setOf("TodoWrite", "TaskCreate", "TaskUpdate")) {
+                                    } else if (tName !in CLAUDE_PLAN_TOOLS) {
                                         upsertLocal(toolItem(block, live = false))
                                     }
                                 }
@@ -328,11 +289,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                             val output = blockText(result.opt("content"))
                             val status = if (result.optBoolean("is_error")) ItemStatus.FAILED else ItemStatus.COMPLETED
                             val toolUseId = result.optString("tool_use_id")
-                            localPendingTaskCreate.remove(toolUseId)?.let { idx ->
-                                val assignedId = taskIdRe.find(output)?.groupValues?.getOrNull(1)
-                                if (assignedId != null && idx in tasks.indices) {
-                                    tasks[idx] = tasks[idx].copy(id = assignedId)
-                                }
+                            if (tasks.toolResult(toolUseId, output, result.optBoolean("is_error"))) {
+                                planExplanation = if (tasks.steps.isEmpty()) null else "Claude Code 任务清单"
                             }
                             val existingIdx = idToIdx[toolUseId] ?: continue
                             val existing = items[existingIdx]
@@ -376,8 +334,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     }
                 }
             }
-            ClaudeHistory(ConversationHistoryPage(items, response.str("nextCursor")), tasks,
-                planExplanation, localLatestPlan, curModel, curPermMode, curTokenUsage)
+            ClaudeHistory(ConversationHistoryPage(items, response.str("nextCursor")), tasks.steps,
+                planExplanation, localLatestPlan, curModel, curPermMode, curTokenUsage, tasks)
         }
     }
     private fun normalizeDir(path: String): String = path.trim().trimEnd('/').ifEmpty { "/" }
@@ -1478,62 +1436,9 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                             val tInput = block.optJSONObject("input")
                             val toolUseId = block.optString("id")
                             when {
-                                tName == "TodoWrite" && tInput != null -> {
-                                    val todos = tInput.arr("todos").objects().mapNotNull { t ->
-                                        val label = t.str("content") ?: t.str("activeForm") ?: return@mapNotNull null
-                                        PlanStep(
-                                            step = label,
-                                            status = normalizePlanStepStatus(t.optString("status", "pending")),
-                                            id = t.str("id"),
-                                            activeForm = t.str("activeForm"),
-                                            priority = t.str("priority"),
-                                        )
-                                    }
-                                    claudeTasks[key.id] = todos.toMutableList()
-                                    if (todos.isNotEmpty()) repo.update(key) { it.copy(plan = todos, planExplanation = "Claude Code 任务清单") }
-                                }
-                                tName == "TaskCreate" && tInput != null -> {
-                                    val subject = tInput.str("subject") ?: tInput.str("description") ?: tInput.str("content")
-                                    if (!subject.isNullOrBlank()) {
-                                        val list = claudeTasks.getOrPut(key.id) { mutableListOf() }
-                                        val nextId = tInput.str("id") ?: (list.size + 1).toString()
-                                        val step = PlanStep(
-                                            step = subject,
-                                            status = normalizePlanStepStatus(tInput.optString("status", "pending")),
-                                            id = nextId,
-                                            activeForm = tInput.str("activeForm"),
-                                            priority = tInput.str("priority"),
-                                        )
-                                        val idx = list.size
-                                        list += step
-                                        if (toolUseId.isNotBlank()) pendingTaskCreateTool[toolUseId] = key.id to idx
-                                        repo.update(key) { it.copy(plan = list.toList(), planExplanation = "Claude Code 任务清单") }
-                                    }
-                                }
-                                tName == "TaskUpdate" && tInput != null -> {
-                                    val taskId = tInput.str("taskId") ?: tInput.str("id")
-                                    val rawStatus = tInput.str("status")
-                                    val list = claudeTasks.getOrPut(key.id) { repo.state(key)?.plan?.toMutableList() ?: mutableListOf() }
-                                    val idx = when {
-                                        taskId == null -> -1
-                                        else -> list.indexOfFirst { it.id == taskId }.takeIf { it >= 0 }
-                                            ?: taskId.toIntOrNull()?.minus(1)?.takeIf { it in list.indices }
-                                            ?: -1
-                                    }
-                                    if (idx >= 0) {
-                                        if (rawStatus.equals("deleted", ignoreCase = true)) {
-                                            list.removeAt(idx)
-                                        } else {
-                                            val old = list[idx]
-                                            list[idx] = old.copy(
-                                                step = tInput.str("subject") ?: tInput.str("content") ?: old.step,
-                                                status = rawStatus?.let(::normalizePlanStepStatus) ?: old.status,
-                                                activeForm = tInput.str("activeForm") ?: old.activeForm,
-                                                priority = tInput.str("priority") ?: old.priority,
-                                            )
-                                        }
-                                        repo.update(key) { it.copy(plan = list.toList(), planExplanation = if (list.isEmpty()) null else "Claude Code 任务清单") }
-                                    }
+                                tName in CLAUDE_PLAN_TOOLS && tInput != null -> {
+                                    claudeTasks.getOrPut(key.id) { ClaudePlanTracker(repo.state(key)?.plan.orEmpty()) }
+                                        .toolUse(toolUseId, tName, tInput)
                                 }
                                 tName == "EnterPlanMode" -> {
                                     repo.update(key) { it.copy(permissionMode = "plan") }
@@ -1587,7 +1492,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                                 val targetId = tInput?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "codex"
                                 if (!live) repo.upsertItem(key, TimelineItem.Delegation(toolUseId, EngineKind.of(targetId),
                                     tInput?.optString("task") ?: "", null, null, ItemStatus.COMPLETED))
-                            } else if (tName !in setOf("TodoWrite", "TaskCreate", "TaskUpdate")) {
+                            } else if (tName !in CLAUDE_PLAN_TOOLS) {
                                 repo.upsertItem(key, toolItem(block, live))
                             }
                         }
@@ -1603,14 +1508,9 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     val output = blockText(result.opt("content"))
                     val status = if (result.optBoolean("is_error")) ItemStatus.FAILED else ItemStatus.COMPLETED
                     val toolUseId = result.optString("tool_use_id")
-                    pendingTaskCreateTool.remove(toolUseId)?.let { (sid, idx) ->
-                        val assignedId = Regex("""(?:Task\s*#|id["']?\s*[:=]\s*["']?)([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
-                            .find(output)?.groupValues?.getOrNull(1)
-                        val list = claudeTasks[sid]
-                        if (assignedId != null && list != null && idx in list.indices) {
-                            list[idx] = list[idx].copy(id = assignedId)
-                            repo.update(key) { it.copy(plan = list.toList()) }
-                        }
+                    val tasks = claudeTasks[key.id]
+                    if (tasks?.toolResult(toolUseId, output, result.optBoolean("is_error")) == true) {
+                        repo.update(key) { it.copy(plan = tasks.steps, planExplanation = if (tasks.steps.isEmpty()) null else "Claude Code 任务清单") }
                     }
                     val existing = repo.findItem(key, toolUseId) ?: continue
                     repo.upsertItem(key, when (existing) {
@@ -2123,7 +2023,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         connected.clear(); modelCatalogs.clear(); streaming.clear(); dialogRequests.clear(); commandStartedAt.clear(); sessionCumulativeTokens.clear()
         msgStartedAt.clear(); msgFirstTokenAt.clear(); msgLastTokenAt.clear(); msgTimingById.clear(); turnBilledMsgIds.clear()
         turnTtftSum.clear(); turnTtftCount.clear(); turnGenMsSum.clear()
-        claudeTasks.clear(); pendingTaskCreateTool.clear(); latestPlanFile.clear()
+        claudeTasks.clear(); latestPlanFile.clear()
         turnWaiters.values.forEach { it.completeExceptionally(IllegalStateException("运行环境已停止")) }
         turnWaiters.clear()
     }

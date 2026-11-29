@@ -85,7 +85,7 @@ class AgentHubController(val repo: ConversationRepository) {
     private val configOptions = mutableMapOf<ConversationKey, List<AcpConfigOption>>()
     private val activeStreamMsgId = mutableMapOf<ConversationKey, String>()
     private val activeThoughtMsgId = mutableMapOf<ConversationKey, String>()
-    private val interceptedMetaToolIds = mutableMapOf<ConversationKey, MutableSet<String>>()
+    private val interceptedMetaTools = mutableMapOf<ConversationKey, AcpPlanToolTracker>()
     private val commandStartedAt = mutableMapOf<String, Long>()
     private val adapters = mutableMapOf<String, UniversalAgentAdapter>()
     private val networkMutex = Mutex()
@@ -870,7 +870,7 @@ class AgentHubController(val repo: ConversationRepository) {
     internal fun clearTurnStream(key: ConversationKey) {
         activeStreamMsgId.remove(key)
         activeThoughtMsgId.remove(key)
-        interceptedMetaToolIds.remove(key)
+        interceptedMetaTools.remove(key)
     }
 
     private fun closeActiveThought(key: ConversationKey, endedAt: Long = System.currentTimeMillis()) {
@@ -1503,11 +1503,12 @@ class AgentHubController(val repo: ConversationRepository) {
                 val title = update.str("title") ?: ""
                 val kindStr = update.str("kind")?.lowercase().orEmpty()
                 val rawInputObj = update.optJSONObject("rawInput")
-                val metaIds = interceptedMetaToolIds.getOrPut(key) { mutableSetOf() }
+                val metaTools = interceptedMetaTools.getOrPut(key) { AcpPlanToolTracker() }
                 // 原生步骤清单与焦点状态工具拦截（兼容 Antigravity "Run update_steps" / "Run update_focus" / "Run task_boundary" 及其完成态更新）
-                if (callId in metaIds || isAcpMetaToolTitle(title)) {
-                    metaIds += callId
-                    if (rawInputObj != null) tryApplyAcpStepChecklist(key, title, rawInputObj)
+                if (callId in metaTools || isAcpMetaToolTitle(title)) {
+                    metaTools.update(callId, title, rawInputObj, update.optString("status"))?.let { (metaTitle, input) ->
+                        tryApplyAcpStepChecklist(key, metaTitle, input)
+                    }
                     return
                 }
                 val st = when (update.optString("status").lowercase()) {
@@ -1596,20 +1597,10 @@ class AgentHubController(val repo: ConversationRepository) {
                 }
             }
             "plan" -> {
-                val steps = update.arr("entries").objects().mapNotNull {
-                    val label = it.optString("content").ifBlank { it.optString("title").ifBlank { it.optString("step") } }
-                    if (label.isBlank()) null
-                    else PlanStep(
-                        step = label,
-                        status = normalizePlanStepStatus(it.optString("status", "pending")),
-                        id = it.str("id"),
-                        activeForm = it.str("activeForm"),
-                        priority = it.str("priority"),
-                    )
-                }
+                val steps = parsePlanSteps(update.arr("entries"))
                 val explanation = update.str("explanation") ?: update.str("title")
-                if (steps.isNotEmpty() || update.optBoolean("clear", false)) {
-                    repo.update(key) { it.copy(plan = steps, planExplanation = explanation ?: if (steps.isEmpty()) null else it.planExplanation) }
+                if (update.optJSONArray("entries") != null || update.optBoolean("clear", false)) {
+                    repo.update(key) { it.copy(plan = steps, planExplanation = if (steps.isEmpty()) null else explanation ?: it.planExplanation) }
                 }
                 val planMd = update.str("markdown") ?: update.str("text") ?: update.str("plan")
                 if (!planMd.isNullOrBlank()) {
@@ -1617,6 +1608,10 @@ class AgentHubController(val repo: ConversationRepository) {
                     val planId = update.str("id") ?: planPath?.let { "brain-${it.substringAfterLast('/')}" } ?: "acp-plan-${key.id}"
                     val reqFeedback = update.optBoolean("requestFeedback", false)
                     val artType = update.str("artifactType") ?: inferPlanArtifactType(planPath)
+                    if (artType == "task" && update.optJSONArray("entries") == null && !update.optBoolean("clear")) {
+                        val checklist = parsePlanChecklist(planMd)
+                        repo.update(key) { it.copy(plan = checklist, planExplanation = if (checklist.isEmpty()) null else "执行步骤") }
+                    }
                     repo.upsertItem(key, TimelineItem.Plan(
                         id = planId,
                         text = planMd,
@@ -1763,17 +1758,7 @@ class AgentHubController(val repo: ConversationRepository) {
             else -> null
         }
         if (stepArray != null) {
-            val steps = stepArray.objects().mapNotNull { obj ->
-                val label = obj.optString("title").ifBlank { obj.optString("content").ifBlank { obj.optString("step") } }
-                if (label.isBlank()) null
-                else PlanStep(
-                    step = label,
-                    status = normalizePlanStepStatus(obj.optString("status", "pending")),
-                    id = obj.str("id"),
-                    activeForm = obj.str("activeForm"),
-                    priority = obj.str("priority"),
-                )
-            }
+            val steps = parsePlanSteps(stepArray)
             val explanation = rawInput.str("explanation") ?: rawInput.str("summary") ?: "${key.engine.label} 执行步骤"
             repo.update(key) { it.copy(plan = steps, planExplanation = if (steps.isEmpty()) null else explanation) }
             return true
@@ -1783,21 +1768,8 @@ class AgentHubController(val repo: ConversationRepository) {
             val taskStatus = rawInput.str("TaskStatus")
             val mode = rawInput.str("Mode")
             repo.update(key) { st ->
-                val existing = st.plan.toMutableList()
-                val idx = existing.indexOfFirst { it.step == taskName }
-                val step = PlanStep(
-                    step = taskName,
-                    status = "in_progress",
-                    activeForm = taskStatus,
-                    priority = mode,
-                )
-                if (idx >= 0) existing[idx] = step else {
-                    for (i in existing.indices) {
-                        if (existing[i].status == "in_progress") existing[i] = existing[i].copy(status = "completed")
-                    }
-                    existing += step
-                }
-                st.copy(plan = existing, planExplanation = taskStatus ?: mode ?: "${key.engine.label} 当前任务")
+                st.copy(plan = st.plan.advancePlanFocus(taskName, taskStatus, mode),
+                    planExplanation = taskStatus ?: mode ?: "${key.engine.label} 当前任务")
             }
             return true
         }
@@ -2030,8 +2002,8 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                 ),
                 items = state.mergeHistoryItems(before, items),
                 historyCursor = res.str("nextCursor"),
-                plan = if (restoredSteps.isNotEmpty()) restoredSteps else state.plan,
-                planExplanation = restoredPlanExpl ?: state.planExplanation,
+                plan = if (before?.plan !== state.plan) state.plan else if (session.has("plan") || restoredSteps.isNotEmpty()) restoredSteps else state.plan,
+                planExplanation = if (before?.plan !== state.plan) state.planExplanation else if (session.has("plan")) restoredPlanExpl else restoredPlanExpl ?: state.planExplanation,
                 loaded = true,
                 running = if (before?.running != state.running) state.running else session.optBoolean("running"),
                 providerId = providerId,
@@ -2162,17 +2134,9 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                     ))
                 }
             }
-            val steps = session.arr("plan").objects().mapNotNull { s ->
-                val label = s.optString("step").ifBlank { s.optString("title").ifBlank { s.optString("content") } }
-                if (label.isBlank()) null
-                else PlanStep(
-                    step = label,
-                    status = normalizePlanStepStatus(s.optString("status", "pending")),
-                    id = s.str("id"),
-                    activeForm = s.str("activeForm"),
-                    priority = s.str("priority"),
-                )
-            }
+            val steps = session.optJSONArray("plan")?.let(::parsePlanSteps)
+                ?: builtItems.filterIsInstance<TimelineItem.Plan>().lastOrNull { it.artifactType == "task" }?.text?.let(::parsePlanChecklist)
+                ?: emptyList()
             builtItems to steps
         }
     override suspend fun create(cwd: String, options: CreateOptions): ConversationKey {

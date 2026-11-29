@@ -252,6 +252,9 @@ fun ChatScreen(
     var showVisualTemplates by remember { mutableStateOf(false) }
     var showLatexScratchpad by remember { mutableStateOf(false) }
     var showExpandedComposer by remember { mutableStateOf(false) }
+    LaunchedEffect(requests.isNotEmpty()) {
+        if (requests.isNotEmpty()) showExpandedComposer = false
+    }
     var showUsageSheet by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
@@ -1012,6 +1015,7 @@ fun ChatScreen(
     }
 
     fun submitMessage() {
+        if (requests.isNotEmpty()) return
         val text = draft.trim()
         if (text.isEmpty() && attachments.isEmpty()) return
         val pics = attachments.toList()
@@ -1042,6 +1046,7 @@ fun ChatScreen(
     }
 
     fun submitSteer() {
+        if (requests.isNotEmpty()) return
         val expectedTurnId = state?.activeTurnId ?: return
         val text = draftValue.text.trim()
         if (text.isEmpty() && attachments.isEmpty()) return
@@ -1383,6 +1388,9 @@ fun ChatScreen(
                     steps = state.plan,
                     explanation = state.planExplanation,
                     focusText = state.focusText,
+                    executing = state.running && requests.isEmpty(),
+                    awaitingApproval = requests.isNotEmpty(),
+                    compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
                     onDismiss = { dismissedPlanSig = currentPlanSig },
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
@@ -1628,7 +1636,7 @@ fun ChatScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth(),
                 ) {
-                    val showInlinePopup = inlineSlashMatches.isNotEmpty() || inlineFileMatches.isNotEmpty()
+                    val showInlinePopup = requests.isEmpty() && (inlineSlashMatches.isNotEmpty() || inlineFileMatches.isNotEmpty())
                     var renderedSlash by remember { mutableStateOf<List<SlashCommand>>(emptyList()) }
                     var renderedFiles by remember { mutableStateOf<List<FuzzyMatch>>(emptyList()) }
                     if (inlineSlashMatches.isNotEmpty()) {
@@ -1720,7 +1728,7 @@ fun ChatScreen(
                     // 非纯文本模式下：检测到公式/图表/代码块/Markdown 结构时自动展示实时渲染预览条
                     val fallbackLimit = settings.editorPlainFallbackThreshold
                     val overPlainLimit = fallbackLimit > 0 && draft.length > fallbackLimit
-                    val showAutoPreviewStrip = !settings.plainTextEditor &&
+                    val showAutoPreviewStrip = requests.isEmpty() && !settings.plainTextEditor &&
                         settings.editorAutoPreview &&
                         !overPlainLimit &&
                         inlineSlashMatches.isEmpty() &&
@@ -1749,6 +1757,7 @@ fun ChatScreen(
                     ) {
                         AnimatedVisibility(
                             visible = requests.isNotEmpty(),
+                            modifier = Modifier.weight(1f, fill = false),
                             enter = GaliaisMotion.popoverEnter,
                             exit = GaliaisMotion.popoverExit,
                         ) {
@@ -1776,7 +1785,6 @@ fun ChatScreen(
                                 )
                             } else VisualTransformation.None
                         }
-                        AnimatedVisibility(visible = requests.isEmpty()) {
                         Column(Modifier.fillMaxWidth()) {
                             // Codex Guardian 自动审校拦截一键单次放行横幅
                             state?.guardianDenied?.let { denied ->
@@ -1906,10 +1914,10 @@ fun ChatScreen(
                 }
                 val inputEnabled = runtime.ready && state?.loaded == true && !needsTrust && !pluginDriverMissing
                 val isRunning = state?.running == true
-                val canSteerMode = inputEnabled && isRunning && key.engine == EngineKind.CODEX && state.activeTurnId != null
-                val fieldEnabled = inputEnabled && (!isRunning || canSteerMode)
+                val canSteerMode = inputEnabled && requests.isEmpty() && isRunning && key.engine == EngineKind.CODEX && state.activeTurnId != null
+                val fieldEnabled = inputEnabled
                 val hasPayload = draft.isNotBlank() || attachments.isNotEmpty()
-                val canSend = inputEnabled && !isRunning && state.reverting != true && !editSubmitting && hasPayload
+                val canSend = inputEnabled && requests.isEmpty() && !isRunning && state.reverting != true && !editSubmitting && hasPayload
                 val canSteer = canSteerMode && hasPayload
                 val isEditingMode = editingTarget != null && !isRunning
                 val composerBorderColor by animateColorAsState(
@@ -2137,7 +2145,7 @@ fun ChatScreen(
                             }
                         }
 
-                        Box(Modifier.fillMaxWidth().heightIn(min = 28.dp, max = 160.dp)) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 28.dp, max = if (requests.isNotEmpty()) 72.dp else 160.dp)) {
                             if (draft.isEmpty()) {
                                 Text(
                                     when {
@@ -2167,7 +2175,7 @@ fun ChatScreen(
                                     fontFamily = if (settings.editorMonospace) Mono else MaterialTheme.typography.bodyLarge.fontFamily,
                                 ),
                                 cursorBrush = SolidColor(G.accent),
-                                maxLines = 6,
+                                maxLines = if (requests.isNotEmpty()) 2 else 6,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .focusRequester(composerFocus)
@@ -2774,7 +2782,6 @@ fun ChatScreen(
                 }
                 }
                 }
-            } // 结束 AnimatedVisibility(visible = requests.isEmpty())
             }
                     }
                 }
@@ -3128,7 +3135,7 @@ fun ChatScreen(
             onDismiss = { showArtifactsDrawer = false },
         )
     }
-    if (showExpandedComposer) {
+    if (showExpandedComposer && requests.isEmpty()) {
         val pluginDriverMissing = remember(key.engine.id, hostPlugins) {
             AgentCatalog.find(key.engine.id) == null && !app.conversations.hub.isInstalled(key.engine.id)
         }

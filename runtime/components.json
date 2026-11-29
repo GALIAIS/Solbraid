@@ -176,6 +176,7 @@
     "provider-translators.mjs",
     "usage-ledger.mjs",
     "session-history.mjs",
+    "plan-progress.mjs",
     "session-images.mjs",
     "agent-hub.mjs",
     "safe-file-io.mjs",

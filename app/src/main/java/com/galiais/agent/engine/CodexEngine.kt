@@ -1419,18 +1419,8 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             }
             "turn/diff/updated" -> threadKey?.let { key -> repo.update(key) { it.copy(turnDiff = params.str("diff")?.takeIf { d -> d.isNotBlank() }) } }
             "turn/plan/updated" -> threadKey?.let { key ->
-                val steps = params.arr("plan").objects().mapNotNull {
-                    val label = it.optString("step").ifBlank { it.optString("content").ifBlank { it.optString("title") } }
-                    if (label.isBlank()) null
-                    else PlanStep(
-                        step = label,
-                        status = normalizePlanStepStatus(it.optString("status", "pending")),
-                        id = it.str("id"),
-                        activeForm = it.str("activeForm"),
-                        priority = it.str("priority"),
-                    )
-                }
-                repo.update(key) { it.copy(plan = steps, planExplanation = params.str("explanation") ?: if (steps.isEmpty()) null else it.planExplanation) }
+                val steps = parsePlanSteps(params.arr("plan"))
+                repo.update(key) { it.copy(plan = steps, planExplanation = if (steps.isEmpty()) null else params.str("explanation") ?: it.planExplanation) }
             }
             "thread/tokenUsage/updated" -> threadKey?.let { key ->
                 val usage = params.obj("tokenUsage") ?: return

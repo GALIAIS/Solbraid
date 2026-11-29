@@ -146,7 +146,7 @@ fun parseRecommendedLabel(raw: String): Pair<String, Boolean> {
 }
 
 /** 统一归一化三引擎（Codex / Claude / Antigravity ACP）的步骤状态值。 */
-fun normalizePlanStepStatus(raw: String?): String = when (raw?.trim()?.lowercase()) {
+fun normalizePlanStepStatus(raw: String?): String = when (raw?.trim()?.lowercase()?.replace('-', '_')?.replace(' ', '_')) {
     "done", "completed", "complete", "finished", "success" -> "completed"
     "in_progress", "inprogress", "running", "active", "working", "started" -> "in_progress"
     "failed", "error", "blocked" -> "failed"

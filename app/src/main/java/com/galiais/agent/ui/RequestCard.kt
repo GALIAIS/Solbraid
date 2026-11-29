@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -28,6 +29,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
@@ -249,7 +252,7 @@ fun ApprovalCardContainer(
 }
 
 /**
- * 底部停靠式 Codex 审批面板：固定停靠在输入框正上方，不随消息流滚走；
+ * 三个 Agent 共用的审批面板，位于输入框上方，内容过长时在剩余空间内滚动。
  * 多条审批并发时提供 `1 / N` 队列切换，确保任何时刻触手可及。
  */
 @Composable
@@ -263,26 +266,32 @@ fun DockedApprovalPanel(
     var activeRequestId by remember { mutableStateOf<Any?>(null) }
     val safeIndex = requests.indexOfFirst { it.requestId == activeRequestId }.takeIf { it >= 0 } ?: 0
     val active = requests[safeIndex]
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(max = 480.dp)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        RequestCard(
-            request = active,
-            queuePosition = if (requests.size > 1) "${safeIndex + 1}/${requests.size}" else null,
-            onPrevQueue = if (requests.size > 1) ({
-                val prev = (safeIndex - 1 + requests.size) % requests.size
-                activeRequestId = requests[prev].requestId
-            }) else null,
-            onNextQueue = if (requests.size > 1) ({
-                val next = (safeIndex + 1) % requests.size
-                activeRequestId = requests[next].requestId
-            }) else null,
-            onOpenArtifact = onOpenArtifact,
-            onDecision = { onDecision(active, it) },
-        )
+        val availableBodyHeight = (maxHeight - 160.dp).coerceIn(64.dp, 320.dp)
+        key(active.conversation, active.requestId) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                RequestCard(
+                    request = active,
+                    maxBodyHeight = availableBodyHeight,
+                    queuePosition = if (requests.size > 1) "${safeIndex + 1}/${requests.size}" else null,
+                    onPrevQueue = if (requests.size > 1) ({
+                        val prev = (safeIndex - 1 + requests.size) % requests.size
+                        activeRequestId = requests[prev].requestId
+                    }) else null,
+                    onNextQueue = if (requests.size > 1) ({
+                        val next = (safeIndex + 1) % requests.size
+                        activeRequestId = requests[next].requestId
+                    }) else null,
+                    onOpenArtifact = onOpenArtifact,
+                    onDecision = { onDecision(active, it) },
+                )
+            }
+        }
     }
 }
 
@@ -294,6 +303,7 @@ fun RequestCard(
     onPrevQueue: (() -> Unit)? = null,
     onNextQueue: (() -> Unit)? = null,
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
+    maxBodyHeight: Dp? = null,
     onDecision: (Decision) -> Unit,
 ) {
     var denying by remember(request.requestId) { mutableStateOf(false) }
@@ -335,7 +345,7 @@ fun RequestCard(
     ) {
         Text(request.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
         val hasSchemaForm = request is PendingRequest.Elicitation && request.schemaFields.isNotEmpty()
-        val bodyMaxHeight = if (request is PendingRequest.UserInput || hasSchemaForm || (request is PendingRequest.ToolApproval && request.isExitPlanMode)) 360.dp else 260.dp
+        val bodyMaxHeight = maxBodyHeight ?: if (request is PendingRequest.UserInput || hasSchemaForm || (request is PendingRequest.ToolApproval && request.isExitPlanMode)) 360.dp else 260.dp
         Column(Modifier.heightIn(max = bodyMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (request) {
                 is PendingRequest.CommandApproval -> {

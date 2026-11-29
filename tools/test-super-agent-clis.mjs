@@ -11,6 +11,7 @@ import {fileURLToPath} from "node:url";
 import {resolveCliInstallation} from "../runtime/cli-components.mjs";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
 import {AcpStreamStallError} from "../runtime/acp-driver.mjs";
+import {parsePlanSteps} from "../runtime/plan-progress.mjs";
 
 // Opt-in integration suite: installed binaries, production Claude host and Agy
 // driver, deterministic local model endpoints. No external provider is needed.
@@ -211,7 +212,7 @@ async function testAntigravity(binary, fixture, server) {
   await fs.writeFile(settingsPath, JSON.stringify({modelProvider: "gemini", model, customModelsConfig: {customModels: {[model]: {apiProvider: "gemini", modelName: model}}}}));
   const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
     fs, path, process, spawn, createInterface, setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError,
-    agyModelOptions, resolveAgyConcreteModel: value => value, hubDelegateTokenMap: new Map(),
+    agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: value => value, hubDelegateTokenMap: new Map(),
     writeAgyCustomSettings: async () => settingsPath,
   });
   const updates = [];

@@ -6,6 +6,7 @@ import {execFile, spawn} from "node:child_process";
 import {promisify} from "node:util";
 import {createInterface} from "node:readline";
 import {resolveSafeHomePath} from "./safe-file-io.mjs";
+import {normalizePlanStepStatus, parsePlanSteps, parsePlanChecklist, advancePlanFocus} from "./plan-progress.mjs";
 import {agyModelOptions} from "./agent-model-options.mjs";
 import {createAgentConfigStore} from "./agent-config.mjs";
 import {
@@ -1049,7 +1050,7 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
         if (isMetaTool) {
           turn.metaToolIds.add(tid);
           recordTurnToolUpdate(turn, tid, upd, now);
-          if (turn.focusText && normalizeAcpMetaToolName(upd.title) === "update_focus") {
+          if (turn.focusText && normalizeAcpMetaToolName(turn.metaToolNames?.get(tid) || upd.title) === "update_focus") {
             notify("agent/event", {agentId: id, sessionId, kind: "acp-update", update: {sessionUpdate: "focus_update", focus: turn.focusText}});
           }
         } else {
@@ -1080,30 +1081,7 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
           }
         }
       } else if (upd.sessionUpdate === "plan") {
-        turn.serverAccepted = true;
-        if (Array.isArray(upd.entries) && (upd.entries.length > 0 || upd.clear === true)) {
-          turn.planSteps = upd.entries.map(e => ({
-            step: String(e?.content || e?.title || e?.step || "").trim(),
-            status: normalizeHubStepStatus(e?.status),
-            id: e?.id ? String(e.id) : undefined,
-            activeForm: e?.activeForm ? String(e.activeForm) : undefined,
-            priority: e?.priority ? String(e.priority) : undefined,
-          })).filter(e => e.step);
-          if (upd.explanation || upd.title) turn.planExplanation = String(upd.explanation || upd.title);
-        }
-        const planMd = typeof upd.markdown === "string" ? upd.markdown : (typeof upd.text === "string" ? upd.text : (typeof upd.plan === "string" ? upd.plan : ""));
-        if (planMd.trim()) {
-          upsertTurnPlan(turn, {
-            id: String(upd.id || `plan-${Date.now()}`),
-            title: String(upd.title || extractHubPlanTitle(planMd, upd.path)),
-            text: planMd,
-            filePath: upd.path ? String(upd.path) : undefined,
-            status: upd.requestFeedback ? "running" : "completed",
-            requestFeedback: Boolean(upd.requestFeedback),
-            summary: upd.summary ? String(upd.summary) : undefined,
-            artifactType: upd.artifactType ? String(upd.artifactType) : "plan",
-          });
-        }
+        recordTurnPlanUpdate(turn, upd);
       } else if (upd.sessionUpdate === "usage_update" && typeof upd.used === "number") {
         const now = Date.now();
         if (turn.usageStart === null) turn.usageStart = upd.used;
@@ -1902,12 +1880,7 @@ class AgyStreamJsonDriver {
               kind: "acp-update",
               update: {
                 sessionUpdate: "plan",
-                ...(planEntries ? {entries: planEntries.map(e => ({
-                  content: String(e.title || e.content || e.step || ""),
-                  status: String(e.status || "pending"),
-                  ...(e.activeForm ? {activeForm: String(e.activeForm)} : {}),
-                  ...(e.priority ? {priority: String(e.priority)} : {}),
-                })).filter(e => e.content)} : {}),
+                ...(planEntries ? {entries: parsePlanSteps(planEntries)} : {}),
                 ...(planMarkdown ? {markdown: planMarkdown} : {}),
                 ...(su.explanation ? {explanation: String(su.explanation)} : {}),
               },
@@ -2143,14 +2116,6 @@ async function listAgyArtifacts() {
 const BRAIN_MD_EXT_RE = /\.(md|markdown)$/i;
 const BRAIN_IGNORE_FILE_RE = /(?:^|\.)metadata\.json$|\.resolved(?:\.\d+)?$/i;
 
-function normalizeHubStepStatus(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (["done", "completed", "complete", "finished", "success"].includes(s)) return "completed";
-  if (["in_progress", "inprogress", "running", "active", "working", "started"].includes(s)) return "in_progress";
-  if (["failed", "error", "blocked"].includes(s)) return "failed";
-  if (["skipped", "cancelled", "canceled", "deleted"].includes(s)) return "skipped";
-  return "pending";
-}
 
 function extractHubPlanTitle(markdown, fallbackPath = "") {
   const lines = String(markdown || "").split(/\r?\n/);
@@ -2267,46 +2232,62 @@ function upsertTurnPlan(turn, planObj) {
   }
 }
 
+function recordTurnPlanUpdate(turn, upd) {
+  turn.serverAccepted = true;
+  const planMd = typeof upd.markdown === "string" ? upd.markdown : (typeof upd.text === "string" ? upd.text : (typeof upd.plan === "string" ? upd.plan : ""));
+  const artifactType = upd.artifactType || (/^task\.md$/i.test(path.basename(String(upd.path || "").replaceAll("\\", "/"))) ? "task" : "plan");
+  const steps = Array.isArray(upd.entries) || upd.clear === true ? parsePlanSteps(upd.entries)
+    : artifactType === "task" && planMd.trim() ? parsePlanChecklist(planMd) : null;
+  if (steps !== null) {
+    turn.planSteps = steps;
+    turn.planExplanation = steps.length ? String(upd.explanation || upd.title || turn.planExplanation || "") : null;
+  }
+  if (planMd.trim()) {
+    upsertTurnPlan(turn, {
+      id: String(upd.id || `plan-${Date.now()}`),
+      title: String(upd.title || extractHubPlanTitle(planMd, upd.path)),
+      text: planMd,
+      filePath: upd.path ? String(upd.path) : undefined,
+      status: upd.requestFeedback ? "running" : "completed",
+      requestFeedback: Boolean(upd.requestFeedback),
+      summary: upd.summary ? String(upd.summary) : undefined,
+      artifactType: String(artifactType),
+    });
+  }
+}
+
 function recordTurnToolUpdate(turn, tid, upd, now) {
-  const title = String(upd.title || "");
+  if (!turn.metaToolNames) turn.metaToolNames = new Map();
+  const incomingTitle = String(upd.title || "");
+  const title = isAcpMetaToolName(incomingTitle) ? incomingTitle : turn.metaToolNames.get(tid) || incomingTitle;
   const norm = normalizeAcpMetaToolName(title);
   if (!turn.metaToolIds) turn.metaToolIds = new Set();
-  const rawInput = upd.rawInput && typeof upd.rawInput === "object" ? upd.rawInput : null;
+  let rawInput = upd.rawInput && typeof upd.rawInput === "object" ? upd.rawInput : null;
   if (turn.metaToolIds.has(tid) || isAcpMetaToolName(title)) {
     turn.metaToolIds.add(tid);
+    turn.metaToolNames.set(tid, title);
+    if (!turn.metaToolInputs) turn.metaToolInputs = new Map();
+    if (!turn.settledMetaTools) turn.settledMetaTools = new Set();
+    if (turn.settledMetaTools.has(tid)) return;
+    if (rawInput) turn.metaToolInputs.set(tid, rawInput);
+    const status = normalizePlanStepStatus(upd.status);
+    if (!["completed", "failed", "skipped"].includes(status)) return;
+    turn.settledMetaTools.add(tid);
+    rawInput = turn.metaToolInputs.get(tid);
+    turn.metaToolInputs.delete(tid);
+    if (status !== "completed") return;
     if (rawInput) {
       if (["update_steps", "update_plan", "todowrite", "todo_write", "set_plan"].includes(norm)) {
         const arr = rawInput.steps || rawInput.plan || rawInput.todos || rawInput.entries;
         if (Array.isArray(arr)) {
-          turn.planSteps = arr.map(s => ({
-            step: String(s?.title || s?.content || s?.step || "").trim(),
-            status: normalizeHubStepStatus(s?.status),
-            id: s?.id ? String(s.id) : undefined,
-            activeForm: s?.activeForm ? String(s.activeForm) : undefined,
-            priority: s?.priority ? String(s.priority) : undefined,
-          })).filter(s => s.step);
-          if (rawInput.explanation || rawInput.summary) turn.planExplanation = String(rawInput.explanation || rawInput.summary);
+          turn.planSteps = parsePlanSteps(arr);
+          turn.planExplanation = turn.planSteps.length ? String(rawInput.explanation || rawInput.summary || turn.planExplanation || "") : null;
         }
       } else if (norm === "update_focus") {
         const f = typeof rawInput.focus === "string" ? rawInput.focus : (typeof rawInput.status === "string" ? rawInput.status : "");
         if (f.trim()) turn.focusText = f.trim();
       } else if (norm === "task_boundary" && typeof rawInput.TaskName === "string") {
-        const list = Array.isArray(turn.planSteps) ? [...turn.planSteps] : [];
-        const idx = list.findIndex(s => s.step === rawInput.TaskName);
-        const entry = {
-          step: rawInput.TaskName,
-          status: "in_progress",
-          activeForm: rawInput.TaskStatus ? String(rawInput.TaskStatus) : undefined,
-          priority: rawInput.Mode ? String(rawInput.Mode) : undefined,
-        };
-        if (idx >= 0) list[idx] = entry;
-        else {
-          for (const item of list) {
-            if (item.status === "in_progress") item.status = "completed";
-          }
-          list.push(entry);
-        }
-        turn.planSteps = list;
+        turn.planSteps = advancePlanFocus(turn.planSteps || [], rawInput.TaskName, rawInput.TaskStatus, rawInput.Mode);
         if (rawInput.TaskStatus || rawInput.Mode) turn.planExplanation = String(rawInput.TaskStatus || rawInput.Mode);
       }
     }
@@ -3125,8 +3106,8 @@ async function dispatchRequest(method, params = {}) {
         toolMap: new Map(),
         metaToolIds: new Set(),
         planMap: new Map(),
-        planSteps: null,
-        planExplanation: null,
+        planSteps: Array.isArray(record.plan) ? record.plan : null,
+        planExplanation: record.planExplanation || null,
         focusText: null,
         brainBaseline,
         _scanningBrain: false,
@@ -3159,6 +3140,11 @@ async function dispatchRequest(method, params = {}) {
             if (!turn.brainBaseline) turn.brainBaseline = new Map();
             const fresh = await collectSessionBrainPlans(record.remoteSessionId, turn.brainBaseline);
             for (const plan of fresh) {
+              const checklist = plan.artifactType === "task" ? parsePlanChecklist(plan.markdown) : null;
+              if (checklist !== null) {
+                turn.planSteps = checklist;
+                turn.planExplanation = checklist.length ? "执行步骤" : null;
+              }
               upsertTurnPlan(turn, {
                 id: plan.id,
                 title: plan.title,
@@ -3179,6 +3165,7 @@ async function dispatchRequest(method, params = {}) {
                   path: plan.path,
                   title: plan.title,
                   markdown: plan.markdown,
+                  ...(checklist !== null ? {entries: checklist, explanation: turn.planExplanation} : {}),
                   requestFeedback: plan.requestFeedback,
                   summary: plan.summary,
                   artifactType: plan.artifactType,
@@ -3645,7 +3632,7 @@ async function dispatchRequest(method, params = {}) {
         }
         if (Array.isArray(turn.planSteps)) {
           record.plan = turn.planSteps;
-          record.planExplanation = turn.planExplanation || record.planExplanation || null;
+          record.planExplanation = turn.planExplanation || null;
         }
         if (replyText) {
           record.messages.push({id: `agent-${doneAt}`, role: "agent", text: replyText, ts: doneAt});
