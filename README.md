@@ -11,48 +11,58 @@
 
 </div>
 
-Solbraid 是 Android 上的 AI 编程客户端，集成 Codex、Claude Code 和 Antigravity CLI。内置 Ubuntu 24.04，可在手机上管理代码、运行终端命令，并通过 SSH 和 SFTP 访问远程主机。
+Solbraid 是面向 Android 的 AI 编程客户端，集成 Codex、Claude Code 和 Antigravity CLI，并提供基于 Ubuntu 24.04 的本地运行环境。用户可在应用中管理项目与会话、编辑文件、运行终端命令，也可通过 SSH 连接远程主机。
 
-## 使用要求
-
-- **设备**　Android 9 或更高版本，ARM64（`arm64-v8a`）。
-- **运行环境**　普通设备使用 PRoot。已获得 Root 权限的设备可使用 chroot。两种模式分别保存工作区和会话。
-- **模型服务**　本地环境可从 APK 离线安装。使用在线模型需要网络，以及相应服务商的账号或 API 密钥。
+![Solbraid](docs/images/solbraid-overview.webp)
 
 ## 主要功能
 
-- 在会话中选择 Agent 和服务商，查看命令输出与文件差异，编辑重发或创建会话分支。
-- 使用本地终端、文件编辑器、SSH、SFTP 和端口转发处理开发任务。
-- 管理 MCP 服务、技能和插件，按会话查看模型用量与估算费用。
-- 授权 Agent 操作手机，或通过配对的代理连接电脑。[电脑代理使用说明](pc-agent/README.md)
+- **Agent 与模型配置**：选择 Agent、服务商和模型，在 Agent 管理中调整全局或项目配置，支持可视化设置与配置文件编辑。
+- **项目与会话**：按工作区组织项目和会话，发送文本与图片，查看命令输出、文件差异和生成内容预览，支持编辑重发与会话分支。
+- **本地开发环境**：使用 Ubuntu 终端和文件编辑器，通过环境中心配置环境变量、PATH 与 Git，通过工具链中心安装编译器、SDK 和项目依赖。
+- **多 Agent 协作**：通过 Super-Agent 编排为不同角色分配 Agent 和模型，支持在独立的 Git 工作树中并行执行任务，并审查、合并或丢弃任务改动。
+- **扩展与用量管理**：管理指令、MCP 服务、技能、子代理和插件，查看请求与会话的模型用量及估算费用。
+- **远程开发**：管理 SSH 主机和密钥，使用远程终端、SFTP 文件传输与端口转发。
+- **设备操控**：授权 Agent 操作手机，或连接已配对的 Windows、macOS、Linux 电脑。电脑端部署方式见 [PC Agent 使用说明](pc-agent/README.md)。
+
+## 安装
+
+从 [GitHub Releases](https://github.com/GALIAIS/Solbraid/releases/latest) 下载并安装 APK。当前发布的安装包适用于 **Android 9.0 及以上版本的 ARM64 设备**（`arm64-v8a`）。Release 页面提供 APK 的 SHA-256 校验文件和版本变更说明。
+
+运行环境支持以下两种模式：
+
+| 模式 | 实现方式 | 使用条件 |
+| --- | --- | --- |
+| 免 Root 模式 | PRoot | 无需 Root 权限 |
+| Root 模式 | chroot | 设备已取得 Root 权限，并向 Solbraid 授权 |
+
+Ubuntu 环境与内置 Agent 随 APK 提供，可在本地完成安装。调用在线模型需要网络连接，以及所选服务支持的账号授权或 API 密钥。额外工具链和项目依赖按需下载。
+
+## 开始使用
+
+1. 启动应用，选择运行模式。应用会自动安装并启动相应的 Linux 环境；选择 Root 模式时，按提示完成授权。
+2. 在「设置 → Agent 管理」中查看 Agent 状态并完成所需配置。使用 API 服务时，在「设置 → 服务商」中配置服务地址、认证信息和模型。
+3. 创建项目，或新建会话并指定 Linux 工作目录，选择要使用的 Agent、服务商和模型。
+4. 在会话中提交任务，查看执行结果与文件改动。需要其他开发工具时，在「工具链中心」安装对应组件。
+
+两种运行模式的工作区和会话分别保存，可通过「设置 → 运行环境」切换。切换模式不会自动迁移另一模式的数据。使用 Super-Agent 的 Git 工作树隔离功能时，项目须为已有提交的 Git 仓库。
 
 ## 构建
 
-需要 JDK 17、Android SDK 36 和 Node.js 24。在 `downloads/offline/arm64-v8a/` 放置清单中该架构标记为 `offline` 的组件，在 `downloads/runtime/` 放置 SDK、Plan 和终端组件归档。文件名与校验值见[组件清单](runtime/components.json)。
+应用使用 Kotlin 与 Jetpack Compose 开发，通过仓库内的 Gradle Wrapper 构建。构建环境需要 JDK 17、Android SDK 36 和 Node.js 24，并须提前准备与[组件清单](runtime/components.json)匹配的运行时文件。
 
-| 平台 | arm64 调试包构建命令 |
-| --- | --- |
-| Windows PowerShell | `.\gradlew.bat :app:assembleDebug -PsolbraidAbis=arm64-v8a` |
-| Linux / macOS | `bash gradlew :app:assembleDebug -PsolbraidAbis=arm64-v8a` |
-
-APK 输出到 `app/build/outputs/apk/debug/app-arm64-v8a-debug.apk`。构建会校验包内的原生组件和运行时文件。
-
-## 自动构建
-
-推送以 `v` 开头的 SemVer 标签后，GitHub Actions 使用 `:app:assembleRelease` 构建正式签名的 arm64 安装包。下载文件按版本和架构命名，例如 `Solbraid-v1.0.0-arm64-v8a.apk` 和 `Solbraid-v1.0.0-arm64-v8a.apk.sha256`。`v1.1.0-rc.1` 等预发布标签会标记为预发布版。[GitHub Releases](https://github.com/GALIAIS/Solbraid/releases)
-
-云端签名使用 Actions Secrets：`SOLBRAID_RELEASE_KEYSTORE_BASE64` 保存正式密钥库的 Base64 内容，`SOLBRAID_RELEASE_SIGNING_PROPERTIES` 保存 Java properties 格式的 `keyAlias`、`keyPassword` 和 `storePassword`。
-
-Actions 按版本从上游下载 CLI、SDK、Node.js、ripgrep 和终端组件，并校验最终文件。项目封装的 Ubuntu 根文件系统、安装工具、npm 和 Plan 归档由维护者运行 `node .github/scripts/fetch-components.cjs --pack` 打包，按原名上传到 `ci-components` Release 草稿。[构建配置](.github/workflows/android.yml)
-
-补建已发布的 APK 时，在 Actions 的 Android 工作流选择 `main`，填写原版本标签。工作流使用该标签的源码和组件清单，将产物附到同名 Release。
-
-升级内置组件时，修改[组件清单](runtime/components.json)。三个 CLI 的版本在 `engines`，Codex 与 Code Mode Host 共用同一版本。Node.js、ripgrep 等组件的版本与下载信息在 `buildComponents.arm64-v8a`，地址中的 `{version}` 会在构建时替换。同步更新上游归档的校验值及 `native.arm64-v8a` 中最终文件的大小和 SHA-256。SDK、Plan 和 xterm 归档分别在 `sdk`、`plan` 和 `terminal` 中维护。
+组件获取、调试构建、正式签名及 GitHub Actions 发布流程见[构建指南](docs/building.md)。内置 Agent 和运行时组件的版本以组件清单为准。
 
 ## 参与贡献
 
-通过 [Issues](https://github.com/GALIAIS/Solbraid/issues) 报告故障或提出功能建议。提交修改前请阅读[贡献指南](CONTRIBUTING.md)。安全问题请使用[私密报告入口](https://github.com/GALIAIS/Solbraid/security/advisories/new)。
+欢迎通过 [Issues](https://github.com/GALIAIS/Solbraid/issues) 报告问题或提出功能建议，也可以提交 Pull Request 改进代码和文档。提交前请阅读[贡献指南](CONTRIBUTING.md)，了解问题报告所需信息与提交约定。
+
+安全漏洞请按[安全政策](SECURITY.md)通过私密渠道报告。
+
+## 致谢
+
+本项目已在 [LINUX DO 社区](https://linux.do) 发布，感谢社区的支持与反馈。
 
 ## 许可证
 
-Solbraid 项目代码采用 [AGPL-3.0](LICENSE)。第三方组件适用各自的许可条款。
+Solbraid 的项目代码采用 [GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)。所集成的第三方组件遵循各自的许可证。
