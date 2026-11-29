@@ -6,8 +6,8 @@ import path from "node:path";
 import {execFile, spawn} from "node:child_process";
 import {promisify} from "node:util";
 import {createHash, randomUUID} from "node:crypto";
-import {downloadEnvironment, githubDownloadUrl, readDownloadNetwork, saveDownloadNetwork} from "./download-network.mjs";
-import {assertSafeVersion, fetchAvailableVersions, resolveVersionDownload} from "./toolchain-versions.mjs";
+import {downloadEnvironment, downloadCurlArgs, downloadText, aptDownloadArgs, githubDownloadUrl, readDownloadNetwork, saveDownloadNetwork, redactNetworkText} from "./download-network.mjs";
+import {assertSafeVersion, fetchAvailableVersions, resolveVersionDownload, resolveAndroidPackages} from "./toolchain-versions.mjs";
 
 const execFileAsync = promisify(execFile);
 const BUNDLED_NODE_DIR = "/opt/galiais-codex/usr/lib/chatgpt/resources";
@@ -39,7 +39,7 @@ export const TOOLCHAIN_CATALOG = [
   },
   {
     id: "python", name: "Python & uv", category: "runtime", rootless: true, multiVersion: true,
-    summary: "免 Root 托管多版本便携 CPython（3.8–3.13）与 uv 虚拟环境/依赖管理",
+    summary: "免 Root 托管多版本便携 CPython（3.8–3.14）与 uv 虚拟环境/依赖管理",
     binaries: ["uv", "python3"], approxSizeMB: 45,
     probe: {cmd: "python3", args: ["--version"]}, binSubdir: "bin",
   },
@@ -70,7 +70,7 @@ export const TOOLCHAIN_CATALOG = [
   {
     id: "android-sdk", name: "Android SDK", category: "sdk", rootless: true, multiVersion: true, requiresJdk: true,
     summary: "自动接管 ~/android-sdk，管理 cmdline-tools、多版本 API Platforms、Build-Tools 与 ARM64 原生 aapt2",
-    binaries: ["sdkmanager", "adb", "aapt2"], approxSizeMB: 185,
+    binaries: process.arch === "arm64" ? ["sdkmanager", "aapt2"] : ["sdkmanager", "adb", "aapt2"], approxSizeMB: 185,
     probe: {cmd: "sdkmanager", args: ["--version"]}, binSubdir: "cmdline-tools/latest/bin",
   },
   {
@@ -131,18 +131,26 @@ export const MIRROR_PRESETS = {
 // 并发锁与活跃任务取消控制表（防止并发损坏 dpkg / 托管目录）
 const activeOps = new Map(); // opKey -> { token, abortController, child, startedAt, id }
 
+function killProcessTree(child, signal) {
+  if (!child?.pid) return;
+  try { process.kill(-child.pid, signal); } catch { try { child.kill(signal); } catch {} }
+}
+
 export function cancelActiveOperations() {
   let cancelled = 0;
   for (const [, op] of activeOps) {
     cancelled++;
     try { op.abortController?.abort(); } catch {}
     if (op.child && op.child.exitCode === null) {
-      try { op.child.kill("SIGTERM"); } catch {}
-      setTimeout(() => { try { if (op.child.exitCode === null) op.child.kill("SIGKILL"); } catch {} }, 1500).unref?.();
+      const child = op.child;
+      killProcessTree(child, "SIGTERM");
+      setTimeout(() => killProcessTree(child, "SIGKILL"), 1500).unref?.();
     }
   }
   return {ok: true, cancelled};
 }
+
+function VALID_VERSION(version) { try { assertSafeVersion(version); return true; } catch { return false; } }
 
 function toolchainsRoot(home) { return path.join(home, ".galiais", "toolchains"); }
 function toolchainProfilePath(home) { return path.join(home, ".galiais", "env", "toolchain-profile.sh"); }
@@ -185,7 +193,7 @@ async function inspectAndroidSdk(home, env) {
   const platformsDir = path.join(sdkHome, "platforms");
   const platforms = fss.existsSync(platformsDir)
     ? (await fs.readdir(platformsDir, {withFileTypes: true}).catch(() => []))
-      .filter(d => d.isDirectory() && /^android-\d+/.test(d.name))
+      .filter(d => d.isDirectory() && /^android-\d+$/.test(d.name) && fss.existsSync(path.join(platformsDir, d.name, "android.jar")))
       .map(d => d.name)
       .sort((a, b) => b.localeCompare(a, undefined, {numeric: true}))
     : [];
@@ -197,7 +205,7 @@ async function inspectAndroidSdk(home, env) {
       .sort((a, b) => b.localeCompare(a, undefined, {numeric: true}))
     : [];
   const sdkMgr = path.join(sdkHome, "cmdline-tools", "latest", "bin", "sdkmanager");
-  const hasSdkManager = fss.existsSync(sdkMgr);
+  const hasSdkManager = await execFileAsync(sdkMgr, ["--version"], {env, timeout: 15_000}).then(r => /^\d/.test(r.stdout.trim())).catch(() => false);
   let aapt2Path = "";
   const aapt2Cands = [
     ...buildTools.map(v => path.join(btDir, v, "aapt2")),
@@ -212,7 +220,7 @@ async function inspectAndroidSdk(home, env) {
   const st = await readJsonSafe(statePath(home), {});
   const savedActive = st.active?.["android-sdk"] || "";
   const activeVersion = (savedActive && platforms.includes(savedActive)) ? savedActive : (platforms[0] || (hasSdkManager ? "cmdline-tools" : ""));
-  const installed = platforms.length > 0 || buildTools.length > 0 || hasSdkManager;
+  const installed = hasSdkManager && platforms.length > 0 && (process.arch !== "arm64" || Boolean(aapt2Path));
   const parts = [];
   if (platforms.length) parts.push(platforms.slice(0, 3).join(", "));
   if (buildTools.length) parts.push(`build-tools ${buildTools[0]}`);
@@ -245,7 +253,7 @@ async function dirSizeBytes(dir, maxDepth = 5) {
 export function buildManagedToolchainEnv(home, baseEnv = process.env, mirrorCfg = {}) {
   const root = toolchainsRoot(home);
   const extraBins = [];
-  const env = {};
+  const env = {HOME: home};
   const resolveActiveRoot = id => {
     const cur = path.join(root, id, "current");
     if (fss.existsSync(cur)) return cur;
@@ -274,9 +282,15 @@ export function buildManagedToolchainEnv(home, baseEnv = process.env, mirrorCfg 
     extraBins.push(path.join(pyRoot, "bin"));
     env.UV_PYTHON_INSTALL_DIR = path.join(pyRoot, "pythons");
     env.UV_TOOL_BIN_DIR = path.join(pyRoot, "bin");
+    env.UV_PYTHON_BIN_DIR = path.join(pyRoot, "bin");
+    env.UV_LINK_MODE = "copy";
   }
   const nodeCur = path.join(root, "node", "current", "bin");
-  if (fss.existsSync(nodeCur)) extraBins.push(nodeCur);
+  if (fss.existsSync(nodeCur)) {
+    const shims = path.join(root, "node", "current", "shims");
+    if (fss.existsSync(shims)) extraBins.push(shims);
+    extraBins.push(nodeCur);
+  }
   const pnpmRoot = resolveActiveRoot("pnpm");
   if (pnpmRoot && fss.existsSync(path.join(pnpmRoot, "bin"))) {
     extraBins.push(path.join(pnpmRoot, "bin"));
@@ -300,7 +314,7 @@ export function buildManagedToolchainEnv(home, baseEnv = process.env, mirrorCfg 
   if (fss.existsSync(androidSdk)) {
     env.ANDROID_HOME = androidSdk;
     env.ANDROID_SDK_ROOT = androidSdk;
-    for (const sub of [path.join("cmdline-tools", "latest", "bin"), "platform-tools", "arm64-tools"]) {
+    for (const sub of ["arm64-tools", path.join("cmdline-tools", "latest", "bin"), ...(process.arch === "arm64" ? [] : ["platform-tools"])]) {
       const p = path.join(androidSdk, sub);
       if (fss.existsSync(p)) extraBins.push(p);
     }
@@ -322,7 +336,7 @@ export function buildManagedToolchainEnv(home, baseEnv = process.env, mirrorCfg 
   }
   const dotnetRoot = resolveActiveRoot("dotnet");
   if (dotnetRoot && fss.existsSync(path.join(dotnetRoot, "dotnet"))) {
-    extraBins.push(dotnetRoot);
+    extraBins.push(fss.existsSync(path.join(dotnetRoot, "bin", "dotnet")) ? path.join(dotnetRoot, "bin") : dotnetRoot);
     env.DOTNET_ROOT = dotnetRoot;
     env.DOTNET_CLI_TELEMETRY_OPTOUT = "1";
   }
@@ -337,8 +351,8 @@ export function buildManagedToolchainEnv(home, baseEnv = process.env, mirrorCfg 
   }
 
   if (mirrorCfg.goProxy) env.GOPROXY = mirrorCfg.goProxy;
-  if (mirrorCfg.rustupDistServer) env.RUSTUP_DIST_SERVER = mirrorCfg.rustupDistServer;
-  if (mirrorCfg.rustupUpdateRoot) env.RUSTUP_UPDATE_ROOT = mirrorCfg.rustupUpdateRoot;
+  if (mirrorCfg.preset || mirrorCfg.rustupDistServer) env.RUSTUP_DIST_SERVER = mirrorCfg.rustupDistServer || "https://static.rust-lang.org";
+  if (mirrorCfg.preset || mirrorCfg.rustupUpdateRoot) env.RUSTUP_UPDATE_ROOT = mirrorCfg.rustupUpdateRoot || "https://static.rust-lang.org/rustup";
 
   // 兜底把 Solbraid 内置 node/npm 放在受管版本之后，确保系统缺 /usr/bin/node 时所有工具依然可用
   const tailBins = fss.existsSync(BUNDLED_NODE_DIR) ? [BUNDLED_NODE_DIR] : [];
@@ -348,9 +362,9 @@ export function buildManagedToolchainEnv(home, baseEnv = process.env, mirrorCfg 
   return {env, extraBins};
 }
 
-export async function writeToolchainProfile(home) {
+export async function writeToolchainProfile(home, baseEnv = process.env) {
   const mirrorCfg = await readJsonSafe(mirrorMetaPath(home), {});
-  const {env, extraBins} = buildManagedToolchainEnv(home, {PATH: ""}, mirrorCfg);
+  const {env, extraBins} = buildManagedToolchainEnv(home, {...baseEnv, PATH: ""}, mirrorCfg);
   const lines = ["# Auto-generated by Solbraid Toolchain & Dependency Studio"];
   for (const [k, v] of Object.entries(env)) {
     if (k === "PATH" || !v) continue;
@@ -359,6 +373,9 @@ export async function writeToolchainProfile(home) {
   for (let i = extraBins.length - 1; i >= 0; i--) {
     const q = `'${extraBins[i].replace(/'/g, "'\\''")}'`;
     lines.push(`case ":$PATH:" in *:${q}:*) ;; *) export PATH=${q}:"$PATH" ;; esac`);
+  }
+  if (fss.existsSync(BUNDLED_NODE_DIR)) {
+    lines.push(`case ":$PATH:" in *:${BUNDLED_NODE_DIR}:*) ;; *) export PATH="$PATH:${BUNDLED_NODE_DIR}" ;; esac`);
   }
   const target = toolchainProfilePath(home);
   await fs.mkdir(path.dirname(target), {recursive: true, mode: 0o700});
@@ -417,7 +434,10 @@ async function listInstalledVersionsFor(home, id, env) {
   }
   const vDir = path.join(root, id, "versions");
   const versions = fss.existsSync(vDir)
-    ? (await fs.readdir(vDir, {withFileTypes: true}).catch(() => [])).filter(d => d.isDirectory()).map(d => d.name).sort((a, b) => b.localeCompare(a, undefined, {numeric: true}))
+    ? (await fs.readdir(vDir, {withFileTypes: true}).catch(() => [])).filter(d => {
+      const spec = TOOLCHAIN_CATALOG.find(t => t.id === id);
+      return d.isDirectory() && VALID_VERSION(d.name) && fss.existsSync(path.join(vDir, d.name, spec.binSubdir || "", spec.probe.cmd));
+    }).map(d => d.name).sort((a, b) => b.localeCompare(a, undefined, {numeric: true}))
     : [];
   let activeVersion = "";
   const curLink = path.join(root, id, "current");
@@ -434,11 +454,11 @@ export async function isAptDirectlyWritable() {
 }
 
 /** 扫描全部 9 套编译器/运行时、已装多版本清单、当前激活版本、APT 写权限与镜像配置。 */
-export async function listToolchains(home, {hasHostAptBridge = false} = {}) {
+export async function listToolchains(home, {hasHostAptBridge = false, baseEnv = process.env} = {}) {
   const mirrorCfg = await readJsonSafe(mirrorMetaPath(home), {});
-  const dlNet = await readDownloadNetwork().catch(() => ({}));
-  const {env: tcEnv} = buildManagedToolchainEnv(home, process.env, mirrorCfg);
-  const mergedEnv = {...process.env, ...tcEnv};
+  const dlNet = await readDownloadNetwork(home);
+  const {env: tcEnv} = buildManagedToolchainEnv(home, baseEnv, mirrorCfg);
+  const mergedEnv = {...baseEnv, ...downloadEnvironment(dlNet, baseEnv), ...tcEnv};
   const root = toolchainsRoot(home);
   const directApt = await isAptDirectlyWritable();
 
@@ -464,10 +484,7 @@ export async function listToolchains(home, {hasHostAptBridge = false} = {}) {
       probe = fss.existsSync(wasiClang) ? await probeBinary(wasiClang, spec.probe.args, mergedEnv) : {installed: false, version: "", path: ""};
     } else {
       probe = await probeBinary(spec.probe.cmd, spec.probe.args, mergedEnv);
-      if (!probe.installed && spec.id === "python") {
-        const uvProbe = await probeBinary("uv", ["--version"], mergedEnv);
-        if (uvProbe.installed) probe = uvProbe;
-      }
+
     }
     const {versions: installedVersions, activeVersion} = await listInstalledVersionsFor(home, spec.id, mergedEnv);
     const managedRoot = path.join(root, spec.id);
@@ -475,7 +492,7 @@ export async function listToolchains(home, {hasHostAptBridge = false} = {}) {
     const diskBytes = managed ? await dirSizeBytes(managedRoot, 4) : 0;
     return {
       ...spec,
-      installed: probe.installed || installedVersions.length > 0,
+      installed: probe.installed,
       version: probe.version,
       activeVersion,
       installedVersions,
@@ -505,11 +522,12 @@ export async function listToolchains(home, {hasHostAptBridge = false} = {}) {
   };
 }
 
-function runCommandStream(cmd, args, {env, cwd, opKey = "", stdinText = "", onLine = () => {}, timeoutMs = 600_000} = {}) {
+function runCommandStream(cmd, args, {env, cwd, opKey = "", stdinText = "", onLine = () => {}, onStdout = () => {}, onStderr = () => {}, timeoutMs = 600_000} = {}) {
   return new Promise((resolve, reject) => {
     const op = opKey ? activeOps.get(opKey) : null;
     if (op?.abortController?.signal?.aborted) { reject(new Error("操作已取消")); return; }
-    const child = spawn(cmd, args, {env, cwd, stdio: [stdinText ? "pipe" : "ignore", "pipe", "pipe"]});
+    const child = spawn(cmd, args, {env, cwd, detached: process.platform !== "win32", stdio: [stdinText ? "pipe" : "ignore", "pipe", "pipe"]});
+    child.stdin?.on("error", () => {});
     if (stdinText && child.stdin) {
       try { child.stdin.write(stdinText); child.stdin.end(); } catch {}
     }
@@ -517,51 +535,64 @@ function runCommandStream(cmd, args, {env, cwd, opKey = "", stdinText = "", onLi
     let output = "";
     const push = chunk => {
       const text = chunk.toString("utf8");
-      if (output.length < 32_768) output += text;
-      for (const line of text.split(/\r?\n/)) { const t = line.trim(); if (t) onLine(t); }
+      output = (output + text).slice(-32_768);
+      for (const line of text.split(/\r?\n/)) { const t = line.trim(); if (t) onLine(redactNetworkText(t)); }
     };
     const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
+      killProcessTree(child, "SIGKILL");
       reject(new Error(`命令超时 (${Math.round(timeoutMs / 1000)}s): ${cmd}`));
     }, timeoutMs);
-    child.stdout?.on("data", push);
-    child.stderr?.on("data", push);
+    child.stdout?.on("data", chunk => { onStdout(chunk.toString("utf8")); push(chunk); });
+    child.stderr?.on("data", chunk => { onStderr(chunk.toString("utf8")); push(chunk); });
     child.on("error", err => { clearTimeout(timer); reject(err); });
     child.on("close", (code, sig) => {
       clearTimeout(timer);
       if (op?.abortController?.signal?.aborted || sig === "SIGTERM") reject(new Error("操作已由用户终止"));
       else if (code === 0) resolve(output);
-      else reject(new Error(output.trim().split(/\r?\n/).slice(-8).join("\n") || `${cmd} exit ${code}`));
+      else reject(new Error(redactNetworkText(output.trim().slice(-4096) || `${cmd} exit ${code}`)));
     });
   });
 }
 
-async function fetchChecksumFromUrl(checksumUrl) {
-  if (!checksumUrl) return {algo: "", hash: ""};
-  try {
-    const res = await fetch(checksumUrl, {headers: {"user-agent": "Solbraid-Toolchain-Studio/2.0"}, signal: AbortSignal.timeout(12_000)});
-    if (!res.ok) return {algo: "", hash: ""};
-    const text = (await res.text()).trim();
-    const m512 = /\b([a-f0-9]{128})\b/i.exec(text);
-    if (m512) return {algo: "sha512", hash: m512[1].toLowerCase()};
-    const m256 = /\b([a-f0-9]{64})\b/i.exec(text);
-    if (m256) return {algo: "sha256", hash: m256[1].toLowerCase()};
-  } catch {}
-  return {algo: "", hash: ""};
+async function fetchChecksumFromUrl(checksumUrl, network, filename = "") {
+  const text = (await downloadText(checksumUrl, network)).trim();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^([a-f0-9]{128}|[a-f0-9]{64})(?:\s+\*?(.+))?$/i.exec(line.trim());
+    if (m && (!filename || !m[2] || path.basename(m[2].trim()) === filename))
+      return {algo: m[1].length === 128 ? "sha512" : "sha256", hash: m[1].toLowerCase()};
+  }
+  throw new Error("上游校验清单不包含所选安装包");
 }
 
-async function fetchNodeSha256(shasumsUrl, filename) {
-  if (!shasumsUrl) return "";
-  try {
-    const res = await fetch(shasumsUrl, {signal: AbortSignal.timeout(12_000)});
-    if (!res.ok) return "";
-    const text = await res.text();
-    for (const line of text.split(/\r?\n/)) {
-      const m = /^([a-f0-9]{64})\s+\*?(.+)$/i.exec(line.trim());
-      if (m && m[2].trim() === filename) return m[1].toLowerCase();
-    }
-  } catch {}
-  return "";
+async function verifyArchive(file, dl, network) {
+  let algo = dl.sha512 ? "sha512" : dl.sha256 ? "sha256" : dl.sha1 ? "sha1" : "";
+  let expected = dl[algo] || "";
+  if (!expected && (dl.shasumsUrl || dl.checksumUrl)) {
+    const result = await fetchChecksumFromUrl(dl.shasumsUrl || dl.checksumUrl, network, dl.shasumsUrl ? dl.filename : "");
+    algo = result.algo; expected = result.hash;
+  }
+  if (!expected) return; // Older upstream releases may only offer HTTPS plus an execution check.
+  if (!/^[a-f0-9]+$/i.test(expected) || (await shaFile(file, algo)).toLowerCase() !== expected.toLowerCase())
+    throw new Error(`${algo.toUpperCase()} 校验失败，已丢弃安装包`);
+}
+
+async function replaceDirectory(staged, destination) {
+  await fs.mkdir(path.dirname(destination), {recursive: true});
+  const backup = `${destination}.backup-${randomUUID()}`;
+  const exists = fss.existsSync(destination);
+  if (exists) await fs.rename(destination, backup);
+  try { await fs.rename(staged, destination); }
+  catch (error) { if (exists) await fs.rename(backup, destination); throw error; }
+  if (exists) await fs.rm(backup, {recursive: true, force: true});
+}
+
+async function validateToolchainRoot(spec, toolRoot, env) {
+  const bin = spec.binSubdir ? path.join(toolRoot, spec.binSubdir) : toolRoot;
+  const variables = {go: "GOROOT", java: "JAVA_HOME", gradle: "GRADLE_HOME", kotlin: "KOTLIN_HOME", maven: "MAVEN_HOME", dotnet: "DOTNET_ROOT", dart: "DART_SDK", "wasi-sdk": "WASI_SDK_PATH", bun: "BUN_INSTALL"};
+  const probeEnv = {...env, PATH: bin + ":" + (env.PATH || ""), ...(variables[spec.id] ? {[variables[spec.id]]: toolRoot} : {})};
+  const probe = spec.id === "node" && fss.existsSync(path.join(toolRoot, "shims", "node")) ? path.join(toolRoot, "shims", "node")
+    : spec.id === "dotnet" && fss.existsSync(path.join(toolRoot, "bin", "dotnet")) ? path.join(toolRoot, "bin", "dotnet") : path.join(bin, spec.probe.cmd);
+  await execFileAsync(probe, spec.probe.args, {env: probeEnv, timeout: 30_000});
 }
 
 async function extractTarXz(archivePath, destDir, env, opKey) {
@@ -579,11 +610,13 @@ async function extractTarXz(archivePath, destDir, env, opKey) {
   throw new Error("当前系统缺少 xz 解压工具（亦未安装 Python 3）。请先在「系统包」安装 xz-utils，或先安装 Python 工具链后再安装 Zig。");
 }
 
-async function setActiveSymlink(home, id, version) {
+async function setActiveSymlink(home, id, version, env = {...process.env, ...buildManagedToolchainEnv(home).env}) {
   const base = path.join(toolchainsRoot(home), id);
   const targetRel = path.join("versions", version);
   const absTarget = path.join(base, targetRel);
   if (!fss.existsSync(absTarget)) throw new Error(`未找到已安装的 ${id} 版本：${version}`);
+  await validateToolchainRoot(TOOLCHAIN_CATALOG.find(t => t.id === id), absTarget, env);
+  activeOps.get(id)?.abortController.signal.throwIfAborted();
   const linkPath = path.join(base, "current");
   const tmpLink = `${linkPath}.${randomUUID()}.tmp`;
   await fs.symlink(targetRel, tmpLink);
@@ -593,11 +626,11 @@ async function setActiveSymlink(home, id, version) {
 /** 严谨安装指定编译器与指定版本（支持历史版本、SHA-256 校验、切换前冒烟自检、并发锁与中止清理）。 */
 export async function installToolchain({
   home, id, version = "", setDefault = true, extraTargets = [], aptComponents = [],
-  onProgress = () => {}, onAptExec = null,
+  onProgress = () => {}, onAptExec = null, baseEnv = process.env,
 } = {}) {
   const spec = TOOLCHAIN_CATALOG.find(t => t.id === id);
   if (!spec) throw new Error(`未知工具链：${id}`);
-  if (activeOps.has(id)) throw new Error(`${spec.name} 正在执行安装或切换任务，请等待完成或先终止当前任务`);
+  if (activeOps.size) throw new Error("工具链中心已有任务正在执行，请等待完成或先终止当前任务");
 
   const opKey = id;
   const opToken = randomUUID();
@@ -609,10 +642,12 @@ export async function installToolchain({
   try {
     const root = toolchainsRoot(home);
     await fs.mkdir(root, {recursive: true, mode: 0o700});
-    const dlNet = await readDownloadNetwork().catch(() => ({}));
+    const dlNet = await readDownloadNetwork(home);
     const mirrorCfg = await readJsonSafe(mirrorMetaPath(home), {});
-    const {env: tcEnv} = buildManagedToolchainEnv(home, process.env, mirrorCfg);
-    const env = {...process.env, ...downloadEnvironment(dlNet, process.env), ...tcEnv};
+    const {env: tcEnv} = buildManagedToolchainEnv(home, baseEnv, mirrorCfg);
+    const env = {...baseEnv, ...downloadEnvironment(dlNet, baseEnv), ...tcEnv};
+    const network = {config: dlNet, env, signal: abortController.signal};
+    const download = (url, file, onLine = () => {}) => runCommandStream("curl", [...downloadCurlArgs(dlNet), "--output", file, "--url", githubDownloadUrl(url, dlNet)], {env, opKey, onLine});
     const gnuArch = process.arch === "arm64" ? "aarch64" : "x86_64";
 
     if (id === "cpp-apt") {
@@ -631,27 +666,29 @@ export async function installToolchain({
       } else if (direct) {
         const aptEnv = {...env, DEBIAN_FRONTEND: "noninteractive"};
         emit(20, "正在刷新 Ubuntu APT 索引…");
-        await runCommandStream("apt-get", ["update", "-qq"], {env: aptEnv, opKey, onLine: l => emit(35, "apt-get update…", l)});
+        await runCommandStream("apt-get", [...aptDownloadArgs(dlNet), "update", "-qq"], {env: aptEnv, opKey, onLine: l => emit(35, "apt-get update…", l)});
         emit(45, `正在安装 ${pkgs.join(" ")}…`);
-        await runCommandStream("apt-get", ["install", "-y", "--no-install-recommends", ...pkgs], {env: aptEnv, opKey, onLine: l => emit(80, "安装系统构建套件…", l)});
+        await runCommandStream("apt-get", [...aptDownloadArgs(dlNet), "install", "-y", "--no-install-recommends", ...pkgs], {env: aptEnv, opKey, onLine: l => emit(80, "安装系统构建套件…", l)});
       } else {
         throw new Error("当前免 Root 运行模式无法写入系统 APT 目录；如需免 Root 编译 C/C++，请安装 Zig（自带 zig cc / zig c++）。");
       }
       emit(100, "C/C++ 构建套件安装完成");
-      return {ok: true, id, version: "apt", status: await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function"})};
+      return {ok: true, id, version: "apt", status: await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function", baseEnv})};
     }
 
     emit(5, `正在解析 ${spec.name} 版本信息…`);
-    const dl = await resolveVersionDownload({home, id, version, dlNet});
+    const dl = await resolveVersionDownload({home, id, version, dlNet, env, signal: abortController.signal});
     const resolvedVer = assertSafeVersion(dl.version);
     const verDir = path.join(root, id, "versions", resolvedVer);
     const stageDir = path.join(root, id, `.stage-${resolvedVer}-${randomUUID().slice(0, 6)}`);
 
     // 需要 JVM 的 SDK 先前置检测 Java，避免白下载上百 MB 后无法执行
     if (spec.requiresJdk) {
-      const hasJava = await execFileAsync("java", ["-version"], {env, timeout: 6000}).then(() => true).catch(() => false);
-      if (!hasJava) {
-        throw new Error(`${spec.name} 依赖 Java 运行时，请先在工具链中心安装 OpenJDK (Temurin) 17 或 21。`);
+      const java = await execFileAsync(env.JAVA_HOME ? path.join(env.JAVA_HOME, "bin", "java") : "java", ["-version"], {env, timeout: 6000}).catch(() => null);
+      const major = Number(/version "(?:1\.)?(\d+)/.exec(java?.stderr || java?.stdout || "")?.[1] || 0);
+      const required = id === "android-sdk" || (id === "gradle" && Number(resolvedVer.split(".")[0]) >= 9) ? 17 : 8;
+      if (major < required) {
+        throw new Error(`${spec.name} 需要 Java ${required}+，请先在工具链中心安装并启用兼容的 OpenJDK。`);
       }
     }
 
@@ -673,65 +710,75 @@ export async function installToolchain({
 
     if (id === "android-sdk") {
       const sdkHome = detectAndroidSdkHome(home, env);
+      const extras = Array.isArray(extraTargets) ? extraTargets : [];
+      const packageIds = ["cmdline-tools;latest", `platforms;${resolvedVer}`,
+        ...extras.filter(c => c !== "arm64-aapt2").map(c => c === "build-tools" ? `build-tools;${dl.buildToolsVersion}` : c)];
+      const packages = await resolveAndroidPackages({home, ids: packageIds, dlNet, env, signal: abortController.signal});
       await fs.mkdir(sdkHome, {recursive: true});
-      const sdkMgrBin = path.join(sdkHome, "cmdline-tools", "latest", "bin", "sdkmanager");
-      if (!fss.existsSync(sdkMgrBin)) {
-        const tmpZip = path.join(sdkHome, `.cmdline-${randomUUID().slice(0, 6)}.zip.part`);
-        const tmpDir = path.join(sdkHome, `.cmdline-stage-${randomUUID().slice(0, 6)}`);
-        emit(18, "正在下载 Android Command-line Tools (sdkmanager)…");
+      for (const [i, pkg] of packages.entries()) {
+        const target = path.join(sdkHome, ...pkg.id.split(";"));
+        const stage = path.join(sdkHome, `.stage-${randomUUID()}`), archive = stage + ".zip";
+        emit(15 + i * 18, `正在下载并校验 Android ${pkg.id}…`);
         try {
-          await runCommandStream("curl", ["-fL", "--retry", "2", "--connect-timeout", "20", "-o", tmpZip, dl.cmdlineToolsUrl || dl.url], {
-            env, opKey, onLine: l => emit(35, "下载 Android cmdline-tools…", l),
-          });
-          await fs.mkdir(tmpDir, {recursive: true});
-          await runCommandStream("unzip", ["-oq", tmpZip, "-d", tmpDir], {env, opKey});
-          const srcDir = fss.existsSync(path.join(tmpDir, "cmdline-tools")) ? path.join(tmpDir, "cmdline-tools") : tmpDir;
-          const latestDir = path.join(sdkHome, "cmdline-tools", "latest");
-          await fs.mkdir(path.dirname(latestDir), {recursive: true});
-          await fs.rm(latestDir, {recursive: true, force: true});
-          await fs.rename(srcDir, latestDir);
-          await fs.chmod(sdkMgrBin, 0o755).catch(() => {});
+          await download(pkg.url, archive);
+          await verifyArchive(archive, pkg, network);
+          await fs.mkdir(stage, {recursive: true});
+          await runCommandStream("unzip", ["-oq", archive, "-d", stage], {env, opKey});
+          const entries = await fs.readdir(stage);
+          const source = entries.length === 1 && (await fs.stat(path.join(stage, entries[0]))).isDirectory() ? path.join(stage, entries[0]) : stage;
+          if (pkg.id.startsWith("platforms;") && !fss.existsSync(path.join(source, "android.jar"))) throw new Error("Android Platform 缺少 android.jar");
+          if (pkg.id === "cmdline-tools;latest") {
+            const managerVersion = await runCommandStream(path.join(source, "bin", "sdkmanager"), [`--sdk_root=${sdkHome}`, "--version"], {env, opKey, timeoutMs: 30_000});
+            if (!/^\d+(?:\.\d+)*/m.test(managerVersion)) throw new Error("SDK Manager 无法在当前架构运行");
+          }
+          assertNotAborted();
+          await replaceDirectory(source, target);
+          if (pkg.licenseId && pkg.licenseHash) {
+            await fs.mkdir(path.join(sdkHome, "licenses"), {recursive: true});
+            const licenseFile = path.join(sdkHome, "licenses", pkg.licenseId);
+            const previous = await fs.readFile(licenseFile, "utf8").catch(() => "");
+            if (!previous.split(/\s+/).includes(pkg.licenseHash)) await fs.appendFile(licenseFile, "\n" + pkg.licenseHash + "\n");
+          }
         } finally {
-          await fs.rm(tmpZip, {force: true}).catch(() => {});
-          await fs.rm(tmpDir, {recursive: true, force: true}).catch(() => {});
+          await fs.rm(archive, {force: true});
+          await fs.rm(stage, {recursive: true, force: true});
         }
       }
-      const androidEnv = {...env, ANDROID_HOME: sdkHome, ANDROID_SDK_ROOT: sdkHome};
-      emit(48, "正在接受 Android SDK 官方许可协议…");
-      await runCommandStream(sdkMgrBin, [`--sdk_root=${sdkHome}`, "--licenses"], {
-        env: androidEnv, opKey, stdinText: "y\n".repeat(48), timeoutMs: 120_000,
-      }).catch(() => {});
-      const selectedExtras = Array.isArray(extraTargets) ? extraTargets : [];
-      const wantArm64Aapt2 = selectedExtras.includes("arm64-aapt2");
-      const sdkPkgs = [`platforms;${resolvedVer}`];
-      for (const comp of selectedExtras) {
-        if (comp === "arm64-aapt2") continue;
-        if (comp === "build-tools") {
-          sdkPkgs.push(`build-tools;${dl.buildToolsVersion || `${resolvedVer.replace(/^android-/, "")}.0.0`}`);
-        } else if (/^[a-z0-9;._-]+$/i.test(comp)) {
-          sdkPkgs.push(comp);
+      if (process.arch === "arm64") {
+        emit(82, "正在安装并验证 ARM64 原生 Android 构建工具…");
+        const nativeDir = path.join(sdkHome, "arm64-tools");
+        await fs.mkdir(nativeDir, {recursive: true});
+        const hashes = {
+          aapt2: "4c26df03aaffd2878b5e57390b6a7b889583e804cfa62b35c3ed179ba6d5954a",
+          aidl: "ce85d4284d8169010c62ff0abf5dddcd15eccdbdf3e3600e9faf92d4f212d440",
+          zipalign: "3a3a5417db4c0d0851dedfa051ff725988f9e282972d02a8adb40b6f253e4b93",
+        };
+        for (const [name, hash] of Object.entries(hashes)) {
+          const temp = path.join(nativeDir, `.${name}-${randomUUID()}`);
+          try {
+            await download(`https://github.com/Commit451/android-arm-build-tools/releases/download/platform-tools-36.1.0/${name}`, temp);
+            await verifyArchive(temp, {sha256: hash}, network);
+            await fs.chmod(temp, 0o755);
+            if (name === "aapt2") await runCommandStream(temp, ["version"], {env, opKey, timeoutMs: 10_000});
+            else {
+              const probe = await execFileAsync(temp, ["--help"], {env, timeout: 10_000}).catch(e => e);
+              if (!probe.stdout && !probe.stderr || /error while loading shared libraries|Exec format error/.test(probe.stderr || "")) throw new Error(`ARM64 ${name} 无法在本机执行`);
+            }
+            await fs.rename(temp, path.join(nativeDir, name));
+            for (const pkg of packages.filter(p => p.id.startsWith("build-tools;"))) {
+              const target = path.join(sdkHome, ...pkg.id.split(";"), name);
+              await fs.copyFile(path.join(nativeDir, name), target);
+              await fs.chmod(target, 0o755);
+            }
+          } finally { await fs.rm(temp, {force: true}); }
         }
-      }
-      emit(60, `正在通过 sdkmanager 安装：${sdkPkgs.join(" ")}…`);
-      await runCommandStream(sdkMgrBin, [`--sdk_root=${sdkHome}`, ...sdkPkgs], {
-        env: androidEnv, opKey, stdinText: "y\n".repeat(20),
-        onLine: l => emit(78, `安装 Android SDK (${resolvedVer})…`, l),
-      });
-      if (process.arch === "arm64" && (wantArm64Aapt2 || !(await inspectAndroidSdk(home, androidEnv)).aapt2Path)) {
-        emit(88, "正在配置 ARM64 原生 aapt2（用于本机 Gradle 编译）…");
-        const aapt2Dir = path.join(sdkHome, "arm64-tools");
-        await fs.mkdir(aapt2Dir, {recursive: true});
-        const aapt2Tmp = path.join(aapt2Dir, `aapt2.${randomUUID().slice(0, 6)}.tmp`);
-        const aapt2Url = githubDownloadUrl("https://github.com/Commit451/android-arm-build-tools/releases/download/platform-tools-36.1.0/aapt2", dlNet);
-        try {
-          await runCommandStream("curl", ["-fL", "--retry", "2", "-o", aapt2Tmp, aapt2Url], {env, opKey});
-          await fs.chmod(aapt2Tmp, 0o755);
-          await execFileAsync(aapt2Tmp, ["version"], {env, timeout: 6000});
-          await fs.rename(aapt2Tmp, path.join(aapt2Dir, "aapt2"));
-        } catch (err) {
-          await fs.rm(aapt2Tmp, {force: true}).catch(() => {});
-          emit(90, `ARM64 aapt2 下载跳过：${err?.message || err}`);
-        }
+        // AGP otherwise downloads an x86_64 Maven aapt2, even with a repaired SDK.
+        const gradleDir = env.GRADLE_USER_HOME || path.join(home, ".gradle");
+        await fs.mkdir(gradleDir, {recursive: true});
+        const props = path.join(gradleDir, "gradle.properties");
+        const old = await fs.readFile(props, "utf8").catch(() => "");
+        const override = `android.aapt2FromMavenOverride=${path.join(nativeDir, "aapt2").replace(/\\/g, "\\\\")}`;
+        await fs.writeFile(props, old.replace(/^android\.aapt2FromMavenOverride=.*(?:\n|$)/gm, "").trimEnd() + "\n" + override + "\n");
       }
       if (setDefault) {
         const st = await readJsonSafe(statePath(home), {active: {}});
@@ -744,29 +791,30 @@ export async function installToolchain({
       const rustupHome = path.join(rustDir, "rustup");
       await fs.mkdir(rustDir, {recursive: true});
       const rustEnv = {
-        ...env, CARGO_HOME: cargoHome, RUSTUP_HOME: rustupHome,
-        RUSTUP_DIST_SERVER: mirrorCfg.rustupDistServer || env.RUSTUP_DIST_SERVER || "https://rsproxy.cn",
-        RUSTUP_UPDATE_ROOT: mirrorCfg.rustupUpdateRoot || env.RUSTUP_UPDATE_ROOT || "https://rsproxy.cn/rustup",
+        ...env, CARGO_HOME: cargoHome, RUSTUP_HOME: rustupHome, RUSTUP_PERMIT_COPY_RENAME: "1",
+        RUSTUP_DIST_SERVER: mirrorCfg.rustupDistServer || env.RUSTUP_DIST_SERVER || "https://static.rust-lang.org",
+        RUSTUP_UPDATE_ROOT: mirrorCfg.rustupUpdateRoot || env.RUSTUP_UPDATE_ROOT || "https://static.rust-lang.org/rustup",
       };
       const rustupBin = path.join(cargoHome, "bin", "rustup");
       if (!fss.existsSync(rustupBin)) {
-        const initScript = path.join(rustDir, `rustup-init.${randomUUID().slice(0, 6)}.sh`);
+        const initDir = path.join(rustDir, `.bootstrap-${randomUUID()}`);
+        await fs.mkdir(initDir);
+        const init = path.join(initDir, "rustup-init");
+        const url = `${rustEnv.RUSTUP_UPDATE_ROOT}/dist/${gnuArch}-unknown-linux-gnu/rustup-init`;
         emit(18, "正在初始化 rustup 管理器…");
         try {
-          await runCommandStream("curl", ["-fL", "--retry", "2", "-o", initScript, "https://rsproxy.cn/rustup-init.sh"], {env: rustEnv, opKey})
-            .catch(() => runCommandStream("curl", ["-fL", "--retry", "2", "-o", initScript, "https://sh.rustup.rs"], {env: rustEnv, opKey}));
-          await fs.chmod(initScript, 0o755);
-          await runCommandStream("sh", [initScript, "-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", resolvedVer], {
-            env: rustEnv, opKey, onLine: l => emit(60, `安装 Rust ${resolvedVer}…`, l),
-          });
-        } finally { await fs.rm(initScript, {force: true}).catch(() => {}); }
-      } else {
-        emit(35, `正在通过 rustup 安装 Rust ${resolvedVer}…`);
-        await runCommandStream(rustupBin, ["toolchain", "install", resolvedVer, "--profile", "minimal"], {
-          env: rustEnv, opKey, onLine: l => emit(70, `安装 Rust ${resolvedVer}…`, l),
-        });
-        if (setDefault) await runCommandStream(rustupBin, ["default", resolvedVer], {env: rustEnv, opKey});
+          await download(url, init);
+          await verifyArchive(init, {checksumUrl: url + ".sha256"}, network);
+          await fs.chmod(init, 0o755);
+          await runCommandStream(init, ["-y", "--no-modify-path", "--profile", "minimal", "--default-toolchain", "none"], {env: rustEnv, opKey});
+        } finally { await fs.rm(initDir, {recursive: true, force: true}); }
       }
+      emit(35, `正在通过 rustup 安装 Rust ${resolvedVer}…`);
+      await runCommandStream(rustupBin, ["toolchain", "install", resolvedVer, "--profile", "minimal"], {
+        env: rustEnv, opKey, onLine: l => emit(70, `安装 Rust ${resolvedVer}…`, l),
+      });
+      await runCommandStream(rustupBin, ["run", resolvedVer, "rustc", "--version"], {env: rustEnv, opKey});
+      if (setDefault) await runCommandStream(rustupBin, ["default", resolvedVer], {env: rustEnv, opKey});
       if (Array.isArray(extraTargets) && extraTargets.length > 0) {
         const cleanTargets = extraTargets.filter(t => /^[a-z0-9_-]+$/i.test(t));
         if (cleanTargets.length) {
@@ -784,7 +832,8 @@ export async function installToolchain({
         const tmp = path.join(pyDir, `uv-${randomUUID().slice(0, 6)}.tar.gz.part`);
         emit(20, `正在下载 uv (${gnuArch})…`);
         try {
-          await runCommandStream("curl", ["-fL", "--retry", "2", "-o", tmp, uvUrl], {env, opKey});
+          await download(uvUrl, tmp);
+          await verifyArchive(tmp, {checksumUrl: uvUrl + ".sha256"}, network);
           await fs.mkdir(stageDir, {recursive: true});
           await runCommandStream("tar", ["-xzf", tmp, "-C", stageDir], {env, opKey});
           const sub = (await fs.readdir(stageDir))[0];
@@ -800,50 +849,30 @@ export async function installToolchain({
         }
       }
       emit(55, `正在通过 uv 安装独立便携 Python ${resolvedVer}…`);
-      const pyEnv = {...env, UV_PYTHON_INSTALL_DIR: path.join(pyDir, "pythons")};
+      const pyEnv = {...env, UV_PYTHON_INSTALL_DIR: path.join(pyDir, "pythons"), UV_PYTHON_BIN_DIR: pyBin, ...(dlNet.githubMirrorPrefix ? {UV_PYTHON_INSTALL_MIRROR: `${dlNet.githubMirrorPrefix}/https://github.com/astral-sh/python-build-standalone/releases/download`} : {})};
       await runCommandStream(uvBin, ["python", "install", resolvedVer], {env: pyEnv, opKey, onLine: l => emit(80, `安装 Python ${resolvedVer}…`, l)});
       if (setDefault) await switchPythonActive(home, resolvedVer, pyEnv);
     } else if (id === "pnpm") {
       emit(25, `正在安装 pnpm@${resolvedVer}…`);
       await fs.mkdir(stageDir, {recursive: true});
-      const npmCmd = fss.existsSync(path.join(BUNDLED_NODE_DIR, "npm")) ? path.join(BUNDLED_NODE_DIR, "npm") : "npm";
+      const npmCmd = "npm";
       try {
-        await runCommandStream(npmCmd, ["install", "-g", `pnpm@${resolvedVer}`, "--prefix", stageDir], {env, opKey, onLine: l => emit(65, `安装 pnpm@${resolvedVer}…`, l)});
+        await runCommandStream(npmCmd, ["install", "-g", "--engine-strict", `pnpm@${resolvedVer}`, "--prefix", stageDir], {env, opKey, onLine: l => emit(65, `安装 pnpm@${resolvedVer}…`, l)});
         await execFileAsync(path.join(stageDir, "bin", "pnpm"), ["--version"], {env, timeout: 8000});
         await fs.mkdir(path.dirname(verDir), {recursive: true});
-        await fs.rm(verDir, {recursive: true, force: true});
-        await fs.rename(stageDir, verDir);
-        if (setDefault) await setActiveSymlink(home, id, resolvedVer);
+        await replaceDirectory(stageDir, verDir);
+        if (setDefault) await setActiveSymlink(home, id, resolvedVer, env);
       } finally { await fs.rm(stageDir, {recursive: true, force: true}).catch(() => {}); }
     } else {
       // go / zig / node / java / bun / gradle / kotlin / maven / dotnet / dart / wasi-sdk 统一版本化归档安装流水线
-      const tmpArchive = path.join(root, id, `${dl.filename || resolvedVer}.${randomUUID().slice(0, 6)}.part`);
+      const tmpArchive = path.join(root, id, `${path.basename(dl.filename || resolvedVer)}.${randomUUID().slice(0, 6)}.part`);
       await fs.mkdir(path.dirname(tmpArchive), {recursive: true});
       emit(20, `正在下载 ${spec.name} ${resolvedVer}…`);
       try {
-        await runCommandStream("curl", ["-fL", "--retry", "2", "--connect-timeout", "20", "-o", tmpArchive, dl.url], {
-          env, opKey, onLine: l => emit(45, `下载 ${spec.name} ${resolvedVer}…`, l),
-        });
+        await download(dl.url, tmpArchive, l => emit(45, `下载 ${spec.name} ${resolvedVer}…`, l));
         assertNotAborted();
-        let checkAlgo = dl.sha512 ? "sha512" : (dl.sha256 ? "sha256" : "");
-        let expectedHash = dl.sha512 || dl.sha256 || "";
-        if (!expectedHash && id === "node" && dl.shasumsUrl) {
-          expectedHash = await fetchNodeSha256(dl.shasumsUrl, dl.filename);
-          if (expectedHash) checkAlgo = "sha256";
-          else throw new Error("无法获取 Node.js 官方 SHASUMS256.txt 校验清单，已中止安装以防下载损坏或篡改");
-        } else if (!expectedHash && dl.checksumUrl) {
-          const fetched = await fetchChecksumFromUrl(dl.checksumUrl);
-          checkAlgo = fetched.algo;
-          expectedHash = fetched.hash;
-          if (!expectedHash) throw new Error(`无法获取 ${spec.name} 官方校验文件，已中止安装以防下载损坏或篡改`);
-        }
-        if (expectedHash && checkAlgo) {
-          emit(68, `正在执行 ${checkAlgo.toUpperCase()} 完整性校验…`);
-          const actual = await shaFile(tmpArchive, checkAlgo);
-          if (actual.toLowerCase() !== expectedHash.toLowerCase()) {
-            throw new Error(`${checkAlgo.toUpperCase()} 校验失败（期望 ${expectedHash.slice(0, 12)}，实际 ${actual.slice(0, 12)}），已丢弃安装包`);
-          }
-        }
+        emit(68, "正在校验安装包…");
+        await verifyArchive(tmpArchive, dl, network);
         assertNotAborted();
         emit(78, `正在解压 ${spec.name} ${resolvedVer}…`);
         await fs.mkdir(stageDir, {recursive: true});
@@ -871,46 +900,56 @@ export async function installToolchain({
             await execFileAsync(path.join(bunBinDir, "bun"), ["--version"], {env: {...env, BUN_INSTALL: bunStageRoot}, timeout: 10_000});
             assertNotAborted();
             await fs.mkdir(path.dirname(verDir), {recursive: true});
-            await fs.rm(verDir, {recursive: true, force: true});
-            await fs.rename(bunStageRoot, verDir);
+            await replaceDirectory(bunStageRoot, verDir);
           } finally {
             await fs.rm(bunStageRoot, {recursive: true, force: true}).catch(() => {});
           }
         } else {
           // 切换前冒烟自检：使用隔离的新版本环境变量，确保探测的是刚解包的版本而非旧 current
           emit(88, `正在验证 ${spec.name} ${resolvedVer} 可执行性…`);
-          const probeBinDir = spec.binSubdir ? path.join(extractedRoot, spec.binSubdir) : extractedRoot;
-          const probeBin = path.join(probeBinDir, spec.probe.cmd);
-          const sep = process.platform === "win32" ? ";" : ":";
-          const probeEnv = {
-            ...env,
-            PATH: `${probeBinDir}${sep}${env.PATH || ""}`,
-            ...(id === "go" ? {GOROOT: extractedRoot} : {}),
-            ...(id === "java" ? {JAVA_HOME: extractedRoot} : {}),
-            ...(id === "gradle" ? {GRADLE_HOME: extractedRoot} : {}),
-            ...(id === "kotlin" ? {KOTLIN_HOME: extractedRoot} : {}),
-            ...(id === "maven" ? {MAVEN_HOME: extractedRoot} : {}),
-            ...(id === "dotnet" ? {DOTNET_ROOT: extractedRoot} : {}),
-            ...(id === "dart" ? {DART_SDK: extractedRoot} : {}),
-            ...(id === "wasi-sdk" ? {WASI_SDK_PATH: extractedRoot} : {}),
-          };
-          await execFileAsync(probeBin, spec.probe.args, {env: probeEnv, timeout: 10_000});
+          if (id === "node") {
+            const tools = env.SOLBRAID_INSTALL_TOOLS || "/opt/galiais-install-tools/current";
+            const libs = "'" + (tools + "/node-libs").replace(/'/g, "'\\''") + "'";
+            await fs.mkdir(path.join(extractedRoot, "shims"), {recursive: true});
+            await fs.writeFile(path.join(extractedRoot, "shims", "node"),
+              '#!/bin/sh\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n' +
+              'export LD_LIBRARY_PATH=' + libs + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec "$root/bin/node" "$@"\n', {mode: 0o755});
+          }
+          if (id === "dotnet") {
+            // A pristine Ubuntu base has no ICU. Isolate the bundled runtime libraries
+            // to dotnet and its children instead of changing every agent's loader path.
+            const tools = env.SOLBRAID_INSTALL_TOOLS || "/opt/galiais-install-tools/current";
+            const triplet = process.arch === "arm64" ? "aarch64-linux-gnu" : "x86_64-linux-gnu";
+            const quote = text => "'" + text.replace(/'/g, "'\\''") + "'";
+            await fs.mkdir(path.join(extractedRoot, "bin"), {recursive: true});
+            await fs.writeFile(path.join(extractedRoot, "bin", "dotnet"),
+              '#!/bin/sh\nroot=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n' +
+              'export LD_LIBRARY_PATH=' + quote(tools + "/usr/lib/" + triplet + ":" + tools + "/lib/" + triplet) + '${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec "$root/dotnet" "$@"\n', {mode: 0o755});
+          }
+          await validateToolchainRoot(spec, extractedRoot, env);
           assertNotAborted();
-          await fs.mkdir(path.dirname(verDir), {recursive: true});
-          await fs.rm(verDir, {recursive: true, force: true});
-          await fs.rename(extractedRoot, verDir);
+          await replaceDirectory(extractedRoot, verDir);
         }
-        if (setDefault) await setActiveSymlink(home, id, resolvedVer);
+        if (setDefault) await setActiveSymlink(home, id, resolvedVer, env);
       } finally {
         await fs.rm(tmpArchive, {force: true}).catch(() => {});
         await fs.rm(stageDir, {recursive: true, force: true}).catch(() => {});
       }
     }
 
+    assertNotAborted();
     emit(95, "正在更新全局工具链环境投影…");
-    await writeToolchainProfile(home);
+    await writeToolchainProfile(home, baseEnv);
+    const status = await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function", baseEnv});
+    if (setDefault && !status.toolchains.find(t => t.id === id)?.installed) {
+      throw new Error(`${spec.name} 已解包，但启用后运行验证失败，请检查 Java 或运行库依赖`);
+    }
+    assertNotAborted();
     emit(100, `${spec.name} ${resolvedVer} 安装完成`);
-    return {ok: true, id, version: resolvedVer, status: await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function"})};
+    return {ok: true, id, version: resolvedVer, status};
+  } catch (error) {
+    onProgress({id, stage: "error", percent: 0, message: redactNetworkText(error.message || error)});
+    throw error;
   } finally {
     if (activeOps.get(opKey)?.token === opToken) activeOps.delete(opKey);
   }
@@ -920,29 +959,46 @@ async function switchPythonActive(home, version, env) {
   const pyDir = path.join(toolchainsRoot(home), "python");
   const uvBin = path.join(pyDir, "bin", "uv");
   const pyEnv = {...env, UV_PYTHON_INSTALL_DIR: path.join(pyDir, "pythons")};
-  const {stdout} = await execFileAsync(uvBin, ["python", "find", version], {env: pyEnv, timeout: 10_000});
+  const {stdout} = await execFileAsync(uvBin, ["python", "find", "--managed-python", "--no-project", version], {env: pyEnv, timeout: 10_000});
   const pyPath = stdout.trim();
   if (!pyPath || !fss.existsSync(pyPath)) throw new Error(`未找到已安装的 Python ${version}`);
-  await fs.rm(path.join(pyDir, "bin", "python3"), {force: true});
-  await fs.rm(path.join(pyDir, "bin", "python"), {force: true});
-  await fs.symlink(pyPath, path.join(pyDir, "bin", "python3"));
-  await fs.symlink(pyPath, path.join(pyDir, "bin", "python"));
+  const checked = await execFileAsync(pyPath, ["--version"], {env: pyEnv, timeout: 10_000});
+  const actualVersion = /Python (\d+\.\d+\.\d+)/.exec(checked.stdout || checked.stderr)?.[1];
+  if (!actualVersion) throw new Error("无法验证所选 Python 版本");
+  for (const name of ["python3", "python"]) {
+    const target = path.join(pyDir, "bin", name), temp = `${target}.${randomUUID()}.tmp`;
+    await fs.symlink(pyPath, temp);
+    await fs.rename(temp, target);
+  }
   const st = await readJsonSafe(statePath(home), {active: {}});
-  st.active = {...(st.active || {}), python: version};
+  st.active = {...(st.active || {}), python: actualVersion};
   await writeJsonAtomic(statePath(home), st);
 }
 
 /** 秒级切换已安装的多版本工具链默认激活版本（原子切换 current 软链）。 */
-export async function useToolchainVersion({home, id, version, hasHostAptBridge = false} = {}) {
+export async function useToolchainVersion(options = {}) {
+  return withToolchainOperation(options.id, () => useVersion(options));
+}
+
+export async function withToolchainOperation(id, task) {
+  if (activeOps.size) throw new Error("工具链中心已有任务正在执行，请等待完成或先终止当前任务");
+  const op = {token: randomUUID(), abortController: new AbortController(), child: null, startedAt: Date.now(), id};
+  activeOps.set(id, op);
+  try { return await task(id, op.abortController.signal); }
+  finally { if (activeOps.get(id) === op) activeOps.delete(id); }
+}
+
+export {runCommandStream as runToolchainCommand};
+
+async function useVersion({home, id, version, hasHostAptBridge = false, baseEnv = process.env} = {}) {
   const spec = TOOLCHAIN_CATALOG.find(t => t.id === id);
   if (!spec) throw new Error(`未知工具链：${id}`);
-  if (activeOps.has(id)) throw new Error(`${spec.name} 正在安装中，请等待完成后再切换版本`);
   const ver = assertSafeVersion(version);
-  const {env: tcEnv} = buildManagedToolchainEnv(home, process.env, await readJsonSafe(mirrorMetaPath(home), {}));
-  const env = {...process.env, ...tcEnv};
+  const {env: tcEnv} = buildManagedToolchainEnv(home, baseEnv, await readJsonSafe(mirrorMetaPath(home), {}));
+  const env = {...baseEnv, ...tcEnv};
   if (id === "android-sdk") {
     const sdkHome = detectAndroidSdkHome(home, env);
-    if (!fss.existsSync(path.join(sdkHome, "platforms", ver))) {
+    if (!/^android-\d+$/.test(ver) || !fss.existsSync(path.join(sdkHome, "platforms", ver, "android.jar"))) {
       throw new Error(`未在 ${sdkHome}/platforms 中找到 ${ver}`);
     }
     const st = await readJsonSafe(statePath(home), {active: {}});
@@ -954,25 +1010,29 @@ export async function useToolchainVersion({home, id, version, hasHostAptBridge =
   } else if (id === "python") {
     await switchPythonActive(home, ver, env);
   } else {
-    await setActiveSymlink(home, id, ver);
+    await setActiveSymlink(home, id, ver, env);
   }
-  await writeToolchainProfile(home);
-  return {ok: true, id, version: ver, activeVersion: ver, status: await listToolchains(home, {hasHostAptBridge})};
+  await writeToolchainProfile(home, baseEnv);
+  return {ok: true, id, version: ver, activeVersion: ver, status: await listToolchains(home, {hasHostAptBridge, baseEnv})};
 }
 
 /** 卸载单个指定版本，或卸载该工具链全部托管版本。 */
-export async function uninstallToolchain({home, id, version = "", hasHostAptBridge = false} = {}) {
+export async function uninstallToolchain(options = {}) {
+  return withToolchainOperation(options.id, () => uninstallVersion(options));
+}
+
+async function uninstallVersion({home, id, version = "", hasHostAptBridge = false, baseEnv = process.env} = {}) {
   const spec = TOOLCHAIN_CATALOG.find(t => t.id === id);
   if (!spec || id === "cpp-apt") throw new Error(`工具链 ${id} 不支持托管卸载`);
-  if (activeOps.has(id)) throw new Error(`${spec.name} 正在执行安装任务，请先终止后再卸载`);
   const root = toolchainsRoot(home);
-  const {env: tcEnv} = buildManagedToolchainEnv(home, process.env, await readJsonSafe(mirrorMetaPath(home), {}));
-  const env = {...process.env, ...tcEnv};
+  const {env: tcEnv} = buildManagedToolchainEnv(home, baseEnv, await readJsonSafe(mirrorMetaPath(home), {}));
+  const env = {...baseEnv, ...tcEnv};
 
   if (version) {
     const ver = assertSafeVersion(version);
     if (id === "android-sdk") {
       const sdkHome = detectAndroidSdkHome(home, env);
+      if (!/^android-\d+$/.test(ver)) throw new Error("无效的 Android API 版本");
       await fs.rm(path.join(sdkHome, "platforms", ver), {recursive: true, force: true});
     } else if (id === "rust") {
       const rustupBin = path.join(root, "rust", "cargo", "bin", "rustup");
@@ -1003,7 +1063,9 @@ export async function uninstallToolchain({home, id, version = "", hasHostAptBrid
         const remaining = await fs.readdir(path.join(root, id, "versions")).catch(() => []);
         if (remaining.length > 0) {
           remaining.sort((a, b) => b.localeCompare(a, undefined, {numeric: true}));
-          await setActiveSymlink(home, id, remaining[0]);
+          for (const candidate of remaining) {
+            try { await setActiveSymlink(home, id, candidate, env); break; } catch {}
+          }
         }
       }
     }
@@ -1012,15 +1074,19 @@ export async function uninstallToolchain({home, id, version = "", hasHostAptBrid
     await fs.rm(path.join(root, id), {recursive: true, force: true});
     if (id === "java") await fs.rm(path.join(root, "jdk"), {recursive: true, force: true});
   }
-  await writeToolchainProfile(home);
-  return {ok: true, id, version, status: await listToolchains(home, {hasHostAptBridge})};
+  await writeToolchainProfile(home, baseEnv);
+  return {ok: true, id, version, status: await listToolchains(home, {hasHostAptBridge, baseEnv})};
 }
 
-export async function applyMirrorPreset({home, preset = "cn"} = {}) {
+export async function applyMirrorPreset(options = {}) {
+  return withToolchainOperation("mirrors", () => setMirrorPreset(options));
+}
+
+async function setMirrorPreset({home, preset = "cn"} = {}) {
   const p = MIRROR_PRESETS[preset];
   if (!p) throw new Error(`不支持的镜像预设：${preset}`);
-  const curNet = await readDownloadNetwork().catch(() => ({}));
-  await saveDownloadNetwork({...curNet, npmRegistry: p.npmRegistry, pypiIndexUrl: p.pypiIndexUrl});
+  const curNet = await readDownloadNetwork(home);
+  await saveDownloadNetwork({...curNet, npmRegistry: p.npmRegistry, pypiIndexUrl: p.pypiIndexUrl}, home);
   await writeJsonAtomic(mirrorMetaPath(home), {preset: p.id, goProxy: p.goProxy, rustupDistServer: p.rustupDistServer, rustupUpdateRoot: p.rustupUpdateRoot});
   await fs.rm(path.join(toolchainsRoot(home), "version-cache"), {recursive: true, force: true}).catch(() => {});
   await writeToolchainProfile(home);
@@ -1052,7 +1118,11 @@ export async function getCacheStats(home) {
   return {ok: true, totalBytes, entries};
 }
 
-export async function cleanCaches({home, ids = [], onAptExec = null} = {}) {
+export async function cleanCaches(options = {}) {
+  return withToolchainOperation("cache", () => cleanSelectedCaches(options));
+}
+
+async function cleanSelectedCaches({home, ids = [], onAptExec = null} = {}) {
   const stats = await getCacheStats(home);
   const selected = ids.length ? stats.entries.filter(e => ids.includes(e.id)) : stats.entries.filter(e => e.id !== "gradle");
   let freedBytes = 0;
@@ -1065,7 +1135,8 @@ export async function cleanCaches({home, ids = [], onAptExec = null} = {}) {
       } else {
         await fs.rm(e.path, {recursive: true, force: true});
       }
-      freedBytes += e.bytes;
+      const afterBytes = await dirSizeBytes(e.path, 4);
+      freedBytes += Math.max(0, e.bytes - afterBytes);
     } catch {}
   }
   return {ok: true, freedBytes, after: await getCacheStats(home)};

@@ -132,6 +132,7 @@ class TurnBlockIncrementalCache {
         items: List<TimelineItem>,
         turnDurations: Map<String, Long>,
         running: Boolean,
+        checkCancelled: () -> Unit = {},
     ): List<TurnBlock> {
         if (items.isEmpty()) {
             previous = emptyMap()
@@ -142,6 +143,7 @@ class TurnBlockIncrementalCache {
         val out = ArrayList<TurnBlock>(cap)
         var cursor = 0
         while (cursor < items.size) {
+            checkCancelled()
             val idx = out.size
             val user = items[cursor] as? TimelineItem.UserMessage
             if (user != null) cursor++
@@ -783,7 +785,6 @@ private fun CodexTurnTrace(
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .clip(D.shape(8.dp))
                 .clickable(enabled = block.traceItems.isNotEmpty()) { userOverride = !open }
                 .padding(vertical = 4.dp, horizontal = 2.dp),
@@ -961,15 +962,14 @@ private fun FramelessActivityCluster(
         label = "clusterBorder",
     )
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier,
         shape = D.shape(11.dp),
         color = clusterBg,
         border = BorderStroke(0.75.dp, clusterBorder),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .clip(D.shape(10.dp))
                     .clickable { open = !open }
                     .padding(vertical = 6.dp, horizontal = 8.dp),
@@ -987,7 +987,7 @@ private fun FramelessActivityCluster(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 13.5.dp)
             }
@@ -1035,7 +1035,6 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .clip(D.shape(7.dp))
                 .background(if (showOutput) G.surface.copy(alpha = 0.8f) else Color.Transparent)
                 .clickable { showOutput = !showOutput }
@@ -1058,8 +1057,9 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                 color = if (showOutput) G.ink else G.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f, fill = false),
             )
+            AnimatedChevron(expanded = showOutput, tint = G.inkSubtle, size = 12.5.dp)
             item.durationMs?.takeIf { it >= 200L }?.let { ms ->
                 Text(formatCompactDuration(ms), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
             }
@@ -1068,7 +1068,6 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                     TagPill("exit $code", fg = G.danger, bg = G.dangerTint)
                 }
             }
-            AnimatedChevron(expanded = showOutput, tint = G.inkSubtle, size = 12.5.dp)
         }
         AnimatedExpandable(expanded = showOutput) {
             Surface(
@@ -1194,7 +1193,7 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
     val names = remember(item.changes, cwd) {
         item.changes.joinToString("、") { stripCwdPrefix(it.path, cwd).substringAfterLast('/') }.ifBlank { "文件修改" }
     }
-    val stats = remember(item.changes) {
+    val stats by rememberBackgroundValue(0 to 0, item.changes) {
         var a = 0; var r = 0
         for (c in item.changes) { val (ca, cr) = diffStats(c.diff); a += ca; r += cr }
         a to r
@@ -1202,7 +1201,6 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .clip(D.shape(7.dp))
                 .background(if (open) G.surface.copy(alpha = 0.85f) else Color.Transparent)
                 .clickable { open = !open }
@@ -1218,18 +1216,18 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
                 tint = if (item.status == ItemStatus.FAILED) G.danger else if (item.status == ItemStatus.RUNNING) G.warning else G.accent,
                 modifier = Modifier.size(13.5.dp),
             )
-            Text(names, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(names, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
             if (stats.first > 0) {
                 Text("+${stats.first}", fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = G.diffAddedInk, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(G.diffAddedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
             if (stats.second > 0) {
                 Text("-${stats.second}", fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = G.diffRemovedInk, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(G.diffRemovedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
-            AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
         }
         AnimatedExpandable(expanded = open) {
             Column(Modifier.padding(top = 4.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                item.changes.forEach { DiffView(it, inlineCompact = true) }
+                InlineDiffList(item.changes)
             }
         }
     }
@@ -1249,7 +1247,6 @@ private fun CompactToolRow(
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
                 .clip(D.shape(7.dp))
                 .background(if (open) G.surface.copy(alpha = 0.85f) else Color.Transparent)
                 .clickable { open = !open }
@@ -1269,7 +1266,8 @@ private fun CompactToolRow(
                 modifier = Modifier.size(13.5.dp),
             )
             Text(meta.badge, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium)
-            Text(summary, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(summary, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
             if (widgetArtifact != null && onOpenArtifact != null) {
                 TagPill("预览", fg = G.accent, bg = G.accentContainer, onClick = { onOpenArtifact(widgetArtifact) })
             }
@@ -1284,7 +1282,6 @@ private fun CompactToolRow(
             if (item.status == ItemStatus.FAILED) {
                 Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.danger, modifier = Modifier.size(12.dp))
             }
-            AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
         }
         AnimatedExpandable(expanded = open) {
             Column(Modifier.padding(top = 4.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -4,7 +4,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import {execFile} from "node:child_process";
 import {promisify} from "node:util";
-import {githubDownloadUrl} from "./download-network.mjs";
+import {githubDownloadUrl, downloadText, readDownloadNetwork} from "./download-network.mjs";
+import {AsyncLocalStorage} from "node:async_hooks";
+import {createHash, randomUUID} from "node:crypto";
+
+const requests = new AsyncLocalStorage();
+const descending = (a, b) => b.localeCompare(a, undefined, {numeric: true});
+function cacheContext() {
+  return createHash("sha256").update(JSON.stringify({schema: 5, arch: process.arch, platform: process.platform, network: requests.getStore()?.config || {}})).digest("hex");
+}
 
 const execFileAsync = promisify(execFile);
 const CACHE_TTL_MS = 15 * 60_000;
@@ -20,7 +28,7 @@ async function readVersionCache(home, id) {
   const file = path.join(home, ".galiais", "toolchains", "version-cache", `${id}.json`);
   try {
     const data = JSON.parse(await fs.readFile(file, "utf8"));
-    if (data && Date.now() - Number(data.fetchedAt || 0) < CACHE_TTL_MS && Array.isArray(data.versions)) {
+    if (data?.context === cacheContext() && Date.now() - Number(data.fetchedAt || 0) < CACHE_TTL_MS && Array.isArray(data.versions)) {
       return data.versions;
     }
   } catch {}
@@ -30,30 +38,24 @@ async function readVersionCache(home, id) {
 async function writeVersionCache(home, id, versions) {
   const dir = path.join(home, ".galiais", "toolchains", "version-cache");
   await fs.mkdir(dir, {recursive: true, mode: 0o700});
-  await fs.writeFile(path.join(dir, `${id}.json`), JSON.stringify({fetchedAt: Date.now(), versions}, null, 2), "utf8").catch(() => {});
+  const dest = path.join(dir, `${id}.json`), tmp = `${dest}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(tmp, JSON.stringify({context: cacheContext(), fetchedAt: Date.now(), versions}), {mode: 0o600});
+    await fs.rename(tmp, dest);
+  } finally { await fs.rm(tmp, {force: true}); }
 }
 
-async function fetchJson(url, timeoutMs = 15_000) {
-  const res = await fetch(url, {
-    headers: {"user-agent": "Solbraid-Toolchain-Studio/2.0"},
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.json();
+async function fetchJson(url, timeoutMs = 20_000) {
+  return JSON.parse(await fetchText(url, timeoutMs));
 }
 
-async function fetchText(url, timeoutMs = 15_000) {
-  const res = await fetch(url, {
-    headers: {"user-agent": "Solbraid-Toolchain-Studio/2.0"},
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return await res.text();
+async function fetchText(url, timeoutMs = 20_000) {
+  return downloadText(url, {...requests.getStore(), timeoutMs});
 }
 
 async function fetchGoVersions() {
   const goArch = process.arch === "arm64" ? "arm64" : "amd64";
-  const mirrors = ["https://golang.google.cn/dl", "https://go.dev/dl"];
+  const mirrors = ["https://go.dev/dl", "https://golang.google.cn/dl"];
   for (const base of mirrors) {
     try {
       const releases = await fetchJson(`${base}/?mode=json&include=all`);
@@ -126,7 +128,7 @@ async function fetchNodeVersions(dlNet = {}) {
         // 严格过滤 alpha/beta/rc/nightly 预发布构建，仅列正式发布版本
         if (!/^\d+\.\d+\.\d+$/.test(ver)) continue;
         const major = Number(ver.split(".")[0]) || 0;
-        if (major < 16) break;
+        if (major < 16 || (Array.isArray(item.files) && !item.files.includes(`linux-${nodeArch}`))) continue;
         const cnt = seenMajor.get(major) || 0;
         if (cnt >= 3) continue;
         seenMajor.set(major, cnt + 1);
@@ -148,9 +150,8 @@ async function fetchNodeVersions(dlNet = {}) {
   throw new Error("无法获取 Node.js 版本索引");
 }
 
-async function fetchJavaVersions() {
+async function fetchJavaVersions(features = [25, 21, 17, 11, 8]) {
   const jdkArch = process.arch === "arm64" ? "aarch64" : "x64";
-  const features = [25, 21, 17, 11, 8];
   const ltsSet = new Set([25, 21, 17, 11, 8]);
   const results = await Promise.all(features.map(async feat => {
     try {
@@ -170,22 +171,20 @@ async function fetchJavaVersions() {
   }));
   const valid = results.filter(Boolean);
   if (valid.length) return valid;
-  return [
-    {version: "21", channel: "LTS (JDK 21)", url: `https://api.adoptium.net/v3/binary/latest/21/ga/linux/${jdkArch}/jdk/hotspot/normal/eclipse`, filename: "temurin-21.tar.gz", sha256: "", sizeBytes: 195 * 1024 * 1024},
-    {version: "17", channel: "LTS (JDK 17)", url: `https://api.adoptium.net/v3/binary/latest/17/ga/linux/${jdkArch}/jdk/hotspot/normal/eclipse`, filename: "temurin-17.tar.gz", sha256: "", sizeBytes: 185 * 1024 * 1024},
-    {version: "11", channel: "LTS (JDK 11)", url: `https://api.adoptium.net/v3/binary/latest/11/ga/linux/${jdkArch}/jdk/hotspot/normal/eclipse`, filename: "temurin-11.tar.gz", sha256: "", sizeBytes: 180 * 1024 * 1024},
-  ];
+  throw new Error("无法获取 Temurin JDK 发布清单，请检查下载网络配置");
 }
 
 async function fetchPnpmVersions(dlNet = {}) {
-  const bases = [dlNet.npmRegistry, "https://registry.npmmirror.com", "https://registry.npmjs.org"].filter(Boolean);
+  const bases = [dlNet.npmRegistry || "https://registry.npmjs.org"].filter(Boolean);
   for (const base of bases) {
     try {
       const meta = await fetchJson(`${base.replace(/\/+$/, "")}/pnpm`, 12_000);
-      const vers = Object.keys(meta.versions || {}).filter(v => /^\d+\.\d+\.\d+$/.test(v)).reverse();
+      const vers = Object.keys(meta.versions || {}).filter(v => /^\d+\.\d+\.\d+$/.test(v)).sort(descending);
       const out = [];
       const seenMinor = new Map();
-      for (const v of vers) {
+      const latest = meta["dist-tags"]?.latest;
+      const ordered = vers.includes(latest) ? [latest, ...vers.filter(v => v !== latest)] : vers;
+      for (const v of ordered) {
         const major = Number(v.split(".")[0]);
         if (major < 8) break;
         const minor = v.split(".").slice(0, 2).join(".");
@@ -197,96 +196,113 @@ async function fetchPnpmVersions(dlNet = {}) {
       if (out.length) return out;
     } catch {}
   }
-  return [
-    {version: "10.6.5", channel: "stable", sizeBytes: 14 * 1024 * 1024},
-    {version: "9.15.5", channel: "LTS 9.x", sizeBytes: 14 * 1024 * 1024},
-    {version: "8.15.9", channel: "archive", sizeBytes: 14 * 1024 * 1024},
-  ];
+  throw new Error("无法获取 pnpm 版本列表，请检查 npm 源和代理设置");
 }
 
-async function fetchBunVersions(dlNet = {}) {
-  const bunArch = process.arch === "arm64" ? "aarch64" : "x64";
-  try {
-    const rels = await fetchJson("https://api.github.com/repos/oven-sh/bun/releases?per_page=18", 12_000);
-    const out = [];
-    for (const r of rels) {
-      if (r.draft || r.prerelease) continue;
-      const ver = String(r.tag_name || "").replace(/^bun-v/, "");
-      if (!ver) continue;
-      const rawUrl = `https://github.com/oven-sh/bun/releases/download/bun-v${ver}/bun-linux-${bunArch}.zip`;
-      out.push({
-        version: ver,
-        channel: out.length === 0 ? "stable" : "archive",
-        url: githubDownloadUrl(rawUrl, dlNet),
-        filename: `bun-linux-${bunArch}-${ver}.zip`,
-        sha256: "",
-        sizeBytes: 36 * 1024 * 1024,
-      });
-      if (out.length >= 15) break;
-    }
-    if (out.length) return out;
-  } catch {}
-  try {
-    const atom = await fetchText("https://github.com/oven-sh/bun/releases.atom", 12_000);
-    const vers = [...atom.matchAll(/<title>Bun v(\d+\.\d+\.\d+)<\/title>/gi)].map(m => m[1]);
-    const uniq = [...new Set(vers)].slice(0, 15);
-    if (uniq.length) {
-      return uniq.map((ver, idx) => ({
-        version: ver,
-        channel: idx === 0 ? "stable" : "archive",
-        url: githubDownloadUrl(`https://github.com/oven-sh/bun/releases/download/bun-v${ver}/bun-linux-${bunArch}.zip`, dlNet),
-        filename: `bun-linux-${bunArch}-${ver}.zip`,
-        sha256: "",
-        sizeBytes: 36 * 1024 * 1024,
-      }));
-    }
-  } catch {}
-  return [
-    {version: "1.2.4", channel: "stable", url: githubDownloadUrl(`https://github.com/oven-sh/bun/releases/download/bun-v1.2.4/bun-linux-${bunArch}.zip`, dlNet), filename: `bun-linux-${bunArch}-1.2.4.zip`, sha256: "", sizeBytes: 36 * 1024 * 1024},
-    {version: "1.1.45", channel: "archive", url: githubDownloadUrl(`https://github.com/oven-sh/bun/releases/download/bun-v1.1.45/bun-linux-${bunArch}.zip`, dlNet), filename: `bun-linux-${bunArch}-1.1.45.zip`, sha256: "", sizeBytes: 35 * 1024 * 1024},
-  ];
+async function githubVersion(repo, tag, filename, version) {
+  const release = await fetchJson(`https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`);
+  const asset = release.assets?.find(a => a.name === filename);
+  if (!asset?.browser_download_url) throw new Error(`上游未发布适用于本机的 ${filename}`);
+  return {version, channel: "custom", url: asset.browser_download_url, filename, sizeBytes: asset.size || 0,
+    sha256: /^sha256:([a-f0-9]{64})$/i.exec(asset.digest || "")?.[1] || "",
+    checksumUrl: release.assets.find(a => a.name === filename + ".sha256")?.browser_download_url || ""};
+}
+
+async function githubVersions(repo, assetName, versionFromTag, limit = 18) {
+  let releases;
+  try { releases = await fetchJson(`https://api.github.com/repos/${repo}/releases?per_page=${limit}`); }
+  catch (error) {
+    requests.getStore()?.signal?.throwIfAborted();
+    // Public Atom feeds work through download mirrors and are not subject to the
+    // GitHub API's anonymous rate limit. Never substitute hardcoded old releases.
+    const feed = await fetchText(`https://github.com/${repo}/releases.atom`);
+    const tags = [...new Set([...feed.matchAll(/\/releases\/tag\/([^"<]+)/g)].map(m => decodeURIComponent(m[1])))];
+    const versions = tags.map(tag => ({tag, version: versionFromTag(tag)})).filter(v => v.version && VALID_VERSION_RE.test(v.version));
+    if (!versions.length) throw error;
+    return versions.slice(0, limit).map(({tag, version}, i) => {
+      const filename = assetName(version);
+      const url = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${filename}`;
+      return {version, channel: i ? "archive" : "stable", url, filename, sha256: "",
+        checksumUrl: repo === "JetBrains/kotlin" ? url + ".sha256" : "", sizeBytes: 0};
+    });
+  }
+  const out = [];
+  for (const release of releases) {
+    if (release.draft || release.prerelease) continue;
+    const version = versionFromTag(release.tag_name || "");
+    if (!version || !VALID_VERSION_RE.test(version)) continue;
+    const asset = release.assets?.find(a => a.name === assetName(version));
+    if (!asset?.browser_download_url) continue;
+    const sha = /^sha256:([a-f0-9]{64})$/i.exec(asset.digest || "")?.[1] || "";
+    const checksum = release.assets?.find(a => a.name === asset.name + ".sha256");
+    out.push({version, channel: out.length ? "archive" : "stable", url: asset.browser_download_url,
+      filename: asset.name, sha256: sha, checksumUrl: checksum?.browser_download_url || "", sizeBytes: asset.size || 0});
+  }
+  if (!out.length) throw new Error(`上游没有发布适用于 ${process.arch} 的 ${repo} 安装包`);
+  return out;
+}
+
+async function fetchBunVersions() {
+  const arch = process.arch === "arm64" ? "aarch64" : "x64-baseline";
+  return githubVersions("oven-sh/bun", () => `bun-linux-${arch}.zip`, tag => /^bun-v(\d+\.\d+\.\d+)$/.exec(tag)?.[1]);
+}
+
+function xmlValue(xml, tag) { return new RegExp(`<${tag}[^>]*>([\\s\\S]*?)</${tag}>`).exec(xml)?.[1]?.trim() || ""; }
+
+export function parseAndroidRepository(xml) {
+  const packages = new Map();
+  for (const match of xml.matchAll(/<remotePackage\s+path="([^"]+)"[^>]*>([\s\S]*?)<\/remotePackage>/g)) {
+    const [, id, body] = match;
+    if (/obsolete="true"/.test(match[0].split(">")[0]) || /<channelRef ref="channel-[1-9]/.test(body)) continue;
+    const archives = [...body.matchAll(/<archive>([\s\S]*?)<\/archive>/g)].map(m => m[1]);
+    const archive = archives.find(a => !xmlValue(a, "host-os") || xmlValue(a, "host-os") === "linux");
+    if (!archive) continue;
+    const filename = xmlValue(archive, "url");
+    if (!filename || !/^[A-Za-z0-9._-]+$/.test(filename)) continue;
+    const checksum = /<checksum type="(sha1|sha256)">([a-f0-9]+)<\/checksum>/i.exec(archive);
+    const licenseId = /<uses-license ref="([^"]+)"/.exec(body)?.[1] || "";
+    const license = [...xml.matchAll(/<license\s+id="([^"]+)"[^>]*>([\s\S]*?)<\/license>/g)].find(m => m[1] === licenseId)?.[2];
+    // Match Android's TrimStringAdapter before hashing; hashing the raw XML text
+    // produces licenses that Gradle and sdkmanager do not recognize as accepted.
+    const licenseText = license?.replace(/&#x([a-f0-9]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+      .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&")
+      .replace(/\r\n?/g, "\n").replace(/(?<=\s)[ \t]*/g, "").replace(/(?<!\n)\n(?!\n)/g, " ").replace(/ +/g, " ").trim();
+    packages.set(id, {id, url: `https://dl.google.com/android/repository/${filename}`, filename,
+      ...(checksum ? {[checksum[1]]: checksum[2]} : {}), sizeBytes: Number(xmlValue(archive, "size")),
+      licenseId, licenseHash: licenseText ? createHash("sha1").update(licenseText).digest("hex") : ""});
+  }
+  return packages;
+}
+
+async function androidRepository() {
+  return parseAndroidRepository(await fetchText("https://dl.google.com/android/repository/repository2-3.xml"));
 }
 
 async function fetchAndroidSdkVersions() {
-  try {
-    const xml = await fetchText("https://dl.google.com/android/repository/repository2-3.xml", 15_000);
-    const cmds = [...xml.matchAll(/commandlinetools-linux-(\d+)_latest\.zip/g)]
-      .map(m => ({num: Number(m[1]), file: m[0]}))
-      .sort((a, b) => b.num - a.num);
-    const cmdFile = cmds[0]?.file || "commandlinetools-linux-11076708_latest.zip";
-    const cmdUrl = `https://dl.google.com/android/repository/${cmdFile}`;
-    const apis = [...new Set([...xml.matchAll(/path="platforms;android-(\d+)"/g)].map(m => Number(m[1])))]
-      .filter(n => n >= 28)
-      .sort((a, b) => b - a);
-    const bts = [...new Set([...xml.matchAll(/path="build-tools;(\d+\.\d+\.\d+)"/g)].map(m => m[1]))]
-      .sort((a, b) => b.localeCompare(a, undefined, {numeric: true}));
-    if (apis.length) {
-      return apis.slice(0, 10).map((api, idx) => {
-        const matchBt = bts.find(b => b.startsWith(`${api}.`)) || bts[0] || `${api}.0.0`;
-        return {
-          version: `android-${api}`,
-          channel: idx === 0 ? "stable" : `API ${api}`,
-          url: cmdUrl,
-          cmdlineToolsUrl: cmdUrl,
-          buildToolsVersion: matchBt,
-          filename: cmdFile,
-          sha256: "",
-          sizeBytes: 185 * 1024 * 1024,
-        };
-      });
-    }
-  } catch {}
-  const fallbackCmd = "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip";
-  return [36, 35, 34, 33, 31].map((api, idx) => ({
-    version: `android-${api}`,
-    channel: idx === 0 ? "stable" : `API ${api}`,
-    url: fallbackCmd,
-    cmdlineToolsUrl: fallbackCmd,
-    buildToolsVersion: `${api}.0.0`,
-    filename: "commandlinetools-linux-latest.zip",
-    sha256: "",
-    sizeBytes: 185 * 1024 * 1024,
-  }));
+  const packages = await androidRepository();
+  // Google CLI 23 replaced sdkmanager with a native x86_64 launcher.
+  // Revision 19 is a Java launcher compatible with Linux ARM64.
+  const cmd = packages.get(process.arch === "arm64" ? "cmdline-tools;19.0" : "cmdline-tools;latest");
+  if (!cmd) throw new Error("Android 仓库缺少 Linux command-line tools");
+  const bts = [...packages.keys()].filter(k => /^build-tools;\d+\.\d+\.\d+$/.test(k)).map(k => k.split(";")[1]).sort(descending);
+  const apis = [...packages.keys()].filter(k => /^platforms;android-\d+$/.test(k)).map(k => k.split(";")[1]).sort(descending);
+  return apis.slice(0, 12).map((version, i) => ({...cmd, version, channel: i ? "archive" : "stable",
+    cmdlineToolsUrl: cmd.url, buildToolsVersion: bts.find(v => v === version.replace("android-", "") + ".0.0") || bts.find(v => v.startsWith(version.replace("android-", "") + ".")) || bts[0] || ""}));
+}
+
+export async function resolveAndroidPackages({home, ids, dlNet, env = process.env, signal}) {
+  return requests.run({config: dlNet ?? await readDownloadNetwork(home), env, signal}, async () => {
+    const packages = await androidRepository();
+    return ids.map(id => {
+      const key = process.arch === "arm64" && id === "cmdline-tools;latest" ? "cmdline-tools;19.0" : id;
+      const pkg = packages.get(key);
+      if (!pkg) throw new Error(`Android 上游未发布组件：${id}`);
+      if (process.arch === "arm64" && /^(platform-tools|ndk;|cmake;|emulator)/.test(id))
+        throw new Error(`Android 官方 ${id} 仅提供 x86_64 Linux 主机工具，无法在 ARM64 本机执行`);
+      return {...pkg, id};
+    });
+  });
 }
 
 async function fetchGradleVersions() {
@@ -306,7 +322,7 @@ async function fetchGradleVersions() {
     out.push({
       version: ver,
       channel: out.length === 0 ? "stable" : "archive",
-      url: x.downloadUrl,
+      url: (requests.getStore()?.config.githubMirrorPrefix && x.downloadUrl.startsWith("https://services.gradle.org/")) ? `https://github.com/gradle/gradle-distributions/releases/download/v${ver}/gradle-${ver}-bin.zip` : x.downloadUrl,
       checksumUrl: x.checksumUrl || `${x.downloadUrl}.sha256`,
       filename: `gradle-${ver}-bin.zip`,
       sha256: "",
@@ -318,45 +334,8 @@ async function fetchGradleVersions() {
   throw new Error("无法获取 Gradle 官方历史版本列表");
 }
 
-async function fetchKotlinVersions(dlNet = {}) {
-  const preferCn = (dlNet.npmRegistry || "").includes("npmmirror");
-  const urls = preferCn
-    ? [
-      "https://maven.aliyun.com/repository/public/org/jetbrains/kotlin/kotlin-compiler/maven-metadata.xml",
-      "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-compiler/maven-metadata.xml",
-    ]
-    : [
-      "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-compiler/maven-metadata.xml",
-      "https://maven.aliyun.com/repository/public/org/jetbrains/kotlin/kotlin-compiler/maven-metadata.xml",
-    ];
-  for (const metaUrl of urls) {
-    try {
-      const xml = await fetchText(metaUrl, 12_000);
-      const vers = [...xml.matchAll(/<version>(\d+\.\d+\.\d+)<\/version>/g)].map(m => m[1]).reverse();
-      const out = [];
-      const seenMinor = new Map();
-      for (const ver of vers) {
-        const major = Number(ver.split(".")[0]) || 0;
-        const minorNum = Number(ver.split(".")[1]) || 0;
-        if (major < 1 || (major === 1 && minorNum < 8)) break;
-        const minor = `${major}.${minorNum}`;
-        if ((seenMinor.get(minor) || 0) >= 2) continue;
-        seenMinor.set(minor, (seenMinor.get(minor) || 0) + 1);
-        const rawUrl = `https://github.com/JetBrains/kotlin/releases/download/v${ver}/kotlin-compiler-${ver}.zip`;
-        out.push({
-          version: ver,
-          channel: out.length === 0 ? "stable" : "archive",
-          url: githubDownloadUrl(rawUrl, dlNet),
-          filename: `kotlin-compiler-${ver}.zip`,
-          sha256: "",
-          sizeBytes: 86 * 1024 * 1024,
-        });
-        if (out.length >= 20) break;
-      }
-      if (out.length) return out;
-    } catch {}
-  }
-  throw new Error("无法获取 Kotlin 官方版本索引");
+async function fetchKotlinVersions() {
+  return githubVersions("JetBrains/kotlin", ver => `kotlin-compiler-${ver}.zip`, tag => /^v(\d+\.\d+\.\d+)$/.exec(tag)?.[1]);
 }
 
 async function fetchMavenVersions(dlNet = {}) {
@@ -367,7 +346,7 @@ async function fetchMavenVersions(dlNet = {}) {
   for (const base of bases) {
     try {
       const xml = await fetchText(`${base}/org/apache/maven/apache-maven/maven-metadata.xml`, 12_000);
-      const vers = [...xml.matchAll(/<version>(\d+\.\d+\.\d+)<\/version>/g)].map(m => m[1]).reverse();
+      const vers = [...xml.matchAll(/<version>(\d+\.\d+\.\d+)<\/version>/g)].map(m => m[1]).sort(descending);
       const out = [];
       const seenMinor = new Map();
       for (const ver of vers) {
@@ -447,68 +426,32 @@ async function fetchDartVersions(dlNet = {}) {
       sizeBytes: 250 * 1024 * 1024,
     };
   };
-  try {
-    const list = await fetchJson("https://storage.googleapis.com/storage/v1/b/dart-archive/o?prefix=channels/stable/release/&delimiter=/&maxResults=300", 12_000);
-    const vers = (list.prefixes || [])
-      .map(p => p.split("/").filter(Boolean).pop())
-      .filter(v => /^\d+\.\d+\.\d+$/.test(v))
-      .sort((a, b) => b.localeCompare(a, undefined, {numeric: true}));
-    const out = [];
-    const seenMinor = new Map();
-    for (const ver of vers) {
-      const major = Number(ver.split(".")[0]) || 0;
-      if (major < 3) break;
-      const minor = ver.split(".").slice(0, 2).join(".");
-      if ((seenMinor.get(minor) || 0) >= 2) continue;
-      seenMinor.set(minor, (seenMinor.get(minor) || 0) + 1);
-      out.push(buildEntry(ver, out.length));
-      if (out.length >= 20) break;
-    }
-    if (out.length) return out;
-  } catch {}
-  try {
-    const latest = await fetchJson(`${dlBase}/channels/stable/release/latest/VERSION`, 10_000);
-    const lv = String(latest?.version || "").trim();
-    const fallbacks = [...new Set([lv, "3.7.2", "3.6.2", "3.5.4", "3.4.4"].filter(v => /^\d+\.\d+\.\d+$/.test(v)))];
-    return fallbacks.map((ver, idx) => buildEntry(ver, idx));
-  } catch {}
-  return ["3.7.2", "3.6.2", "3.5.4", "3.4.4"].map((ver, idx) => buildEntry(ver, idx));
+  const latest = await fetchJson(`${dlBase}/channels/stable/release/latest/VERSION`);
+  const current = assertSafeVersion(latest.version);
+  const versions = new Set([current]);
+  // Listing is lexicographic and paginated; always seed the actual latest release.
+  if (!preferCn) {
+    let token = "";
+    do {
+      const list = await fetchJson("https://storage.googleapis.com/storage/v1/b/dart-archive/o?prefix=channels/stable/release/&delimiter=/&maxResults=1000" + (token ? "&pageToken=" + encodeURIComponent(token) : ""));
+      for (const p of list.prefixes || []) {
+        const v = p.split("/").filter(Boolean).pop();
+        if (/^3\.\d+\.\d+$/.test(v)) versions.add(v);
+      }
+      token = list.nextPageToken || "";
+    } while (token);
+  }
+  const seen = new Map();
+  return [...versions].sort(descending).filter(v => {
+    const minor = v.split(".").slice(0, 2).join(".");
+    const count = seen.get(minor) || 0; seen.set(minor, count + 1); return count < 2;
+  }).slice(0, 20).map(buildEntry);
 }
 
-async function fetchWasiSdkVersions(dlNet = {}) {
-  const wasiArch = process.arch === "arm64" ? "arm64" : "x86_64";
-  try {
-    const atom = await fetchText("https://github.com/WebAssembly/wasi-sdk/releases.atom", 12_000);
-    // arm64-linux 原生预编译包从 wasi-sdk 24 起稳定发布
-    const nums = [...new Set([...atom.matchAll(/<title>wasi-sdk-(\d+)<\/title>/g)].map(m => Number(m[1])))]
-      .filter(n => n >= 24)
-      .sort((a, b) => b - a);
-    if (nums.length) {
-      return nums.slice(0, 12).map((n, idx) => {
-        const ver = `${n}.0`;
-        const rawUrl = `https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${n}/wasi-sdk-${ver}-${wasiArch}-linux.tar.gz`;
-        return {
-          version: ver,
-          channel: idx === 0 ? "stable" : "archive",
-          url: githubDownloadUrl(rawUrl, dlNet),
-          filename: `wasi-sdk-${ver}-${wasiArch}-linux.tar.gz`,
-          sha256: "",
-          sizeBytes: 184 * 1024 * 1024,
-        };
-      });
-    }
-  } catch {}
-  return ["25.0", "24.0"].map((ver, idx) => {
-    const n = ver.split(".")[0];
-    return {
-      version: ver,
-      channel: idx === 0 ? "stable" : "archive",
-      url: githubDownloadUrl(`https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${n}/wasi-sdk-${ver}-${wasiArch}-linux.tar.gz`, dlNet),
-      filename: `wasi-sdk-${ver}-${wasiArch}-linux.tar.gz`,
-      sha256: "",
-      sizeBytes: 184 * 1024 * 1024,
-    };
-  });
+async function fetchWasiSdkVersions() {
+  const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+  return githubVersions("WebAssembly/wasi-sdk", ver => `wasi-sdk-${ver}-${arch}-linux.tar.gz`,
+    tag => { const n = /^wasi-sdk-(\d+)$/.exec(tag)?.[1]; return Number(n) >= 24 ? n + ".0" : ""; });
 }
 
 function defaultRustVersions() {
@@ -528,8 +471,9 @@ function defaultRustVersions() {
 
 function defaultPythonVersions() {
   return [
+    {version: "3.14", channel: "stable", sizeBytes: 45 * 1024 * 1024},
     {version: "3.13", channel: "stable", sizeBytes: 42 * 1024 * 1024},
-    {version: "3.12", channel: "LTS 推荐", sizeBytes: 42 * 1024 * 1024},
+    {version: "3.12", channel: "stable", sizeBytes: 42 * 1024 * 1024},
     {version: "3.11", channel: "archive", sizeBytes: 40 * 1024 * 1024},
     {version: "3.10", channel: "archive", sizeBytes: 38 * 1024 * 1024},
     {version: "3.9", channel: "archive", sizeBytes: 36 * 1024 * 1024},
@@ -548,7 +492,14 @@ async function fetchCppAptVersions() {
 }
 
 /** 获取指定编译器的可用版本清单（含最新稳定版与历史归档版本），支持自定义版本。 */
-export async function fetchAvailableVersions({home, id, dlNet = {}, refresh = false} = {}) {
+export async function fetchAvailableVersions({home, id, dlNet, refresh = false, env = process.env, signal} = {}) {
+  if (process.platform !== "linux" || !["arm64", "x64"].includes(process.arch)) throw new Error(`不支持的工具链平台：${process.platform}/${process.arch}`);
+  if (!/^[a-z][a-z0-9-]*$/.test(id || "")) throw new Error("未知工具链");
+  const config = dlNet ?? await readDownloadNetwork(home);
+  return requests.run({config, env: {...env, HOME: home}, signal}, () => fetchVersionIndex({home, id, dlNet: config, refresh}));
+}
+
+async function fetchVersionIndex({home, id, dlNet, refresh}) {
   if (!refresh && id !== "cpp-apt") {
     const cached = await readVersionCache(home, id);
     if (cached) return {ok: true, id, cached: true, versions: cached};
@@ -573,16 +524,23 @@ export async function fetchAvailableVersions({home, id, dlNet = {}, refresh = fa
     case "wasi-sdk": versions = await fetchWasiSdkVersions(dlNet); break;
     default: throw new Error(`未知工具链：${id}`);
   }
+  requests.getStore()?.signal?.throwIfAborted();
+  if (!versions.length) throw new Error(`未找到 ${id} 可用版本`);
   if (id !== "cpp-apt") await writeVersionCache(home, id, versions);
   return {ok: true, id, cached: false, versions};
 }
 
 /** 根据用户选择的版本（或自定义版本号）解析精确下载地址与 SHA-256/SHA-512。 */
-export async function resolveVersionDownload({home, id, version, dlNet = {}} = {}) {
+export async function resolveVersionDownload({home, id, version, dlNet, env = process.env, signal} = {}) {
+  const config = dlNet ?? await readDownloadNetwork(home);
+  return requests.run({config, env: {...env, HOME: home}, signal}, () => resolveDownload({home, id, version, dlNet: config, env, signal}));
+}
+
+async function resolveDownload({home, id, version, dlNet, env, signal}) {
   const requested = version ? assertSafeVersion(version) : "";
   const {versions} = requested
-    ? await fetchAvailableVersions({home, id, dlNet}).catch(() => ({versions: []}))
-    : await fetchAvailableVersions({home, id, dlNet});
+    ? await fetchAvailableVersions({home, id, dlNet, env, signal}).catch(() => ({versions: []}))
+    : await fetchAvailableVersions({home, id, dlNet, env, signal});
   if (!requested) {
     const picked = versions.find(v => /stable|lts|current|channel/i.test(v.channel)) || versions[0];
     if (!picked) throw new Error(`未找到 ${id} 可用版本`);
@@ -591,14 +549,26 @@ export async function resolveVersionDownload({home, id, version, dlNet = {}} = {
   const normalizedReq = id === "android-sdk" && /^\d+$/.test(requested) ? `android-${requested}` : requested;
   const exact = versions.find(v => v.version === normalizedReq || v.version === normalizedReq.replace(/^v|^go/, ""));
   if (exact) return exact;
+  signal?.throwIfAborted();
   // 支持用户输入不在缓存列表中的精确历史版本号
   const clean = normalizedReq.replace(/^v|^go/, "");
   const goArch = process.arch === "arm64" ? "arm64" : "amd64";
   const nodeArch = process.arch === "arm64" ? "arm64" : "x64";
   const gnuArch = process.arch === "arm64" ? "aarch64" : "x86_64";
+  if (id === "java") {
+    if (/^\d+$/.test(clean)) return (await fetchJavaVersions([Number(clean)]))[0];
+    const arch = process.arch === "arm64" ? "aarch64" : "x64";
+    const entries = await fetchJson(`https://api.adoptium.net/v3/assets/version/${encodeURIComponent("[" + clean + "," + clean + "]")}?architecture=${arch}&image_type=jdk&os=linux&vendor=eclipse`);
+    const pkg = entries[0]?.binaries?.[0]?.package;
+    if (!pkg?.link) throw new Error(`没有适用于本机架构的 JDK ${clean}`);
+    return {version: clean, url: pkg.link, filename: pkg.name, sha256: pkg.checksum};
+  }
   if (id === "go") {
-    const base = (dlNet.npmRegistry || "").includes("npmmirror") ? "https://golang.google.cn/dl" : "https://go.dev/dl";
-    return {version: clean, channel: "custom", url: `${base}/go${clean}.linux-${goArch}.tar.gz`, filename: `go${clean}.linux-${goArch}.tar.gz`, sha256: "", sizeBytes: 0};
+    const base = "https://go.dev/dl";
+    const releases = await fetchJson(base + "/?mode=json&include=all");
+    const file = releases.find(r => r.version === "go" + clean)?.files?.find(f => f.os === "linux" && f.arch === goArch && f.kind === "archive");
+    if (!file?.filename) throw new Error(`Go 官方未发布本机架构的 ${clean} 版本`);
+    return {version: clean, channel: "custom", url: base + "/" + file.filename, filename: file.filename, sha256: file.sha256, sizeBytes: file.size};
   }
   if (id === "node") {
     const base = (dlNet.npmRegistry || "").includes("npmmirror") ? "https://npmmirror.com/mirrors/node" : "https://nodejs.org/dist";
@@ -606,19 +576,21 @@ export async function resolveVersionDownload({home, id, version, dlNet = {}} = {
     return {version: clean, channel: "custom", url: `${base}/v${clean}/${filename}`, shasumsUrl: `${base}/v${clean}/SHASUMS256.txt`, filename, sha256: "", sizeBytes: 0};
   }
   if (id === "zig") {
-    return {version: clean, channel: "custom", url: `https://ziglang.org/download/${clean}/zig-linux-${gnuArch}-${clean}.tar.xz`, filename: `zig-linux-${gnuArch}-${clean}.tar.xz`, sha256: "", sizeBytes: 0};
+    const index = await fetchJson("https://ziglang.org/download/index.json");
+    const file = (index[clean] || Object.values(index).find(v => v.version === clean))?.[`${gnuArch}-linux`];
+    if (!file?.tarball) throw new Error(`Zig 官方未发布本机架构的 ${clean} 版本`);
+    return {version: clean, channel: "custom", url: file.tarball, filename: path.basename(file.tarball), sha256: file.shasum, sizeBytes: Number(file.size)};
   }
   if (id === "bun") {
-    const bunArch = process.arch === "arm64" ? "aarch64" : "x64";
-    return {version: clean, channel: "custom", url: githubDownloadUrl(`https://github.com/oven-sh/bun/releases/download/bun-v${clean}/bun-linux-${bunArch}.zip`, dlNet), filename: `bun-linux-${bunArch}-${clean}.zip`, sha256: "", sizeBytes: 0};
+    const arch = process.arch === "arm64" ? "aarch64" : "x64-baseline";
+    return githubVersion("oven-sh/bun", "bun-v" + clean, `bun-linux-${arch}.zip`, clean);
   }
   if (id === "gradle") {
     const u = `https://services.gradle.org/distributions/gradle-${clean}-bin.zip`;
     return {version: clean, channel: "custom", url: u, checksumUrl: `${u}.sha256`, filename: `gradle-${clean}-bin.zip`, sha256: "", sizeBytes: 0};
   }
   if (id === "kotlin") {
-    const rawUrl = `https://github.com/JetBrains/kotlin/releases/download/v${clean}/kotlin-compiler-${clean}.zip`;
-    return {version: clean, channel: "custom", url: githubDownloadUrl(rawUrl, dlNet), filename: `kotlin-compiler-${clean}.zip`, sha256: "", sizeBytes: 0};
+    return githubVersion("JetBrains/kotlin", "v" + clean, `kotlin-compiler-${clean}.zip`, clean);
   }
   if (id === "maven") {
     const base = (dlNet.npmRegistry || "").includes("npmmirror") ? "https://maven.aliyun.com/repository/public" : "https://repo.maven.apache.org/maven2";
@@ -627,7 +599,12 @@ export async function resolveVersionDownload({home, id, version, dlNet = {}} = {
   }
   if (id === "dotnet") {
     const rid = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
-    return {version: clean, channel: "custom", url: `https://builds.dotnet.microsoft.com/dotnet/Sdk/${clean}/dotnet-sdk-${clean}-${rid}.tar.gz`, filename: `dotnet-sdk-${clean}-${rid}.tar.gz`, sha256: "", sizeBytes: 0};
+    const channel = clean.split(".").slice(0, 2).join(".");
+    const meta = await fetchJson(`https://builds.dotnet.microsoft.com/dotnet/release-metadata/${channel}/releases.json`);
+    const sdk = meta.releases?.flatMap(r => [r.sdk, ...(r.sdks || [])]).find(s => s?.version === clean);
+    const file = sdk?.files?.find(f => f.rid === rid && f.name.endsWith(".tar.gz"));
+    if (!file) throw new Error(`.NET 官方未发布本机架构的 SDK ${clean}`);
+    return {version: clean, channel: "custom", url: file.url, filename: path.basename(file.url), sha512: file.hash};
   }
   if (id === "dart") {
     const dartArch = process.arch === "arm64" ? "arm64" : "x64";
@@ -636,16 +613,15 @@ export async function resolveVersionDownload({home, id, version, dlNet = {}} = {
     return {version: clean, channel: "custom", url: u, checksumUrl: `${u}.sha256sum`, filename: `dartsdk-linux-${dartArch}-${clean}.zip`, sha256: "", sizeBytes: 0};
   }
   if (id === "wasi-sdk") {
-    const wasiArch = process.arch === "arm64" ? "arm64" : "x86_64";
-    const tagNum = clean.split(".")[0];
-    const normVer = clean.includes(".") ? clean : `${clean}.0`;
-    const rawUrl = `https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${tagNum}/wasi-sdk-${normVer}-${wasiArch}-linux.tar.gz`;
-    return {version: normVer, channel: "custom", url: githubDownloadUrl(rawUrl, dlNet), filename: `wasi-sdk-${normVer}-${wasiArch}-linux.tar.gz`, sha256: "", sizeBytes: 0};
+    const arch = process.arch === "arm64" ? "arm64" : "x86_64";
+    const ver = clean.includes(".") ? clean : clean + ".0";
+    return githubVersion("WebAssembly/wasi-sdk", "wasi-sdk-" + clean.split(".")[0], `wasi-sdk-${ver}-${arch}-linux.tar.gz`, ver);
   }
   if (id === "android-sdk") {
-    const api = clean.replace(/^android-/, "");
-    const cmdUrl = versions[0]?.cmdlineToolsUrl || "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip";
-    return {version: `android-${api}`, channel: "custom", url: cmdUrl, cmdlineToolsUrl: cmdUrl, buildToolsVersion: `${api}.0.0`, filename: "commandlinetools-linux-latest.zip", sha256: "", sizeBytes: 0};
+    const version = `android-${clean.replace(/^android-/, "")}`;
+    const pkg = (await androidRepository()).get(`platforms;${version}`);
+    if (!pkg || !versions[0]?.buildToolsVersion) throw new Error(`无法解析 Android ${version} 的官方组件版本`);
+    return {...versions[0], version};
   }
   return {version: requested, channel: "custom", url: "", filename: "", sha256: "", sizeBytes: 0};
 }

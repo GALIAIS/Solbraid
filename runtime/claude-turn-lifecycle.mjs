@@ -1,0 +1,24 @@
+// An interrupt acknowledgement does not guarantee a final SDK result. Keep the
+// wait bounded, and terminate only the query that was active when cancelled.
+export async function interruptClaudeTurn(session, {closeSession, onClosed, acknowledgementMs = 5000, graceMs = 2000}) {
+  if (!session.busy || session.closed) return {};
+  const finished = session.turnFinished;
+  session.interruptedTurn = true;
+  const stillRunning = () => session.busy && !session.closed && session.turnFinished === finished;
+  const bounded = async (promise, timeoutMs) => {
+    let timer;
+    try { return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); })]); }
+    finally { clearTimeout(timer); }
+  };
+  let acknowledged = false;
+  try {
+    acknowledged = await bounded(Promise.resolve().then(() => session.query.interrupt({cancelQueued: true})).then(() => true), acknowledgementMs);
+  } catch { /* Closing the query below also handles a failed control channel. */ }
+  if (acknowledged && stillRunning()) await bounded(finished, graceMs);
+  if (stillRunning()) {
+    closeSession(session);
+    onClosed(session);
+    return {interrupted: true, closed: true};
+  }
+  return {interrupted: true};
+}

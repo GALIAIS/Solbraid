@@ -1,8 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
+import {execFile} from "node:child_process";
+import {promisify} from "node:util";
 
-const CONFIG_FILE = path.join(process.env.HOME || "/home/agent", ".galiais", "download-network.json");
+const execFileAsync = promisify(execFile);
+
+const configFile = home => path.join(home || process.env.HOME || "/home/agent", ".galiais", "download-network.json");
 const PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY", "npm_config_proxy", "npm_config_https_proxy", "PIP_PROXY"];
 const SOURCE_KEYS = ["NPM_CONFIG_REGISTRY", "npm_config_registry", "PIP_INDEX_URL", "UV_INDEX_URL", "UV_DEFAULT_INDEX"];
 
@@ -36,7 +40,8 @@ export function normalizeDownloadNetwork(raw = {}) {
   };
 }
 
-export async function readDownloadNetwork() {
+export async function readDownloadNetwork(home) {
+  const CONFIG_FILE = configFile(home);
   let raw;
   try { raw = await fs.readFile(CONFIG_FILE, "utf8"); }
   catch (error) { if (error.code === "ENOENT") return normalizeDownloadNetwork(); throw error; }
@@ -45,7 +50,8 @@ export async function readDownloadNetwork() {
   return normalizeDownloadNetwork(parsed);
 }
 
-export async function saveDownloadNetwork(raw) {
+export async function saveDownloadNetwork(raw, home) {
+  const CONFIG_FILE = configFile(home);
   const config = normalizeDownloadNetwork(raw);
   await fs.mkdir(path.dirname(CONFIG_FILE), {recursive: true});
   const tmp = `${CONFIG_FILE}.${randomUUID()}.tmp`;
@@ -60,12 +66,12 @@ export async function saveDownloadNetwork(raw) {
 export function downloadEnvironment(config, original = process.env) {
   const env = {};
   for (const key of [...PROXY_KEYS, ...SOURCE_KEYS]) {
-    if (original[key] !== undefined) env[key] = original[key];
+    if (original[key] !== undefined) env[key] = PROXY_KEYS.includes(key) && !String(original[key]).trim() ? undefined : original[key];
   }
   const exclusions = new Set([...(original.NO_PROXY || "").split(","), ...(original.no_proxy || "").split(","), "127.0.0.1", "localhost", "::1"].map(s => s.trim()).filter(Boolean));
   env.NO_PROXY = env.no_proxy = [...exclusions].join(",");
-  if (config.proxyUrl || config.proxyMode === "none") {
-    for (const key of PROXY_KEYS) env[key] = config.proxyUrl;
+  if (config.proxyMode === "manual" || config.proxyMode === "none" || (config.proxyMode === "system" && config.proxyUrl)) {
+    for (const key of PROXY_KEYS) env[key] = config.proxyMode === "none" ? undefined : config.proxyUrl;
   }
   if (config.npmRegistry) env.NPM_CONFIG_REGISTRY = env.npm_config_registry = config.npmRegistry;
   if (config.pypiIndexUrl) {
@@ -89,4 +95,36 @@ export function redactNetworkText(value) {
     .replace(/(Bearer\s+)[^\s]+/gi, "$1[redacted]")
     .replace(/((?:api[_-]?key|token|password|authorization)\s*[=:]\s*)[^\s,;]+/gi, "$1[redacted]")
     .replace(/((?:https?|socks5h?):\/\/)[^\s/@]*@/gi, "$1[redacted]@");
+}
+
+/** Use the same transport for indexes, checksums and archives, including SOCKS and IPv4.
+ * -q prevents a developer's ~/.curlrc from changing another user's install behavior.
+ */
+export function downloadCurlArgs(config = {}, {timeoutMs = 600_000} = {}) {
+  return ["-q", "--fail", "--location", "--silent", "--show-error",
+    "--proto", "=http,https", "--proto-redir", "=http,https",
+    "--connect-timeout", "15", "--max-time", String(Math.ceil(timeoutMs / 1000)),
+    "--speed-limit", "1024", "--speed-time", "60",
+    "--retry", "2", "--retry-delay", "1", "--retry-max-time", String(Math.ceil(timeoutMs / 1000)),
+    ...(config.preferIpv4 ? ["--ipv4"] : [])];
+}
+
+export function aptDownloadArgs(config = {}) {
+  const proxy = config.proxyMode === "none" ? "DIRECT" : (config.proxyUrl || "").replace(/^socks5:/, "socks5h:");
+  return [...(config.preferIpv4 ? ["-o", "Acquire::ForceIPv4=true"] : []),
+    ...(proxy ? ["-o", `Acquire::http::Proxy=${proxy}`, "-o", `Acquire::https::Proxy=${proxy}`] : [])];
+}
+
+export async function downloadText(url, {config = {}, env = process.env, signal, timeoutMs = 20_000} = {}) {
+  signal?.throwIfAborted();
+  try {
+    const {stdout} = await execFileAsync("curl", [
+      ...downloadCurlArgs(config, {timeoutMs}), "--max-filesize", "33554432",
+      "--user-agent", "Solbraid-Toolchain-Studio/3.0", "--url", githubDownloadUrl(url, config),
+    ], {env: {...env, ...downloadEnvironment(config, env)}, signal, timeout: timeoutMs + 1500, maxBuffer: 32 * 1024 * 1024});
+    return stdout;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw new Error(redactNetworkText(error.code === "ENOENT" ? "缺少下载工具 curl，请修复本地运行环境" : error.stderr || error.message));
+  }
 }

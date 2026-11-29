@@ -623,7 +623,7 @@ class AppSettings(context: Context) {
                 val item = obj.optJSONObject(role) ?: return@forEach
                 val parsed = RoleRouteConfig.fromJson(item, defaults[role]?.engineId ?: "codex")
                 if (AgentCatalog.find(parsed.engineId) == null) return@forEach
-                defaults[role] = parsed.copy(providerId = parsed.providerId?.takeIf { it in validProviderIds })
+                defaults[role] = parsed.copy(providerId = parsed.providerId?.takeIf { it.isEmpty() || it in validProviderIds })
             }
         } catch (_: Exception) {}
         return defaults

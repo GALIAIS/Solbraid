@@ -220,7 +220,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         } catch (error: EngineException) {
             if (error.code != -32601 || cursor != null) throw error
             val thread = call("thread/read", jsonOf("threadId" to key.id, "includeTurns" to true)).getJSONObject("thread")
-            return mapHistoryTurns(thread.arr("turns").objects(), null)
+            return mapHistoryTurns(key, thread.arr("turns").objects(), null)
         }
         val turns = result.getJSONArray("data").objects().asReversed()
         try {
@@ -230,9 +230,9 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         } catch (error: EngineException) {
             if (error.code != -32601) throw error
             val full = call("thread/turns/list", params.put("itemsView", "full"))
-            return mapHistoryTurns(full.getJSONArray("data").objects().asReversed(), full.str("nextCursor"))
+            return mapHistoryTurns(key, full.getJSONArray("data").objects().asReversed(), full.str("nextCursor"))
         }
-        return mapHistoryTurns(turns, result.str("nextCursor"))
+        return mapHistoryTurns(key, turns, result.str("nextCursor"))
     }
 
     private suspend fun loadTurnItems(key: ConversationKey, turn: JSONObject) {
@@ -259,7 +259,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         turn.put("items", items)
     }
 
-    private suspend fun mapHistoryTurns(turns: List<JSONObject>, nextCursor: String?): ConversationHistoryPage =
+    private suspend fun mapHistoryTurns(key: ConversationKey, turns: List<JSONObject>, nextCursor: String?): ConversationHistoryPage =
         withContext(Dispatchers.Default) {
             val list = ArrayList<TimelineItem>()
             val durs = LinkedHashMap<String, Long>()
@@ -271,9 +271,8 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 var attachedDur = false
                 val turnItems = turn.arr("items").objects()
                 turnItems.forEachIndexed { index, raw ->
-                    val liveReasoning = turn.optString("status") == "inProgress" && index == turnItems.lastIndex &&
-                        raw.optString("type") == "reasoning" && raw.isNull("completedAtMs")
-                    val mapped = mapItem(raw, live = liveReasoning) ?: return@forEachIndexed
+                    val liveOutput = codexHistoryItemIsStreaming(turn.optString("status"), raw, index == turnItems.lastIndex)
+                    val mapped = mapItem(raw, live = liveOutput)?.let { repo.restoreMessageImages(key, it) } ?: return@forEachIndexed
                     if (mapped is TimelineItem.UserMessage && tid != null) {
                         val withDur = if (!attachedDur && durMs != null) {
                             attachedDur = true
@@ -382,7 +381,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         val firstTurn = key.id in newEmptyThreads
         val preview = text.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(80)
             ?: if (attachments.isNotEmpty()) "[图片]" else ""
-        repo.upsertItem(key, TimelineItem.UserMessage(clientId, text, imageCount = attachments.size))
+        repo.upsertItem(key, repo.retainSentImages(key, clientId, text, attachments))
         repo.update(key) { state ->
             if (firstTurn && preview.isNotBlank()) state.copy(summary = state.summary.copy(
                 title = emptyThreadNames[key.id] ?: preview, preview = preview)) else state
@@ -432,7 +431,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         attach(key)
         check(repo.state(key)?.activeTurnId == expectedTurnId) { "原轮次已结束" }
         val clientId = "steer-" + newId()
-        repo.upsertItem(key, TimelineItem.UserMessage(clientId, text, imageCount = attachments.size, turnId = expectedTurnId))
+        repo.upsertItem(key, repo.retainSentImages(key, clientId, text, attachments).copy(turnId = expectedTurnId))
         try {
             call("turn/steer", jsonOf(
                 "threadId" to key.id,
@@ -466,7 +465,8 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     suspend fun listArchived(): List<ConversationSummary> = listThreads(archived = true)
 
     /** 委派用：发送任务并等待这一轮结束，返回最后一条助手回答。 */
-    suspend fun runTask(key: ConversationKey, text: String): String {
+    override suspend fun runTask(key: ConversationKey, text: String): String {
+        check(key.id !in turnWaiters) { "该会话已有任务正在等待完成" }
         val waiter = CompletableDeferred<String>()
         turnWaiters[key.id] = waiter
         try { send(key, text); return waiter.await() } finally { turnWaiters.remove(key.id, waiter) }
@@ -1264,21 +1264,11 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     private fun mapItem(item: JSONObject, live: Boolean): TimelineItem? {
         val id = item.optString("id")
         return when (item.optString("type")) {
-            "userMessage" -> {
-                val text = item.arr("content").objects().joinToString("\n") { input ->
-                    when (input.optString("type")) {
-                        "text" -> input.optString("text")
-                        "mention", "skill" -> "@" + input.optString("name")
-                        "image", "localImage" -> "[图片]"
-                        else -> "[${input.optString("type")}]"
-                    }
-                }
-                TimelineItem.UserMessage(item.str("clientId") ?: id, text)
-            }
+            "userMessage" -> codexUserMessage(item)
             "agentMessage" -> TimelineItem.AgentMessage(
                 id = id,
                 text = item.optString("text"),
-                streaming = live && item.optString("text").isEmpty(),
+                streaming = live,
                 phase = item.str("phase"),
             )
             "reasoning" -> {
@@ -1340,14 +1330,10 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         repo.appendStreamingDelta(key, id, delta, deltaKind, create = create)
     }
 
-    private fun finishReasoning(key: ConversationKey, exceptId: String? = null, endedAt: Long = System.currentTimeMillis()) {
-        repo.flushStreamingDeltas(key)
-        if (repo.state(key)?.items?.any { it is TimelineItem.Reasoning && it.summaryParts != null && it.streaming && it.id != exceptId } != true) return
-        repo.update(key) { state -> state.copy(items = state.items.map { item ->
-            if (item is TimelineItem.Reasoning && item.summaryParts != null && item.streaming && item.id != exceptId)
-                item.copy(streaming = false, completedAtMs = item.completedAtMs ?: endedAt)
-            else item
-        }) }
+    private fun finishTextItems(key: ConversationKey, exceptId: String? = null, endedAt: Long = System.currentTimeMillis()) {
+        repo.finishStreamingItems(key, endedAt) { item ->
+            item.id != exceptId && (item is TimelineItem.AgentMessage || item is TimelineItem.Reasoning)
+        }
     }
 
     private fun appendReasoningSummary(key: ConversationKey, params: JSONObject) {
@@ -1561,7 +1547,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 }
             }
             "turn/completed" -> threadKey?.let { key ->
-                finishReasoning(key)
+                finishTextItems(key)
                 recentlyEndedTurns[key.id] = System.currentTimeMillis()
                 val turn = params.obj("turn") ?: JSONObject()
                 val turnId = turn.str("id")
@@ -1632,7 +1618,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 }
                 turnWaiters.remove(key.id)?.let { waiter ->
                     if (error != null || turn.optString("status") != "completed") waiter.completeExceptionally(IllegalStateException(error?.optString("message") ?: "Codex 任务未完成"))
-                    else waiter.complete(repo.state(key)?.items?.lastOrNull { it is TimelineItem.AgentMessage }?.let { (it as TimelineItem.AgentMessage).text } ?: "")
+                    else waiter.complete(latestTaskReply(repo.state(key)?.items.orEmpty()))
                 }
             }
             "item/autoApprovalReview/completed" -> threadKey?.let { key ->
@@ -1682,12 +1668,16 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             }
             "item/started", "item/completed" -> threadKey?.let { key ->
                 val item = params.obj("item") ?: return
-                if (event.method == "item/started") finishReasoning(key, item.getString("id"),
+                if (event.method == "item/started") finishTextItems(key, item.getString("id"),
                     item.optLong("startedAtMs", 0L).takeIf { it > 0L } ?: System.currentTimeMillis())
                 val mapped = mapItem(item, live = event.method == "item/started") ?: return
                 // 完成事件可能不含流式期间累积的命令输出；UserMessage 则需保留所属 turnId 以支持 thread/revert。
                 val previous = repo.findItem(key, mapped.id)
                 val merged = when {
+                    mapped is TimelineItem.AgentMessage -> mapped.copy(
+                        text = if (!item.has("text") && previous is TimelineItem.AgentMessage) previous.text else mapped.text,
+                        streaming = mapped.streaming && (previous as? TimelineItem.AgentMessage)?.streaming != false,
+                    )
                     mapped is TimelineItem.Reasoning -> {
                         val prior = previous as? TimelineItem.Reasoning
                         mapped.copy(
@@ -1978,7 +1968,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         titleJobs.clear()
         emptyThreadNames.clear()
         newEmptyThreads.clear()
-        repo.conversations.value.keys.filter { it.engine == kind }.forEach { finishReasoning(it) }
+        repo.conversations.value.keys.filter { it.engine == kind }.forEach { finishTextItems(it) }
         attached.clear(); legacyRequests.clear(); submittedOptions.clear(); billedTotalUsage.clear()
         hydratingThreads.clear(); recentlyEndedTurns.clear(); threadProviderIds.clear()
         stepStartedAt.clear(); stepFirstTokenAt.clear(); stepLastTokenAt.clear()

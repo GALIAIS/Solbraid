@@ -888,6 +888,11 @@ class AgentHubController(val repo: ConversationRepository) {
         }
     }
 
+    private fun closeActiveMessage(key: ConversationKey) {
+        val messageId = activeStreamMsgId.remove(key) ?: return
+        repo.finishStreamingItems(key) { it.id == messageId }
+    }
+
     /** 统一收尾外部 Agent 轮次：记录本轮耗时并在缺少细粒度 FileEdit 事件时从 git turnDiff 合成文件变更卡。 */
     internal fun finishTurn(key: ConversationKey, turnDiff: String? = null) {
         clearTurnStream(key)
@@ -1042,11 +1047,22 @@ class AgentHubController(val repo: ConversationRepository) {
                     }
                     val linuxRoot = java.io.File(runtime.app.filesDir, "linux").absolutePath
                     val qRoot = "'" + linuxRoot.replace("'", "'\"'\"'") + "'"
+                    val downloadConfig = settings.state.value.downloadNetwork.validated()
+                    val configuredProxy = downloadConfig.resolvedProxyUrl(detectSystemProxy(runtime.app))
+                    val aptProxy = if (downloadConfig.proxyMode == "none") "DIRECT" else configuredProxy.replaceFirst(Regex("^socks5:"), "socks5h:")
+                    val networkArgs = buildList {
+                        if (downloadConfig.preferIpv4) add("Acquire::ForceIPv4=true")
+                        if (aptProxy.isNotBlank()) {
+                            add("Acquire::http::Proxy=$aptProxy")
+                            add("Acquire::https::Proxy=$aptProxy")
+                        }
+                    }.joinToString(" ") { "-o '" + it.replace("'", "'\"'\"'") + "'" }
+                    val apt = "apt-get $networkArgs".trimEnd()
                     val aptCmd = when (act) {
-                        "update" -> "apt-get update -qq"
-                        "clean" -> "apt-get clean"
-                        "install" -> "apt-get install -y --no-install-recommends ${pkgs.joinToString(" ")}"
-                        else -> "apt-get remove -y ${pkgs.joinToString(" ")}"
+                        "update" -> "$apt update -qq"
+                        "clean" -> "$apt clean"
+                        "install" -> "$apt install -y --no-install-recommends ${pkgs.joinToString(" ")}"
+                        else -> "$apt remove -y ${pkgs.joinToString(" ")}"
                     }
                     val res = aptMutex.withLock {
                         val started = System.currentTimeMillis()
@@ -1460,6 +1476,8 @@ class AgentHubController(val repo: ConversationRepository) {
 
     private fun handleAcpUpdate(key: ConversationKey, update: JSONObject) {
         when (update.optString("sessionUpdate")) {
+            "agent_message_complete" -> closeActiveMessage(key)
+            "agent_thought_complete" -> closeActiveThought(key)
             "agent_message_chunk" -> {
                 val text = update.optJSONObject("content")?.optString("text") ?: update.optString("text")
                 if (text.isEmpty()) return
@@ -1470,12 +1488,17 @@ class AgentHubController(val repo: ConversationRepository) {
             "agent_thought_chunk" -> {
                 val raw = update.optJSONObject("content")?.optString("text") ?: update.optString("text")
                 if (raw.isEmpty()) return
+                closeActiveMessage(key)
                 val id = activeThoughtMsgId.getOrPut(key) { "thought-" + newId() }
                 val now = System.currentTimeMillis()
                 val cleaned = if (raw.contains("\n\n\n")) raw.replace(MULTI_NL_RE, "\n\n") else raw
                 repo.appendStreamingDelta(key, id, cleaned, "reasoning") { TimelineItem.Reasoning(id, "", streaming = true, startedAtMs = now) }
             }
             "tool_call", "tool_call_update" -> {
+                if (update.optString("sessionUpdate") == "tool_call") {
+                    closeActiveMessage(key)
+                    closeActiveThought(key)
+                }
                 val callId = update.str("toolCallId") ?: ("tool-" + newId())
                 val title = update.str("title") ?: ""
                 val kindStr = update.str("kind")?.lowercase().orEmpty()
@@ -1486,11 +1509,6 @@ class AgentHubController(val repo: ConversationRepository) {
                     metaIds += callId
                     if (rawInputObj != null) tryApplyAcpStepChecklist(key, title, rawInputObj)
                     return
-                }
-                if (update.optString("sessionUpdate") == "tool_call") {
-                    // 工具调用到来时切分流式消息段并完结前一段推理链，使思考→工具→再思考→回复层次清晰。
-                    activeStreamMsgId.remove(key)
-                    closeActiveThought(key)
                 }
                 val st = when (update.optString("status").lowercase()) {
                     "completed" -> ItemStatus.COMPLETED
@@ -1995,7 +2013,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val before = repo.state(key)
         val res = runtime.historyRequest(key, null, null)
         val session = res.getJSONObject("session")
-        val (items, restoredSteps) = mapHistory(session)
+        val (items, restoredSteps) = mapHistory(key, session)
         val restoredPlanExpl = session.str("planExplanation")
         val rawModel = session.str("model") ?: settings.state.value.agentModels[kind.id]
         val providerId = if (session.has("providerId")) session.str("providerId") else settings.state.value.agentProviders[kind.id]
@@ -2028,18 +2046,18 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
 
     override suspend fun loadEarlier(key: ConversationKey, cursor: String): ConversationHistoryPage {
         val response = runtime.historyRequest(key, null, cursor)
-        val (items, _) = mapHistory(response.getJSONObject("session"))
+        val (items, _) = mapHistory(key, response.getJSONObject("session"))
         return ConversationHistoryPage(items, response.str("nextCursor"))
     }
 
-    private suspend fun mapHistory(session: JSONObject): Pair<List<TimelineItem>, List<PlanStep>> =
+    private suspend fun mapHistory(key: ConversationKey, session: JSONObject): Pair<List<TimelineItem>, List<PlanStep>> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             val builtItems = buildList {
                 session.arr("messages").objects().forEach { m ->
                     val id = m.str("id") ?: newId()
                     val text = m.optString("text")
                     when (m.optString("role")) {
-                        "user" -> add(TimelineItem.UserMessage(id, text, m.optInt("imageCount", 0)))
+                        "user" -> add(repo.restoreMessageImages(key, hubUserMessage(m)))
                         "thought" -> add(TimelineItem.Reasoning(
                             id = id,
                             text = text,
@@ -2212,10 +2230,20 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
     }
 
     override suspend fun send(key: ConversationKey, text: String, attachments: List<ImageAttachment>) {
+        executeTurn(key, text, attachments)
+    }
+
+    override suspend fun runTask(key: ConversationKey, text: String): String {
+        val result = executeTurn(key, text, emptyList())
+        check(result.optString("stopReason") == "end_turn") { "${kind.label} 任务未完成：${result.optString("stopReason")}" }
+        return result.optString("text").ifBlank { latestTaskReply(repo.state(key)?.items.orEmpty()) }
+    }
+
+    private suspend fun executeTurn(key: ConversationKey, text: String, attachments: List<ImageAttachment>): JSONObject {
         hub.clearTurnStream(key)
         val current = repo.state(key)
         val clientId = "user-" + newId()
-        repo.upsertItem(key, TimelineItem.UserMessage(clientId, text, imageCount = attachments.size))
+        repo.upsertItem(key, repo.retainSentImages(key, clientId, text, attachments))
         repo.update(key) { st ->
             val preview = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: st.summary.title
             st.copy(
@@ -2258,6 +2286,9 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
             if (res.optString("stopReason") == "cancelled") {
                 repo.upsertItem(key, TimelineItem.Notice("cancelled-" + newId(), "已中断"))
             }
+            return res
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             // 若消息在送达或产生任何回复前即失败，回滚乐观插入的用户消息气泡，避免留下发送失败的幽灵消息
             repo.update(key) { st ->

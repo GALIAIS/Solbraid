@@ -1,5 +1,8 @@
 package com.galiais.agent.ui.files
 
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import com.galiais.agent.ui.rememberBackgroundValue
 import android.content.ClipData
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Typeface
@@ -86,7 +89,6 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
 
-private data class JsonTreeRow(val path: String, val depth: Int, val keyLabel: String, val valuePreview: String, val expandable: Boolean)
 
 /** 1. JSON 交互树状查看器（支持折叠展开、关键词过滤与一键复制 JSONPath）。 */
 @Composable
@@ -124,42 +126,10 @@ internal fun JsonTreeViewer(app: GaliaisApplication, file: File) {
         }
         return
     }
-    val rows = remember(parsed, collapsed.toMap(), query) {
-        val out = mutableListOf<JsonTreeRow>()
-        val q = query.trim().lowercase()
-        fun walk(node: Any?, path: String, key: String, depth: Int) {
-            if (out.size >= 1500) return
-            when (node) {
-                is JSONObject -> {
-                    val isCol = collapsed[path] == true && q.isEmpty()
-                    out += JsonTreeRow(path, depth, key, "{ ${node.length()} 键 }", true)
-                    if (!isCol) {
-                        val iter = node.keys()
-                        while (iter.hasNext()) {
-                            val k = iter.next()
-                            walk(node.opt(k), "$path.$k", k, depth + 1)
-                        }
-                    }
-                }
-                is JSONArray -> {
-                    val isCol = collapsed[path] == true && q.isEmpty()
-                    out += JsonTreeRow(path, depth, key, "[ ${node.length()} 项 ]", true)
-                    if (!isCol) {
-                        for (i in 0 until minOf(node.length(), 400)) {
-                            walk(node.opt(i), "$path[$i]", "[$i]", depth + 1)
-                        }
-                    }
-                }
-                else -> {
-                    val v = node?.toString() ?: "null"
-                    if (q.isEmpty() || key.lowercase().contains(q) || v.lowercase().contains(q)) {
-                        out += JsonTreeRow(path, depth, key, v.take(240), false)
-                    }
-                }
-            }
-        }
-        walk(parsed, "$", "$", 0)
-        out
+    val collapsedSnapshot = collapsed.toMap()
+    val rows by rememberBackgroundValue(emptyList<JsonTreeRow>(), parsed, collapsedSnapshot, query) {
+        val context = currentCoroutineContext()
+        flattenJsonTree(parsed, collapsedSnapshot, query, checkCancelled = { context.ensureActive() })
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SearchBar(value = query, onValueChange = { query = it }, placeholder = "搜索 JSON 键或值…")
@@ -185,7 +155,7 @@ internal fun JsonTreeViewer(app: GaliaisApplication, file: File) {
                         fontSize = 12.sp,
                         color = G.accent,
                     )
-                    Text(row.keyLabel, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.artifact)
+                    Text(row.keyLabel.take(120), maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.artifact)
                     Text(row.valuePreview, fontFamily = Mono, fontSize = 12.sp, color = if (row.expandable) G.inkMuted else G.ink, modifier = Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }

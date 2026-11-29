@@ -156,15 +156,17 @@ fun splitMessageSegments(sourceItemId: String, text: String, streaming: Boolean 
 private val LATEX_TITLE_RE = Regex("""\\title\{([^{}]{1,60})\}""")
 private val HTML_TITLE_RE = Regex("""<title>([^<]{1,60})</title>""", RegexOption.IGNORE_CASE)
 private val VISUAL_ARTIFACT_TOOLS = setOf("show_widget", "visualize", "render_artifact", "create_artifact")
-private val itemArtifactCache = object : LinkedHashMap<String, List<ChatArtifact>>(256, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<ChatArtifact>>?): Boolean = size > 512
-}
+private data class ArtifactCacheKey(val type: String, val id: String, val source: String)
+private val itemArtifactCache = LinkedHashMap<ArtifactCacheKey, List<ChatArtifact>>(256, 0.75f, true)
+private var itemArtifactCacheChars = 0L
+private fun artifactCacheSize(key: ArtifactCacheKey, artifacts: List<ChatArtifact>): Long =
+    key.source.length.toLong() + artifacts.sumOf { it.content.length.toLong() }
 
 private fun extractRawArtifactsForItem(item: TimelineItem): List<ChatArtifact> {
     val cacheKey = when (item) {
-        is TimelineItem.AgentMessage -> if (item.streaming) null else "a:${item.id}:${item.text.length}:${item.text.hashCode()}"
-        is TimelineItem.ToolCall -> if (item.name in VISUAL_ARTIFACT_TOOLS) "t:${item.id}:${item.input.length}:${item.input.hashCode()}" else return emptyList()
-        is TimelineItem.Plan -> if (item.streaming) null else "p:${item.id}:${item.text.length}:${item.text.hashCode()}"
+        is TimelineItem.AgentMessage -> if (item.streaming) null else ArtifactCacheKey("a", item.id, item.text)
+        is TimelineItem.ToolCall -> if (item.name in VISUAL_ARTIFACT_TOOLS) ArtifactCacheKey("t:${item.name}", item.id, item.input) else return emptyList()
+        is TimelineItem.Plan -> if (item.streaming) null else ArtifactCacheKey("p", item.id, item.text)
         else -> return emptyList()
     }
     if (cacheKey != null) {
@@ -195,7 +197,7 @@ private fun extractRawArtifactsForItem(item: TimelineItem): List<ChatArtifact> {
                                     "math", "katex" -> ArtifactKind.MATH
                                     "latex", "tex" -> ArtifactKind.LATEX
                                     "jsx", "tsx" -> if (code.length >= 60) ArtifactKind.REACT else null
-                                    "csv", "tsv" -> if (code.lines().size >= 2) ArtifactKind.CSV else null
+                                    "csv", "tsv" -> if ('\n' in code) ArtifactKind.CSV else null
                                     else -> null
                                 } ?: return@forEach
                                 val title = when (kind) {
@@ -269,20 +271,28 @@ private fun extractRawArtifactsForItem(item: TimelineItem): List<ChatArtifact> {
         is TimelineItem.Notice,
         -> Unit
     }
-    if (cacheKey != null) {
+    if (cacheKey != null && cacheKey.source.length <= 512 * 1024) {
         synchronized(itemArtifactCache) {
-            itemArtifactCache[cacheKey] = out
+            itemArtifactCache.put(cacheKey, out)?.let { itemArtifactCacheChars -= artifactCacheSize(cacheKey, it) }
+            itemArtifactCacheChars += artifactCacheSize(cacheKey, out)
+            while (itemArtifactCache.size > 512 || itemArtifactCacheChars > 4 * 1024 * 1024) {
+                val oldest = itemArtifactCache.entries.iterator()
+                val entry = oldest.next()
+                itemArtifactCacheChars -= artifactCacheSize(entry.key, entry.value)
+                oldest.remove()
+            }
         }
     }
     return out
 }
 
 /** 从整条会话时间线汇总全部可渲染产物（`<antArtifact>` + Claude `show_widget`/`visualize` + 可视化代码块），按条目 LRU 缓存并自动追踪版本号。 */
-fun extractArtifactsFromItems(items: List<TimelineItem>): List<ChatArtifact> {
+fun extractArtifactsFromItems(items: List<TimelineItem>, checkCancelled: () -> Unit = {}): List<ChatArtifact> {
     if (items.isEmpty()) return emptyList()
     val result = mutableListOf<ChatArtifact>()
     val versionByIdent = HashMap<String, Int>()
     for (item in items) {
+        checkCancelled()
         val rawList = extractRawArtifactsForItem(item)
         if (rawList.isEmpty()) continue
         for (raw in rawList) {

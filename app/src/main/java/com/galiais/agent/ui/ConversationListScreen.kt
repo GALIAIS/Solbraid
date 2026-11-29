@@ -170,7 +170,7 @@ fun ConversationListScreen(
         }
     }
     val pendingKeys = remember(requests) { requests.mapNotNull { it.conversation }.toSet() }
-    val filtered = remember(summaries, query) {
+    val filtered by rememberRetainedBackgroundValue(emptyList<ConversationSummary>(), Unit, summaries, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) summaries
         else summaries.filter { s ->
@@ -186,7 +186,7 @@ fun ConversationListScreen(
         val localKeys = filtered.map { it.key }.toSet()
         codexSearchHits.filter { it.key !in localKeys }
     }
-    val projectGroups = remember(filtered, settings.projects, query) {
+    val projectGroups by rememberRetainedBackgroundValue(emptyList<Pair<String, List<ConversationSummary>>>(), Unit, filtered, settings.projects, query) {
         fun norm(cwd: String?): String = cwd?.trim()?.trimEnd('/')?.ifEmpty { "/" } ?: UNASSIGNED_PROJECT
         val byDir = filtered.groupBy { norm(it.cwd) }
         val ordered = linkedSetOf<String>()

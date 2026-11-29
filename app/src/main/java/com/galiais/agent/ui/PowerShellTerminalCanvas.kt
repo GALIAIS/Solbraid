@@ -1,7 +1,9 @@
 package com.galiais.agent.ui
 
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import androidx.compose.runtime.DisposableEffect
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.DashPathEffect
 import android.graphics.ImageDecoder
 import android.graphics.Paint
@@ -188,11 +190,21 @@ internal fun PowerShellTerminalCanvas(
     }
     val wavePath = remember { Path() }
     val triPath = remember { Path() }
-    val bitmapCache = remember {
-        object : LruCache<Long, Bitmap>(24) {}
+    val imageCache = remember(engine) {
+        object : LruCache<Long, DecodedTerminalImage>(32 * 1024 * 1024) {
+            override fun sizeOf(key: Long, value: DecodedTerminalImage): Int = maxOf(1024 * 1024, value.bitmap?.allocationByteCount
+                ?: value.drawable?.let { (it.intrinsicWidth.toLong().coerceAtLeast(1) * it.intrinsicHeight.coerceAtLeast(1) * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }
+                ?: 1) // Also bounds tiny/failed-image entries to 32.
+        }
     }
-    val animatedCache = remember {
-        object : LruCache<Long, Drawable>(8) {}
+    var decodedImages by remember(engine) { mutableStateOf<Map<Long, DecodedTerminalImage>>(emptyMap()) }
+    DisposableEffect(engine) {
+        onDispose {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                decodedImages.values.forEach { (it.drawable as? AnimatedImageDrawable)?.stop() }
+            }
+            imageCache.evictAll()
+        }
     }
     val secretRowCache = remember {
         object : LruCache<Long, List<TerminalSecretSpan>>(128) {}
@@ -215,15 +227,31 @@ internal fun PowerShellTerminalCanvas(
     LaunchedEffect(engine) {
         combine(engine.frameVersion, snapshotFlow { currentOffset }) { _, _ -> Unit }.conflate().collect {
             val offset = withFrameNanos { currentOffset }
-            frame = withContext(Dispatchers.Default) { engine.captureViewport(offset) }
+            val (nextFrame, images) = withContext(Dispatchers.Default) {
+                val captured = engine.captureViewport(offset)
+                val decoded = LinkedHashMap<Long, DecodedTerminalImage>()
+                val maxSide = minOf(1536, kotlin.math.sqrt(8_000_000.0 / captured.inlineImages.size.coerceAtLeast(1)).toInt())
+                for (img in captured.inlineImages) {
+                    currentCoroutineContext().ensureActive()
+                    val cacheKey = (img.id.toLong() shl 32) xor (img.revision and 0xFFFFFFFFL)
+                    decoded[cacheKey] = imageCache.get(cacheKey)?.takeIf { it.maxSide <= maxSide } ?: decodeTerminalImage(img, maxSide).also { imageCache.put(cacheKey, it) }
+                }
+                captured to decoded
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                decodedImages.filter { (key, value) -> images[key] !== value }.values.forEach { (it.drawable as? AnimatedImageDrawable)?.stop() }
+                images.forEach { (key, value) -> if (decodedImages[key] !== value) (value.drawable as? AnimatedImageDrawable)?.start() }
+            }
+            decodedImages = images
+            frame = nextFrame
         }
     }
     val snapshot = frame ?: run {
         Box(modifier.background(Color(scheme.background)).onSizeChanged { viewportSize = it })
         return
     }
-    val hasAnimatedImages = remember(snapshot) {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && snapshot.inlineImages.any { it.isAnimatedEncoded() }
+    val hasAnimatedImages = remember(decodedImages) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && decodedImages.values.any { it.drawable is AnimatedImageDrawable }
     }
     val matchesByRow = remember(searchMatches) {
         if (searchMatches.isEmpty()) emptyMap() else searchMatches.groupBy { it.absRow }
@@ -293,9 +321,9 @@ internal fun PowerShellTerminalCanvas(
     }
 
     // 内联动态 GIF / WebP 帧动画刷新驱动（仅当视口可见动图时运行，平时零能耗）
-    LaunchedEffect(hasAnimatedImages) {
-        if (!hasAnimatedImages) return@LaunchedEffect
-        while (true) {
+    LaunchedEffect(decodedImages) {
+        if (!hasAnimatedImages || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return@LaunchedEffect
+        while (decodedImages.values.any { (it.drawable as? AnimatedImageDrawable)?.isRunning == true }) {
             delay(42L)
             animFrameTick++
         }
@@ -671,12 +699,7 @@ internal fun PowerShellTerminalCanvas(
                     val maxH = img.rowsSpan * lineHeight
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && img.isAnimatedEncoded()) {
-                        val drawable = animatedCache.get(cacheKey) ?: runCatching {
-                            ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(img.data)))
-                        }.getOrNull()?.also { d ->
-                            (d as? AnimatedImageDrawable)?.start()
-                            animatedCache.put(cacheKey, d)
-                        }
+                        val drawable = decodedImages[cacheKey]?.drawable
                         if (drawable != null) {
                             val iw = drawable.intrinsicWidth.coerceAtLeast(1)
                             val ih = drawable.intrinsicHeight.coerceAtLeast(1)
@@ -689,14 +712,7 @@ internal fun PowerShellTerminalCanvas(
                         }
                     }
 
-                    val bmp = bitmapCache.get(cacheKey) ?: runCatching {
-                        val pixels = img.argbPixels
-                        if (pixels != null && img.pixelWidth > 0 && img.pixelHeight > 0) {
-                            Bitmap.createBitmap(pixels, img.pixelWidth, img.pixelHeight, Bitmap.Config.ARGB_8888)
-                        } else {
-                            BitmapFactory.decodeByteArray(img.data, 0, img.data.size)
-                        }
-                    }.getOrNull()?.also { bitmapCache.put(cacheKey, it) } ?: continue
+                    val bmp = decodedImages[cacheKey]?.bitmap ?: continue
                     val scale = min(maxW / bmp.width.coerceAtLeast(1), maxH / bmp.height.coerceAtLeast(1))
                     val drawW = bmp.width * scale
                     val drawH = bmp.height * scale
@@ -1122,4 +1138,29 @@ internal fun PowerShellTerminalCanvas(
             }
         }
     }
+}
+
+private data class DecodedTerminalImage(val bitmap: Bitmap? = null, val drawable: Drawable? = null, val maxSide: Int = 0)
+
+/** Called by the frame worker, never during Compose measurement or Canvas drawing. */
+private fun decodeTerminalImage(img: com.galiais.agent.engine.terminal.TerminalInlineImage, maxSide: Int): DecodedTerminalImage {
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && img.isAnimatedEncoded()) {
+            val drawable = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(img.data))) { decoder, info, _ ->
+                val scale = min(1f, maxSide.toFloat() / max(info.size.width, info.size.height))
+                decoder.setTargetSize(max(1, (info.size.width * scale).toInt()), max(1, (info.size.height * scale).toInt()))
+            }
+            DecodedTerminalImage(drawable = drawable, maxSide = maxSide)
+        } else {
+            val pixels = img.argbPixels
+            val bitmap = if (pixels != null && img.pixelWidth > 0 && img.pixelHeight > 0) {
+                val step = max(1, kotlin.math.ceil(max(img.pixelWidth, img.pixelHeight).toDouble() / maxSide).toInt())
+                val width = (img.pixelWidth + step - 1) / step
+                val height = (img.pixelHeight + step - 1) / step
+                val sampled = if (step == 1) pixels else IntArray(width * height) { i -> pixels[(i / width * step) * img.pixelWidth + i % width * step] }
+                Bitmap.createBitmap(sampled, width, height, Bitmap.Config.ARGB_8888)
+            } else decodePreviewBitmap(img.data, maxSide)
+            DecodedTerminalImage(bitmap = bitmap, maxSide = maxSide)
+        }
+    }.getOrDefault(DecodedTerminalImage())
 }

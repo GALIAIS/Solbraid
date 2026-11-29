@@ -453,7 +453,7 @@ fun InlineCsvTableCard(
     onOpenStudio: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val parsed = remember(csvText) {
+    val parsed by rememberBackgroundValue<Pair<List<String>, List<List<String>>>?>(null, csvText) {
         val lines = csvText.trim().lines().filter { it.isNotBlank() }
         if (lines.size < 2) null else {
             val sep = if (lines[0].contains('\t') && !lines[0].contains(',')) '\t' else ','
@@ -489,12 +489,12 @@ fun InlineCsvTableCard(
         CodeBlock(csvText, "csv", modifier = modifier)
         return
     }
-    val (headers, rawRows) = parsed
+    val (headers, rawRows) = parsed!!
     var sortCol by remember(csvText) { mutableIntStateOf(-1) }
     var sortAsc by remember(csvText) { mutableStateOf(true) }
     var showRaw by remember(csvText) { mutableStateOf(false) }
 
-    val sortedRows = remember(rawRows, sortCol, sortAsc) {
+    val sortedRows by rememberBackgroundValue(rawRows, rawRows, sortCol, sortAsc) {
         if (sortCol < 0) rawRows else rawRows.sortedWith { a, b ->
             val va = a.getOrNull(sortCol).orEmpty()
             val vb = b.getOrNull(sortCol).orEmpty()

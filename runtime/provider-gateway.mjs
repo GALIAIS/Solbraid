@@ -16,6 +16,7 @@ import {
 import {recordUsageEvent} from "./usage-ledger.mjs";
 import {readDownloadNetwork} from "./download-network.mjs";
 import {applyGatewayEffort} from "./agent-model-options.mjs";
+import {expandSessionImageReferences} from "./session-images.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
 
@@ -1264,6 +1265,7 @@ function failOrSend(res, protocol, status, errText, meta, startedAt, allowFailov
 }
 
 async function handleCompatibleIngress(provider, route, subPath, body, req, res, signal, agentLabel, reqMetaExtra = {}) {
+  if (route === "gemini") body = await expandSessionImageReferences(body, path.join(process.env.HOME || process.env.USERPROFILE, ".galiais", "agent-sessions"));
   const allowFailover = Boolean(reqMetaExtra.allowFailover);
   const cleanPath = subPath.replace(/^\/(v1|v1beta)(?=\/)/, "");
   if (route === "gemini" && /^\/cachedContents(?:\/[^/]+)?$/.test(cleanPath)) {

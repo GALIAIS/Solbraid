@@ -1,5 +1,9 @@
 package com.galiais.agent.ui
 
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import com.galiais.agent.engine.numberArtifactVersions
+import com.galiais.agent.engine.ArtifactHistoryCache
 import android.content.ClipData
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -132,6 +136,7 @@ import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.CustomProvider
 import com.galiais.agent.engine.EngineKind
+import com.galiais.agent.engine.DiffHistoryCache
 import com.galiais.agent.engine.FileDiff
 import com.galiais.agent.engine.FuzzyMatch
 import com.galiais.agent.engine.ImageAttachment
@@ -195,6 +200,7 @@ fun ChatScreen(
     onOpenConversation: (ConversationKey) -> Unit,
     onReplaceConversation: (ConversationKey) -> Unit = onOpenConversation,
     onOpenDirectory: (String) -> Unit = {},
+    onRevealFile: (FileRevealRequest) -> Unit = {},
     onOpenNativeTui: (cwd: String, command: String, onClosed: () -> Unit) -> Unit = { _, _, _ -> },
 ) {
     val stateHolder = remember(key) { app.conversations.observeConversation(key) }.collectAsState(initial = app.conversations.state(key))
@@ -338,36 +344,65 @@ fun ChatScreen(
     // 异步在后台线程增量提取会话产物，避免温进会话首帧同步扫全历史正则导致掉帧。
     val conversationArtifacts by produceState<List<ChatArtifact>>(
         initialValue = emptyList(),
-        key1 = state?.items?.size,
-        key2 = state?.items?.lastOrNull()?.id,
+        key1 = state?.items,
+        key2 = key,
         key3 = Pair(state?.running == true, showArtifactsDrawer),
     ) {
         val snapshotItems = state?.items.orEmpty()
         if (snapshotItems.isEmpty()) {
             value = emptyList()
         } else {
-            value = withContext(Dispatchers.Default) { extractArtifactsFromItems(snapshotItems) }
+            value = withContext(Dispatchers.Default) {
+                val context = currentCoroutineContext()
+                extractArtifactsFromItems(snapshotItems, checkCancelled = { context.ensureActive() })
+            }
         }
     }
     val hasEarlierHistory = state?.historyCursor != null
     val hasDiffs = hasEarlierHistory || !state?.turnDiff.isNullOrBlank() || fileEdits.isNotEmpty()
-    val inspectingHistory = showDiffs || showArtifactsDrawer
-    var inspectedHistoryEdits by remember(key, inspectingHistory) { mutableStateOf<List<FileDiff>?>(null) }
-    var inspectedArtifacts by remember(key, inspectingHistory) { mutableStateOf<List<ChatArtifact>?>(null) }
-    var inspectHistoryError by remember(key, inspectingHistory) { mutableStateOf<String?>(null) }
+    val diffHistoryCache = remember(key, state?.historyCursor, state?.reverting) { DiffHistoryCache() }
+    var inspectedEarlierEdits by remember(diffHistoryCache) { mutableStateOf(emptyList<FileDiff>()) }
+    var inspectedDiffPages by remember(diffHistoryCache) { mutableIntStateOf(0) }
+    var loadingDiffHistory by remember(diffHistoryCache) { mutableStateOf(false) }
+    var diffHistoryError by remember(diffHistoryCache) { mutableStateOf<String?>(null) }
+    val artifactHistoryCache = remember(key, state?.historyCursor, state?.reverting) { ArtifactHistoryCache() }
+    var earlierArtifacts by remember(artifactHistoryCache) { mutableStateOf(emptyList<ChatArtifact>()) }
+    var artifactPages by remember(artifactHistoryCache) { mutableIntStateOf(0) }
+    var loadingArtifacts by remember(artifactHistoryCache) { mutableStateOf(false) }
+    var inspectHistoryError by remember(artifactHistoryCache) { mutableStateOf<String?>(null) }
     var inspectRetry by remember(key) { mutableIntStateOf(0) }
-    LaunchedEffect(key, showDiffs, showArtifactsDrawer, hasEarlierHistory, inspectRetry) {
-        if (!inspectingHistory || !hasEarlierHistory) return@LaunchedEffect
+    val inspectedArtifacts by rememberRetainedBackgroundValue(conversationArtifacts, key, earlierArtifacts, conversationArtifacts) {
+        numberArtifactVersions(earlierArtifacts + conversationArtifacts)
+    }
+    LaunchedEffect(showArtifactsDrawer, artifactHistoryCache, inspectRetry) {
+        val snapshot = state
+        val cursor = snapshot?.historyCursor
+        if (!showArtifactsDrawer || cursor == null || snapshot.reverting) return@LaunchedEffect
+        loadingArtifacts = true
         inspectHistoryError = null
         try {
-            val history = app.conversations.completeHistory(state)
-            if (showDiffs) inspectedHistoryEdits = withContext(Dispatchers.Default) {
-                history.items.filterIsInstance<TimelineItem.FileEdit>().flatMap { it.changes }
-            }
-            if (showArtifactsDrawer) inspectedArtifacts = withContext(Dispatchers.Default) { extractArtifactsFromItems(history.items) }
+            artifactHistoryCache.read(cursor, snapshot.items.mapTo(hashSetOf()) { it.id },
+                load = { app.conversations.inspectEarlierPage(key, it) },
+                onPage = { artifacts, count -> earlierArtifacts = artifacts; artifactPages = count })
         } catch (cancel: CancellationException) { throw cancel }
-        catch (error: Exception) { inspectHistoryError = error.localizedMessage ?: "读取会话历史失败" }
+        catch (error: Exception) { inspectHistoryError = error.localizedMessage ?: "读取更早产物失败" }
+        finally { loadingArtifacts = false }
     }
+    LaunchedEffect(showDiffs, diffHistoryCache, inspectRetry) {
+        val snapshot = state
+        val cursor = snapshot?.historyCursor
+        if (!showDiffs || cursor == null || snapshot.reverting) return@LaunchedEffect
+        loadingDiffHistory = true
+        diffHistoryError = null
+        try {
+            diffHistoryCache.read(cursor, snapshot.items.mapTo(hashSetOf()) { it.id },
+                load = { app.conversations.inspectEarlierPage(key, it) },
+                onPage = { edits, count -> inspectedEarlierEdits = edits; inspectedDiffPages = count })
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { diffHistoryError = error.localizedMessage ?: "读取更早改动失败" }
+        finally { loadingDiffHistory = false }
+    }
+    val overviewEdits = remember(inspectedEarlierEdits, fileEdits) { inspectedEarlierEdits + fileEdits }
     val cwd = state?.summary?.cwd
     val needsTrust = key.engine == EngineKind.CLAUDE && cwd != null && cwd !in settings.trustedProjects
 
@@ -444,8 +479,9 @@ fun ChatScreen(
         items.indexOfLast { it is TimelineItem.UserMessage && --remaining == 0 }.coerceAtLeast(0)
     }
     val turnBlockCache = remember(key) { TurnBlockIncrementalCache() }
-    val turnBlocks = remember(key, items, firstVisible, state?.turnDurations, state?.running) {
-        turnBlockCache.group(items.subList(firstVisible, items.size), state?.turnDurations.orEmpty(), state?.running == true)
+    val turnBlocks by rememberRetainedBackgroundValue(emptyList<TurnBlock>(), key, items, firstVisible, state?.turnDurations, state?.running) {
+        val context = currentCoroutineContext()
+        turnBlockCache.group(items.subList(firstVisible, items.size), state?.turnDurations.orEmpty(), state?.running == true, checkCancelled = { context.ensureActive() })
     }
     val latestTurnBlocks by rememberUpdatedState(turnBlocks)
     val hasLocalHistory by rememberUpdatedState(firstVisible > 0)
@@ -1215,6 +1251,7 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .clip(D.chipShape)
                                     .background(G.accentContainer)
+                                    .semantics { contentDescription = "查看文件改动" }
                                     .clickable { showDiffs = true }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1351,41 +1388,9 @@ fun ChatScreen(
                 )
             }
 
-            val openFileLink: (String, String?) -> Unit = remember(key, cwd) {
+            val openFileLink: (String, String?) -> Unit = remember(cwd, settings.defaultCwd, onRevealFile) {
                 { rawPath, lineSpec ->
-                    scope.launch {
-                        val targetPath = when {
-                            rawPath.startsWith("/") -> rawPath
-                            !cwd.isNullOrBlank() -> cwd.trimEnd('/') + "/" + rawPath.trimStart('/')
-                            else -> rawPath
-                        }
-                        try {
-                            when (val preview = files.read(targetPath, limit = 256 * 1024)) {
-                                is com.galiais.agent.engine.FilePreview.Text -> {
-                                    val fileName = targetPath.substringAfterLast('/')
-                                    val ext = fileName.substringAfterLast('.', "").lowercase()
-                                    val kind = com.galiais.agent.engine.ArtifactKind.fromMimeOrLang(null, ext)
-                                    val titleWithLine = if (!lineSpec.isNullOrBlank()) "$fileName · $lineSpec" else fileName
-                                    studioArtifact = ChatArtifact(
-                                        id = "file-link-${targetPath.hashCode()}-${lineSpec.orEmpty()}",
-                                        identifier = "file-$fileName",
-                                        title = titleWithLine,
-                                        kind = kind,
-                                        language = ext.ifBlank { "txt" },
-                                        content = preview.content,
-                                    )
-                                }
-                                is com.galiais.agent.engine.FilePreview.Image -> {
-                                    app.conversations.notify("图片文件（${preview.bytes.size / 1024} KB）：$targetPath")
-                                }
-                                is com.galiais.agent.engine.FilePreview.Binary -> {
-                                    app.conversations.notify("暂不支持在线预览二进制文件（${preview.bytes / 1024} KB）")
-                                }
-                            }
-                        } catch (e: Exception) {
-                            app.conversations.notify("无法打开文件：${e.message ?: targetPath.substringAfterLast('/')}")
-                        }
-                    }
+                    onRevealFile(resolveChatFileLink(rawPath, lineSpec, cwd.orEmpty().ifBlank { settings.defaultCwd }))
                 }
             }
 
@@ -3040,24 +3045,11 @@ fun ChatScreen(
             DiffOverviewSheet(null, diffs, cwd = cwd, onDismiss = { inspectedDiffs = null })
         }
     }
-    val waitingForHistory = hasEarlierHistory &&
-        ((showDiffs && inspectedHistoryEdits == null) || (showArtifactsDrawer && inspectedArtifacts == null))
-    if (waitingForHistory) {
-        GaliaisSheetScaffold(title = if (showDiffs) "文件改动" else "会话产物",
-            onDismiss = { showDiffs = false; showArtifactsDrawer = false }) {
-            val error = inspectHistoryError
-            if (error == null) {
-                Text("正在读取会话历史…", color = G.inkMuted)
-                androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
-            } else {
-                Text(error, color = G.danger)
-                CompactActionButton("重试", onClick = { inspectRetry++ })
-            }
-        }
-    }
-    if (showDiffs && !waitingForHistory) {
+    if (showDiffs) {
         CompositionLocalProvider(LocalDiffActions provides sheetDiffActions) {
-            DiffOverviewSheet(state?.turnDiff, inspectedHistoryEdits ?: fileEdits, cwd = cwd, onDismiss = { showDiffs = false })
+            DiffOverviewSheet(state?.turnDiff, overviewEdits, cwd = cwd, onDismiss = { showDiffs = false },
+                loadingHistory = loadingDiffHistory, historyPages = inspectedDiffPages, historyError = diffHistoryError,
+                onRetryHistory = { inspectRetry++ })
         }
     }
     diffEditorTarget?.let { (ref, lineNo) ->
@@ -3126,9 +3118,11 @@ fun ChatScreen(
             onDismiss = { showVisualTemplates = false },
         )
     }
-    if (showArtifactsDrawer && !waitingForHistory) {
+    if (showArtifactsDrawer) {
         ConversationArtifactsSheet(
-            artifacts = inspectedArtifacts ?: conversationArtifacts,
+            artifacts = inspectedArtifacts,
+            loadingHistory = loadingArtifacts, historyPages = artifactPages, historyError = inspectHistoryError,
+            onRetryHistory = { inspectRetry++ },
             onOpenArtifact = { art -> studioArtifact = art },
             onOpenLatexScratchpad = { showLatexScratchpad = true },
             onDismiss = { showArtifactsDrawer = false },

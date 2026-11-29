@@ -193,7 +193,7 @@ fun AttentionInboxStrip(
     }
 
     diffTicket?.let { t ->
-        val parsed = remember(t.diffText) { splitMultiFileDiff(t.diffText) }
+        val parsed by rememberBackgroundValue(emptyList<com.galiais.agent.engine.FileDiff>(), t.diffText) { splitMultiFileDiff(t.diffText) }
         DiffOverviewSheet(
             turnDiff = if (parsed.isEmpty()) t.diffText else null,
             edits = parsed,
@@ -375,7 +375,7 @@ fun SuperAgentBoardSheet(
                         Text("暂无工单。切换到「+ 批量派发」可一次让多个 Agent 在隔离的 Git Worktree 中并行开发或交叉审查。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 } else {
-                    tickets.forEach { t ->
+                    ScrollableItems(tickets, maxHeight = 540.dp, gap = 12.dp) { t ->
                         val (fg, bg) = ticketStageColors(t.stage)
                         val busy = t.id in busyTickets
                         CrispCard(padding = PaddingValues(13.dp)) {
@@ -463,7 +463,7 @@ fun SuperAgentBoardSheet(
     }
 
     diffTicket?.let { t ->
-        val parsed = remember(t.diffText) { splitMultiFileDiff(t.diffText) }
+        val parsed by rememberBackgroundValue(emptyList<com.galiais.agent.engine.FileDiff>(), t.diffText) { splitMultiFileDiff(t.diffText) }
         DiffOverviewSheet(
             turnDiff = if (parsed.isEmpty()) t.diffText else null,
             edits = parsed,
@@ -561,18 +561,22 @@ fun SuperAgentSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostStat
                             )
                         }
                     }
-                    if (settings.providers.isNotEmpty()) {
+                    if (settings.providers.isNotEmpty() || settings.routingGroups.isNotEmpty() || route.providerId != null) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SelectableChip(
-                                text = "引擎官方默认",
+                                text = "遵循 Agent 默认",
                                 selected = route.providerId == null,
-                                onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = null)) },
+                                onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = null, model = null, effort = null)) },
                             )
-                            settings.providers.forEach { p ->
+                            SelectableChip(
+                                text = "官方服务商", selected = route.providerId == "",
+                                onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = "", model = null, effort = null)) },
+                            )
+                            settings.allSelectableProviders().forEach { p ->
                                 SelectableChip(
                                     text = p.name,
                                     selected = route.providerId == p.id,
-                                    onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = p.id)) },
+                                    onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = p.id, model = null, effort = null)) },
                                 )
                             }
                         }

@@ -1,11 +1,12 @@
 package com.galiais.agent.engine
 
-import android.util.Log
 import com.galiais.agent.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -113,7 +114,7 @@ data class WorkTicket(
             val parentId = obj.str("parentId")
             val rawStage = TicketStage.of(obj.str("stage"))
             // 重启恢复时曾处于执行中的工单标记为阻塞以便人工确认续跑
-            val restoredStage = if (rawStage == TicketStage.WORKING || rawStage == TicketStage.QUEUED) TicketStage.BLOCKED_FAILED else rawStage
+            val restoredStage = if (rawStage in setOf(TicketStage.WORKING, TicketStage.QUEUED, TicketStage.AWAITING_ANSWER)) TicketStage.BLOCKED_FAILED else rawStage
             return WorkTicket(
                 id = obj.getString("id"),
                 title = obj.optString("title", "未命名工单"),
@@ -162,12 +163,14 @@ fun roleDisplayName(role: String): String = when (role) {
  * - 实时感知子会话审批/提问状态，自动置顶到首页「需要你处理」注意力收件箱
  * - 验收闭环：Diff 预览 → 一键压缩合并到主分支并清理 Worktree，或直接丢弃
  */
-class SuperAgentCoordinator(
-    private val repo: ConversationRepository,
-    private val runtime: RuntimeClient,
-    private val settings: AppSettings,
+class SuperAgentCoordinator internal constructor(
+    private val host: SuperAgentHost,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    constructor(repo: ConversationRepository, runtime: RuntimeClient, settings: AppSettings) :
+        this(RepositorySuperAgentHost(repo, runtime, settings))
+
+    private val worktreePreparation = Mutex()
     private val ticketsFlow = MutableStateFlow<List<WorkTicket>>(emptyList())
     val tickets: StateFlow<List<WorkTicket>> = ticketsFlow.asStateFlow()
 
@@ -183,7 +186,7 @@ class SuperAgentCoordinator(
     init {
         // 实时监听待处理审批/提问：若某个工单的子会话正在等用户审批，立即将其阶段切换为 AWAITING_ANSWER
         scope.launch {
-            repo.requests.collect { reqs ->
+            host.requests.collect { reqs ->
                 val waitingKeys = reqs.mapNotNull { it.conversation }.toSet()
                 val current = ticketsFlow.value
                 var changed = false
@@ -203,21 +206,22 @@ class SuperAgentCoordinator(
             }
         }
         scope.launch {
-            runtime.snapshot.collect { if (it.ready) drainQueue() }
+            host.snapshot.collect { if (it.ready) drainQueue() }
         }
+        scope.launch { host.settingsState.collect { drainQueue() } }
     }
 
     suspend fun loadPersisted() {
         try {
-            if (!runtime.hubAvailable) return
-            val res = runtime.hubRequest("tickets/list", JSONObject(), timeoutMs = 10_000)
+            if (!host.hubAvailable) return
+            val res = host.hubRequest("tickets/list", JSONObject(), timeoutMs = 10_000)
             val list = res.arr("tickets").objects().mapNotNull { runCatching { WorkTicket.fromJson(it) }.getOrNull() }
             val knownIds = ticketsFlow.value.map { it.id }.toSet()
             ticketsFlow.value = list.filterNot { it.id in knownIds } + ticketsFlow.value
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (e: Exception) {
-            Log.w("GALIAIS", "读取持久化工单失败", e)
+            host.warn("读取持久化工单失败", e)
         } finally {
             schedulingPaused = false
             drainQueue()
@@ -243,7 +247,9 @@ class SuperAgentCoordinator(
         isolatedWorktree: Boolean = true,
         parentConversation: ConversationKey? = null,
     ): WorkTicket {
-        val st = settings.state.value
+        require(task.isNotBlank()) { "请输入工单任务" }
+        require(repoCwd.isNotBlank()) { "请选择工单目录" }
+        val st = host.settingsState.value
         val route = st.roleRoutes[role] ?: RoleRouteConfig(engineId = "codex")
         val engineId = engineOverride?.id ?: route.engineId
         val shortId = newId().take(8)
@@ -263,7 +269,7 @@ class SuperAgentCoordinator(
             stage = TicketStage.QUEUED,
         )
         upsert(ticket)
-        repo.notify("已创建工单：${ticket.title}")
+        host.notify("已创建工单：${ticket.title}")
         drainQueue()
         return ticket
     }
@@ -277,8 +283,8 @@ class SuperAgentCoordinator(
     }
 
     private fun drainQueue() {
-        if (schedulingPaused || !runtime.snapshot.value.ready) return
-        val maxSlots = settings.state.value.maxParallelWorkers.coerceIn(1, 3)
+        if (schedulingPaused || !host.snapshot.value.ready) return
+        val maxSlots = host.settingsState.value.maxParallelWorkers.coerceIn(1, 3)
         val activeCount = runningJobs.size
         val freeSlots = (maxSlots - activeCount).coerceAtLeast(0)
         if (freeSlots == 0) return
@@ -299,36 +305,41 @@ class SuperAgentCoordinator(
 
                 val engine = EngineKind.of(current.engineId)
                 if (engine == EngineKind.CLAUDE) {
-                    check(current.repoCwd in settings.state.value.trustedProjects) { "请先确认信任此项目，再执行 Claude 工单" }
+                    check(current.repoCwd in host.settingsState.value.trustedProjects) { "请先确认信任此项目，再执行 Claude 工单" }
                 }
 
                 if (current.wantWorktree && !current.isolated) {
                     check(current.childConversation == null) { "该旧工单未隔离，请检查原目录后重新派发" }
-                    check(runtime.hubAvailable) { "Agent 服务未就绪，无法创建隔离工单" }
-                    val wt = runtime.hubRequest("worktree/prepare", jsonOf("repoCwd" to current.repoCwd, "ticketId" to current.id), timeoutMs = 100_000)
-                    check(wt.optBoolean("isolated")) { wt.str("warning") ?: "未能创建隔离目录，工单已停止" }
-                    fun requiredPath(name: String): String = checkNotNull(wt.str(name)?.takeIf { it.isNotBlank() }) { "隔离结果缺少 $name，工单已停止" }
-                    current = current.copy(
-                        isolated = true,
-                        repoRoot = requiredPath("repoRoot"),
-                        worktreePath = requiredPath("worktreePath"),
-                        targetCwd = requiredPath("targetCwd"),
-                        branch = requiredPath("branch"),
-                        baseBranch = requiredPath("baseBranch"),
-                        baseCommit = requiredPath("baseCommit"),
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                    upsert(current)
+                    check(host.hubAvailable) { "Agent 服务未就绪，无法创建隔离工单" }
+                    worktreePreparation.withLock {
+                        checkWorkerMayRun(current.id)
+                        withContext(NonCancellable) {
+                            val wt = host.hubRequest("worktree/prepare", jsonOf("repoCwd" to current.repoCwd, "ticketId" to current.id), timeoutMs = 100_000)
+                            check(wt.optBoolean("isolated")) { wt.str("warning") ?: "未能创建隔离目录，工单已停止" }
+                            fun requiredPath(name: String): String = checkNotNull(wt.str(name)?.takeIf { it.isNotBlank() }) { "隔离结果缺少 $name，工单已停止" }
+                            current = current.copy(
+                                isolated = true,
+                                repoRoot = requiredPath("repoRoot"),
+                                worktreePath = requiredPath("worktreePath"),
+                                targetCwd = requiredPath("targetCwd"),
+                                branch = requiredPath("branch"),
+                                baseBranch = requiredPath("baseBranch"),
+                                baseCommit = requiredPath("baseCommit"),
+                                updatedAt = System.currentTimeMillis(),
+                            )
+                            upsert(current)
+                        }
+                    }
                 }
                 checkWorkerMayRun(current.id)
 
                 // 2. 创建或复用 Worker 独立会话
                 if (engine == EngineKind.CLAUDE) {
-                    check(current.repoCwd in settings.state.value.trustedProjects) { "此项目的信任已撤销，工单已停止" }
-                    if (current.isolated) settings.trust(current.targetCwd)
+                    check(current.repoCwd in host.settingsState.value.trustedProjects) { "此项目的信任已撤销，工单已停止" }
+                    if (current.isolated) host.trust(current.targetCwd)
                 }
                 val childKey = current.childConversation ?: run {
-                    val created = repo.create(
+                    val created = host.create(
                         engine = engine,
                         cwd = current.targetCwd,
                         options = CreateOptions(
@@ -338,29 +349,22 @@ class SuperAgentCoordinator(
                             allowDelegation = false,
                         ),
                     )
-                    current.effort?.let { eff -> runCatching { repo.adapter(engine).setEffort(created, eff) } }
-                    repo.update(created) { it.copy(summary = it.summary.copy(title = "[${roleDisplayName(current.role)}] ${current.title}")) }
+                    host.title(created, "[${roleDisplayName(current.role)}] ${current.title}")
                     current = current.copy(childConversation = created, updatedAt = System.currentTimeMillis())
                     upsert(current)
                     created
                 }
+                current.effort?.let { eff -> host.setEffort(childKey, eff) }
                 checkWorkerMayRun(current.id)
 
                 // 3. 发送工单指令并等待本轮执行完成
                 val prompt = followUp ?: buildWorkerPrompt(current)
-                val reply = when (engine.id) {
-                    "codex" -> repo.codex.runTask(childKey, prompt)
-                    "claude" -> repo.claude.runTask(childKey, prompt)
-                    else -> {
-                        repo.adapter(engine).send(childKey, prompt)
-                        repo.state(childKey)?.items?.lastOrNull { it is TimelineItem.AgentMessage }
-                            ?.let { (it as TimelineItem.AgentMessage).text } ?: ""
-                    }
-                }
+                val reply = host.runTask(childKey, prompt)
                 checkWorkerMayRun(current.id)
 
                 // 4. 采集 Worktree 增量 Diff 与增删统计，转入「待验收」
                 val diffInfo = captureDiff(current)
+                checkWorkerMayRun(current.id)
                 val summary = reply.trim().lineSequence().firstOrNull { it.isNotBlank() }?.take(160)
                     ?: if (diffInfo.files.isNotEmpty()) "已完成，修改了 ${diffInfo.files.size} 个文件" else "已完成，请查看工单详情"
                 current = current.copy(
@@ -375,7 +379,7 @@ class SuperAgentCoordinator(
                     updatedAt = System.currentTimeMillis(),
                 )
                 upsert(current)
-                repo.notify("工单待验收：${current.title}")
+                host.notify("工单待验收：${current.title}")
             } catch (cancel: CancellationException) {
                 val cur = ticketsFlow.value.firstOrNull { it.id == initial.id }
                 if (cur != null && cur.stage in setOf(TicketStage.WORKING, TicketStage.AWAITING_ANSWER)) {
@@ -385,7 +389,7 @@ class SuperAgentCoordinator(
             } catch (e: Exception) {
                 val cur = ticketsFlow.value.firstOrNull { it.id == initial.id } ?: initial
                 upsert(cur.copy(stage = TicketStage.BLOCKED_FAILED, error = e.message ?: "工单执行失败", updatedAt = System.currentTimeMillis()))
-                repo.notify("工单阻塞：${cur.title}")
+                host.notify("工单阻塞：${cur.title}")
             } finally {
                 if (runningJobs[initial.id] === coroutineContext[Job]) {
                     runningJobs.remove(initial.id)
@@ -399,7 +403,7 @@ class SuperAgentCoordinator(
     }
 
     private fun checkWorkerMayRun(ticketId: String) {
-        if (ticketId in stopRequested || schedulingPaused || !runtime.snapshot.value.ready) throw CancellationException("工单已停止")
+        if (ticketId in stopRequested || schedulingPaused || !host.snapshot.value.ready) throw CancellationException("工单已停止")
     }
 
     private fun buildWorkerPrompt(ticket: WorkTicket): String = buildString {
@@ -416,8 +420,8 @@ class SuperAgentCoordinator(
 
     private suspend fun captureDiff(ticket: WorkTicket): DiffSnapshot {
         return try {
-            check(runtime.hubAvailable) { "运行环境未连接" }
-            val res = runtime.hubRequest("worktree/diff", jsonOf("worktreePath" to ticket.worktreePath, "baseCommit" to ticket.baseCommit), timeoutMs = 25_000)
+            check(host.hubAvailable) { "运行环境未连接" }
+            val res = host.hubRequest(if (ticket.isolated) "worktree/diff" else "workspace/diff", jsonOf("worktreePath" to ticket.worktreePath, "cwd" to ticket.targetCwd, "baseCommit" to ticket.baseCommit), timeoutMs = 25_000)
             DiffSnapshot(
                 diff = res.optString("diff"),
                 files = res.arr("files").strings(),
@@ -467,7 +471,7 @@ class SuperAgentCoordinator(
             ticketsFlow.value.firstOrNull { it.id == ticketId }?.let {
                 upsert(it.copy(error = message, updatedAt = System.currentTimeMillis()))
             }
-            repo.notify(message)
+            host.notify(message)
             false to message
         } finally {
             busyTicketsFlow.value -= ticketId
@@ -478,16 +482,16 @@ class SuperAgentCoordinator(
     suspend fun mergeTicket(ticketId: String, squash: Boolean = true): Pair<Boolean, String> =
         ticketOperation(ticketId, "合并") { cur ->
             check(cur.stage == TicketStage.AWAITING_REVIEW) { "工单尚未完成，不能合并" }
-            check(cur.id !in runningJobs && cur.childConversation?.let { repo.state(it)?.running } != true) { "工单会话仍在执行，请先停止" }
+            check(cur.id !in runningJobs && cur.childConversation?.let { host.state(it)?.running } != true) { "工单会话仍在执行，请先停止" }
             if (!cur.isolated) {
                 check(!cur.wantWorktree) { "该工单未完成隔离，不能标记为合并成功" }
                 upsert(cur.copy(stage = TicketStage.MERGED, error = null, updatedAt = System.currentTimeMillis()))
-                repo.notify("已标记工单完成：${cur.title}")
+                host.notify("已标记工单完成：${cur.title}")
                 return@ticketOperation true to "该工单直接在当前目录完成，已归档"
             }
-            check(runtime.snapshot.value.ready && runtime.hubAvailable) { "运行环境未就绪" }
+            check(host.snapshot.value.ready && host.hubAvailable) { "运行环境未就绪" }
             val res = try {
-                runtime.hubRequest(
+                host.hubRequest(
                     "worktree/merge",
                     jsonOf(
                         "repoRoot" to cur.repoRoot,
@@ -508,23 +512,23 @@ class SuperAgentCoordinator(
             val ok = res.optBoolean("ok")
             val msg = res.optString("message", if (ok) "合并成功" else "合并失败")
             if (ok) {
-                if (cur.isolated && cur.targetCwd != cur.repoCwd) settings.untrust(cur.targetCwd)
+                if (cur.isolated && cur.targetCwd != cur.repoCwd) host.untrust(cur.targetCwd)
                 val cleanupPending = res.optBoolean("cleanupPending")
                 upsert(cur.copy(stage = TicketStage.MERGED, cleanupPending = cleanupPending, error = if (cleanupPending) msg else null, updatedAt = System.currentTimeMillis()))
-                repo.notify(if (cleanupPending) msg else "已合并工单：${cur.title}")
+                host.notify(if (cleanupPending) msg else "已合并工单：${cur.title}")
             } else {
                 val conflicts = res.arr("conflicts").strings()
                 val detail = if (conflicts.isNotEmpty()) "$msg（冲突文件：${conflicts.joinToString("、")}）" else msg
                 upsert(cur.copy(error = detail, updatedAt = System.currentTimeMillis()))
-                repo.notify(detail)
+                host.notify(detail)
             }
             ok to msg
         }
 
     private suspend fun discardWorktree(ticket: WorkTicket) {
         if (!ticket.isolated) return
-        check(runtime.snapshot.value.ready && runtime.hubAvailable) { "请先启动运行环境，再清理隔离目录" }
-        val res = runtime.hubRequest(
+        check(host.snapshot.value.ready && host.hubAvailable) { "请先启动运行环境，再清理隔离目录" }
+        val res = host.hubRequest(
             "worktree/discard",
             jsonOf("repoRoot" to ticket.repoRoot, "worktreePath" to ticket.worktreePath, "branch" to ticket.branch),
             timeoutMs = 120_000,
@@ -536,21 +540,21 @@ class SuperAgentCoordinator(
         stopWorker(ticketId)
         val cur = ticketsFlow.value.first { it.id == ticketId }
         discardWorktree(cur)
-        if (cur.isolated && cur.targetCwd != cur.repoCwd) settings.untrust(cur.targetCwd)
+        if (cur.isolated && cur.targetCwd != cur.repoCwd) host.untrust(cur.targetCwd)
         upsert(cur.copy(stage = TicketStage.DISCARDED, cleanupPending = false, error = null, updatedAt = System.currentTimeMillis()))
-        repo.notify("已丢弃工单：${cur.title}")
+        host.notify("已丢弃工单：${cur.title}")
         true to "已丢弃工单"
     }
 
     fun retryTicket(ticketId: String, followUp: String? = null) {
         val cur = ticketsFlow.value.firstOrNull { it.id == ticketId } ?: return
         if (cur.id in runningJobs || cur.id in busyTicketsFlow.value || cur.stage != TicketStage.BLOCKED_FAILED) return
-        if (cur.childConversation?.let { repo.state(it)?.running } == true) {
-            repo.notify("工单会话仍在执行，请先停止后重试")
+        if (cur.childConversation?.let { host.state(it)?.running } == true) {
+            host.notify("工单会话仍在执行，请先停止后重试")
             return
         }
-        if (!runtime.snapshot.value.ready) {
-            repo.notify("请先启动运行环境，再重试工单")
+        if (!host.snapshot.value.ready) {
+            host.notify("请先启动运行环境，再重试工单")
             return
         }
         if (followUp != null) pendingPrompts[ticketId] = followUp else pendingPrompts.remove(ticketId)
@@ -568,7 +572,7 @@ class SuperAgentCoordinator(
                 // 若子会话已运行则先中断并等待确认；若仍处于前置准备阶段或子会话未在运行则短等后直接取消协程，避免卡死 110 秒。
                 while (job?.isActive == true) {
                     val child = ticketsFlow.value.firstOrNull { it.id == ticketId }?.childConversation
-                    if (child != null && repo.state(child)?.running == true) {
+                    if (child != null && host.state(child)?.running == true) {
                         interruptAndWait(child)
                         job.cancelAndJoin()
                     } else if (System.currentTimeMillis() - waitStart >= 1_500) {
@@ -579,12 +583,12 @@ class SuperAgentCoordinator(
                 }
                 val cur = ticketsFlow.value.firstOrNull { it.id == ticketId } ?: return@withTimeoutOrNull true
                 cur.childConversation?.let { child ->
-                    val state = repo.state(child)
+                    val state = host.state(child)
                     // 重启后未打开或已删除的子会话不会处于运行态，允许直接继续丢弃/清除，避免变成不可删除的僵尸工单
                     if (state != null && state.loaded && state.running) {
                         interruptAndWait(child)
                     } else if (state?.running == true) {
-                        runCatching { repo.adapter(child.engine).interrupt(child) }
+                        runCatching { host.interrupt(child) }
                     }
                 }
                 if (cur.stage in setOf(TicketStage.WORKING, TicketStage.QUEUED, TicketStage.AWAITING_ANSWER)) {
@@ -599,12 +603,12 @@ class SuperAgentCoordinator(
     }
 
     private suspend fun interruptAndWait(child: ConversationKey) {
-        check(runtime.snapshot.value.ready) { "运行环境已断开，无法确认工单停止" }
-        repo.adapter(child.engine).interrupt(child)
+        check(host.snapshot.value.ready) { "运行环境已断开，无法确认工单停止" }
+        host.interrupt(child)
         val stopped = withTimeoutOrNull(15_000) {
-            repo.conversations.first { states -> states[child]?.let { it.loaded && !it.running } == true }
+            host.conversations.first { states -> states[child]?.let { it.loaded && !it.running } == true }
         }
-        check(stopped != null && runtime.snapshot.value.ready) { "尚未收到工单停止结果，已保留目录" }
+        check(stopped != null && host.snapshot.value.ready) { "尚未收到工单停止结果，已保留目录" }
     }
 
     suspend fun cancelTicket(ticketId: String): Pair<Boolean, String> = ticketOperation(ticketId, "中断") {
@@ -613,16 +617,16 @@ class SuperAgentCoordinator(
     }
 
     suspend fun removeTicket(ticketId: String): Pair<Boolean, String> = ticketOperation(ticketId, "清除记录") { cur ->
-        check(runtime.snapshot.value.ready && runtime.hubAvailable) { "请先启动运行环境，再清除工单记录" }
+        check(host.snapshot.value.ready && host.hubAvailable) { "请先启动运行环境，再清除工单记录" }
         if (cur.active || cur.cleanupPending) {
             stopWorker(ticketId)
             val latest = ticketsFlow.value.firstOrNull { it.id == ticketId } ?: cur
             discardWorktree(latest)
-            if (latest.isolated && latest.targetCwd != latest.repoCwd) settings.untrust(latest.targetCwd)
+            if (latest.isolated && latest.targetCwd != latest.repoCwd) host.untrust(latest.targetCwd)
         }
-        deletedTicketIds += ticketId
         ticketPersistence.withLock {
-            runtime.hubRequest("tickets/delete", jsonOf("ticketId" to ticketId), timeoutMs = 10_000)
+            host.hubRequest("tickets/delete", jsonOf("ticketId" to ticketId), timeoutMs = 10_000)
+            deletedTicketIds += ticketId
         }
         ticketsFlow.value = ticketsFlow.value.filterNot { it.id == ticketId }
         true to "已清除工单记录"
@@ -633,18 +637,18 @@ class SuperAgentCoordinator(
         val next = (ticketsFlow.value.filterNot { it.id == ticket.id } + ticket)
             .sortedWith(compareBy<WorkTicket> { it.stage.priority }.thenByDescending { it.updatedAt })
         ticketsFlow.value = next
-        if (runtime.hubAvailable) {
+        if (host.hubAvailable) {
             scope.launch {
                 try {
                     ticketPersistence.withLock {
                         if (ticket.id in deletedTicketIds) return@withLock
-                        runtime.hubRequest("tickets/save", jsonOf("ticket" to ticket.toJson()), timeoutMs = 10_000)
+                        host.hubRequest("tickets/save", jsonOf("ticket" to ticket.toJson()), timeoutMs = 10_000)
                     }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (e: Exception) {
-                    Log.w("GALIAIS", "保存工单状态失败", e)
-                    repo.notify("工单状态保存失败：${e.message ?: "请检查运行环境"}")
+                    host.warn("保存工单状态失败", e)
+                    host.notify("工单状态保存失败：${e.message ?: "请检查运行环境"}")
                 }
             }
         }

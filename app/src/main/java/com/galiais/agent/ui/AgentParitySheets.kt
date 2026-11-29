@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -726,7 +728,7 @@ fun QueueAndTasksSheet(
                         if (bgTasks.isEmpty()) {
                             Text("当前会话没有托管中的后台终端进程。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
-                            bgTasks.forEach { task ->
+                            ScrollableItems(bgTasks) { task ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f)) {
                                         Text(task.label, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -769,7 +771,7 @@ fun QueueAndTasksSheet(
                         if (claudeTasks.isEmpty()) {
                             Text("暂无后台任务。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
-                            claudeTasks.forEach { task ->
+                            ScrollableItems(claudeTasks) { task ->
                                 val active = task.status == "running" || task.status == "in_progress"
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1014,7 +1016,7 @@ fun SubagentsInspectorSheet(
                 if (subagentIds.isEmpty()) {
                     CrispCard { Text("当前会话尚未产生子代理（Subagent）执行记录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
                 } else {
-                    subagentIds.forEach { aid ->
+                    ScrollableItems(subagentIds) { aid ->
                         Surface(
                             onClick = {
                                 selectedAgent = aid
@@ -1040,11 +1042,11 @@ fun SubagentsInspectorSheet(
             } else if (transcript.isEmpty()) {
                 CrispCard { Text("未读取到该子代理的详细记录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
             } else {
-                transcript.forEach { entry ->
+                ScrollableItems(transcript, maxHeight = 440.dp) { entry ->
                     CrispCard {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(entry.title, style = MaterialTheme.typography.labelMedium, color = G.accent)
-                            Text(entry.body, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink)
+                            CodeContent(AnnotatedString(entry.body, SpanStyle(color = G.ink)), baseSize = 11.5f, softWrap = true)
                         }
                     }
                 }

@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -103,8 +105,8 @@ fun KnownHostsSheet(app: GaliaisApplication, onDismiss: () -> Unit) {
             error?.let { Text(it, color = G.danger) }
             HeaderProgressSlot(loading)
             if (!loading && entries.isEmpty() && error == null) Text("尚无已记录的主机", color = G.inkMuted)
-            Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                entries.forEach { entry ->
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 450.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(entries) { entry ->
                     CrispCard(padding = PaddingValues(12.dp)) {
                         Text(if (entry.hosts.startsWith("|1|")) "已加密的主机名" else entry.hosts, style = MaterialTheme.typography.titleSmall)
                         Text(entry.keyType + if (entry.marker.isBlank()) "" else " · " + entry.marker, color = G.inkMuted)

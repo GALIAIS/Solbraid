@@ -39,6 +39,7 @@ import * as toolchainHub from "./toolchain-hub.mjs";
 import * as projectDeps from "./project-deps-hub.mjs";
 import * as usageLedger from "./usage-ledger.mjs";
 import {historyWindow, historyResponse, readHistoryChunk} from "./session-history.mjs";
+import {persistSessionImages, promptWithSessionImages} from "./session-images.mjs";
 import {PluginKernel, startPluginControlServer} from "./plugin-kernel.mjs";
 import {registerBuiltinHostPlugins} from "./plugin-builtins.mjs";
 import {normalizeDownloadNetwork, saveDownloadNetwork, downloadEnvironment, githubDownloadUrl, redactNetworkText} from "./download-network.mjs";
@@ -1014,6 +1015,11 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
           }
           turn.currentThought.text += chunk;
         }
+      } else if (upd.sessionUpdate === "agent_thought_complete") {
+        if (turn.currentThought) {
+          turn.currentThought.completedAtMs ||= Date.now();
+          turn.currentThought = null;
+        }
       } else if (upd.sessionUpdate === "agent_message_chunk") {
         const now = Date.now();
         turn.serverAccepted = true;
@@ -1033,6 +1039,10 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
         const now = Date.now();
         turn.serverAccepted = true;
         const isStart = upd.sessionUpdate === "tool_call";
+        if (isStart && turn.currentThought) {
+          turn.currentThought.completedAtMs ||= now;
+          turn.currentThought = null;
+        }
         const tid = String(upd.toolCallId || `anon-${turn.toolMap.size}`);
         if (!turn.metaToolIds) turn.metaToolIds = new Set();
         const isMetaTool = turn.metaToolIds.has(tid) || isAcpMetaToolName(upd.title);
@@ -1043,10 +1053,6 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
             notify("agent/event", {agentId: id, sessionId, kind: "acp-update", update: {sessionUpdate: "focus_update", focus: turn.focusText}});
           }
         } else {
-          if (isStart && turn.currentThought && !turn.currentThought.completedAtMs) {
-            turn.currentThought.completedAtMs = now;
-            turn.currentThought = null;
-          }
           const st = String(upd.status || (isStart ? "in_progress" : "")).toLowerCase();
           if (isStart) {
             if (turn.activeTools.size === 0 && !turn.toolActiveSince) turn.toolActiveSince = now;
@@ -1767,10 +1773,12 @@ class AgyStreamJsonDriver {
     this.activeProcs = new Set();
     this.settingsFiles = new Set();
     this.closed = false;
+    this.cancelGeneration = 0;
     this.lastActivity = Date.now();
   }
 
   async prompt(sessionId, text, {cwd, model, effort, mode, remoteSessionId, availableModels, allowDelegation = false} = {}) {
+    const generation = this.cancelGeneration;
     this.lastActivity = Date.now();
     const args = ["--output-format", "stream-json"];
     // 自定义服务商模型名不走官方 agy 变体后缀拼接，避免给第三方模型名错误追加 -high 等后缀
@@ -1803,6 +1811,10 @@ class AgyStreamJsonDriver {
       env.GALIAIS_DELEGATE_TOKEN = randomBytes(24).toString("hex");
       hubDelegateTokenMap.set(env.GALIAIS_DELEGATE_TOKEN, {agentId:this.agentId, sessionId, cwd});
     }
+    if (this.closed || generation !== this.cancelGeneration) {
+      hubDelegateTokenMap.delete(env.GALIAIS_DELEGATE_TOKEN);
+      return {text: "", stopReason: "cancelled", remoteSessionId: remoteSessionId || null};
+    }
     return await new Promise((resolve, reject) => {
       const child = spawn(this.binary, args, {
         cwd: cwd || this.cwd || path.join(HOME, "workspace"),
@@ -1812,6 +1824,8 @@ class AgyStreamJsonDriver {
       });
       this.activeProcs.add(child);
       let fullText = "";
+      let resultStatus = null;
+      let resultError = null;
       let convId = remoteSessionId || null;
       let usage = null;
       let lastStepUsage = null;
@@ -1868,6 +1882,15 @@ class AgyStreamJsonDriver {
             fullText += String(su.text_delta);
             this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: String(su.text_delta)}}});
           }
+          if (su.state === "DONE" || su.state === "ERROR") {
+            if (su.step_type === "thinking" || su.step_type === "thought") {
+              this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_thought_complete"}});
+            } else if (su.step_type === "agent_response") {
+              // Some models emit their reasoning inside the response step.
+              this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_thought_complete"}});
+              this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_message_complete"}});
+            }
+          }
           const planEntries = Array.isArray(su.steps) ? su.steps
             : Array.isArray(su.todos) ? su.todos
             : Array.isArray(su.plan) ? su.plan
@@ -1910,12 +1933,16 @@ class AgyStreamJsonDriver {
             });
           }
         } else if (obj.event === "result" && obj.result) {
+          resultStatus = String(obj.result.status || "").toUpperCase();
+          resultError = obj.result.error?.message || obj.result.error || obj.result.message || null;
           if (obj.result.conversation_id) convId = String(obj.result.conversation_id);
           if (obj.result.usage) usage = obj.result.usage;
           if (!fullText && typeof obj.result.response === "string") {
             fullText = obj.result.response;
             this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: fullText}}});
           }
+          this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_thought_complete"}});
+          this.onEvent({kind: "acp-update", update: {sessionUpdate: "agent_message_complete"}});
           // 若本轮 step_update 尚未上报过 usage_update，再用 result 兜底上报，避免重复发射一条虚增的 llmSteps 记录
           if (!emittedStepUsage) {
             const ctxUsed = stepContextTokensOf(lastStepUsage || usage, true);
@@ -1948,8 +1975,9 @@ class AgyStreamJsonDriver {
         if (stalledError) { reject(stalledError); return; }
         const ctxUsed = stepContextTokensOf(lastStepUsage || usage, true);
         const contextUsage = ctxUsed > 0 ? {used: ctxUsed, size: ctxWindowSize} : null;
-        if (exitCode === 0) resolve({text: fullText, stopReason: "end_turn", remoteSessionId: convId, usage, contextUsage});
-        else if (exitSignal === "SIGTERM" || exitSignal === "SIGINT") resolve({text: fullText, stopReason: "cancelled", remoteSessionId: convId, usage, contextUsage});
+        if (child.solbraidCancelled || exitSignal === "SIGTERM" || exitSignal === "SIGINT") resolve({text: fullText, stopReason: "cancelled", remoteSessionId: convId, usage, contextUsage});
+        else if (exitCode === 0 && resultStatus === "SUCCESS") resolve({text: fullText, stopReason: "end_turn", remoteSessionId: convId, usage, contextUsage});
+        else if (exitCode === 0) reject(new Error(resultError ? String(resultError).slice(-400) : `Antigravity 未返回成功结果（${resultStatus || "输出提前结束"}）`));
         else reject(new Error(stderrTail.trim().slice(-400) || `Antigravity Stream-JSON 退出（${exitCode ?? exitSignal}）`));
       };
       rl.once("close", () => { rlClosed = true; maybeFinish(); });
@@ -1958,7 +1986,9 @@ class AgyStreamJsonDriver {
   }
 
   async cancel() {
+    this.cancelGeneration++;
     for (const child of this.activeProcs) {
+      child.solbraidCancelled = true;
       try {
         if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
         else child.kill("SIGTERM");
@@ -3068,12 +3098,15 @@ async function dispatchRequest(method, params = {}) {
       const sessKey = `${m.id}:${record.id}`;
       if (typeof params.apiKey === "string" && params.apiKey.trim()) sessionApiKeys.set(sessKey, params.apiKey.trim());
       let drv = null;
-      let isAgyStreamJson = m.id === "antigravity" && (record.launchOpts?.transport === "stream-json" || Boolean(params.provider?.id));
+      const promptLaunchOpts = images.length && m.id === "antigravity" && !params.provider?.id
+        ? {...record.launchOpts, transport: "acp"} : record.launchOpts;
+      let isAgyStreamJson = m.id === "antigravity" && (promptLaunchOpts?.transport === "stream-json" || Boolean(params.provider?.id));
       const now = Date.now();
       const userMsgId = (typeof params.clientMessageId === "string" && params.clientMessageId.trim())
         ? params.clientMessageId.trim().slice(0, 128)
         : `user-${now}`;
-      record.messages.push({id: userMsgId, role: "user", text, imageCount: images.length, ts: now});
+      const savedImages = await persistSessionImages(SESSIONS_ROOT, images);
+      record.messages.push({id: userMsgId, role: "user", text, imageCount: savedImages.length, images: savedImages, ts: now});
       if (record.title === "新会话" && text.trim()) {
         record.title = text.trim().split(/\r?\n/)[0].slice(0, 60);
       }
@@ -3263,7 +3296,7 @@ async function dispatchRequest(method, params = {}) {
             let logMonitor = {stop() {}};
             try {
               if (!drv || drv.closed) {
-                drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, record.launchOpts || null);
+                drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
                 isAgyStreamJson = drv instanceof AgyStreamJsonDriver;
               }
               if (m.protocol === "acp" && !isAgyStreamJson && drv) {
@@ -3302,6 +3335,7 @@ async function dispatchRequest(method, params = {}) {
                 includeImages = true;
               }
               lastAttemptRemoteId = record.remoteSessionId;
+              if (turn.cancelled) { stopReason = "cancelled"; break; }
               turn.serverAccepted = false;
               logMonitor = (!isAgyStreamJson && m.id === "antigravity" && drv?._agyLogFile)
                 ? startAgyLogMonitor(drv._agyLogFile, info => {
@@ -3326,7 +3360,7 @@ async function dispatchRequest(method, params = {}) {
                 })
                 : {stop() {}};
               if (isAgyStreamJson) {
-                const res = await drv.prompt(record.id, activePromptText, {
+                const res = await drv.prompt(record.id, promptWithSessionImages(activePromptText, includeImages ? savedImages : []), {
                   allowDelegation: record.allowDelegation === true,
                   cwd: record.cwd,
                   model: record.model,
@@ -3484,7 +3518,7 @@ async function dispatchRequest(method, params = {}) {
           }
         } else {
           if (!drv || drv.closed) {
-            drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, record.launchOpts || null);
+            drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
           }
           let effectivePrompt = promptTextForDriver;
           if (record.messages.length <= 1) {
@@ -4338,6 +4372,8 @@ async function dispatchRequest(method, params = {}) {
 
     case "worktree/prepare":
       return await worktreeMgr.prepareWorktree(params);
+    case "workspace/diff":
+      return await worktreeMgr.diffWorkspace(params);
     case "worktree/diff":
       return await worktreeMgr.diffWorktree(params);
     case "worktree/merge":

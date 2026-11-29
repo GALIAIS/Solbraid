@@ -9,6 +9,7 @@ import {loadEffectiveUserEnv} from "./env-ssh-hub.mjs";
 import {resolveCliInstallation, bundledCliInstallation} from "./cli-components.mjs";
 import {captureFileCheckpoint, resolveSafeHomePath} from "./safe-file-io.mjs";
 import {historyWindow, historyResponse, readHistoryChunk} from "./session-history.mjs";
+import {interruptClaudeTurn} from "./claude-turn-lifecycle.mjs";
 let installation = await resolveCliInstallation("claude");
 let sdkDirectory = installation.sdkDirectory;
 let executable = installation.binary;
@@ -156,6 +157,8 @@ function answer(packet) {
 function closeSession(session) {
   if (session.closed) return;
   session.closed = true;
+  session.busy = false;
+  session.finishTurn?.();
   session.input.close();
   for (const prompt of [...prompts.values()]) if (prompt.session === session) prompt.finish(undefined,new Error("Claude Code session was closed"));
   try {
@@ -438,8 +441,12 @@ async function openSession(params) {
       try {
         for await (const message of session.query) {
           session.lastActivity = Date.now();
-          if (message.type === "result") session.busy = false;
-          event("claude/message",{sessionId:id,message});
+          if (message.type === "result") {
+            session.busy = false;
+            session.finishTurn?.();
+          }
+          event("claude/message",{sessionId:id,message: message.type === "result" && session.interruptedTurn
+            ? {...message, solbraidInterrupted: true} : message});
         }
         if (!session.closed) event("claude/sessionClosed",{sessionId:id,reason:withStderrContext("Claude Code exited; no task was replayed", session.stderrTail)});
       } catch(error) {if (!session.closed) event("claude/sessionError",{sessionId:id,message:withStderrContext(error?.message || String(error), session.stderrTail)});}
@@ -868,13 +875,21 @@ async function dispatch(method, params) {
       const content=params.content;
       if (typeof content === "string") string(content,"prompt",maximumFrame);
       else if (!Array.isArray(content) || !content.length || content.some(block=>!block || !["text","image","document"].includes(block.type))) throw new Error("Invalid Claude Code prompt content");
-      const messageId=randomUUID();
+      const messageId = typeof params.clientMessageId === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(params.clientMessageId)
+        ? params.clientMessageId : randomUUID();
       session.input.push({type:"user",session_id:session.id,uuid:messageId,parent_tool_use_id:null,message:{role:"user",content}});
       session.busy=true;
+      session.interruptedTurn=false;
+      session.turnFinished=new Promise(resolve => { session.finishTurn=resolve; });
       session.lastActivity=Date.now();
       return {messageId};
     }
-    case "turn/interrupt": return await getSession(params).query.interrupt() ?? {};
+    case "turn/interrupt": {
+      return interruptClaudeTurn(getSession(params), {
+        closeSession,
+        onClosed: session => event("claude/sessionClosed", {sessionId: session.id, reason: "已中断 Claude Code；下次发送时将恢复此会话", interrupted: true}),
+      });
+    }
     case "session/setModel": {
       const model = params.model === undefined || params.model === null ? undefined : string(params.model,"model",256);
       await getSession(params).query.setModel(model);

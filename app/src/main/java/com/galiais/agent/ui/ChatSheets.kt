@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -764,11 +766,11 @@ fun SlashCommandSheet(
         ) {
             Text("快捷指令", style = MaterialTheme.typography.titleLarge, color = G.ink)
             SearchBar(value = filter, onValueChange = { filter = it }, placeholder = "筛选指令，如 compact / review…")
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                all.forEach { cmd ->
+                items(all) { cmd ->
                     Surface(onClick = { onPick(cmd) }, shape = D.shape(10.dp), color = Color.Transparent) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
@@ -794,91 +796,6 @@ fun SlashCommandSheet(
         }
     }
 }
-
-@Composable
-fun DiffOverviewSheet(
-    turnDiff: String?,
-    edits: List<FileDiff>,
-    cwd: String? = null,
-    onDismiss: () -> Unit,
-) {
-    val distinctPaths = remember(edits) { edits.map { it.path }.distinct() }
-    var selectedPath by remember(edits) { mutableStateOf<String?>(null) }
-    val totals = remember(turnDiff, edits) {
-        if (edits.isNotEmpty()) {
-            var a = 0; var r = 0
-            for (e in edits) { val (ca, cr) = diffStats(e.diff); a += ca; r += cr }
-            a to r
-        } else if (!turnDiff.isNullOrBlank()) {
-            diffStats(turnDiff)
-        } else 0 to 0
-    }
-    val visibleEdits = remember(edits, selectedPath) {
-        if (selectedPath == null) edits else edits.filter { it.path == selectedPath }
-    }
-
-    GaliaisSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("文件改动", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (distinctPaths.isNotEmpty()) {
-                            Text("${distinctPaths.size} 个文件", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                        }
-                        if (totals.first > 0 || totals.second > 0) {
-                            Text("+${totals.first}", fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.success)
-                            Text("-${totals.second}", fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.danger)
-                        }
-                    }
-                }
-                SecondaryPillButton("关闭", onClick = onDismiss)
-            }
-
-            if (distinctPaths.size > 1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SelectableChip(
-                        text = "全部 (${distinctPaths.size})",
-                        selected = selectedPath == null,
-                        onClick = { selectedPath = null },
-                    )
-                    distinctPaths.forEach { path ->
-                        val shortName = stripCwdPrefix(path, cwd).substringAfterLast('/')
-                        SelectableChip(
-                            text = shortName,
-                            selected = selectedPath == path,
-                            onClick = { selectedPath = if (selectedPath == path) null else path },
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (selectedPath == null && !turnDiff.isNullOrBlank()) {
-                    DiffView(FileDiff("本轮汇总改动", "update", turnDiff))
-                }
-                visibleEdits.forEach { edit ->
-                    val displayPath = stripCwdPrefix(edit.path, cwd)
-                    DiffView(if (displayPath == edit.path) edit else edit.copy(path = displayPath))
-                }
-            }
-        }
-    }
-}
-
 
 /** 可搜索的模型、服务商、推理强度、推理摘要详细度与双引擎权限模式一体化配置抽屉。 */
 @Composable
@@ -1182,11 +1099,11 @@ fun ArchivedThreadsSheet(
                     Text("可在会话操作菜单中归档，或使用 /archive 指令。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
                 }
             } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    archived.forEach { s ->
+                    items(archived, key = { it.key.route }) { s ->
                         val busy = restoringId == s.key.route
                         CrispCard(padding = PaddingValues(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

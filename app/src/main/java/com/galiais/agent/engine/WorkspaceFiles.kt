@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import android.util.Base64
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.fs.FileRef
@@ -204,7 +206,7 @@ class WorkspaceFiles(private val runtime: RuntimeClient, private val environment
         }
         val diff = exec(listOf("git", "-c", "core.quotepath=false", "diff", "HEAD"), cwd, timeoutMs = 20_000)
         val raw = if (diff.exitCode == 0) diff.stdout else exec(listOf("git", "-c", "core.quotepath=false", "diff"), cwd, timeoutMs = 20_000).stdout
-        val diffs = splitMultiFileDiff(raw).toMutableList()
+        val diffs = withContext(Dispatchers.Default) { splitMultiFileDiff(raw).toMutableList() }
         val trackedPaths = diffs.map { it.path }.toSet()
         val untrackedRes = exec(listOf("git", "-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard"), cwd, timeoutMs = 10_000)
         if (untrackedRes.exitCode == 0 && untrackedRes.stdout.isNotBlank()) {

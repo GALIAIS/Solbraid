@@ -89,14 +89,7 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
             repo.update(child) { it.copy(summary = it.summary.copy(title = "委派：" + request.task.lineSequence().first().take(40), parent = parent)) }
             repo.upsertItem(parent, TimelineItem.Delegation(entry.itemId, request.target, request.task, child, null, ItemStatus.RUNNING))
             val result = withTimeout(2 * 60 * 60 * 1000L) {
-                when (request.target.id) {
-                    "claude" -> repo.claude.runTask(child, request.task)
-                    "codex" -> repo.codex.runTask(child, request.task)
-                    else -> {
-                        repo.adapter(request.target).send(child, request.task)
-                        repo.state(child)?.items?.lastOrNull { it is TimelineItem.AgentMessage }?.let { (it as TimelineItem.AgentMessage).text } ?: ""
-                    }
-                }
+                repo.adapter(request.target).runTask(child, request.task)
             }
             val bounded = if (result.length > 60_000) result.take(60_000) + "\n…（结果过长，已截断；完整内容见子会话）" else result
             repo.upsertItem(parent, TimelineItem.Delegation(entry.itemId, request.target, request.task, child, bounded, ItemStatus.COMPLETED))

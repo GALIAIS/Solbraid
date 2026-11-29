@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -108,6 +109,7 @@ import com.galiais.agent.ui.files.TransferDock
 import com.galiais.agent.ui.files.TwoFileDiffSheet
 import com.galiais.agent.ui.files.UniversalFileViewerDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** 全功能四域文件管理器主页面（Editorial Craft 轻盈分层架构 + 单手拇指 FAB + 全格式查看与专业代码编辑）。 */
@@ -117,6 +119,8 @@ fun FilesScreen(
     modifier: Modifier,
     requestedPath: String? = null,
     onConsumeRequestedPath: () -> Unit = {},
+    requestedFile: FileRevealRequest? = null,
+    onConsumeRequestedFile: () -> Unit = {},
     onOpenSsh: () -> Unit = {},
     onOpenTerminal: (cwd: String, onClosed: () -> Unit) -> Unit = { _, _ -> },
     onUseDirectory: (String) -> Unit,
@@ -152,6 +156,9 @@ fun FilesScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    var loadedDirectory by remember { mutableStateOf<FileRef?>(null) }
+    var revealedFile by remember { mutableStateOf<FileRevealRequest?>(null) }
+    var pendingRevealScroll by remember { mutableStateOf<FileRef?>(null) }
     var mediaFilter by remember { mutableStateOf(MediaFilter.ALL) }
     var showFilterTray by remember { mutableStateOf(false) }
 
@@ -256,14 +263,46 @@ fun FilesScreen(
     LaunchedEffect(Unit) { app.runtime.probeRoot() }
     LaunchedEffect(requestedPath) {
         if (!requestedPath.isNullOrBlank() && requestedPath.startsWith("/")) {
+            revealedFile = null
+            pendingRevealScroll = null
             fm.navigate(FileScope.LINUX_WORKSPACE, requestedPath)
             onConsumeRequestedPath()
         }
     }
 
+    LaunchedEffect(requestedFile) {
+        val request = requestedFile ?: return@LaunchedEffect
+        try {
+            val node = fm.stat(request.ref)
+            searching = false
+            searchQuery = ""
+            selectedPaths = emptySet()
+            mediaFilter = MediaFilter.ALL
+            editorTarget = null
+            viewerTarget = null
+            if (node.name.startsWith('.')) fm.setShowHidden(true)
+            if (node.isDirectory) {
+                revealedFile = null
+                pendingRevealScroll = null
+                fm.navigate(node.scope, node.path)
+            } else {
+                revealedFile = request.copy(ref = node.ref)
+                pendingRevealScroll = node.ref
+                fm.navigate(node.scope, node.ref.parentPath)
+            }
+            reload++
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            app.conversations.notify("无法定位文件：${failure.message ?: request.ref.path}")
+        }
+        onConsumeRequestedFile()
+    }
+
     // 加载目录内容、挂载点信息与 Git 角标（切换域时先清空上一域旧列表，避免短暂残影）
     var lastLoadedScope by remember { mutableStateOf(activeScope) }
     LaunchedEffect(activeScope, path, sortField, sortAsc, showHidden, reload, hasRoot) {
+        loadedDirectory = null
         if (lastLoadedScope != activeScope) {
             entries = emptyList()
             mountInfo = null
@@ -273,6 +312,7 @@ fun FilesScreen(
         loading = true; error = null
         try {
             entries = fm.list(activeScope, path)
+            loadedDirectory = FileRef(activeScope, path)
             mountInfo = if (activeScope.isRootElevated) fm.queryMountInfo(activeScope, path) else null
             gitStatuses = if (runtime.ready && activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.LINUX_ROOT)) {
                 runCatching {
@@ -289,6 +329,8 @@ fun FilesScreen(
                     }
                 }.getOrDefault(emptyMap())
             } else emptyMap()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             error = e.message ?: "读取目录失败"
             entries = emptyList()
@@ -317,6 +359,7 @@ fun FilesScreen(
             return
         }
         fm.recordRecent(node.ref)
+        val requestedLine = revealedFile?.takeIf { it.ref == node.ref }?.line
         val quickCat = TextCodec.classifyFile(node.name, ByteArray(0))
         if (quickCat != ViewerCategory.TEXT_CODE) {
             viewerTarget = node.ref
@@ -325,13 +368,13 @@ fun FilesScreen(
         // 无扩展名或未知后缀文件：先仅读 8KB 文件头执行魔数/二进制守卫，避免将 ELF/SQLite/压缩包强解码为文本
         val hasKnownTextExt = SyntaxHighlight.languageFromPath(node.name) != null || node.extension in setOf("txt", "log", "md", "markdown", "csv", "tsv")
         if (hasKnownTextExt || node.size == 0L) {
-            editorTarget = node.ref to null
+            editorTarget = node.ref to requestedLine
             return
         }
         scope.launch {
             val header = runCatching { fm.readHeaderBytes(node.ref, 8192) }.getOrDefault(ByteArray(0))
             val resolved = TextCodec.classifyFile(node.name, header)
-            if (resolved == ViewerCategory.TEXT_CODE) editorTarget = node.ref to null else viewerTarget = node.ref
+            if (resolved == ViewerCategory.TEXT_CODE) editorTarget = node.ref to requestedLine else viewerTarget = node.ref
         }
     }
 
@@ -639,7 +682,19 @@ fun FilesScreen(
                 // ── 主文件区域（占屏幕 78%+ 黄金空间，懒加载 120fps 分组卡片） ───
                 val floatingNavBottom = LocalFloatingNavBottomInset.current
                 if (viewMode == ViewMode.GRID) {
+                    val gridState = rememberLazyGridState()
+                    LaunchedEffect(activeTabId, activeScope, path) { gridState.scrollToItem(0) }
+                    LaunchedEffect(pendingRevealScroll, loadedDirectory, visibleEntries) {
+                        val target = pendingRevealScroll ?: return@LaunchedEffect
+                        if (loadedDirectory != FileRef(target.scope, target.parentPath)) return@LaunchedEffect
+                        val index = visibleEntries.indexOfFirst { it.ref == target }
+                        if (index >= 0) {
+                            gridState.scrollToItem(index)
+                            pendingRevealScroll = null
+                        }
+                    }
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(3),
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp + floatingNavBottom),
@@ -653,6 +708,7 @@ fun FilesScreen(
                                 node = node,
                                 selectionMode = selectionMode,
                                 selected = sel,
+                                highlighted = revealedFile?.ref == node.ref,
                                 onClick = {
                                     if (selectionMode) selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path
                                     else openNodeSmart(node)
@@ -665,6 +721,15 @@ fun FilesScreen(
                 } else {
                     val listState = rememberLazyListState()
                     LaunchedEffect(activeTabId, activeScope, path) { listState.scrollToItem(0) }
+                    LaunchedEffect(pendingRevealScroll, loadedDirectory, dirEntries, fileEntries) {
+                        val target = pendingRevealScroll ?: return@LaunchedEffect
+                        if (loadedDirectory != FileRef(target.scope, target.parentPath)) return@LaunchedEffect
+                        val index = fileRevealListIndex(dirEntries, fileEntries, target.path)
+                        if (index >= 0) {
+                            listState.scrollToItem(index)
+                            pendingRevealScroll = null
+                        }
+                    }
                     val showSectionHeaders = dirEntries.isNotEmpty() && fileEntries.isNotEmpty()
                     LazyColumn(
                         state = listState,
@@ -700,6 +765,7 @@ fun FilesScreen(
                                     viewMode = viewMode,
                                     selectionMode = selectionMode,
                                     selected = sel,
+                                    highlighted = revealedFile?.ref == node.ref,
                                     onClick = { openNodeSmart(node) },
                                     onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
                                     onOpenActions = { actionSheetNode = node },
@@ -722,6 +788,7 @@ fun FilesScreen(
                                     viewMode = viewMode,
                                     selectionMode = selectionMode,
                                     selected = sel,
+                                    highlighted = revealedFile?.ref == node.ref,
                                     onClick = { openNodeSmart(node) },
                                     onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
                                     onOpenActions = { actionSheetNode = node },

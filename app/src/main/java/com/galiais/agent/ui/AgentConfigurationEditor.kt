@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -149,8 +151,8 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     SecondaryPillButton("读取项目配置", enabled = !busy && cwdDraft.isNotBlank(), onClick = { change { cwd = cwdDraft.trim() } })
                 }
                 SectionLabel("配置文件")
-                Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    files.forEach { entry ->
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(files) { entry ->
                         val name = entry.optString("file")
                         SecondaryPillButton((if (name == file) "✓ " else "") + name + if (entry.optBoolean("exists")) "" else "（新建）",
                             enabled = !busy, onClick = { openFile(name) })
@@ -174,13 +176,15 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                 }
                 if (visual && doc.optString("format") != "text") {
                     Text("修改字段后会重新排版。TOML 注释请在源码模式保留；所有修改均可先查看源码再保存。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    fields.forEach { field ->
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(fields) { field ->
                         CrispCard(onClick = { if (!busy) fieldEditor = field }) {
                             Text(field.optString("pointer"), style = MaterialTheme.typography.labelMedium, color = G.ink)
                             val sensitive = Regex("(?i)key|token|secret|password").containsMatchIn(field.optString("pointer"))
                             Text(if (sensitive) "••••••（点击编辑）" else field.optString("value").take(180),
                                 style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3)
                         }
+                    }
                     }
                     SecondaryPillButton("添加配置字段", enabled = !busy, onClick = { fieldEditor = jsonOf("pointer" to "/", "kind" to "string", "value" to "") })
                 } else {

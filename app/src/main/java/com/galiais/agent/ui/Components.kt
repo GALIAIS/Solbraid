@@ -1006,6 +1006,10 @@ fun CodeContent(
     val d = D
     val fontSize = d.codeSize(baseSize)
     val lineHeight = d.codeSize(baseSize * 1.52f)
+    if (text.length > 8_000 || text.text.count { it == '\n' } >= 80) {
+        LazyCodeContent(text, modifier, baseSize, contentPadding, softWrap)
+        return
+    }
     val totalLines = remember(text.text) { text.text.count { it == '\n' } + 1 }
     val expandedLongState = remember { androidx.compose.runtime.mutableStateOf(false) }
     val expandedLong = expandedLongState.value

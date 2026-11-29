@@ -24,7 +24,7 @@ class GaliaisApplication : Application() {
     val fileManager: UnifiedFileRepository by lazy { UnifiedFileRepository(this, runtime, settings) }
     val mobileUse: MobileUseEngine by lazy { MobileUseEngine(this, runtime, settings, fileManager) }
     val computerUse: ComputerUseRepository by lazy { ComputerUseRepository(runtime) { conversations.notify(it) } }
-    val toolchains: ToolchainRepository by lazy { ToolchainRepository(runtime) { conversations.notify(it) } }
+    val toolchains: ToolchainRepository by lazy { ToolchainRepository(runtime, settings) { conversations.notify(it) } }
     val extensions: ExtensionRepository by lazy { conversations.extensions }
     val envSsh: EnvSshRepository by lazy { conversations.envSsh }
     val superAgent: SuperAgentCoordinator by lazy { conversations.superAgent }

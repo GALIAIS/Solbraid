@@ -135,7 +135,7 @@ internal fun ToolchainInstallSheet(
         }
         // 已安装版本管理（切换默认 / 移除单版本）
         if (tc.installedVersions.isNotEmpty()) {
-            Text("已安装版本（点击设为默认）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text(if (tc.id == "android-sdk") "已安装 API（标记常用版本；项目仍由 compileSdk 决定）" else "已安装版本（点击设为默认）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
             CrispCard(padding = PaddingValues(0.dp)) {
                 tc.installedVersions.forEachIndexed { idx, ver ->
                     val isActive = ver == tc.activeVersion
@@ -236,10 +236,12 @@ internal fun ToolchainInstallSheet(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val opts = buildList {
                         add("build-tools" to "Build-Tools (${selectedOption?.buildToolsVersion?.ifBlank { "匹配版本" } ?: "匹配版本"})")
-                        add("platform-tools" to "Platform-Tools")
-                        if (tcSnap.arch == "arm64") add("arm64-aapt2" to "ARM64 原生 aapt2")
-                        add("ndk;27.2.12479018" to "NDK 27 LTS")
-                        add("cmake;3.31.5" to "CMake 3.31")
+                        if (tcSnap.arch != "arm64") add("platform-tools" to "Platform-Tools")
+                        if (tcSnap.arch == "arm64") add("arm64-aapt2" to "ARM64 构建工具与 Gradle 配置")
+                        if (tcSnap.arch != "arm64") {
+                            add("ndk;27.2.12479018" to "NDK 27 LTS")
+                            add("cmake;3.31.5" to "CMake 3.31")
+                        }
                     }
                     opts.forEach { (key, label) ->
                         val on = androidExtras.contains(key)
@@ -248,8 +250,11 @@ internal fun ToolchainInstallSheet(
                 }
             }
 
+            if (tc.id == "android-sdk" && tcSnap.arch == "arm64") {
+                Text("Google 的 NDK、CMake 和 Platform-Tools Linux 包仅支持 x86_64，未提供可在本机执行的 ARM64 版本。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("安装后设为默认版本", style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                Text(if (tc.id == "android-sdk") "标记为常用 API（不修改项目 compileSdk）" else "安装后设为默认版本", style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
                 Switch(checked = setDefault, onCheckedChange = { setDefault = it }, colors = SwitchDefaults.colors(checkedTrackColor = G.accent))
             }
 

@@ -58,7 +58,9 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
 
     var section by rememberSaveable { mutableStateOf("compilers") } // "compilers" | "deps" | "apt" | "build"
     var categoryFilter by rememberSaveable { mutableStateOf("all") } // "all" | "compiler" | "sdk"
-    var busyOp by remember { mutableStateOf(false) }
+    var localBusyOp by remember { mutableStateOf(false) }
+    val operationActive by app.toolchains.operationActive.collectAsState()
+    val busyOp = localBusyOp || operationActive
     var lastOutput by remember { mutableStateOf<ToolchainCmdResult?>(null) }
     var manageTarget by remember { mutableStateOf<Pair<ToolchainItem, String>?>(null) } // item to preselectedVersion
     var addDepEco by remember { mutableStateOf<ProjectDepEcosystem?>(null) }
@@ -223,11 +225,11 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                         tc.installedVersions.forEach { ver ->
                                             SelectableChip(ver, selected = ver == tc.activeVersion, onClick = {
                                                 if (!busyOp && ver != tc.activeVersion && runtime.ready) {
-                                                    busyOp = true
+                                                    localBusyOp = true
                                                     scope.launch {
                                                         try { app.toolchains.useVersion(tc.id, ver) }
                                                         catch (e: Exception) { app.conversations.notify("切换失败：${e.message}") }
-                                                        finally { busyOp = false }
+                                                        finally { localBusyOp = false }
                                                     }
                                                 }
                                             })
@@ -301,11 +303,11 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             TagPill("同步依赖", fg = G.onAccent, bg = G.accent, onClick = {
                                                 if (!busyOp && runtime.ready) {
-                                                    busyOp = true
+                                                    localBusyOp = true
                                                     scope.launch {
                                                         try { lastOutput = app.toolchains.runProjectDepAction(eco.cwd, eco.ecosystem, "install") }
                                                         catch (e: Exception) { app.conversations.notify("同步依赖失败：${e.message}") }
-                                                        finally { busyOp = false }
+                                                        finally { localBusyOp = false }
                                                     }
                                                 }
                                             })
@@ -314,11 +316,11 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                             }
                                             TagPill("检查更新", fg = G.ink, bg = G.surfaceSubtle, onClick = {
                                                 if (!busyOp && runtime.ready) {
-                                                    busyOp = true
+                                                    localBusyOp = true
                                                     scope.launch {
                                                         try { lastOutput = app.toolchains.runProjectDepAction(eco.cwd, eco.ecosystem, "outdated") }
                                                         catch (e: Exception) { app.conversations.notify("检查更新失败：${e.message}") }
-                                                        finally { busyOp = false }
+                                                        finally { localBusyOp = false }
                                                     }
                                                 }
                                             })
@@ -334,11 +336,11 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                                 if (eco.ecosystem in setOf("node", "rust", "python", "dart", "dotnet")) {
                                                     TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = {
                                                         if (!busyOp && runtime.ready) {
-                                                            busyOp = true
+                                                            localBusyOp = true
                                                             scope.launch {
                                                                 try { lastOutput = app.toolchains.runProjectDepAction(eco.cwd, eco.ecosystem, "remove", listOf(d.name)) }
                                                                 catch (e: Exception) { app.conversations.notify("移除失败：${e.message}") }
-                                                                finally { busyOp = false }
+                                                                finally { localBusyOp = false }
                                                             }
                                                         }
                                                     })
@@ -359,7 +361,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                         runtimeReady = runtime.ready,
                         aptWritable = tcSnap.aptWritable,
                         busy = busyOp,
-                        onBusyChange = { busyOp = it },
+                        onBusyChange = { localBusyOp = it },
                         packages = aptPackages,
                         lastOutput = lastOutput,
                         onOutput = { lastOutput = it },
@@ -371,7 +373,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                         app = app,
                         runtimeReady = runtime.ready,
                         busy = busyOp,
-                        onBusyChange = { busyOp = it },
+                        onBusyChange = { localBusyOp = it },
                         projectPaths = projectPaths,
                         selectedCwd = selectedCwd,
                         onSelectCwd = { selectedCwd = it },
@@ -397,27 +399,27 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
             busy = busyOp,
             onInstall = { ver, setDef, targets, aptComps ->
                 manageTarget = null
-                busyOp = true
+                localBusyOp = true
                 scope.launch {
                     try { app.toolchains.installToolchain(freshItem.id, ver, setDef, targets, aptComps) }
                     catch (e: Exception) { app.conversations.notify("安装失败：${e.message}") }
-                    finally { busyOp = false }
+                    finally { localBusyOp = false }
                 }
             },
             onUseVersion = { ver ->
-                busyOp = true
+                localBusyOp = true
                 scope.launch {
                     try { app.toolchains.useVersion(freshItem.id, ver) }
                     catch (e: Exception) { app.conversations.notify("切换版本失败：${e.message}") }
-                    finally { busyOp = false }
+                    finally { localBusyOp = false }
                 }
             },
             onUninstallVersion = { ver ->
-                busyOp = true
+                localBusyOp = true
                 scope.launch {
                     try { app.toolchains.uninstallToolchain(freshItem.id, ver) }
                     catch (e: Exception) { app.conversations.notify("移除版本失败：${e.message}") }
-                    finally { busyOp = false }
+                    finally { localBusyOp = false }
                 }
             },
             onDismiss = { manageTarget = null },
@@ -437,11 +439,11 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     val pkgs = pkgText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
                     val targetEco = eco
                     addDepEco = null
-                    busyOp = true
+                    localBusyOp = true
                     scope.launch {
                         try { lastOutput = app.toolchains.runProjectDepAction(targetEco.cwd, targetEco.ecosystem, "add", pkgs, isDev) }
                         catch (e: Exception) { app.conversations.notify("添加依赖失败：${e.message}") }
-                        finally { busyOp = false }
+                        finally { localBusyOp = false }
                     }
                 })
             },

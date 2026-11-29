@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -49,6 +48,7 @@ interface EngineAdapter {
     suspend fun loadEarlier(key: ConversationKey, cursor: String): ConversationHistoryPage
     suspend fun create(cwd: String, options: CreateOptions): ConversationKey
     suspend fun send(key: ConversationKey, text: String, attachments: List<ImageAttachment> = emptyList())
+    suspend fun runTask(key: ConversationKey, text: String): String
     suspend fun interrupt(key: ConversationKey)
     suspend fun rename(key: ConversationKey, title: String)
     suspend fun delete(key: ConversationKey)
@@ -70,6 +70,16 @@ interface EngineAdapter {
  * 只在主线程修改，避免锁。
  */
 class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettings) {
+    internal val messageImages = MessageImageStore(java.io.File(runtime.app.filesDir, "conversation-images"))
+
+    internal suspend fun retainSentImages(key: ConversationKey, id: String, text: String, attachments: List<ImageAttachment>): TimelineItem.UserMessage =
+        withContext(Dispatchers.IO) {
+            messageImages.retain(key, TimelineItem.UserMessage(id, text, attachments.size, images = attachments.map { it.messageImage() }))
+        }
+
+    internal fun restoreMessageImages(key: ConversationKey, item: TimelineItem): TimelineItem =
+        if (item is TimelineItem.UserMessage) messageImages.retain(key, item) else item
+
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val conversationsFlow = MutableStateFlow<Map<ConversationKey, ConversationState>>(emptyMap())
     val conversations: StateFlow<Map<ConversationKey, ConversationState>> = conversationsFlow.asStateFlow()
@@ -226,7 +236,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                     refreshJob?.cancel(); refreshJob = null
                     loadingFlow.value = false
                     initialSyncDoneFlow.value = false
-                    deltaFlushJob?.cancel(); pendingDeltas.clear()
+                    deltaFlushJob?.cancel(); flushAllStreamingDeltas()
                     syncedProvidersFingerprint = null
                     delegation.reset(); superAgent.resetActiveJobs(); envSsh.resetRuntimeState(); cliUpdates.disconnected(); codex.reset(); claude.reset(); hub.reset()
                     requestsFlow.value = emptyList()
@@ -239,6 +249,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                         loadingJobs.values.forEach { it.cancel() }; loadingJobs.clear(); loadedOrder.clear()
                         publishConversations(conversationsFlow.value.mapValues {
                             it.value.copy(running = false, activeTurnId = null, loaded = false,
+                                items = it.value.items.map { item -> item.finishStreaming(System.currentTimeMillis()) },
                                 historyCursor = null, loadingEarlier = false, historyError = null)
                         })
                     }
@@ -464,23 +475,16 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             val idx = items.indexOfLast { it.id == b.itemId }
             val base = if (idx >= 0) items[idx] else (b.create() ?: continue)
             val next = when (b.kind) {
-                StreamDeltaKind.AGENT_TEXT -> if (base is TimelineItem.AgentMessage) base.copy(text = base.text + chunk, streaming = true) else base
-                StreamDeltaKind.REASONING_TEXT -> if (base is TimelineItem.Reasoning) {
-                    val prev = base.text
-                    val cleanChunk = if (prev.endsWith("\n\n")) chunk.trimStart('\n') else chunk
-                    base.copy(text = prev + cleanChunk, streaming = true)
-                } else base
-                StreamDeltaKind.REASONING_PART -> if (base is TimelineItem.Reasoning) {
-                    val parts = base.summaryParts.orEmpty()
-                    base.copy(summaryParts = parts + (b.summaryIndex to (parts[b.summaryIndex].orEmpty() + chunk)), streaming = true)
-                } else base
+                StreamDeltaKind.AGENT_TEXT, StreamDeltaKind.REASONING_TEXT -> base.appendStreamingText(chunk)
+                StreamDeltaKind.REASONING_PART -> base.appendStreamingText(chunk, b.summaryIndex)
                 StreamDeltaKind.PLAN_TEXT -> if (base is TimelineItem.Plan) {
                     val nextText = base.text + chunk
-                    base.copy(text = nextText, title = extractPlanTitle(nextText, base.filePath), streaming = true, status = ItemStatus.RUNNING)
+                    base.copy(text = nextText, title = extractPlanTitle(nextText, base.filePath))
                 } else base
                 StreamDeltaKind.COMMAND_OUTPUT -> if (base is TimelineItem.CommandRun) base.copy(output = (base.output + chunk).takeLast(200_000)) else base
             }
-            if (idx >= 0) items[idx] = next else items.add(next)
+            val settled = if (existing.running) next else next.finishStreaming(System.currentTimeMillis())
+            if (idx >= 0) items[idx] = settled else items.add(settled)
             changed = true
         }
         if (changed) {
@@ -502,7 +506,11 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         flushStreamingDeltas(key)
         val current = conversationsFlow.value
         val existing = current[key] ?: initialState(ConversationSummary(key, "新会话", "", null, System.currentTimeMillis()))
-        val next = block(existing)
+        var next = block(existing)
+        if (existing.running && !next.running) {
+            val endedAt = System.currentTimeMillis()
+            next = next.copy(items = next.items.map { it.finishStreaming(endedAt) })
+        }
         if (next === existing) return
         val summaryChanged = existing.summary != next.summary || existing.running != next.running || !current.containsKey(key)
         publishConversations(current + (key to next), syncSummaryList = summaryChanged)
@@ -519,11 +527,32 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         arenaGroupsFlow.value = arenaGroupsFlow.value.mapValues { it.value - key }.filterValues { it.size > 1 }
     }
 
+    internal fun finishStreamingItems(key: ConversationKey, endedAt: Long = System.currentTimeMillis(), matches: (TimelineItem) -> Boolean = { true }) {
+        flushStreamingDeltas(key)
+        update(key) { state ->
+            val items = state.items.map { if (matches(it)) it.finishStreaming(endedAt) else it }
+            if (items == state.items) state else state.copy(items = items)
+        }
+    }
+
     /** 新增或替换时间线条目（按 id，优先从尾部匹配降低长会话查找开销）。 */
-    fun upsertItem(key: ConversationKey, item: TimelineItem) = update(key) { state ->
-        val index = state.items.indexOfLast { it.id == item.id }
-        val items = if (index >= 0) state.items.toMutableList().also { it[index] = item } else state.items + item
-        state.copy(items = items, summary = state.summary.copy(updatedAt = System.currentTimeMillis()))
+    fun upsertItem(key: ConversationKey, item: TimelineItem) {
+        update(key) { state ->
+            val index = state.items.indexOfLast { it.id == item.id }
+            val items = if (index >= 0) state.items.toMutableList().also { it[index] = item.preserveUserImages(state.items[index]) } else state.items + item
+            state.copy(items = items, summary = state.summary.copy(updatedAt = System.currentTimeMillis()))
+        }
+        if (item is TimelineItem.UserMessage && item.images.any { it.source.startsWith("data:") }) scope.launch {
+            try {
+                val stored = withContext(Dispatchers.IO) { messageImages.retain(key, item) }
+                if (state(key)?.items?.any { it.id == item.id } != true) return@launch
+                update(key) { state -> state.copy(items = state.items.map { current ->
+                    if (current is TimelineItem.UserMessage && current.id == item.id && current.images == item.images)
+                        current.copy(images = stored.images) else current
+                }) }
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) { Log.w("GALIAIS", "Unable to retain message images", error) }
+        }
     }
 
     /** 修改已有条目；条目不存在时用 [create] 生成。 */
@@ -751,6 +780,9 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         trackLoad(key, job)
         return true
     }
+
+    internal suspend fun inspectEarlierPage(key: ConversationKey, cursor: String): ConversationHistoryPage =
+        adapter(key.engine).loadEarlier(key, cursor)
 
     internal suspend fun completeHistory(snapshot: ConversationState): ConversationState {
         check(snapshot.loaded) { "会话历史尚未加载" }

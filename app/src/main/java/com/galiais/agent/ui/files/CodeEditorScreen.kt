@@ -1,5 +1,9 @@
 package com.galiais.agent.ui.files
 
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import com.galiais.agent.ui.CodeContent
+import com.galiais.agent.ui.rememberBackgroundValue
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -109,6 +113,7 @@ import com.galiais.agent.ui.visualArtifactKindForFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -120,47 +125,6 @@ private const val LARGE_FILE_THRESHOLD_BYTES = 1_500_000L
 private val ACCESSORY_SYMBOLS = listOf(
     "{", "}", "(", ")", "[", "]", "<", ">", "=", ":", ";", "\"", "'", "/", "\\", "|", "&", "_", "-", "->", "=>", "$", "`",
 )
-
-private data class CodeSymbolItem(val line: Int, val label: String, val kind: String)
-
-private fun extractCodeSymbols(text: String, lang: String?): List<CodeSymbolItem> {
-    val out = mutableListOf<CodeSymbolItem>()
-    val regexes = listOf(
-        "fn" to Regex("""^\s*(?:public|private|internal|protected|suspend|inline|override|async|export|default|static|final|pub|\s)*(?:fun|function|def|fn|func)\s+([A-Za-z_][A-Za-z0-9_]*)"""),
-        "cls" to Regex("""^\s*(?:public|private|internal|protected|data|sealed|enum|abstract|export|default|pub|\s)*(?:class|interface|object|struct|trait|enum)\s+([A-Za-z_][A-Za-z0-9_]*)"""),
-        "md" to Regex("""^(#{1,4})\s+(.+)$"""),
-        "json" to Regex("""^\s{0,2}"([^"]{1,48})"\s*:\s*[\{\[]"""),
-    )
-    text.lineSequence().forEachIndexed { idx, line ->
-        if (out.size >= 150) return@forEachIndexed
-        for ((kind, re) in regexes) {
-            if (kind == "md" && lang != "markdown") continue
-            if (kind == "json" && lang != "json") continue
-            val m = re.find(line) ?: continue
-            val label = if (kind == "md") "${m.groupValues[1]} ${m.groupValues[2].trim()}" else m.groupValues[1]
-            out += CodeSymbolItem(idx + 1, label, kind)
-            break
-        }
-    }
-    return out
-}
-
-/** 计算查找命中区间（支持普通与正则）。 */
-private fun findMatchRanges(text: String, query: String, useRegex: Boolean, caseSensitive: Boolean): List<IntRange> {
-    if (query.isEmpty()) return emptyList()
-    if (useRegex) {
-        val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-        val re = runCatching { Regex(query, opts) }.getOrNull() ?: return emptyList()
-        return re.findAll(text).take(500).map { it.range }.filter { !it.isEmpty() }.toList()
-    }
-    val out = mutableListOf<IntRange>()
-    var idx = text.indexOf(query, 0, ignoreCase = !caseSensitive)
-    while (idx >= 0 && out.size < 500) {
-        out += idx until (idx + query.length)
-        idx = text.indexOf(query, idx + query.length, ignoreCase = !caseSensitive)
-    }
-    return out
-}
 
 /** 编辑态实时窗口化语法高亮（最高支持 350KB）+ 搜索命中着色转换器（严格 1:1 OffsetMapping.Identity，中文 IME 零错位）。 */
 private class CodeEditorVisualTransformation(
@@ -278,10 +242,15 @@ fun CodeEditorDialog(
 
     val largePageDirty = largeFileMode && editingLargePage && largePageField.text != largePage?.content.orEmpty()
     val dirty = (!largeFileMode && field.text != savedText) || largePageDirty
-    val matches = remember(field.text, findQuery, findRegex, findCase, showFindBar) {
-        if (!showFindBar || findQuery.isEmpty()) emptyList()
-        else findMatchRanges(field.text, findQuery, findRegex, findCase)
+    var replacingAll by remember { mutableStateOf(false) }
+    val searchResult by rememberBackgroundValue(emptyList<IntRange>() to false, field.text, findQuery, findRegex, findCase, showFindBar) {
+        var limited = false
+        val context = kotlinx.coroutines.currentCoroutineContext()
+        val ranges = if (!showFindBar || findQuery.isEmpty()) emptyList() else
+            findMatchRanges(field.text, findQuery, findRegex, findCase, checkCancelled = { context.ensureActive() }, onLimit = { limited = true })
+        ranges to limited
     }
+    val matches = searchResult.first
     LaunchedEffect(matches.size) {
         if (matches.isEmpty()) activeMatchIdx = 0
         else activeMatchIdx = activeMatchIdx.coerceIn(0, matches.lastIndex)
@@ -886,13 +855,27 @@ fun CodeEditorDialog(
                                     val next = field.text.substring(0, r.first) + replaceQuery + field.text.substring(r.last + 1)
                                     applyEdit(TextFieldValue(next, TextRange(r.first + replaceQuery.length)), forcePushUndo = true)
                                 }) else null)
-                                TagPill("全部", fg = G.onAccent, bg = G.accent, onClick = if (matches.isNotEmpty()) ({
-                                    val next = if (findRegex) {
-                                        val opts = if (findCase) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                                        runCatching { Regex(findQuery, opts).replace(field.text, replaceQuery) }.getOrDefault(field.text)
-                                    } else field.text.replace(findQuery, replaceQuery, ignoreCase = !findCase)
-                                    applyEdit(TextFieldValue(next, TextRange(0)), forcePushUndo = true)
-                                    app.conversations.notify("已替换 ${matches.size} 处")
+                                TagPill(if (replacingAll) "替换中…" else "全部", fg = G.onAccent, bg = G.accent, onClick = if (matches.isNotEmpty() && !replacingAll && !searchResult.second) ({
+                                    val source = field.text
+                                    val query = findQuery
+                                    val replacement = replaceQuery
+                                    val regex = findRegex
+                                    val caseSensitive = findCase
+                                    replacingAll = true
+                                    scope.launch {
+                                        try {
+                                            val next = withContext(Dispatchers.Default) {
+                                                val context = kotlinx.coroutines.currentCoroutineContext()
+                                                replaceEditorMatches(source, query, replacement, regex, caseSensitive, checkCancelled = { context.ensureActive() })
+                                            }
+                                            if (field.text == source) {
+                                                applyEdit(TextFieldValue(next, TextRange(0)), forcePushUndo = true)
+                                                app.conversations.notify("已替换全部匹配")
+                                            } else app.conversations.notify("内容已变化，请重新执行替换")
+                                        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                                        catch (error: Exception) { app.conversations.notify(error.message ?: "替换失败") }
+                                        finally { replacingAll = false }
+                                    }
                                 }) else null)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -900,7 +883,7 @@ fun CodeEditorDialog(
                                 TagPill("Aa 区分大小写", fg = if (findCase) G.onAccent else G.inkMuted, bg = if (findCase) G.accent else G.surfaceSubtle, border = if (findCase) null else G.border, onClick = { findCase = !findCase })
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    if (matches.isEmpty()) "0 / 0 处匹配" else "第 ${activeMatchIdx + 1} / ${matches.size} 处",
+                                    if (searchResult.second) "正则过于复杂，请简化" else if (matches.isEmpty()) "0 / 0 处匹配" else "第 ${activeMatchIdx + 1} / ${matches.size} 处",
                                     fontFamily = Mono,
                                     fontSize = 11.sp,
                                     color = G.inkMuted,
@@ -1301,7 +1284,7 @@ fun CodeEditorDialog(
 
     // 3-Way 冲突行级 Diff 对话框（含「另存为副本」安全兜底）
     conflictDiskText?.let { disk ->
-        val diffLines = remember(disk, field.text) { computeLineDiffLines(disk, field.text) }
+        val diffLines by rememberBackgroundValue<List<Pair<Char, String>>?>(null, disk, field.text) { computeLineDiffLines(disk, field.text) }
         GaliaisAlertDialog(
             onDismissRequest = { conflictDiskText = null },
             title = "检测到外部修改冲突",
@@ -1309,11 +1292,12 @@ fun CodeEditorDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("编辑期间磁盘文件已变化（红色 - 为磁盘最新，绿色 + 为你的修改）：", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     Surface(Modifier.fillMaxWidth().heightIn(max = 260.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
-                        Column(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(8.dp)) {
-                            diffLines.forEach { (prefix, content) ->
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp), contentPadding = PaddingValues(8.dp)) {
+                            if (diffLines == null) item { Text("正在计算差异…", color = G.codeMuted) }
+                            items(diffLines.orEmpty()) { (prefix, content) ->
                                 val col = when (prefix) { '+' -> G.diffAddedInk; '-' -> G.diffRemovedInk; else -> G.codeMuted }
                                 val bg = when (prefix) { '+' -> G.diffAddedBg; '-' -> G.diffRemovedBg; else -> androidx.compose.ui.graphics.Color.Transparent }
-                                Text("$prefix $content", fontFamily = Mono, fontSize = 11.sp, color = col, modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 4.dp))
+                                CodeContent(AnnotatedString("$prefix $content", SpanStyle(color = col)), modifier = Modifier.background(bg), baseSize = 11f, contentPadding = 4.dp)
                             }
                         }
                     }
@@ -1335,15 +1319,21 @@ fun CodeEditorDialog(
     }
 
     if (showOutline) {
-        val symbols = remember(field.text, lang) { extractCodeSymbols(field.text, lang) }
+        val symbolResult by rememberBackgroundValue<List<CodeSymbolItem>?>(null, field.text, lang) {
+            val context = kotlinx.coroutines.currentCoroutineContext()
+            extractCodeSymbols(field.text, lang, checkCancelled = { context.ensureActive() })
+        }
+        val symbols = symbolResult.orEmpty()
         GaliaisSheet(onDismissRequest = { showOutline = false }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("符号与标题大纲 (${symbols.size})", style = MaterialTheme.typography.titleMedium, color = G.ink)
-                if (symbols.isEmpty()) {
+                if (symbolResult == null) {
+                    Text("正在提取大纲…", color = G.inkMuted)
+                } else if (symbols.isEmpty()) {
                     Text("当前文件未提取到类、函数或标题符号。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 } else {
-                    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        symbols.forEach { sym ->
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(symbols) { sym ->
                             Surface(
                                 onClick = { showOutline = false; jumpToLine(sym.line) },
                                 shape = D.shape(8.dp),

@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+import {spawn} from "node:child_process";
+import {createInterface} from "node:readline";
+import {fileURLToPath} from "node:url";
+import {agyModelOptions} from "../runtime/agent-model-options.mjs";
+import {AcpStreamStallError} from "../runtime/acp-driver.mjs";
+
+export async function testStreamCompletion() {
+  if (process.platform === "win32") return;
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "solbraid-stream-completion-"));
+  let driver;
+  try {
+    const source = await fs.readFile(new URL("../runtime/agent-hub.mjs", import.meta.url), "utf8");
+    const start = source.indexOf("function inferModelContextWindow(");
+    const end = source.indexOf("\nasync function queryAgyCatalog(", start);
+    assert.ok(start >= 0 && end > start);
+    // Execute the actual Stream-JSON parser and subprocess lifecycle with a local CLI fixture.
+    let releaseSettings;
+    const settingsGate = new Promise(resolve => { releaseSettings = resolve; });
+    const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
+      fs, path, process, HOME: home, spawn, createInterface,
+      setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError,
+      agyModelOptions, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
+      writeAgyCustomSettings: () => settingsGate,
+    });
+    const binary = path.join(home, "agy-fixture");
+    const events = [
+      {step_type: "thinking", state: "RUNNING", thinking_delta: "Consider "},
+      {step_type: "thinking", state: "DONE", thinking_delta: "done"},
+      {step_type: "agent_response", state: "RUNNING", text_delta: "Before tool"},
+      {step_type: "agent_response", state: "DONE"},
+      {step_type: "tool", state: "DONE", step_index: 1, tool_name: "update_focus"},
+      {step_type: "thought", state: "ERROR", thought_delta: "Interrupted"},
+      {step_type: "agent_response", state: "DONE", thinking_delta: "Reasoning inside a response"},
+      {step_type: "agent_response", state: "DONE", text_delta: "After tool"},
+    ];
+    await fs.writeFile(binary, `#!/usr/bin/env node
+const emit = value => process.stdout.write(JSON.stringify(value) + "\\n");
+if (process.argv.includes("failed")) {
+  emit({event: "result", result: {status: "ERROR", error: "fixture failure"}});
+  process.exit(0);
+}
+if (process.argv.includes("truncated")) process.exit(0);
+if (process.argv.includes("cancel")) {
+  process.on("SIGTERM", () => process.exit(0));
+  emit({event: "step_update", step_update: {step_type: "agent_response", state: "RUNNING", text_delta: "started"}});
+  setInterval(() => {}, 1000);
+} else {
+if (!process.argv.includes("fallback")) {
+  for (const step_update of ${JSON.stringify(events)}) emit({event: "step_update", step_update});
+}
+emit({event: "result", result: {response: "Fallback response", status: "SUCCESS"}});
+}
+`, {mode: 0o755});
+    const updates = [];
+    driver = new Driver({agentId: "antigravity", binary, cwd: home,
+      env: {PATH: process.env.PATH, HOME: home}, onEvent: event => updates.push(event.update)});
+    const result = await driver.prompt("fixture", "stream");
+    assert.equal(result.text, "Before toolAfter tool");
+    assert.deepEqual(updates.map(update => update.sessionUpdate), [
+      "agent_thought_chunk", "agent_thought_chunk", "agent_thought_complete",
+      "agent_message_chunk", "agent_thought_complete", "agent_message_complete", "tool_call",
+      "agent_thought_chunk", "agent_thought_complete",
+      "agent_thought_chunk", "agent_thought_complete", "agent_message_complete",
+      "agent_message_chunk", "agent_thought_complete", "agent_message_complete",
+      "agent_thought_complete", "agent_message_complete",
+    ]);
+    assert.equal(updates[1].content.text, "done");
+    assert.equal(updates[6].title, "update_focus");
+    updates.length = 0;
+    const fallback = await driver.prompt("fallback", "fallback");
+    assert.equal(fallback.text, "Fallback response");
+    assert.deepEqual(updates.map(update => update.sessionUpdate), [
+      "agent_message_chunk", "agent_thought_complete", "agent_message_complete",
+    ]);
+    await assert.rejects(driver.prompt("failed", "failed"), /fixture failure/);
+    await assert.rejects(driver.prompt("truncated", "truncated"), /输出提前结束/);
+    const started = new Promise(resolve => { driver.onEvent = () => resolve(); });
+    const cancelled = driver.prompt("cancel", "cancel");
+    await started;
+    await driver.cancel();
+    assert.equal((await cancelled).stopReason, "cancelled", "SIGTERM handled with exit 0 must remain cancelled");
+    driver.providerInfo = {id: "fixture"};
+    const preparing = driver.prompt("prepare", "fixture");
+    await driver.cancel(); releaseSettings(null);
+    assert.equal((await preparing).stopReason, "cancelled", "Cancellation before spawn must not start a CLI");
+    assert.equal(driver.activeProcs.size, 0);
+  } finally {
+    driver?.close();
+    await fs.rm(home, {recursive: true, force: true});
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await testStreamCompletion();
+  console.log("STREAM_COMPLETION_TESTS_PASSED");
+}

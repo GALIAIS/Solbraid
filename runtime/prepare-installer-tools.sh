@@ -24,7 +24,7 @@ find "$target" ! -type l -exec chmod a+rX {} + 2>/dev/null || chmod -R a+rX "$ta
 ln -sfn "$digest" "$root/opt/galiais-install-tools/current"
 resources="$root/opt/galiais-codex/usr/lib/chatgpt/resources"
 mkdir -p "$resources"
-for name in curl bzip2; do
+for name in curl bzip2 xz unzip; do
     cp "$source/installer-tool.sh" "$resources/$name.next"
     chmod 755 "$resources/$name.next"
     mv "$resources/$name.next" "$resources/$name"

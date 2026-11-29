@@ -37,10 +37,15 @@
       },
       "libpayload_tools.so": {
         "packages": {
-          "curl": "8.5.0-2ubuntu10.16",
-          "libcurl4t64": "8.5.0-2ubuntu10.16",
           "bzip2": "1.0.8-5.1ubuntu0.1",
-          "libbz2-1.0": "1.0.8-5.1ubuntu0.1"
+          "curl": "8.5.0-2ubuntu10.16",
+          "libatomic1": "14.2.0-4ubuntu2~24.04.1",
+          "libbz2-1.0": "1.0.8-5.1ubuntu0.1",
+          "libcurl4t64": "8.5.0-2ubuntu10.16",
+          "libicu74": "74.2-1ubuntu3.1",
+          "liblzma5": "5.6.1+really5.4.5-1ubuntu0.4",
+          "unzip": "6.0-28ubuntu4.1",
+          "xz-utils": "5.6.1+really5.4.5-1ubuntu0.4"
         }
       },
       "libbin_codex.so": {
@@ -62,6 +67,32 @@
         "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-5514532022517760/linux-x64/cli_linux_x64.tar.gz",
         "member": "antigravity",
         "sha512hex": "af3f0be58b8475940d79f9abea19e762ecc3d265ea9f56cff8dd805e27ba299b44a305a79504a7ffe6ebdfa29a294c56edc4caed1875990bfaf2fef1508ec8b0"
+      },
+      "libpayload_tools.so": {
+        "packages": {
+          "bzip2": "1.0.8-5.1ubuntu0.1",
+          "curl": "8.5.0-2ubuntu10.16",
+          "libatomic1": "14.2.0-4ubuntu2~24.04.1",
+          "libbrotli1": "1.1.0-2ubuntu0.1",
+          "libbz2-1.0": "1.0.8-5.1ubuntu0.1",
+          "libcurl4t64": "8.5.0-2ubuntu10.16",
+          "libgssapi-krb5-2": "1.20.1-6ubuntu2.12",
+          "libicu74": "74.2-1ubuntu3.1",
+          "libk5crypto3": "1.20.1-6ubuntu2.12",
+          "libkeyutils1": "1.6.3-3build1",
+          "libkrb5-3": "1.20.1-6ubuntu2.12",
+          "libkrb5support0": "1.20.1-6ubuntu2.12",
+          "libldap2": "2.6.10+dfsg-0ubuntu0.24.04.1",
+          "liblzma5": "5.6.1+really5.4.5-1ubuntu0.4",
+          "libnghttp2-14": "1.59.0-1ubuntu0.4",
+          "libpsl5t64": "0.21.2-1.1build1",
+          "librtmp1": "2.4+20151223.gitfa8646d.1-2build7",
+          "libsasl2-2": "2.1.28+dfsg1-5ubuntu3.1",
+          "libsasl2-modules-db": "2.1.28+dfsg1-5ubuntu3.1",
+          "libssh-4": "0.10.6-2ubuntu0.6",
+          "unzip": "6.0-28ubuntu4.1",
+          "xz-utils": "5.6.1+really5.4.5-1ubuntu0.4"
+        }
       }
     }
   },
@@ -80,12 +111,47 @@
     "sha256": "00db35367a7c07c371cf222fa7c7f2a8ccf14e54f9dd262ba3d4cc705380c5bf"
   },
   "terminal": [
-    {"name":"@xterm/xterm","version":"6.0.0","archive":"xterm-6.0.0.tgz","sha512":"TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==","files":{"lib/xterm.js":"terminal-xterm.js","css/xterm.css":"terminal-xterm.css","LICENSE":"terminal-LICENSE.txt"}},
-    {"name":"@xterm/addon-fit","version":"0.11.0","archive":"xterm-addon-fit-0.11.0.tgz","sha512":"jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==","files":{"lib/addon-fit.js":"terminal-fit.js"}},
-    {"name":"@xterm/headless","version":"6.0.0","archive":"xterm-headless-6.0.0.tgz","sha512":"5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==","files":{"lib-headless/xterm-headless.js":"terminal-headless.cjs"}},
-    {"name":"@xterm/addon-serialize","version":"0.14.0","archive":"xterm-addon-serialize-0.14.0.tgz","sha512":"uteyTU1EkrQa2Ux6P/uFl2fzmXI46jy5uoQMKEOM0fKTyiW7cSn0WrFenHm5vO5uEXX/GpwW/FgILvv3r0WbkA==","files":{"lib/addon-serialize.js":"terminal-serialize.cjs"}}
+    {
+      "name": "@xterm/xterm",
+      "version": "6.0.0",
+      "archive": "xterm-6.0.0.tgz",
+      "sha512": "TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==",
+      "files": {
+        "lib/xterm.js": "terminal-xterm.js",
+        "css/xterm.css": "terminal-xterm.css",
+        "LICENSE": "terminal-LICENSE.txt"
+      }
+    },
+    {
+      "name": "@xterm/addon-fit",
+      "version": "0.11.0",
+      "archive": "xterm-addon-fit-0.11.0.tgz",
+      "sha512": "jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==",
+      "files": {
+        "lib/addon-fit.js": "terminal-fit.js"
+      }
+    },
+    {
+      "name": "@xterm/headless",
+      "version": "6.0.0",
+      "archive": "xterm-headless-6.0.0.tgz",
+      "sha512": "5Yj1QINYCyzrZtf8OFIHi47iQtI+0qYFPHmouEfG8dHNxbZ9Tb9YGSuLcsEwj9Z+OL75GJqPyJbyoFer80a2Hw==",
+      "files": {
+        "lib-headless/xterm-headless.js": "terminal-headless.cjs"
+      }
+    },
+    {
+      "name": "@xterm/addon-serialize",
+      "version": "0.14.0",
+      "archive": "xterm-addon-serialize-0.14.0.tgz",
+      "sha512": "uteyTU1EkrQa2Ux6P/uFl2fzmXI46jy5uoQMKEOM0fKTyiW7cSn0WrFenHm5vO5uEXX/GpwW/FgILvv3r0WbkA==",
+      "files": {
+        "lib/addon-serialize.js": "terminal-serialize.cjs"
+      }
+    }
   ],
   "runtimeFiles": [
+    "claude-turn-lifecycle.mjs",
     "prepare-vm-runtime.sh",
     "prepare-proot-runtime.sh",
     "prepare-installer-tools.sh",
@@ -110,6 +176,7 @@
     "provider-translators.mjs",
     "usage-ledger.mjs",
     "session-history.mjs",
+    "session-images.mjs",
     "agent-hub.mjs",
     "safe-file-io.mjs",
     "acp-driver.mjs",
@@ -145,11 +212,16 @@
   ],
   "native": {
     "arm64-v8a": [
-      {"name":"libbin_antigravity.so","size":256660144,"sha256":"497580a779b155268c4aa8f491b75e3b0034d4d0ba05c762582e7d97222396b0","source":"offline"},
+      {
+        "name": "libbin_antigravity.so",
+        "size": 256660144,
+        "sha256": "497580a779b155268c4aa8f491b75e3b0034d4d0ba05c762582e7d97222396b0",
+        "source": "offline"
+      },
       {
         "name": "libpayload_tools.so",
-        "size": 684374,
-        "sha256": "7d5c19ddcf159550d62fbd1ebda4273a177ed2963ef6ae342574dba2901025e0",
+        "size": 15846118,
+        "sha256": "a24eb19501c3aae32e71ab70bd73bf05fb4100eae6d050999e542998c0ec3469",
         "source": "offline"
       },
       {
@@ -226,11 +298,16 @@
       }
     ],
     "x86_64": [
-      {"name":"libbin_antigravity.so","size":273879752,"sha256":"7b004d26c3fdea25a7c9d456de4bfaccef4be1e4cc7fd6db628859c5c941fa2d","source":"offline"},
+      {
+        "name": "libbin_antigravity.so",
+        "size": 273879752,
+        "sha256": "7b004d26c3fdea25a7c9d456de4bfaccef4be1e4cc7fd6db628859c5c941fa2d",
+        "source": "offline"
+      },
       {
         "name": "libpayload_tools.so",
-        "size": 692548,
-        "sha256": "99205223b6f5d31684745bc30124c6ab85f98d7ad4dea29051fccf8644879c41",
+        "size": 17636554,
+        "sha256": "8e56524dd2dbb3c8c6d9d24ce5b575725786a7f5f3eaf8f66b9ff0b14080edac",
         "source": "offline"
       },
       {

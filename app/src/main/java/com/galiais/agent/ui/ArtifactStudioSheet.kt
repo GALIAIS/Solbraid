@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.lazy.LazyColumn
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.Context
@@ -154,7 +155,8 @@ fun InlineArtifactCard(
                     if (artifact.streaming) {
                         Text("生成中…", style = MaterialTheme.typography.labelSmall, color = accent)
                     } else {
-                        Text("${artifact.content.lines().size} 行", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        val lines by rememberBackgroundValue<Int?>(null, artifact.content) { artifact.content.count { it == '\n' } + 1 }
+                        Text(lines?.let { "$it 行" } ?: "统计中…", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
                     }
                 }
             }
@@ -943,13 +945,16 @@ fun ConversationArtifactsSheet(
     onOpenArtifact: (ChatArtifact) -> Unit,
     onOpenLatexScratchpad: () -> Unit,
     onDismiss: () -> Unit,
+    loadingHistory: Boolean = false,
+    historyPages: Int = 0,
+    historyError: String? = null,
+    onRetryHistory: () -> Unit = {},
 ) {
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -958,7 +963,13 @@ fun ConversationArtifactsSheet(
                 Text("会话产物（${artifacts.size}）", style = MaterialTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 TagPill("LaTeX 编译器", fg = G.artifact, bg = G.artifactTint, onClick = { onDismiss(); onOpenLatexScratchpad() })
             }
-            if (artifacts.isEmpty()) {
+            HeaderProgressSlot(loadingHistory)
+            if (loadingHistory) Text("正在读取更早产物 · 已检查 $historyPages 页", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+            historyError?.let { error ->
+                Text(error, color = G.danger)
+                SecondaryPillButton("重试", onClick = onRetryHistory)
+            }
+            if (artifacts.isEmpty() && !loadingHistory) {
                 CrispCard {
                     Text(
                         "当前会话尚未生成可渲染产物。让 Codex、Claude Code 或 Antigravity 输出 HTML / SVG / Mermaid / LaTeX / CSV，或通过输入框「+ → 可视化与产物模板」快速创建。",
@@ -967,8 +978,10 @@ fun ConversationArtifactsSheet(
                     )
                 }
             } else {
-                artifacts.reversed().forEach { art ->
-                    InlineArtifactCard(artifact = art, onOpen = { onDismiss(); onOpenArtifact(it) })
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(artifacts.size, key = { artifacts[artifacts.lastIndex - it].id }) { index ->
+                        InlineArtifactCard(artifact = artifacts[artifacts.lastIndex - index], onOpen = { onDismiss(); onOpenArtifact(it) })
+                    }
                 }
             }
         }

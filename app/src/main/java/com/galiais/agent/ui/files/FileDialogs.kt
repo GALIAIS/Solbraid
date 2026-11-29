@@ -1,5 +1,10 @@
 package com.galiais.agent.ui.files
 
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import com.galiais.agent.ui.CodeContent
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -646,8 +651,8 @@ fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, o
         runCatching {
             val a = app.fileManager.readTextDocument(first).first.text
             val b = app.fileManager.readTextDocument(second).first.text
-            computeLineDiffLines(a, b, maxLines = 500)
-        }.onSuccess { diffLines = it }.onFailure { error = it.message }
+            withContext(Dispatchers.Default) { computeLineDiffLines(a, b, maxLines = 500) }
+        }.onSuccess { diffLines = it }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; error = it.message }
         loading = false
     }
 
@@ -658,11 +663,11 @@ fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, o
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
             Surface(Modifier.fillMaxWidth().heightIn(max = 440.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
-                Column(Modifier.verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()).padding(10.dp)) {
-                    diffLines.forEach { (prefix, line) ->
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), contentPadding = PaddingValues(10.dp)) {
+                    items(diffLines) { (prefix, line) ->
                         val c = when (prefix) { '+' -> G.diffAddedInk; '-' -> G.diffRemovedInk; else -> G.codeMuted }
                         val bg = when (prefix) { '+' -> G.diffAddedBg; '-' -> G.diffRemovedBg; else -> androidx.compose.ui.graphics.Color.Transparent }
-                        Text("$prefix $line", fontFamily = Mono, fontSize = 11.sp, color = c, modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 4.dp))
+                        CodeContent(AnnotatedString("$prefix $line", SpanStyle(color = c)), modifier = Modifier.background(bg), baseSize = 11f, contentPadding = 4.dp)
                     }
                 }
             }

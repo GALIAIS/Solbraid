@@ -486,6 +486,7 @@ internal fun FileListRow(
     viewMode: ViewMode,
     selectionMode: Boolean,
     selected: Boolean,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpenActions: () -> Unit,
@@ -495,7 +496,7 @@ internal fun FileListRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (selected) G.accentContainer.copy(alpha = 0.42f) else Color.Transparent)
+            .background(if (selected || highlighted) G.accentContainer.copy(alpha = 0.42f) else Color.Transparent)
             .combinedClickable(
                 onClick = { if (selectionMode) onLongClick() else onClick() },
                 onLongClick = onLongClick,
@@ -595,6 +596,7 @@ internal fun MediaGridTile(
     node: FileNode,
     selectionMode: Boolean,
     selected: Boolean,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onOpenActions: () -> Unit,
@@ -632,8 +634,8 @@ internal fun MediaGridTile(
             .clip(D.shape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = D.shape(12.dp),
-        color = if (selected) G.accentContainer.copy(alpha = 0.5f) else G.surface,
-        border = BorderStroke(if (selected) 1.25.dp else 0.5.dp, if (selected) G.accent else G.border),
+        color = if (selected || highlighted) G.accentContainer.copy(alpha = 0.5f) else G.surface,
+        border = BorderStroke(if (selected || highlighted) 1.25.dp else 0.5.dp, if (selected || highlighted) G.accent else G.border),
     ) {
         Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(

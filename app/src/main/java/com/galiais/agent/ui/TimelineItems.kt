@@ -106,7 +106,7 @@ fun TimelineItemView(
         is TimelineItem.Delegation -> DelegationCard(item, onOpenConversation, onCancelDelegation)
         is TimelineItem.InteractionReceipt -> InteractionReceiptCard(item)
         is TimelineItem.Notice -> Surface(
-            Modifier.fillMaxWidth(),
+            Modifier,
             shape = D.shape(10.dp),
             color = if (item.error) G.dangerTint else G.surfaceSubtle,
             border = BorderStroke(0.75.dp, if (item.error) G.danger.copy(alpha = 0.35f) else G.border),
@@ -126,7 +126,7 @@ fun TimelineItemView(
                     item.text,
                     style = MaterialTheme.typography.bodySmall,
                     color = if (item.error) G.danger else G.inkMuted,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                 )
             }
         }
@@ -171,14 +171,14 @@ internal fun UserMessageBubble(
                 .pointerInput(Unit) {
                     val slop = viewConfiguration.touchSlop
                     awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
                         val startPos = down.position
                         val startTime = System.currentTimeMillis()
-                        var moved = false
+                        var moved = down.isConsumed
                         while (true) {
-                            val ev = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val ev = awaitPointerEvent(pass = PointerEventPass.Main)
                             val change = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if ((change.position - startPos).getDistance() > slop) moved = true
+                            if (change.isConsumed || (change.position - startPos).getDistance() > slop) moved = true
                             if (!change.pressed) {
                                 if (!moved && System.currentTimeMillis() - startTime < 350L) {
                                     showActions = !showActions
@@ -193,11 +193,10 @@ internal fun UserMessageBubble(
             border = bubbleBorder,
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (item.imageCount > 0) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(GaliaisIcons.Image, contentDescription = null, tint = G.onUserBubble.copy(alpha = 0.78f), modifier = Modifier.size(14.dp))
-                        Text("附带 ${item.imageCount} 张图片", style = MaterialTheme.typography.labelSmall, color = G.onUserBubble.copy(alpha = 0.78f))
-                    }
+                if (item.images.isNotEmpty() || item.imageCount > 0) MessageImages(item.images, item.imageCount)
+                if (item.text.isBlank() && item.imageCount > 0) {
+                    Icon(GaliaisIcons.MoreHoriz, "消息操作", tint = G.onUserBubble.copy(alpha = 0.78f),
+                        modifier = Modifier.align(Alignment.End).size(32.dp).clickable { showActions = !showActions }.padding(6.dp))
                 }
                 if (item.text.isNotEmpty()) {
                     val prefs = RPrefs
@@ -316,14 +315,14 @@ private fun SmartToolCallCard(
     }
     var open by rememberSaveable(item.id) { mutableStateOf(false) }
     Surface(
-        Modifier.fillMaxWidth(),
+        Modifier,
         shape = D.shape(12.dp),
         color = G.surface,
         border = BorderStroke(1.dp, G.border),
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -777,15 +776,14 @@ fun PlanArtifactCard(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier,
         shape = D.cardShape,
         color = G.surface,
         border = BorderStroke(1.dp, borderCol),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .background(accentTint)
                     .clickable { open = !open }
                     .padding(horizontal = 13.dp, vertical = 10.dp),
@@ -803,7 +801,7 @@ fun PlanArtifactCard(
                     )
                 }
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -1006,7 +1004,7 @@ fun PlanChecklistCard(
         ?: if (stats.allSettled) "全部步骤已结束" else "执行步骤"
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier,
         shape = D.cardShape,
         color = G.surface,
         border = BorderStroke(
@@ -1019,9 +1017,9 @@ fun PlanChecklistCard(
             },
         ),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column {
             Row(
-                modifier = Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 13.dp, vertical = 9.dp),
+                modifier = Modifier.clickable { open = !open }.padding(horizontal = 13.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
@@ -1057,7 +1055,7 @@ fun PlanChecklistCard(
                     },
                 )
                 Row(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = false),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -1085,7 +1083,7 @@ fun PlanChecklistCard(
                 }
             }
             // 细进度条：平滑反映整体执行进度（含 skipped 终态统计）
-            Box(Modifier.fillMaxWidth().height(2.dp).background(G.surfaceSubtle)) {
+            if (open) Box(Modifier.fillMaxWidth().height(2.dp).background(G.surfaceSubtle)) {
                 Box(
                     Modifier
                         .fillMaxWidth(animatedProgress)
@@ -1195,12 +1193,12 @@ fun InteractionReceiptCard(item: TimelineItem.InteractionReceipt) {
     val tint = if (declined) G.warningTint else G.successTint
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier,
         shape = D.shape(11.dp),
         color = G.surfaceSubtle.copy(alpha = 0.65f),
         border = BorderStroke(0.75.dp, if (declined) G.warning.copy(alpha = 0.35f) else G.border),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column {
             Row(
                 modifier = Modifier
                     .clip(D.shape(11.dp))
@@ -1426,14 +1424,14 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
     }
 
     Surface(
-        Modifier.fillMaxWidth(),
+        Modifier,
         shape = D.codeShape,
         color = G.codeBg,
         border = BorderStroke(1.dp, G.codeBorder),
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().background(G.codeHeader).clickable { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
+                Modifier.background(G.codeHeader).clickable { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1546,7 +1544,7 @@ private fun FileEditCard(item: TimelineItem.FileEdit) {
         trailing = "+${totals.first} -${totals.second}",
         icon = if (item.changes.size == 1) fileDiffIcon(item.changes.first().kind) else GaliaisIcons.FilePen,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { item.changes.forEach { DiffView(it, inlineCompact = true) } }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { InlineDiffList(item.changes) }
     }
 }
 
@@ -1618,14 +1616,14 @@ private fun ActivityCard(
 ) {
     var open by rememberSaveable(itemId) { mutableStateOf(false) }
     Surface(
-        Modifier.fillMaxWidth(),
+        Modifier,
         shape = D.shape(12.dp),
         color = G.surface,
         border = BorderStroke(1.dp, G.border),
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1664,7 +1662,7 @@ fun Collapsible(title: String, initiallyOpen: Boolean, content: @Composable () -
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text(title, style = MaterialTheme.typography.labelMedium, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkMuted, size = 14.dp)
         }
         AnimatedExpandable(expanded = open) {

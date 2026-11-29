@@ -403,6 +403,7 @@ sealed interface TimelineItem {
         val imageCount: Int = 0,
         val turnId: String? = null,
         val durationMs: Long? = null,
+        val images: List<MessageImage> = emptyList(),
     ) : TimelineItem
 
     /** [phase]: Codex v2 `commentary`（过程旁白）/ `partial_answer` / `final_answer`。 */
@@ -797,14 +798,16 @@ data class ConversationState(
 )
 
 internal fun ConversationState.mergeHistoryItems(before: ConversationState?, page: List<TimelineItem>): List<TimelineItem> {
-    if (items.isEmpty() || (items === before?.items && !running)) return page
+    val previous = items.associateBy { it.id }
+    val restored = page.map { it.preserveUserImages(previous[it.id]) }
+    if (items.isEmpty() || (items === before?.items && !running)) return restored
     val old = before?.items.orEmpty().associateBy { it.id }
     val activeStart = if (running) items.indexOfLast { it is TimelineItem.UserMessage } else -1
     val changed = items.filterIndexed { index, item ->
         (activeStart >= 0 && index >= activeStart) || old[item.id] !== item
     }.associateByTo(LinkedHashMap()) { it.id }
-    if (changed.isEmpty()) return page
-    return page.map { changed.remove(it.id) ?: it } + changed.values
+    if (changed.isEmpty()) return restored
+    return restored.map { changed.remove(it.id)?.preserveUserImages(it) ?: it } + changed.values
 }
 
 data class ModelOption(

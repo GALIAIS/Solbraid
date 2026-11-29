@@ -244,6 +244,7 @@ data class ToolchainCmdResult(
 /** 编译器多版本管理、项目依赖、Ubuntu 系统包与编译工坊状态仓库。 */
 class ToolchainRepository(
     private val runtime: RuntimeClient,
+    private val settings: AppSettings,
     private val onNotify: (String) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -253,6 +254,8 @@ class ToolchainRepository(
 
     private val progressFlow = MutableStateFlow<ToolchainProgress?>(null)
     val progress: StateFlow<ToolchainProgress?> = progressFlow.asStateFlow()
+    private val operationActiveFlow = MutableStateFlow(false)
+    val operationActive: StateFlow<Boolean> = operationActiveFlow.asStateFlow()
 
     private val logLinesFlow = MutableStateFlow<List<String>>(emptyList())
     val logLines: StateFlow<List<String>> = logLinesFlow.asStateFlow()
@@ -266,8 +269,16 @@ class ToolchainRepository(
     private val cacheStatsFlow = MutableStateFlow(CacheStats())
     val cacheStats: StateFlow<CacheStats> = cacheStatsFlow.asStateFlow()
 
+    init {
+        scope.launch {
+            runtime.snapshot.collect { if (!it.ready) operationActiveFlow.value = false }
+        }
+    }
+
     fun onProgressEvent(o: JSONObject) {
         progressFlow.value = ToolchainProgress(o.optString("id"), o.optString("stage"), o.optInt("percent"), o.optString("message"))
+        operationActiveFlow.value = o.optString("stage") != "error" && o.optInt("percent") < 100
+        if (!operationActiveFlow.value) refreshToolchainsAsync()
         val line = o.optString("logLine").trim()
         if (line.isNotBlank()) logLinesFlow.value = (logLinesFlow.value + line).takeLast(60)
     }
@@ -279,7 +290,7 @@ class ToolchainRepository(
 
     suspend fun refreshToolchains(): ToolchainSnapshot {
         if (!runtime.hubAvailable) return snapshotFlow.value
-        val res = runtime.hubRequest("toolchains/list", JSONObject(), timeoutMs = 20_000)
+        val res = runtime.hubRequest("toolchains/list", JSONObject(), timeoutMs = 45_000)
         return ToolchainSnapshot.fromJson(res).also { snapshotFlow.value = it }
     }
 
@@ -289,7 +300,7 @@ class ToolchainRepository(
 
     suspend fun fetchVersions(id: String, refresh: Boolean = false): List<ToolchainVersionOption> {
         check(runtime.hubAvailable) { "请先启动本地运行环境" }
-        val res = runtime.hubRequest("toolchains/versions", jsonOf("id" to id, "refresh" to refresh), timeoutMs = 25_000)
+        val res = runtime.hubRequest("toolchains/versions", jsonOf("id" to id, "refresh" to refresh), timeoutMs = 120_000)
         return res.arr("versions").objects().map(ToolchainVersionOption::fromJson)
     }
 
@@ -309,7 +320,7 @@ class ToolchainRepository(
             "extraTargets" to JSONArray(extraTargets),
             "aptComponents" to JSONArray(aptComponents),
         )
-        val res = runtime.hubRequest("toolchains/install", p, timeoutMs = 600_000)
+        val res = runtime.hubRequest("toolchains/install", p, timeoutMs = 3_600_000)
         res.optJSONObject("status")?.let { snapshotFlow.value = ToolchainSnapshot.fromJson(it) } ?: refreshToolchains()
         val verLabel = res.optString("version").ifBlank { version }
         onNotify("已完成安装：$id${if (verLabel.isNotBlank()) " $verLabel" else ""}")
@@ -317,7 +328,7 @@ class ToolchainRepository(
 
     suspend fun useVersion(id: String, version: String) {
         check(runtime.hubAvailable) { "请先启动本地运行环境" }
-        val res = runtime.hubRequest("toolchains/use", jsonOf("id" to id, "version" to version), timeoutMs = 20_000)
+        val res = runtime.hubRequest("toolchains/use", jsonOf("id" to id, "version" to version), timeoutMs = 90_000)
         res.optJSONObject("status")?.let { snapshotFlow.value = ToolchainSnapshot.fromJson(it) } ?: refreshToolchains()
         onNotify("已切换 $id 默认版本为 $version")
     }
@@ -338,6 +349,12 @@ class ToolchainRepository(
     suspend fun applyMirrorPreset(preset: String) {
         check(runtime.hubAvailable) { "请先启动本地运行环境" }
         val res = runtime.hubRequest("toolchains/mirrorPreset", jsonOf("preset" to preset), timeoutMs = 15_000)
+        // Runtime configuration is projected again at startup from Android settings.
+        // Persist the same selection so restarting the app cannot undo this change.
+        settings.setDownloadNetwork(settings.state.value.downloadNetwork.copy(
+            mirrorPreset = if (preset == "cn") "cn_mirror" else "official",
+            customNpmRegistry = "",
+        ))
         refreshToolchains()
         onNotify("已切换软件源：${res.optString("label", preset)}")
     }

@@ -68,6 +68,7 @@ import com.galiais.agent.engine.STREAM_SPEED_GENTLE
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -378,6 +379,19 @@ internal data class PacedStreamState(
     val visualStreaming: Boolean,
 )
 
+internal const val STREAM_FINISH_DURATION_MS = 180f
+
+internal fun initialStreamReveal(text: String, streaming: Boolean, recorded: Int, globalOffset: Int): Int =
+    if (!streaming) text.length else safeCharBoundary(text, (recorded - globalOffset).coerceIn(0, text.length))
+
+/** Finish against a fixed deadline instead of repeatedly reducing the remaining backlog. */
+internal fun finishingRevealStep(backlog: Int, dtMs: Float, elapsedMs: Float): Int {
+    if (backlog <= 0) return 0
+    val remainingMs = STREAM_FINISH_DURATION_MS - elapsedMs
+    if (remainingMs <= 0f) return backlog
+    return ceil(backlog * dtMs / (remainingMs + dtMs)).toInt().coerceIn(1, backlog)
+}
+
 /**
  * 60/120Hz VSync 驱动的流式字符缓动器：
  * - 首次加载已完成历史消息（streaming=false 且无流式进度记录）直接零开销全量直出；
@@ -399,21 +413,7 @@ internal fun rememberPacedStreamingText(
     val latestSpeed by rememberUpdatedState(speed)
 
     val initialRevealed = remember(sourceId, globalOffset) {
-        if (!streaming) {
-            val recorded = StreamRevealProgressRegistry.maxRevealed(sourceId)
-            if (recorded > 0 && recorded < globalOffset + fullText.length) {
-                safeCharBoundary(fullText, (recorded - globalOffset).coerceIn(0, fullText.length))
-            } else {
-                fullText.length
-            }
-        } else {
-            val recorded = StreamRevealProgressRegistry.maxRevealed(sourceId)
-            if (recorded > globalOffset) {
-                safeCharBoundary(fullText, (recorded - globalOffset).coerceIn(0, fullText.length))
-            } else {
-                0
-            }
-        }
+        initialStreamReveal(fullText, streaming, StreamRevealProgressRegistry.maxRevealed(sourceId), globalOffset)
     }
 
     var revealedLen by remember(sourceId, globalOffset) { mutableIntStateOf(initialRevealed) }
@@ -438,14 +438,13 @@ internal fun rememberPacedStreamingText(
     LaunchedEffect(sourceId, globalOffset, streaming, needsAdvance, style, speed) {
         if (!needsAdvance) return@LaunchedEffect
         var lastFrameNanos = 0L
+        var finishingStartedNanos = 0L
         while (true) {
-            val target = latestFullText
-            val cur = revealedLen
-            if (cur >= target.length) break
+            if (revealedLen >= latestFullText.length) break
             val curStyle = latestStyle
             if (curStyle == STREAM_ANIM_INSTANT) {
-                revealedLen = target.length
-                StreamRevealProgressRegistry.record(sourceId, globalOffset + target.length)
+                revealedLen = latestFullText.length
+                StreamRevealProgressRegistry.record(sourceId, globalOffset + revealedLen)
                 break
             }
             val dtMs = withFrameNanos { frameNanos ->
@@ -453,14 +452,20 @@ internal fun rememberPacedStreamingText(
                 lastFrameNanos = frameNanos
                 delta
             }
+            // The target may have changed while waiting for the next display frame.
+            val target = latestFullText
+            val cur = revealedLen.coerceAtMost(target.length)
             val backlog = target.length - cur
             val nextChar = target.getOrNull(cur)
-            val step = computePacerStep(
+            val step = if (!latestStreaming) {
+                if (finishingStartedNanos == 0L) finishingStartedNanos = lastFrameNanos
+                finishingRevealStep(backlog, dtMs, (lastFrameNanos - finishingStartedNanos) / 1_000_000f)
+            } else computePacerStep(
                 backlog = backlog,
                 dtMs = dtMs,
                 speed = latestSpeed,
                 style = curStyle,
-                finishing = !latestStreaming,
+                finishing = false,
                 nextChar = nextChar,
             )
             val nextLen = safeCharBoundary(target, cur + step)

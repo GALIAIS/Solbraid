@@ -7,6 +7,7 @@ import {randomBytes} from "node:crypto";
 import {spawn} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
+import {persistSessionImages, promptWithSessionImages} from "../runtime/session-images.mjs";
 import {startEffortGateway} from "./test-agent-model-options.mjs";
 
 // Run without CLI arguments for the settings contract; pass real agy binaries to
@@ -58,6 +59,8 @@ export async function testAntigravityCustomSettings(binaries = []) {
     if (!binaries.length) return;
     gateway = await startEffortGateway(home);
     const {requests, baseUrl, token} = gateway;
+    const imageBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+    const images = await persistSessionImages(path.join(home, ".galiais", "agent-sessions"), [{mimeType: "image/png", base64: imageBase64}]);
     for (const binary of binaries) {
       requests.length = 0;
       const {code, stdout, stderr} = await new Promise((resolve, reject) => {
@@ -66,7 +69,7 @@ export async function testAntigravityCustomSettings(binaries = []) {
           AGY_LLM_GATEWAY_URL: baseUrl, AGY_LLM_GATEWAY_API_KEY: token, AGY_LLM_GATEWAY_MODELS: model,
         }, "xhigh", true);
         const child = spawn(binary, ["--settings", settingsPath, "--model", model, ...options.args,
-          "--output-format", "stream-json", "--print-timeout", "10s", "-p", "Reply OK"], {
+          "--output-format", "stream-json", "--print-timeout", "10s", "-p", promptWithSessionImages("Reply OK", images)], {
           cwd: home,
           // No inherited API keys, OAuth, MCP config, or access to a paid provider.
           env: {
@@ -95,6 +98,10 @@ export async function testAntigravityCustomSettings(binaries = []) {
       assert.equal(requests[0].body.model, model);
       assert.equal(requests[0].body.reasoning_effort, "xhigh");
       assert.ok(requests[0].body.messages.length > 0);
+      const imageParts = requests[0].body.messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => p.type === "image_url");
+      assert.equal(imageParts.length, 1, "Real CLI input must reach the provider as image content");
+      assert.equal(imageParts[0].image_url.url, "data:image/png;base64," + imageBase64);
+      assert.ok(!JSON.stringify(requests[0].body).includes("solbraid-image:"));
     }
   } finally {
     if (gateway) await gateway.close();

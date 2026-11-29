@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -55,7 +57,6 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.net.URLDecoder
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.FileDiff
@@ -90,27 +91,13 @@ import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
 
-private val parser: Parser = Parser.builder().extensions(listOf(TablesExtension.create(), StrikethroughExtension.create())).build()
-
-/** 本地 `file:///` 链接点击处理器（由 ChatScreen 通过 CompositionLocalProvider 注入以直达工作台/文件预览）。 */
-val LocalFileLinkHandler = staticCompositionLocalOf<((path: String, lineSpec: String?) -> Unit)?> { null }
-
-/** 解析 Markdown 中的 `file:///` URI（含 `#L10-L20` 行号锚点与 URL 编码中文路径）。 */
-internal fun parseFileLinkTarget(url: String): Pair<String, String?>? {
-    val trimmed = url.trim()
-    val withoutScheme = when {
-        trimmed.startsWith("file://localhost/", ignoreCase = true) -> trimmed.substring("file://localhost".length)
-        trimmed.startsWith("file://", ignoreCase = true) -> trimmed.substring("file://".length)
-        else -> return null
-    }
-    val hashIdx = withoutScheme.indexOf('#')
-    val rawPath = if (hashIdx >= 0) withoutScheme.substring(0, hashIdx) else withoutScheme
-    val fragment = if (hashIdx >= 0) withoutScheme.substring(hashIdx + 1).takeIf { it.isNotBlank() } else null
-    val decoded = runCatching { URLDecoder.decode(rawPath, "UTF-8") }.getOrDefault(rawPath)
-    val normalized = if (decoded.startsWith("/")) decoded else "/$decoded"
-    if (normalized.length <= 1 || normalized.contains('\u0000')) return null
-    return normalized to fragment
+private val markdownParsers = ThreadLocal.withInitial {
+    Parser.builder().extensions(listOf(TablesExtension.create(), StrikethroughExtension.create())).build()
 }
+private val parser: Parser get() = markdownParsers.get()!!
+
+/** Local Markdown links are routed by the chat screen to the file browser. */
+val LocalFileLinkHandler = staticCompositionLocalOf<((path: String, lineSpec: String?) -> Unit)?> { null }
 
 /** 识别 GFM 任务列表项前缀 `[ ] ` / `[x] ` / `[X] `，返回 `(checked, prefixLength)`。 */
 internal fun extractTaskListMarker(item: ListItem): Pair<Boolean, Int>? {
@@ -130,19 +117,23 @@ private fun Node.children(): List<Node> = generateSequence(firstChild) { it.next
 
 private val displayMathBlockRe = Regex("""\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]""")
 private val calloutHeaderRe = Regex("""^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*(.*)""", RegexOption.IGNORE_CASE)
-private val parsedMarkdownDocCache = object : LinkedHashMap<String, Node>(128, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Node>?): Boolean = size > 256
-}
+private val parsedMarkdownDocCache = LinkedHashMap<String, Node>(128, 0.75f, true)
+private var parsedMarkdownCacheChars = 0
 
 private fun parseMarkdownCached(markdown: String, streaming: Boolean): Node {
     if (streaming || markdown.length > 64_000) return parser.parse(markdown)
-    val key = "${markdown.length}:${markdown.hashCode()}:${markdown.take(24)}:${markdown.takeLast(16)}"
+    val key = markdown
     synchronized(parsedMarkdownDocCache) {
         parsedMarkdownDocCache[key]?.let { return it }
     }
     val doc = parser.parse(markdown)
     synchronized(parsedMarkdownDocCache) {
-        parsedMarkdownDocCache[key] = doc
+        if (parsedMarkdownDocCache.put(key, doc) == null) parsedMarkdownCacheChars += key.length
+        while (parsedMarkdownDocCache.size > 256 || parsedMarkdownCacheChars > 2 * 1024 * 1024) {
+            val oldest = parsedMarkdownDocCache.entries.iterator()
+            parsedMarkdownCacheChars -= oldest.next().key.length
+            oldest.remove()
+        }
     }
     return doc
 }
@@ -240,7 +231,7 @@ private fun MarkdownBody(
     tailEffectKey: String = sourceItemId,
 ) {
     val prefs = RPrefs
-    val segments = remember(text, sourceItemId, streaming) { splitMessageSegments(sourceItemId, text, streaming) }
+    val segments by rememberRetainedBackgroundValue(emptyList<MessageSegment>(), sourceItemId, text, streaming) { splitMessageSegments(sourceItemId, text, streaming) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
         segments.forEachIndexed { segIdx, seg ->
             val isLastSegment = segIdx == segments.lastIndex
@@ -265,10 +256,10 @@ private fun MarkdownBody(
                     }
                 }
                 is MessageSegment.Text -> {
-                    val document = remember(seg.markdown, streaming) { parseMarkdownCached(seg.markdown, streaming) }
-                    val blocks = remember(document) { document.children() }
-                    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
-                        blocks.forEachIndexed { blockIdx, child ->
+                    val document by rememberRetainedBackgroundValue<Node?>(null, "$sourceItemId:$segIdx", seg.markdown, streaming) { parseMarkdownCached(seg.markdown, streaming) }
+                    val blocks = remember(document) { document?.children().orEmpty() }
+                    val renderBlock: @Composable (Int) -> Unit = { blockIdx ->
+                        val child = blocks[blockIdx]
                             val isActiveTail = streaming && isLastSegment && blockIdx == blocks.lastIndex
                             Block(
                                 node = child,
@@ -281,6 +272,14 @@ private fun MarkdownBody(
                                 streamStyle = streamStyle,
                                 tailEffectKey = "$tailEffectKey:s$segIdx:b$blockIdx",
                             )
+                    }
+                    if (blocks.size > 40) {
+                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 600.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
+                            items(blocks.size) { renderBlock(it) }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
+                            blocks.indices.forEach { renderBlock(it) }
                         }
                     }
                 }
@@ -480,7 +479,7 @@ private fun Block(
             val lowerLang = lang?.lowercase()
             if (!compact && (lowerLang == "diff" || lowerLang == "patch") && code.isNotBlank()) {
                 DiffView(FileDiff(path = "代码变更", kind = "update", diff = code), inlineCompact = true)
-            } else if (!compact && prefs.inlineVisualArtifacts && (lowerLang == "csv" || lowerLang == "tsv") && code.lines().size >= 2) {
+            } else if (!compact && prefs.inlineVisualArtifacts && (lowerLang == "csv" || lowerLang == "tsv") && '\n' in code) {
                 val csvArt = remember(code, sourceItemId) {
                     ChatArtifact(
                         id = "$sourceItemId:csv:${code.hashCode()}",
@@ -709,8 +708,8 @@ private fun ListBlock(
     tailEffectKey: String = "",
 ) {
     val listItems = remember(node) { node.children().filterIsInstance<ListItem>() }
-    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)) {
-        listItems.forEachIndexed { index, item ->
+    val renderItem: @Composable (Int) -> Unit = { index ->
+        val item = listItems[index]
             val isLastListItem = index == listItems.lastIndex
             val taskMarker = if (!ordered) extractTaskListMarker(item) else null
             Row(Modifier.fillMaxWidth()) {
@@ -788,6 +787,14 @@ private fun ListBlock(
                     }
                 }
             }
+    }
+    if (listItems.size > 40) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)) {
+            items(listItems.size) { renderItem(it) }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)) {
+            listItems.indices.forEach { renderItem(it) }
         }
     }
 }
@@ -839,14 +846,14 @@ internal fun reasoningPreview(text: String, streaming: Boolean): ReasoningPrevie
 
 @Composable
 private fun TableView(table: TableBlock) {
-    val rows = table.children().flatMap { section -> section.children() }.filterIsInstance<TableRow>()
+    val rows = remember(table) { table.children().flatMap { section -> section.children() }.filterIsInstance<TableRow>() }
     if (rows.isEmpty()) return
     val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.5f)
     val colWidths = remember(rows, fontScale) {
         val maxLens = mutableListOf<Int>()
-        for (row in rows) {
+        for (row in rows.take(80)) {
             row.children().filterIsInstance<TableCell>().forEachIndexed { colIdx, cell ->
-                val txt = rawParagraphText(cell)
+                val txt = rawParagraphText(cell).take(256)
                 // 中文与宽字符按 2 宽估算，并随系统/应用 fontScale 等比缩放列宽
                 val visualLen = txt.sumOf { ch -> if (ch.code > 0x7F) 2 else 1 }
                 while (maxLens.size <= colIdx) maxLens += 0
@@ -858,8 +865,10 @@ private fun TableView(table: TableBlock) {
     val totalTableWidth = remember(colWidths) { colWidths.fold(0.dp) { acc, w -> acc + w } }
     Surface(shape = D.shape(12.dp), color = G.surface, border = BorderStroke(0.75.dp, G.border)) {
         SelectionContainer {
-            Column(Modifier.horizontalScroll(rememberScrollState())) {
-                rows.forEachIndexed { index, row ->
+            Box(Modifier.horizontalScroll(rememberScrollState())) {
+            LazyColumn(Modifier.width(totalTableWidth).heightIn(max = 420.dp)) {
+                items(rows.size) { index ->
+                    val row = rows[index]
                     val rowBg = when {
                         index == 0 -> G.surfaceSubtle
                         index % 2 == 0 -> G.surfaceSubtle.copy(alpha = if (G.dark) 0.28f else 0.36f)
@@ -887,6 +896,7 @@ private fun TableView(table: TableBlock) {
                 }
             }
         }
+        }
     }
 }
 
@@ -906,7 +916,7 @@ fun CodeBlock(
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
     val palette = D.code
-    val highlighted = remember(code, language, palette) { SyntaxHighlight.highlight(code, language, palette) }
+    val highlighted by rememberRetainedBackgroundValue(AnnotatedString(""), Unit, code, language, palette) { SyntaxHighlight.highlight(code, language, palette) }
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = D.codeShape,

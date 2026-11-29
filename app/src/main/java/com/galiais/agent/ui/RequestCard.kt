@@ -352,7 +352,7 @@ fun RequestCard(
                     }
                     request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
                     if (request.changes.isEmpty()) Text("引擎未提供文件改动预览", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    request.changes.forEach { DiffView(it) }
+                    InlineDiffList(request.changes, inlineCompact = false)
                 }
                 is PendingRequest.ToolApproval -> {
                     request.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.ink) }
@@ -401,7 +401,7 @@ fun RequestCard(
                             }
                         }
                     } else {
-                        if (request.changes.isNotEmpty()) request.changes.forEach { DiffView(it) }
+                        if (request.changes.isNotEmpty()) InlineDiffList(request.changes, inlineCompact = false)
                         else if (request.toolName == "Bash") CodeBlock(request.input.optString("command"), "bash")
                         else if (request.input.length() > 0) CodeBlock(request.input.pretty(), "json")
                     }

@@ -155,6 +155,7 @@ fun GaliaisApp(app: GaliaisApplication) {
     var pendingCreate by remember { mutableStateOf<PendingCreate?>(null) }
     var pendingAddProject by remember { mutableStateOf(false) }
     var pendingBrowseDir by remember { mutableStateOf<String?>(null) }
+    var pendingFileReveal by remember { mutableStateOf<FileRevealRequest?>(null) }
     var terminalRequest by remember { mutableStateOf<TerminalLaunchRequest?>(null) }
     val openTerminal: (cwd: String, sshHost: SshHostConfig?, initialSessionId: String?, onClosed: (() -> Unit)?) -> Unit = { cwd, sshHost, sessionId, onClosed ->
         terminalRequest = TerminalLaunchRequest(cwd, sshHost, sessionId, initialCommand = null, onClosed = onClosed)
@@ -250,6 +251,8 @@ fun GaliaisApp(app: GaliaisApplication) {
                                                 app = app,
                                                 modifier = modifier,
                                                 requestedPath = pendingBrowseDir,
+                                                requestedFile = pendingFileReveal,
+                                                onConsumeRequestedFile = { pendingFileReveal = null },
                                                 onConsumeRequestedPath = { pendingBrowseDir = null },
                                                 onOpenSsh = { tab = 1 },
                                                 onOpenTerminal = { dir, onClosed -> openTerminal(dir, null, null, onClosed) },
@@ -375,6 +378,8 @@ fun GaliaisApp(app: GaliaisApplication) {
                                             app = app,
                                             modifier = modifier,
                                             requestedPath = pendingBrowseDir,
+                                            requestedFile = pendingFileReveal,
+                                            onConsumeRequestedFile = { pendingFileReveal = null },
                                             onConsumeRequestedPath = { pendingBrowseDir = null },
                                             onOpenSsh = { tab = 1 },
                                             onOpenTerminal = { dir, onClosed -> openTerminal(dir, null, null, onClosed) },
@@ -563,7 +568,14 @@ fun GaliaisApp(app: GaliaisApplication) {
                             navigation.popBackStack()
                             safeNavigate("chat/${nextKey.route}")
                         },
+                        onRevealFile = { target ->
+                            pendingBrowseDir = null
+                            pendingFileReveal = target
+                            tab = 2
+                            navigation.popBackStack("home", inclusive = false)
+                        },
                         onOpenDirectory = { dir ->
+                            pendingFileReveal = null
                             pendingBrowseDir = dir
                             tab = 2
                             navigation.popBackStack("home", inclusive = false)

@@ -5,8 +5,8 @@ import fss from "node:fs";
 import path from "node:path";
 import {execFile, spawn} from "node:child_process";
 import {promisify} from "node:util";
-import {downloadEnvironment, readDownloadNetwork} from "./download-network.mjs";
-import {buildManagedToolchainEnv, isAptDirectlyWritable, listToolchains} from "./toolchain-hub.mjs";
+import {downloadEnvironment, aptDownloadArgs, readDownloadNetwork, redactNetworkText} from "./download-network.mjs";
+import {buildManagedToolchainEnv, isAptDirectlyWritable, listToolchains, withToolchainOperation, runToolchainCommand} from "./toolchain-hub.mjs";
 import {resolveSafeHomePath} from "./safe-file-io.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -61,40 +61,26 @@ async function nodePackageManager(dir, home, pkg) {
 }
 
 async function buildExecutionEnv(home) {
-  const dlNet = await readDownloadNetwork().catch(() => ({}));
+  const dlNet = await readDownloadNetwork(home);
   let mirrorCfg = {};
   try { mirrorCfg = JSON.parse(await fs.readFile(path.join(home, ".galiais", "toolchains", "mirrors.json"), "utf8")); } catch {}
   const {env: tcEnv} = buildManagedToolchainEnv(home, process.env, mirrorCfg);
   return {...process.env, ...downloadEnvironment(dlNet, process.env), ...tcEnv};
 }
 
-function runProcess(cmd, args, {cwd, env, timeoutMs = 300_000, onLine = () => {}} = {}) {
+async function runProcess(cmd, args, {cwd, env, timeoutMs = 300_000, onLine = () => {}} = {}) {
   const started = Date.now();
-  return new Promise(resolve => {
-    const child = spawn(cmd, args, {cwd, env, stdio: ["ignore", "pipe", "pipe"]});
-    let stdout = "", stderr = "";
-    const feed = (buf, isErr) => {
-      const s = buf.toString("utf8");
-      if (isErr) { if (stderr.length < 32_000) stderr += s; }
-      else { if (stdout.length < 64_000) stdout += s; }
-      for (const l of s.split(/\r?\n/)) { const t = l.trim(); if (t) onLine(t); }
-    };
-    const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
-      resolve({ok: false, exitCode: -1, timedOut: true, ms: Date.now() - started, stdout, stderr: stderr + "\n[执行超时]"});
-    }, timeoutMs);
-    child.stdout?.on("data", d => feed(d, false));
-    child.stderr?.on("data", d => feed(d, true));
-    child.on("error", err => {
-      clearTimeout(timer);
-      const message = err.code === "ENOENT" ? `找不到 ${cmd}，请确认已安装并可通过 PATH 运行` : err.message;
-      resolve({ok: false, exitCode: -1, ms: Date.now() - started, stdout, stderr: message});
+  let stdout = "", stderr = "";
+  try {
+    await runToolchainCommand(cmd, args, {cwd, env, timeoutMs, onLine, opKey: "project",
+      onStdout: s => { stdout = (stdout + redactNetworkText(s)).slice(-64_000); },
+      onStderr: s => { stderr = (stderr + redactNetworkText(s)).slice(-32_000); },
     });
-    child.on("close", code => {
-      clearTimeout(timer);
-      resolve({ok: code === 0, exitCode: code ?? -1, ms: Date.now() - started, stdout, stderr});
-    });
-  });
+    return {ok: true, exitCode: 0, ms: Date.now() - started, stdout, stderr};
+  } catch (error) {
+    return {ok: false, exitCode: -1, ms: Date.now() - started, stdout,
+      stderr: stderr || redactNetworkText(error.code === "ENOENT" ? `找不到 ${cmd}，请先安装对应工具链` : error.message)};
+  }
 }
 
 function parseGoMod(text) {
@@ -369,7 +355,24 @@ export async function scanProjectDeps({home, cwd} = {}) {
 }
 
 /** 对指定项目生态执行依赖操作（含严格包名校验与 Python .venv 自动隔离）。 */
-export async function runProjectDepAction({home, cwd, ecosystem, action = "install", packages = [], dev = false, onProgress = () => {}} = {}) {
+async function projectOperation(options, task) {
+  return withToolchainOperation("project", async () => {
+    try {
+      const result = await task(options);
+      if (!result.ok) options.onProgress?.({id: "project", stage: "error", percent: 0, message: result.stderr || "操作失败"});
+      return result;
+    } catch (error) {
+      options.onProgress?.({id: "project", stage: "error", percent: 0, message: redactNetworkText(error.message)});
+      throw error;
+    }
+  });
+}
+
+export async function runProjectDepAction(options = {}) {
+  return projectOperation(options, projectDepAction);
+}
+
+async function projectDepAction({home, cwd, ecosystem, action = "install", packages = [], dev = false, onProgress = () => {}} = {}) {
   const dir = await resolveSafeHomePath(String(cwd || path.join(home, "workspace")), {cwd: home, allowedRoot: home, allowMissing: false});
   const env = await buildExecutionEnv(home);
   const rawPkgs = (Array.isArray(packages) ? packages : String(packages || "").split(/\s+/)).map(s => s.trim()).filter(Boolean);
@@ -433,7 +436,7 @@ export async function runProjectDepAction({home, cwd, ecosystem, action = "insta
       else if (act === "outdated") args = ["pip", "list", "--python", venvPy, "--outdated"];
     } else {
       cmd = venvPip;
-      if (act === "install") args = ["install", "-r", "requirements.txt"];
+      if (act === "install") args = fss.existsSync(path.join(dir, "pyproject.toml")) ? ["install", "."] : ["install", "-r", "requirements.txt"];
       else if (act === "add") args = ["install", ...rawPkgs];
       else if (act === "remove") args = ["uninstall", "-y", ...rawPkgs];
       else if (act === "outdated") args = ["list", "--outdated"];
@@ -459,6 +462,7 @@ export async function runProjectDepAction({home, cwd, ecosystem, action = "insta
     throw new Error(`暂不支持该生态依赖动作：${eco}`);
   }
 
+  if (!cmd || !args.length) throw new Error(`不支持的依赖操作：${eco}/${act}`);
   onProgress({id: eco, stage: "deps", percent: 30, message: `执行 ${path.basename(cmd)} ${args.join(" ")}`});
   const res = await runProcess(cmd, args, {cwd: dir, env, onLine: l => onProgress({id: eco, stage: "deps", percent: 65, message: "依赖处理中…", logLine: l})});
   onProgress({id: eco, stage: "deps", percent: 100, message: res.ok ? `完成 (${res.ms}ms)` : `退出码 ${res.exitCode}`});
@@ -466,7 +470,12 @@ export async function runProjectDepAction({home, cwd, ecosystem, action = "insta
 }
 
 /** Ubuntu APT / DPKG 系统包管理（只读查询全模式通用；写操作支持直接写入或 Root 宿主安全桥接）。 */
-export async function runAptAction({home, action = "list", query = "", packages = [], onProgress = () => {}, onAptExec = null} = {}) {
+export async function runAptAction(options = {}) {
+  if (["list", "search"].includes(String(options.action || "list").toLowerCase())) return aptAction(options);
+  return projectOperation(options, aptAction);
+}
+
+async function aptAction({home, action = "list", query = "", packages = [], onProgress = () => {}, onAptExec = null} = {}) {
   const act = String(action || "list").toLowerCase();
   const env = {...await buildExecutionEnv(home), DEBIAN_FRONTEND: "noninteractive"};
   const pkgs = (Array.isArray(packages) ? packages : String(packages || "").split(/\s+/)).map(s => s.trim()).filter(s => SAFE_APT_RE.test(s));
@@ -512,20 +521,24 @@ export async function runAptAction({home, action = "list", query = "", packages 
       exitCode: Number(hostRes?.exitCode ?? (hostRes?.ok ? 0 : 1)),
       ms: Number(hostRes?.ms || 0),
       command: `apt-get ${act} ${pkgs.join(" ")}`.trim(),
-      stdout: String(hostRes?.stdout || ""),
-      stderr: String(hostRes?.stderr || hostRes?.error || ""),
+      stdout: redactNetworkText(hostRes?.stdout),
+      stderr: redactNetworkText(hostRes?.stderr || hostRes?.error),
     };
   }
 
   const aptArgs = act === "update" ? ["update", "-qq"] : act === "install" ? ["install", "-y", "--no-install-recommends", ...pkgs] : ["remove", "-y", ...pkgs];
   onProgress({id: "apt", stage: "apt", percent: 25, message: `执行 apt-get ${act} ${pkgs.join(" ")}…`});
-  const r = await runProcess("apt-get", aptArgs, {env, onLine: l => onProgress({id: "apt", stage: "apt", percent: 65, message: `apt-get ${act}…`, logLine: l})});
+  const r = await runProcess("apt-get", [...aptDownloadArgs(await readDownloadNetwork(home)), ...aptArgs], {env, onLine: l => onProgress({id: "apt", stage: "apt", percent: 65, message: `apt-get ${act}…`, logLine: l})});
   onProgress({id: "apt", stage: "apt", percent: 100, message: r.ok ? "APT 操作完成" : "APT 操作失败"});
   return {...r, command: `apt-get ${aptArgs.join(" ")}`};
 }
 
 /** 统一编译执行器：严格白名单编译器 + HOME 边界限制 + 无 sh -c 拼接，支持工程构建、CMake 两段式、Go/Zig 跨平台交叉编译与单文件编译。 */
-export async function runCompile({home, cwd, ecosystem = "auto", command = "", args = [], targetOs = "", targetArch = "", outputPath = "", file = "", onProgress = () => {}} = {}) {
+export async function runCompile(options = {}) {
+  return projectOperation(options, compileProject);
+}
+
+async function compileProject({home, cwd, ecosystem = "auto", command = "", args = [], targetOs = "", targetArch = "", outputPath = "", file = "", onProgress = () => {}} = {}) {
   const dir = await resolveSafeHomePath(String(cwd || path.join(home, "workspace")), {cwd: home, allowedRoot: home, allowMissing: false});
   const normOs = String(targetOs || "").trim().toLowerCase();
   const normArch = String(targetArch || "").trim().toLowerCase();
@@ -552,6 +565,7 @@ export async function runCompile({home, cwd, ecosystem = "auto", command = "", a
           : [];
         cmdArgs = [ext === ".c" ? "cc" : "c++", "-O2", ...zigTarget, absFile, "-o", baseOut];
       } else {
+        if (normOs || normArch) throw new Error("C/C++ 跨平台编译需要安装 Zig；当前 GCC 仅支持本机目标");
         cmd = ext === ".c" ? "gcc" : "g++";
         cmdArgs = ["-O2", absFile, "-o", baseOut];
       }
@@ -617,7 +631,8 @@ export async function runCompile({home, cwd, ecosystem = "auto", command = "", a
   }
 
   onProgress({id: "compile", stage: "compile", percent: 45, message: `正在执行：${cmd} ${cmdArgs.join(" ")}`});
-  const res = await runProcess(cmd, cmdArgs, {cwd: dir, env, onLine: l => onProgress({id: "compile", stage: "compile", percent: 75, message: "编译进行中…", logLine: l})});
+  const useShell = cmd === "./gradlew" && !(await fs.access(path.join(dir, "gradlew"), fss.constants.X_OK).then(() => true).catch(() => false));
+  const res = await runProcess(useShell ? "sh" : cmd, useShell ? ["./gradlew", ...cmdArgs] : cmdArgs, {cwd: dir, env, onLine: l => onProgress({id: "compile", stage: "compile", percent: 75, message: "编译进行中…", logLine: l})});
   let artifactSize = 0;
   if (resolvedOut && fss.existsSync(resolvedOut)) {
     try { artifactSize = (await fs.stat(resolvedOut)).size; } catch {}

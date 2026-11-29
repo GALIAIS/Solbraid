@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 tool=${0##*/}
-case "$tool" in curl|bzip2) ;; *) echo '未知安装工具' >&2; exit 64 ;; esac
+case "$tool" in curl|bzip2|xz|unzip) ;; *) echo '未知安装工具' >&2; exit 64 ;; esac
 case "$(uname -m)" in
     aarch64|arm64) triplet=aarch64-linux-gnu ;;
     x86_64) triplet=x86_64-linux-gnu ;;

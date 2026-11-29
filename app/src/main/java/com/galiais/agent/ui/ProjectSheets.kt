@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -385,10 +387,10 @@ fun AddProjectSheet(
                             TagPill("选择当前目录", fg = G.accent, bg = G.accentContainer, onClick = { pathInput = browseDir })
                         }
                         HeaderProgressSlot(loading)
-                        Column(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()),
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                         ) {
-                            if (!loading && subdirs.isEmpty()) {
+                            if (!loading && subdirs.isEmpty()) item {
                                 Text(
                                     "暂无子文件夹。可新建文件夹或选择当前目录。",
                                     style = MaterialTheme.typography.bodySmall,
@@ -396,7 +398,7 @@ fun AddProjectSheet(
                                     modifier = Modifier.padding(12.dp),
                                 )
                             }
-                            subdirs.forEachIndexed { idx, entry ->
+                            itemsIndexed(subdirs, key = { _, entry -> entry.name }) { idx, entry ->
                                 val full = browseDir.trimEnd('/') + "/" + entry.name
                                 Row(
                                     modifier = Modifier

@@ -483,11 +483,13 @@ private fun ImageGalleryViewer(
             TagPill("EXIF", fg = G.accent, bg = G.accentContainer, onClick = { showExif = !showExif })
         }
         if (showExif && currentFile != null) {
-            val exifSummary = remember(currentFile) {
+            val exifFile = currentFile!!
+            val exifSummary by produceState("正在读取拍摄信息…", exifFile) {
+                value = withContext(Dispatchers.IO) {
                 runCatching {
-                    val ex = ExifInterface(currentFile!!.absolutePath)
+                    val ex = ExifInterface(exifFile.absolutePath)
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(currentFile!!.absolutePath, opts)
+                    BitmapFactory.decodeFile(exifFile.absolutePath, opts)
                     buildList {
                         add("分辨率：${opts.outWidth} × ${opts.outHeight}")
                         ex.getAttribute(ExifInterface.TAG_MODEL)?.let { add("设备：$it") }
@@ -496,6 +498,7 @@ private fun ImageGalleryViewer(
                         ex.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { add("ISO：$it") }
                     }.joinToString(" · ")
                 }.getOrDefault("无 EXIF 拍摄信息")
+                }
             }
             Text(exifSummary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.fillMaxWidth().background(G.surfaceSubtle).padding(horizontal = 14.dp, vertical = 8.dp))
         }

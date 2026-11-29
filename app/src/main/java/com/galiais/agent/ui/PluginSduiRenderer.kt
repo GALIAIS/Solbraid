@@ -1,5 +1,9 @@
 package com.galiais.agent.ui
 
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -771,17 +775,13 @@ internal fun PluginSduiNode(
             border = BorderStroke(0.75.dp, G.codeBorder),
         ) {
             SelectionContainer {
-                Text(
-                    node.optString("text"),
-                    fontFamily = Mono,
-                    fontSize = D.codeSize(11.5f),
-                    color = G.codeInk,
-                    modifier = Modifier.horizontalScroll(rememberScrollState()).padding(10.dp),
-                )
+                CodeContent(AnnotatedString(node.optString("text"), SpanStyle(color = G.codeInk)), baseSize = 11.5f, contentPadding = 10.dp)
             }
         }
-        "list" -> Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            node.arr("items").objects().forEach { item ->
+        "list" -> LazyColumn(modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val entries = node.arr("items")
+            items(entries.length()) { index ->
+                val item = entries.optJSONObject(index) ?: return@items
                 val act = item.optJSONObject("action")
                 Row(
                     modifier = Modifier.fillMaxWidth().clip(D.shape(8.dp))

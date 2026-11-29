@@ -496,7 +496,7 @@ fun UniversalAgentDetailScreen(
                         if (agyPlugins.isEmpty()) {
                             Text("暂无已安装的 agy 原生插件；资源库的 MCP（~/.gemini/config/mcp_config.json）、Skills 与 GEMINI.md 会自动同步。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
-                            agyPlugins.forEach { plugin ->
+                            ScrollableItems(agyPlugins) { plugin ->
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(plugin.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, fontWeight = FontWeight.Medium)
@@ -777,7 +777,10 @@ fun UniversalAgentDetailScreen(
         )
     }
     brainImageTarget?.let { (name, bytes) ->
-        val bmp = remember(bytes) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+        val decoded by rememberBackgroundValue<Pair<Boolean, android.graphics.Bitmap?>>(false to null, bytes) {
+            true to runCatching { decodePreviewBitmap(bytes) }.getOrNull()
+        }
+        val bmp = decoded.second
         AlertDialog(
             onDismissRequest = { brainImageTarget = null },
             containerColor = G.surface,
@@ -792,7 +795,7 @@ fun UniversalAgentDetailScreen(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                     )
                 } else {
-                    Text("图片解码失败", color = G.inkMuted)
+                    Text(if (decoded.first) "图片解码失败" else "正在读取图片…", color = G.inkMuted)
                 }
             },
             confirmButton = {

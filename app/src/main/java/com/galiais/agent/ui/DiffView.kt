@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +25,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +43,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.FileDiff
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -51,88 +58,9 @@ data class DiffActionCallbacks(
 
 val LocalDiffActions = compositionLocalOf<DiffActionCallbacks?> { null }
 
-private data class DiffLine(val kind: Char, val text: String, val oldNumber: Int?, val newNumber: Int?)
-
-private data class ParsedDiffBundle(
-    val lines: List<DiffLine>,
-    val added: Int,
-    val removed: Int,
-    val firstChangedLine: Int,
-)
-
-private val hunkHeader = Regex("^@@ -(\\d+)(?:,\\d+)? \\+(\\d+)(?:,\\d+)? @@.*")
-private val parsedDiffCache = object : LinkedHashMap<String, ParsedDiffBundle>(64, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedDiffBundle>?): Boolean = size > 128
-}
-
-private fun parseDiffCached(diff: String): ParsedDiffBundle {
-    val key = "${diff.length}:${diff.hashCode()}:${diff.take(24)}"
-    synchronized(parsedDiffCache) {
-        parsedDiffCache[key]?.let { return it }
-    }
-    val lines = ArrayList<DiffLine>()
-    var old = 0
-    var new = 0
-    var added = 0
-    var removed = 0
-    var inHunk = false
-    var firstPlus = 0
-    var firstHunkNew = 0
-    for (raw in diff.lineSequence()) {
-        if (raw.startsWith("diff --git ") || raw.startsWith("--- ") || raw.startsWith("+++ ") || raw.startsWith("diff ") || raw.startsWith("index ")) {
-            inHunk = false
-            continue
-        }
-        val header = hunkHeader.matchEntire(raw)
-        when {
-            header != null -> {
-                old = header.groupValues[1].toInt()
-                new = header.groupValues[2].toInt()
-                inHunk = true
-                if (firstHunkNew == 0 && new > 0) firstHunkNew = new
-                lines += DiffLine('@', raw, null, null)
-            }
-            raw.startsWith("+") -> {
-                val n = new++
-                if (firstPlus == 0 && n > 0) firstPlus = n
-                if (inHunk) added++
-                lines += DiffLine('+', raw.substring(1), null, n)
-            }
-            raw.startsWith("-") -> {
-                if (inHunk) removed++
-                lines += DiffLine('-', raw.substring(1), old++, null)
-            }
-            raw.startsWith("\\") -> lines += DiffLine('\\', raw, null, null)
-            raw.isEmpty() && lines.isEmpty() -> {}
-            else -> lines += DiffLine(' ', raw.removePrefix(" "), old++, new++)
-        }
-    }
-    if (added == 0 && removed == 0 && !diff.contains("@@ ")) {
-        for (l in lines) {
-            if (l.kind == '+') added++ else if (l.kind == '-') removed++
-        }
-    }
-    val firstLine = when {
-        firstPlus > 0 -> firstPlus
-        firstHunkNew > 0 -> firstHunkNew
-        else -> 1
-    }
-    val bundle = ParsedDiffBundle(lines, added, removed, firstLine)
-    synchronized(parsedDiffCache) { parsedDiffCache[key] = bundle }
-    return bundle
-}
-
-/** 提取 Diff 中首个新增/变更行的新文件行号，供「编辑」按钮直接精准定位。 */
-internal fun firstChangedNewLine(diff: String): Int = parseDiffCached(diff).firstChangedLine
-
 /** 识别 Agent 大范围覆写（非纯新增文件且删除 >= 200 行且总变更 >= 350 行），提醒用户注意核验或一键回滚。 */
 internal fun isLargeOverwriteDiff(added: Int, removed: Int, kind: String): Boolean =
     kind != "add" && removed >= 200 && (added + removed) >= 350
-
-fun diffStats(diff: String): Pair<Int, Int> {
-    val b = parseDiffCached(diff)
-    return b.added to b.removed
-}
 
 /** 现代 IDE 风格 Diff 查看器：带状态色条、双行号分隔栏、增删徽章与内联有界高度保护。 */
 @Composable
@@ -141,13 +69,22 @@ fun DiffView(
     modifier: Modifier = Modifier,
     inlineCompact: Boolean = false,
 ) {
-    val parsed = remember(change.diff) { parseDiffCached(change.diff) }
-    val lines = parsed.lines
-    val initialLimit = if (inlineCompact) 28 else 200
+    val indexed by produceState<IndexedDiff?>(null, change.diff) {
+        value = withContext(Dispatchers.Default) {
+            val jobContext = currentCoroutineContext()
+            indexDiff(change.diff) { jobContext.ensureActive() }
+        }
+    }
+    val parsed = indexed?.takeIf { it.source == change.diff }
+    if (parsed == null) {
+        Text("正在整理文件差异…", color = G.inkMuted, modifier = modifier.padding(12.dp))
+        return
+    }
+    val initialLimit = if (inlineCompact) 16 else 28
     var expanded by remember(change.diff, inlineCompact) { mutableStateOf(false) }
-    val visible = if (expanded) lines.take(800) else lines.take(initialLimit)
-    val added = parsed.added
-    val removed = parsed.removed
+    val visibleCount = if (expanded) parsed.size else minOf(parsed.size, initialLimit)
+    val added = parsed.summary.added
+    val removed = parsed.summary.removed
     val addedBg = G.diffAddedBg; val addedInk = G.diffAddedInk
     val removedBg = G.diffRemovedBg; val removedInk = G.diffRemovedInk
     val hunkBg = G.diffHunkBg; val hunkInk = G.diffHunkInk
@@ -162,7 +99,7 @@ fun DiffView(
         p.isNotEmpty() && !p.startsWith("本轮汇总") && p != "代码变更"
     }
     val largeOverwrite = remember(added, removed, change.kind) { isLargeOverwriteDiff(added, removed, change.kind) }
-    val firstLine = parsed.firstChangedLine
+    val firstLine = parsed.summary.firstChangedLine
 
     val cleanPath = change.path.trimStart('/')
     val slash = cleanPath.lastIndexOf('/')
@@ -305,15 +242,14 @@ fun DiffView(
                 }
             }
             Hairline()
-            val maxLineNo = remember(visible) {
-                visible.maxOfOrNull { maxOf(it.oldNumber ?: 0, it.newNumber ?: 0) } ?: 0
-            }
+            val maxLineNo = parsed.summary.maxLineNumber
             val numDigits = remember(maxLineNo) { maxLineNo.toString().length.coerceAtLeast(3) }
             val numColWidth = (numDigits * 7.2f + 10f).dp
             val gutterDividerOffset = 3.dp + numColWidth * 2
             val dividerColor = G.border.copy(alpha = 0.65f)
-            Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
-                for (line in visible) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (expanded) 460.dp else 240.dp).padding(vertical = 4.dp)) {
+                items(visibleCount) { row ->
+                    val line = remember(parsed, row) { parsed[row] }
                     val (bg, fg, stripe) = when (line.kind) {
                         '+' -> Triple(addedBg, addedInk, G.success)
                         '-' -> Triple(removedBg, removedInk, G.danger)
@@ -362,19 +298,22 @@ fun DiffView(
                             ' ' -> " "
                             else -> ""
                         }
-                        Text(
+                        if (line.text.length > 8_000) {
+                            CodeContent(androidx.compose.ui.text.AnnotatedString(marker + line.text, androidx.compose.ui.text.SpanStyle(color = fg)),
+                                modifier = Modifier.weight(1f), baseSize = 11.5f, contentPadding = 4.dp, softWrap = true)
+                        } else Text(
                             marker + line.text,
                             fontFamily = Mono,
                             fontSize = D.codeSize(11.5f),
                             lineHeight = D.codeSize(16.5f),
                             color = fg,
                             softWrap = false,
-                            modifier = Modifier.padding(start = 7.75.dp, end = 14.dp, top = 1.dp, bottom = 1.dp),
+                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 7.75.dp, end = 14.dp, top = 1.dp, bottom = 1.dp),
                         )
                     }
                 }
             }
-            if (lines.size > initialLimit) {
+            if (parsed.size > initialLimit) {
                 Hairline()
                 Row(
                     modifier = Modifier
@@ -386,14 +325,14 @@ fun DiffView(
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        if (expanded) "收起至前 $initialLimit 行" else "展开全部 ${lines.size} 行差异（剩余 ${lines.size - initialLimit} 行）",
+                        if (expanded) "收起至前 $initialLimit 行" else "展开全部 ${parsed.size} 行差异（剩余 ${parsed.size - initialLimit} 行）",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = G.accent,
                     )
                 }
             }
-            if (lines.isEmpty()) Text("（没有可显示的改动内容）", fontSize = 12.sp, color = G.inkMuted, modifier = Modifier.padding(10.dp))
+            if (parsed.size == 0) Text("（没有可显示的改动内容）", fontSize = 12.sp, color = G.inkMuted, modifier = Modifier.padding(10.dp))
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.galiais.agent.ui
 
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -65,6 +69,7 @@ fun GitOverviewSheet(
     var currentBranch by remember { mutableStateOf("") }
     var branches by remember { mutableStateOf<List<String>>(emptyList()) }
     var commitMessage by remember { mutableStateOf("") }
+    var showDiffs by remember { mutableStateOf(false) }
     var showBranchDialog by remember { mutableStateOf(false) }
     var newBranchInput by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -211,26 +216,23 @@ fun GitOverviewSheet(
                         }
                         Surface(Modifier.fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(1.dp, G.codeBorder)) {
                             SelectionContainer {
-                                Text(
-                                    info.statusText.ifBlank { "暂无未提交改动。" },
-                                    fontFamily = Mono,
-                                    fontSize = D.codeSize(12f),
-                                    lineHeight = D.codeSize(17.5f),
-                                    color = G.codeInk,
-                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
-                                )
+                                CodeContent(AnnotatedString(info.statusText.ifBlank { "暂无未提交改动。" }, SpanStyle(color = G.codeInk)))
                             }
                         }
                         if (info.diffs.isEmpty()) {
                             Text("暂无文件差异。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
                             Text("改动文件（${info.diffs.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                            info.diffs.forEach { DiffView(it, inlineCompact = true) }
+                            SecondaryPillButton("浏览文件差异", onClick = { showDiffs = true })
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showDiffs) {
+        DiffOverviewSheet(null, overview?.diffs.orEmpty(), cwd = cwd, onDismiss = { showDiffs = false })
     }
 
     if (showBranchDialog) {
@@ -241,7 +243,8 @@ fun GitOverviewSheet(
             title = { Text("切换或新建分支", color = G.ink) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    branches.forEach { b ->
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(branches, key = { it }) { b ->
                         Surface(
                             modifier = Modifier.fillMaxWidth().clickable {
                                 showBranchDialog = false
@@ -258,6 +261,7 @@ fun GitOverviewSheet(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                             )
                         }
+                    }
                     }
                     OutlinedTextField(
                         value = newBranchInput,

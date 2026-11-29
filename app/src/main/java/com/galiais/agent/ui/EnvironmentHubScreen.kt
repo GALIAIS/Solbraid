@@ -265,7 +265,7 @@ fun EnvironmentHubScreen(
                         Text("此分组暂无变量。可手动添加、导入 .env 或选择模板。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 } else {
-                    filtered.forEach { item ->
+                    ScrollableItems(filtered, maxHeight = 480.dp) { item ->
                         CrispCard(
                             padding = PaddingValues(start = 13.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
                             onClick = { editingVar = item },

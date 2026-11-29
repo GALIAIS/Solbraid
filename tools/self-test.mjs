@@ -55,6 +55,10 @@ import {testRuntimeDeployment} from "./test-runtime-deployment.mjs";
 import {testAntigravityCustomSettings} from "./test-antigravity-custom-settings.mjs";
 import {testAgentConfig} from "./test-agent-config.mjs";
 import {testAgentModelOptions} from "./test-agent-model-options.mjs";
+import {testStreamCompletion} from "./test-stream-completion.mjs";
+import {testConversationImages} from "./test-conversation-images.mjs";
+import {testSuperAgentWorktrees} from "./test-super-agent-worktrees.mjs";
+import {testClaudeTurnLifecycle} from "./test-claude-turn-lifecycle.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -3789,13 +3793,22 @@ async function testCacheStabilityAndTelemetryFixes() {
     // 只发 1 次 set_model("gemini-4-neon-low")，0 次重复 set_config_option，且落盘 session 的 configOptions.thought_level 为 low
     await agyRpc("agents/stop", {agentId: "antigravity"});
     clearLoggedRpcs();
-    await agyRpc("sessions/prompt", {agentId: "antigravity", sessionId: sid, text: "hello"});
+    const sentImage = {mimeType: "image/png", base64: Buffer.from("fixture image").toString("base64")};
+    await agyRpc("sessions/prompt", {agentId: "antigravity", sessionId: sid, clientMessageId: "image-user", text: "", images: [sentImage]});
     const resumeMismatchRpcs = readLoggedRpcs();
     assert.equal(resumeMismatchRpcs.filter(r => r.method === "session/set_model").length, 1, `Expected 1 set_model on resume, got ${JSON.stringify(resumeMismatchRpcs)}`);
     assert.equal(resumeMismatchRpcs.find(r => r.method === "session/set_model")?.params?.modelId, "gemini-4-neon-low");
     assert.equal(resumeMismatchRpcs.filter(r => r.method === "session/set_config_option").length, 0, `Expected 0 duplicate set_config_option on resume, got ${JSON.stringify(resumeMismatchRpcs)}`);
     const loadedAfterResume = await agyRpc("sessions/load", {agentId: "antigravity", sessionId: sid});
     assert.equal(loadedAfterResume.session.configOptions.find(o => o.id === "thought_level")?.currentValue, "low");
+    const imageMessage = loadedAfterResume.session.messages.find(m => m.id === "image-user");
+    assert.equal(imageMessage.images.length, 1);
+    assert.equal(fs.readFileSync(imageMessage.images[0].path, "utf8"), "fixture image");
+    const deliveredImage = resumeMismatchRpcs.find(r => r.method === "session/prompt").params.prompt.find(p => p.type === "image");
+    assert.equal(deliveredImage.data, sentImage.base64);
+    const savedSession = JSON.parse(fs.readFileSync(path.join(agyHome, ".galiais", "agent-sessions", "antigravity", sid + ".json"), "utf8"));
+    assert.deepEqual(savedSession.messages.find(m => m.id === "image-user").images, imageMessage.images);
+
 
     // 6e. 再次恢复会话，若远端已处于 gemini-4-neon-low / thought_level=low，则 0 次 set_model、0 次 set_config_option
     await agyRpc("agents/stop", {agentId: "antigravity"});
@@ -4142,6 +4155,10 @@ async function testComputerUseEndToEnd() {
 }
 
 async function testToolchainAndDepsHub() {
+  if (process.platform === "linux") {
+    const regression = spawnSync(process.execPath, [path.join(rootDir, "tools", "test-toolchain-install.mjs")], {encoding: "utf8", timeout: 60_000});
+    assert.equal(regression.status, 0, `Toolchain installation regression: ${regression.stdout}\n${regression.stderr}`);
+  }
   for (const rel of ["runtime/toolchain-hub.mjs", "runtime/toolchain-versions.mjs", "runtime/project-deps-hub.mjs"]) {
     const chk = spawnSync(process.execPath, ["--check", path.join(rootDir, rel)], {encoding: "utf8"});
     assert.equal(chk.status, 0, `${rel} syntax error: ${chk.stderr}`);
@@ -4164,6 +4181,7 @@ async function testToolchainAndDepsHub() {
     const v2Bin = path.join(tmpHome, ".galiais", "toolchains", "go", "versions", "1.24.1", "bin");
     fs.mkdirSync(v1Bin, {recursive: true});
     fs.mkdirSync(v2Bin, {recursive: true});
+    for (const bin of [v1Bin, v2Bin]) fs.writeFileSync(path.join(bin, "go"), "#!/bin/sh\nprintf 'go version fixture\\n'\n", {mode: 0o755});
     if (process.platform !== "win32") {
       await tcMod.useToolchainVersion({home: tmpHome, id: "go", version: "1.22.12"});
       let listedV = await tcMod.listToolchains(tmpHome);
@@ -4188,14 +4206,14 @@ async function testToolchainAndDepsHub() {
     const fakeAndroidSdk = path.join(tmpHome, "android-sdk");
     fs.mkdirSync(path.join(fakeAndroidSdk, "platforms", "android-36"), {recursive: true});
     fs.mkdirSync(path.join(fakeAndroidSdk, "build-tools", "36.0.0"), {recursive: true});
-    const listed = await tcMod.listToolchains(tmpHome);
+    const listed = await tcMod.listToolchains(tmpHome, {baseEnv: {...process.env, ANDROID_HOME: fakeAndroidSdk, ANDROID_SDK_ROOT: fakeAndroidSdk}});
     assert.equal(listed.ok, true);
     assert.equal(listed.toolchains.length, 16);
     assert.equal(listed.toolchains.filter(t => t.category === "sdk").length, 7);
     const androidSdkItem = listed.toolchains.find(t => t.id === "android-sdk");
-    assert.equal(androidSdkItem?.installed, true);
-    assert.deepEqual(androidSdkItem?.installedVersions, ["android-36"]);
-    assert.equal(androidSdkItem?.activeVersion, "android-36");
+    assert.equal(androidSdkItem?.installed, false, "Empty SDK directories are not an installed SDK");
+    assert.deepEqual(androidSdkItem?.installedVersions, []);
+    assert.equal(androidSdkItem?.activeVersion, "");
     await assert.rejects(() => tcMod.uninstallToolchain({home: tmpHome, id: "android-sdk", version: ""}), /避免误删/);
     const {env: sdkEnv} = tcMod.buildManagedToolchainEnv(tmpHome, {PATH: ""});
     assert.equal(sdkEnv.ANDROID_HOME, fakeAndroidSdk);
@@ -4369,6 +4387,10 @@ await testAntigravityResilienceAndWatchdog();
 await testAntigravityCustomSettings();
 await testAgentConfig();
 await testAgentModelOptions();
+await testStreamCompletion();
+await testConversationImages();
+await testSuperAgentWorktrees();
+await testClaudeTurnLifecycle();
 await testDiffCompactCacheAndPerStepUsage();
 await testPerfectReadEditCreateRuntime();
 await testMobileUseAndDualModeParity();

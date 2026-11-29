@@ -190,6 +190,18 @@ export async function diffWorktree({worktreePath, baseCommit}) {
   if (!relWt || relWt === "." || relWt.startsWith("..") || path.isAbsolute(relWt)) {
     throw new Error("工单工作目录超出托管范围，已拒绝读取 Diff");
   }
+  return collectGitDiff(actualWt, baseCommit);
+}
+
+/** Explicit non-isolated workspace inspection; never used to authorize merge or removal. */
+export async function diffWorkspace({cwd, baseCommit}) {
+  if (!cwd) throw new Error("缺少工作区目录");
+  const actual = await fs.realpath(cwd);
+  const root = await checkedGit(["rev-parse", "--show-toplevel"], actual);
+  return collectGitDiff(await fs.realpath(root.trim()), baseCommit);
+}
+
+async function collectGitDiff(actualWt, baseCommit) {
   const ref = String(baseCommit || "HEAD").trim();
   if (!ref || ref.startsWith("-") || !/^[A-Za-z0-9._/@^~-]+$/.test(ref)) {
     throw new Error(`无效的基线提交引用：${ref}`);
@@ -206,7 +218,7 @@ export async function diffWorktree({worktreePath, baseCommit}) {
     for (const rel of untrackedNames.split("\0").filter(Boolean)) {
       files.add(rel);
       if (diffText.length >= 400_000) { incomplete = true; continue; }
-      const full = path.join(worktreePath, rel);
+      const full = path.join(actualWt, rel);
       try {
         const st = await fs.lstat(full);
         if (!st.isFile() || st.size > 256 * 1024) { incomplete = true; continue; }
@@ -332,13 +344,14 @@ export async function listTicketRecords() {
       } catch {}
     }
     return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  } catch {
-    return [];
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
   }
 }
 
 export async function deleteTicketRecord(ticketId) {
   const id = cleanTicketId(ticketId);
-  await fs.rm(path.join(TICKETS_ROOT, `${id}.json`), {force: true}).catch(() => {});
+  await fs.rm(path.join(TICKETS_ROOT, `${id}.json`), {force: true});
   return {ok: true};
 }
