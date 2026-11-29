@@ -51,6 +51,7 @@ import {reviewResourceBundle, computeBundleSha256} from "../runtime/ai-reviewer.
 import {createComputerUseHub, buildWolPacket, signPcRequest} from "../runtime/computer-use-hub.mjs";
 import {createPcAgentApp} from "../pc-agent/solbraid-pc-agent.mjs";
 import {createRelayServer} from "../pc-agent/solbraid-relay.mjs";
+import {testRuntimeDeployment} from "./test-runtime-deployment.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -1402,14 +1403,7 @@ async function testSelfEvolvingPluginPipeline() {
     } finally {
       process.env.HOME = prevHome;
     }
-    for (const shName of ["prepare-vm-runtime.sh", "prepare-proot-runtime.sh", "sync-hot-runtime.sh", "sync-hot-runtime-proot.sh"]) {
-      const shText = fs.readFileSync(path.join(rootDir, "runtime", shName), "utf8");
-      assert.ok(shText.includes("plugin-mcp.mjs"), `${shName} must deploy plugin-mcp.mjs`);
-      assert.ok(shText.includes("computer-use-hub.mjs"), `${shName} must deploy computer-use-hub.mjs`);
-      assert.ok(shText.includes("plugin-worker-host.mjs"), `${shName} must deploy plugin-worker-host.mjs`);
-      assert.ok(shText.includes("self-build-apk.sh"), `${shName} must deploy self-build-apk.sh`);
-      assert.ok(shText.includes("self-update-watchdog.sh"), `${shName} must deploy self-update-watchdog.sh`);
-    }
+    await testRuntimeDeployment();
   } finally {
     mcpProc.kill();
     await ctlSrv.close();

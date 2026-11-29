@@ -62,6 +62,9 @@ for (const name of names) {
 fs.writeFileSync(path.join(target, 'pc-agent-native.tgz'), buildDeterministicTarGz(nativeSrcDir));
 for (const entry of terminal) fs.writeFileSync(path.join(target, entry.name), entry.bytes);
 fs.copyFileSync(manifestFile, path.join(target, 'components.json'));
+// 此时目录只包含清单中的平台文件与随包生成的组件。后续的大型安装归档由初始化脚本单独处理。
+const guestFiles = fs.readdirSync(target).sort();
+fs.writeFileSync(path.join(target, 'guest-runtime.list'), guestFiles.join('\n') + '\n');
 for (const [abi, native] of Object.entries(manifest.native)) {
   const tools = native.find(entry => entry.name === 'libpayload_tools.so');
   if (!tools) throw new Error(`Missing installer tools component: ${abi}`);
