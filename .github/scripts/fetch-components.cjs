@@ -83,7 +83,7 @@ function main() {
 
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'solbraid-components-'));
   try {
-    let base, archive;
+    let base, archive, rebuildInstaller = false;
     if (process.env.COMPONENTS_URL) {
       base = new URL(process.env.COMPONENTS_URL);
       if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
@@ -94,9 +94,21 @@ function main() {
       const draftId = execFileSync('gh', ['api', '--paginate', 'repos/{owner}/{repo}/releases?per_page=100',
         '--jq', '.[] | select(.draft and .tag_name == "ci-components") | .id'], {encoding: 'utf8'}).trim();
       if (!/^\d+$/.test(draftId)) throw new Error('无法定位 ci-components 构建组件草稿。');
-      const assetId = execFileSync('gh', ['api', '--paginate', `repos/{owner}/{repo}/releases/${draftId}/assets?per_page=100`,
-        '--jq', `.[] | select(.name == "${archiveName}" and .state == "uploaded") | .id`], {encoding: 'utf8'}).trim();
-      if (!/^\d+$/.test(assetId)) throw new Error('构建组件草稿中缺少与清单匹配的文件：' + archiveName);
+      const assets = JSON.parse(execFileSync('gh', ['api', '--paginate', '--slurp',
+        `repos/{owner}/{repo}/releases/${draftId}/assets?per_page=100`], {encoding: 'utf8'})).flat();
+      let asset = assets.find(item => item.name === archiveName && item.state === 'uploaded');
+      if (!asset) {
+        // Reuse a previous bundle only when every unchanged component still
+        // matches the current manifest. The installer is reproducibly rebuilt
+        // from pinned Ubuntu packages and must match its expected digest too.
+        asset = assets.filter(item => /^solbraid-components-arm64-[a-f0-9]{64}\.zip$/.test(item.name) && item.state === 'uploaded')
+          .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0];
+        if (!asset) throw new Error('No component bundle is available to seed the pinned installer rebuild: ' + archiveName);
+        rebuildInstaller = true;
+        console.log('Rebuilding the pinned installer from verified bundle inputs: ' + asset.name);
+      }
+      const assetId = String(asset.id);
+      if (!/^\d+$/.test(assetId)) throw new Error('Invalid component asset identity');
       archive = path.join(temp, archiveName);
       const fd = fs.openSync(archive, 'wx');
       try {
@@ -105,6 +117,7 @@ function main() {
       } finally { fs.closeSync(fd); }
     }
     for (const entry of inputs) {
+      if (rebuildInstaller && entry.file === 'offline/arm64-v8a/libpayload_tools.so') continue;
       const target = path.join('downloads', entry.file);
       fs.mkdirSync(path.dirname(target), {recursive: true});
       const tmp = target + '.part';
@@ -116,6 +129,14 @@ function main() {
         checkFile(tmp, entry);
         fs.renameSync(tmp, target);
       } finally { fs.rmSync(tmp, {force: true}); }
+    }
+    if (rebuildInstaller) {
+      execFileSync('bash', [path.resolve('tools/build-installer-tools.sh'), 'arm64'], {stdio: 'inherit'});
+      const installer = inputs.find(entry => entry.file === 'offline/arm64-v8a/libpayload_tools.so');
+      if (!installer) throw new Error('Installer payload is missing from the component manifest');
+      checkFile(path.join('downloads', installer.file), installer);
+      execFileSync(process.execPath, [__filename, '--pack', manifestFile, temp], {stdio: 'inherit'});
+      execFileSync('gh', ['release', 'upload', 'ci-components', path.join(temp, archiveName), '--clobber'], {stdio: 'inherit'});
     }
   } finally { fs.rmSync(temp, {recursive: true, force: true}); }
 }
