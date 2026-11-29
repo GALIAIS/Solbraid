@@ -627,33 +627,27 @@ class MobileUseEngine(
         }
     }
 
-    private suspend fun captureScreenshotBitmapViaPriv(backend: MobileBackendKind): Bitmap {
-        val shotDir = File(app.cacheDir, "mobile-shots").apply { mkdirs() }
-        val rawPath = File(shotDir, "raw-${System.currentTimeMillis()}.png").absolutePath
-        val localCopy = File(shotDir, "dec-${System.currentTimeMillis()}.png")
-        try {
-            val readFile = if (backend == MobileBackendKind.SHIZUKU) {
+    private suspend fun captureScreenshotBitmapViaPriv(backend: MobileBackendKind): Bitmap =
+        withPrivateScreenshotFile(app.cacheDir) { readFile ->
+            if (backend == MobileBackendKind.SHIZUKU) {
                 // 通过 AIDL ParcelFileDescriptor 管道直接流式接收 screencap PNG，彻底消除 Binder 1MB 事务上限与 OOM 风险
-                val exitCode = shizuku.execToFile("screencap -p", localCopy, timeoutSec = 20)
-                if (exitCode != 0 || !localCopy.isFile || localCopy.length() == 0L) {
+                val exitCode = shizuku.execToFile("screencap -p", readFile, timeoutSec = 20)
+                if (exitCode != 0) {
                     throw IllegalStateException("Shizuku 流式截屏失败（exit=$exitCode）")
                 }
-                localCopy
             } else {
-                val qPath = shQuote(rawPath)
-                val res = privilegedExec(backend, "screencap -p $qPath && chmod 600 $qPath", timeoutSec = 20)
+                // Redirect into the app-owned inode instead of creating a root-owned mode-600 file.
+                val res = privilegedExec(backend, "screencap -p > ${shQuote(readFile.absolutePath)}", timeoutSec = 20)
                 if (res == null || res.exitCode != 0) {
                     throw IllegalStateException("${backend.label} 截屏失败：${res?.stdout?.ifBlank { "screencap exit=${res.exitCode}" }}")
                 }
-                File(rawPath)
             }
-            return BitmapFactory.decodeFile(readFile.absolutePath)
-                ?: throw IllegalStateException("无法解码 screencap 输出图像")
-        } finally {
-            runCatching { File(rawPath).delete() }
-            runCatching { localCopy.delete() }
+            check(readFile.length() > 0L) { "截图命令未生成图像数据" }
+            val input = try { readFile.inputStream() }
+            catch (error: java.io.IOException) { throw IllegalStateException("无法读取截图临时文件", error) }
+            input.use { BitmapFactory.decodeStream(it) }
+                ?: throw IllegalStateException("截图输出不是有效的图像数据")
         }
-    }
 
     private suspend fun dumpNodesRaw(
         backend: MobileBackendKind,
