@@ -12,4 +12,4 @@
 
 从 `main` 创建工作分支，每个 Pull Request 聚焦一项变更。说明用户可见的变化、影响范围和已完成的验证。涉及设备兼容性时，注明设备架构、Android 版本及 Root 或 PRoot 模式。
 
-提交说明使用 Conventional Commits，例如 `fix(chat): 修复恢复会话后草稿丢失`。构建步骤见 [README](README.md#构建)。签名文件、私钥和本机离线组件保存在仓库外或已忽略的目录中。
+提交标题与正文统一使用英文，标题遵循 Conventional Commits，例如 `fix(chat): preserve drafts when resuming conversations`。构建步骤见 [README](README.md#构建)。签名文件、私钥和本机离线组件保存在仓库外或已忽略的目录中。
