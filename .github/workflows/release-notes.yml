@@ -1,0 +1,44 @@
+name: Release notes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/releases/*.md'
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Android]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-notes
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Update published release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          releases=$(gh api --paginate --slurp 'repos/{owner}/{repo}/releases?per_page=100')
+          for notes in docs/releases/v*.md; do
+            [[ -f "$notes" ]] || continue
+            tag=$(basename "$notes" .md)
+            if jq -e --arg tag "$tag" 'any(.[][]; .tag_name == $tag and .draft == false)' <<< "$releases" >/dev/null; then
+              gh release edit "$tag" --notes-file "$notes"
+            fi
+          done
