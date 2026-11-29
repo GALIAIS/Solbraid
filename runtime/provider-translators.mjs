@@ -1223,6 +1223,31 @@ export function chatToResponsesRequest(body, opts = {}) {
   return result;
 }
 
+const geminiSchemaCounts = ["minItems", "maxItems", "minLength", "maxLength", "minProperties", "maxProperties"];
+
+function normalizeGeminiSchema(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const schema = {...value};
+  if (typeof schema.type === "string") schema.type = schema.type.toLowerCase();
+  // Gemini 的 protobuf JSON 将 int64 编成字符串，JSON Schema 要求这些约束是非负整数。
+  for (const key of geminiSchemaCounts) {
+    if (typeof schema[key] !== "string") continue;
+    const count = Number(schema[key]);
+    if (!/^\d+$/.test(schema[key]) || !Number.isSafeInteger(count)) throw new Error("Invalid Gemini schema " + key);
+    schema[key] = count;
+  }
+  for (const key of ["properties", "$defs", "definitions", "patternProperties"]) {
+    const children = schema[key];
+    if (children && typeof children === "object") {
+      schema[key] = Object.fromEntries(Object.entries(children).map(([name, child]) => [name, normalizeGeminiSchema(child)]));
+    }
+  }
+  for (const key of ["items", "additionalProperties", "not", "anyOf", "oneOf", "allOf", "prefixItems"]) {
+    if (key in schema) schema[key] = Array.isArray(schema[key]) ? schema[key].map(normalizeGeminiSchema) : normalizeGeminiSchema(schema[key]);
+  }
+  return schema;
+}
+
 export function geminiToResponsesRequest(body, model, opts = {}) {
   if (!Array.isArray(body.contents)) throw new Error("Gemini contents must be an array");
   const input = [];
@@ -1264,14 +1289,9 @@ export function geminiToResponsesRequest(body, model, opts = {}) {
   if (opts?.sessionId) result.prompt_cache_key = String(opts.sessionId).slice(0, 64);
   const system = (body.systemInstruction?.parts ?? []).map(part => part.text || "").join("\n");
   if (system) result.instructions = system;
-  const normalizeSchema = value => {
-    if (Array.isArray(value)) return value.map(normalizeSchema);
-    if (!value || typeof value !== "object") return value;
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, key === "type" && typeof item === "string" ? item.toLowerCase() : normalizeSchema(item)]));
-  };
   let mappedTools = (body.tools ?? []).flatMap(tool => {
     if (!Array.isArray(tool.functionDeclarations)) throw new Error("Cross-protocol Gemini requests only support function tools");
-    return tool.functionDeclarations.map(fn => ({type: "function", name: fn.name, description: fn.description || "", parameters: normalizeSchema(fn.parametersJsonSchema ?? fn.parameters ?? {type: "object", properties: {}})}));
+    return tool.functionDeclarations.map(fn => ({type: "function", name: fn.name, description: fn.description || "", parameters: normalizeGeminiSchema(fn.parametersJsonSchema ?? fn.parameters ?? {type: "object", properties: {}})}));
   });
   const calling = body.toolConfig?.functionCallingConfig;
   if (calling?.allowedFunctionNames?.length) mappedTools = mappedTools.filter(tool => calling.allowedFunctionNames.includes(tool.name));
@@ -1285,7 +1305,7 @@ export function geminiToResponsesRequest(body, model, opts = {}) {
   if (config.topP != null) result.top_p = config.topP;
   if (config.stopSequences) result.stop = config.stopSequences;
   if (config.responseMimeType === "application/json") result.text = {format: config.responseSchema
-    ? {type: "json_schema", name: "response", schema: normalizeSchema(config.responseSchema)} : {type: "json_object"}};
+    ? {type: "json_schema", name: "response", schema: normalizeGeminiSchema(config.responseSchema)} : {type: "json_object"}};
   return result;
 }
 
