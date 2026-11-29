@@ -65,6 +65,7 @@ import com.galiais.agent.engine.ModelOption
 import com.galiais.agent.engine.SlashCommand
 import com.galiais.agent.engine.TokenUsage
 import com.galiais.agent.engine.WorkspaceFiles
+import com.galiais.agent.engine.effectiveCodexCollaborationMode
 import com.galiais.agent.engine.reasoningEfforts
 import com.galiais.agent.newId
 import kotlinx.coroutines.Dispatchers
@@ -466,7 +467,7 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                     repo.setServiceTier(key, it)
                 }
             }
-            AgentOptionChips("协作模式", dynamicModes, state?.collaborationMode ?: "default") {
+            AgentOptionChips("协作模式", dynamicModes, effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode)) {
                 if (it != null) repo.setCollaborationMode(key, it)
             }
         } else if (key.engine == EngineKind.CLAUDE && (model?.supportsFastMode == true || !state?.fastModeDisabledReason.isNullOrBlank())) {

@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -1130,6 +1131,7 @@ fun PlanChecklistCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .semantics { stateDescription = statusLabel }
+                                .testTag("plan-step-$index")
                                 .clip(D.shape(8.dp))
                                 .background(
                                     when {

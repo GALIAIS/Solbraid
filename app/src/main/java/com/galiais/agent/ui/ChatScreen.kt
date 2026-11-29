@@ -113,6 +113,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.toClipEntry
@@ -146,6 +147,7 @@ import com.galiais.agent.engine.SlashCommand
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.TokenUsage
 import com.galiais.agent.engine.WorkspaceFiles
+import com.galiais.agent.engine.effectiveCodexCollaborationMode
 import com.galiais.agent.engine.extractArtifactsFromItems
 import com.galiais.agent.engine.fs.FileRef
 import com.galiais.agent.engine.fs.FileScope
@@ -1119,7 +1121,7 @@ fun ChatScreen(
             "tui" -> launchNativeTui()
             "plan" -> {
                 if (key.engine == EngineKind.CODEX) {
-                    val next = if (state?.collaborationMode == "plan") "default" else "plan"
+                    val next = if (effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode) == "plan") "default" else "plan"
                     app.conversations.setCollaborationMode(key, next)
                     app.conversations.notify(if (next == "plan") "Codex 已切换至计划协作模式" else "Codex 已恢复默认协作模式")
                 } else {
@@ -1392,7 +1394,7 @@ fun ChatScreen(
                     awaitingApproval = requests.isNotEmpty(),
                     compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
                     onDismiss = { dismissedPlanSig = currentPlanSig },
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("chat-plan").padding(horizontal = 14.dp, vertical = 6.dp),
                 )
             }
 
@@ -1453,7 +1455,7 @@ fun ChatScreen(
             val allowUndo = state?.running != true && state?.reverting != true && !editSubmitting
             val allowFork = AgentCatalog.capabilitiesOf(key.engine).fork && state?.running != true && !editSubmitting
             val inPlanMode = when (key.engine) {
-                EngineKind.CODEX -> (state?.collaborationMode ?: settings.codexCollaborationMode) == "plan"
+                EngineKind.CODEX -> effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode) == "plan"
                 else -> state?.permissionMode == "plan"
             }
             val canReviewPlan = state?.running != true && requests.isEmpty()
@@ -1763,6 +1765,7 @@ fun ChatScreen(
                         ) {
                             DockedApprovalPanel(
                                 requests = requests,
+                                modifier = Modifier.testTag("chat-approval"),
                                 onDecision = { req, dec -> app.conversations.resolve(req, dec) },
                                 onOpenArtifact = { art -> studioArtifact = art },
                             )
@@ -1785,7 +1788,7 @@ fun ChatScreen(
                                 )
                             } else VisualTransformation.None
                         }
-                        Column(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().testTag("chat-composer")) {
                             // Codex Guardian 自动审校拦截一键单次放行横幅
                             state?.guardianDenied?.let { denied ->
                                 Surface(
@@ -2366,20 +2369,23 @@ fun ChatScreen(
                                     if (key.engine == EngineKind.CODEX) {
                                         val effPolicy = state?.approvalPolicy ?: settings.approvalPolicy
                                         val effReviewer = state?.approvalsReviewer ?: settings.approvalsReviewer
+                                        val effMode = effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode)
+                                        val isPlan = effMode == "plan"
                                         val isFullAccess = effPolicy == "never"
                                         val isAuto = effReviewer == "auto_review" && !isFullAccess
                                         val permText = codexPermissionModeLabel(effPolicy, effReviewer)
                                         val permIcon = when {
+                                            isPlan -> GaliaisIcons.ListCheck
                                             isFullAccess -> GaliaisIcons.AlertTriangle
                                             isAuto -> GaliaisIcons.Sparkles
                                             else -> GaliaisIcons.ShieldCheck
                                         }
                                         Box {
                                             ComposerPermissionPill(
-                                                label = compactComposerPermLabel(permText),
+                                                label = if (isPlan) "计划模式" else compactComposerPermLabel(permText),
                                                 icon = permIcon,
-                                                dangerHighlight = isFullAccess,
-                                                accentHighlight = isAuto,
+                                                dangerHighlight = isFullAccess && !isPlan,
+                                                accentHighlight = isPlan || isAuto,
                                                 expanded = permissionMenu,
                                                 onClick = { permissionMenu = true },
                                             )
@@ -2391,6 +2397,33 @@ fun ChatScreen(
                                                 minWidth = 232.dp,
                                                 maxWidth = 272.dp,
                                             ) {
+                                                Text(
+                                                    if (state?.running == true) "工作模式（下轮生效）" else "工作模式",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = G.inkMuted,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                )
+                                                GaliaisMenuRow(
+                                                    title = "执行模式",
+                                                    subtitle = "按当前审批策略执行任务",
+                                                    icon = GaliaisIcons.Play,
+                                                    selected = effMode == "default",
+                                                    onClick = {
+                                                        app.conversations.setCollaborationMode(key, "default")
+                                                        permissionMenu = false
+                                                    },
+                                                )
+                                                GaliaisMenuRow(
+                                                    title = "计划模式",
+                                                    subtitle = "先制定方案，审批后执行",
+                                                    icon = GaliaisIcons.ListCheck,
+                                                    selected = isPlan,
+                                                    onClick = {
+                                                        app.conversations.setCollaborationMode(key, "plan")
+                                                        permissionMenu = false
+                                                    },
+                                                )
                                                 Text(
                                                     "执行审批策略",
                                                     style = MaterialTheme.typography.labelSmall,

@@ -56,6 +56,7 @@ abstract class OfflineBundleTask : DefaultTask() {
 }
 
 abstract class VerifyRuntimePackageTask : DefaultTask() {
+    @get:Input abstract val applicationId: Property<String>
     @get:InputFile abstract val verifier: RegularFileProperty
     @get:InputFile abstract val helper: RegularFileProperty
     @get:InputDirectory abstract val apkDirectory: DirectoryProperty
@@ -66,7 +67,7 @@ abstract class VerifyRuntimePackageTask : DefaultTask() {
     @TaskAction fun verify() {
         val nodeCmd = if (System.getProperty("os.name").lowercase().contains("win")) "node.exe" else "node"
         operations.exec {
-            commandLine(nodeCmd, verifier.get().asFile, apkDirectory.get().asFile, assetDirectory.get().asFile, report.get().asFile)
+            commandLine(nodeCmd, verifier.get().asFile, apkDirectory.get().asFile, assetDirectory.get().asFile, report.get().asFile, applicationId.get())
         }
     }
 }
@@ -114,6 +115,7 @@ android {
         targetSdk = 35
         versionCode = 10
         versionName = "1.0.0"
+        testInstrumentationRunner = "com.galiais.agent.acceptance.DeviceAcceptanceRunner"
     }
     splits {
         abi {
@@ -142,6 +144,11 @@ android {
         }
     }
     buildTypes {
+        debug {
+            if (providers.gradleProperty("solbraidDeviceAcceptance").orNull == "true") {
+                applicationIdSuffix = ".acceptance"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -233,6 +240,7 @@ androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareOfflineBundle, OfflineBundleTask::outputDirectory)
     val variantTitle = variant.name.replaceFirstChar { it.uppercaseChar() }
     val verification = tasks.register<VerifyRuntimePackageTask>("verify${variantTitle}RuntimePackage") {
+        applicationId.set(variant.applicationId)
         verifier.set(rootProject.layout.projectDirectory.file("tools/verify-runtime-package.cjs"))
         helper.set(rootProject.layout.projectDirectory.file("tools/component-manifest.cjs"))
         apkDirectory.set(variant.artifacts.get(SingleArtifact.APK))
@@ -264,4 +272,8 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }

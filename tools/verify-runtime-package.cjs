@@ -6,8 +6,8 @@ const {Writable} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 const {readManifest, digestFile} = require('./component-manifest.cjs');
 
-const [apkDirectory, assetDirectory, reportFile] = process.argv.slice(2);
-if (!apkDirectory || !assetDirectory || !reportFile) throw new Error('Usage: verify-runtime-package.cjs <apk-dir> <runtime-assets-dir> <report.json>');
+const [apkDirectory, assetDirectory, reportFile, applicationId = 'com.galiais.agent'] = process.argv.slice(2);
+if (!apkDirectory || !assetDirectory || !reportFile) throw new Error('Usage: verify-runtime-package.cjs <apk-dir> <runtime-assets-dir> <report.json> [application-id]');
 
 function readExactly(fd, size, offset) {
   const result = Buffer.alloc(size);
@@ -88,7 +88,7 @@ async function verify() {
   if (manifest.formatVersion !== 1 || !Array.isArray(manifest.files) || JSON.stringify(manifest.native) !== JSON.stringify(components.native)) throw new Error('Package manifest does not match runtime components');
   const expectedAssets = [...manifest.files, {name:'package-manifest.json', size:fs.statSync(manifestPath).size, sha256:digestFile(manifestPath)}];
   const listing = JSON.parse(fs.readFileSync(path.join(apkDirectory, 'output-metadata.json'), 'utf8'));
-  if (listing.applicationId !== 'com.galiais.agent' || !Array.isArray(listing.elements) || !listing.elements.length) throw new Error('Invalid APK build metadata');
+  if (listing.applicationId !== applicationId || !Array.isArray(listing.elements) || !listing.elements.length) throw new Error('Invalid APK build metadata');
   const packages = [];
   for (const element of listing.elements) {
     if (typeof element.outputFile !== 'string' || !/^[a-zA-Z0-9._-]+\.apk$/.test(element.outputFile)) throw new Error('Invalid APK output path');

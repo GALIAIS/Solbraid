@@ -43,7 +43,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     /** v1 兼容审批（execCommandApproval/applyPatchApproval）需要不同的响应格式。 */
     private val legacyRequests = mutableSetOf<String>()
     private val turnWaiters = mutableMapOf<String, CompletableDeferred<String>>()
-    private val submittedOptions = mutableMapOf<String, ConversationOptions>()
+    private val submittedModes = mutableMapOf<String, CodexTurnMode>()
     private val billedTotalUsage = mutableMapOf<String, TokenUsage>()
     private val stepStartedAt = mutableMapOf<String, Long>()
     private val stepFirstTokenAt = mutableMapOf<String, Long>()
@@ -371,6 +371,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     override suspend fun send(key: ConversationKey, text: String, attachments: List<ImageAttachment>) = repo.withEngineOperation(kind.id) {
         attach(key)
         val current = repo.state(key)
+        val turnMode = CodexTurnMode(current?.collaborationMode, settings.codexCollaborationMode)
         val capability = models(key).selectedModel(current?.model)
         val model = current?.model ?: capability?.id ?: error("无法确定模型，请先选择模型")
         val supportedEfforts = capability?.reasoningEfforts().orEmpty()
@@ -398,12 +399,8 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 "sandboxPolicy" to jsonOf("type" to "dangerFullAccess"),
                 "input" to userInput(text, attachments),
             ).put("serviceTier", current?.serviceTier ?: JSONObject.NULL)
-            current?.collaborationMode?.let { mode ->
-                params.put("collaborationMode", jsonOf("mode" to mode,
-                    "settings" to jsonOf("model" to model).put("reasoning_effort", effort ?: JSONObject.NULL)
-                        .put("developer_instructions", JSONObject.NULL)))
-            }
-            if (current != null) submittedOptions[key.id] = ConversationOptions.from(current)
+            params.put("collaborationMode", turnMode.toJson(model, effort))
+            submittedModes[key.id] = turnMode
             val started = call("turn/start", params)
             newEmptyThreads -= key.id
             val turn = started.optJSONObject("turn")
@@ -414,6 +411,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 repo.mutateItem(key, clientId, { null }) { if (it is TimelineItem.UserMessage) it.copy(turnId = turnId) else it }
             }
         } catch (error: Exception) {
+            submittedModes.remove(key.id)
             repo.update(key) { st -> st.copy(items = st.items.filterNot { it.id == clientId }) }
             repo.upsertItem(key, TimelineItem.Notice("send-error-$clientId", "消息未发送：${error.message}", error = true))
             throw error
@@ -1121,7 +1119,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             // 将切换前的旧线程归档（不丢历史且列表不重复）
             runCatching { archive(key) }
             attached -= key.id
-            submittedOptions.remove(key.id)
+            submittedModes.remove(key.id)
             billedTotalUsage.remove(key.id)
             repo.settings.removeConversationOptions(key)
             repo.remove(key)
@@ -1169,7 +1167,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         runCatching { call("thread/unsubscribe", jsonOf("threadId" to key.id)) }
         runCatching { call("thread/delete", jsonOf("threadId" to key.id)) }
         attached -= key.id
-        submittedOptions.remove(key.id)
+        submittedModes.remove(key.id)
         billedTotalUsage.remove(key.id)
         repo.settings.removeConversationOptions(key)
         repo.remove(key)
@@ -1385,18 +1383,20 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             } }
             "thread/settings/updated" -> threadKey?.let { key ->
                 val updated = params.obj("threadSettings") ?: return@let
-                val sent = submittedOptions[key.id] ?: return@let
+                val sent = submittedModes[key.id] ?: return@let
                 // 服务端可能在下一轮选项已修改后回报旧值，只同步仍与发送时一致的工作模式。
-                val mode = updated.obj("collaborationMode")?.str("mode")?.takeIf { it in CODEX_COLLABORATION_MODES }
-                if (mode != null && repo.state(key)?.collaborationMode == sent.collaborationMode) {
+                val mode = updated.obj("collaborationMode")?.str("mode")?.takeIf { it.isNotBlank() && it.length <= 64 }
+                    ?: return@let
+                val syncSelection = sent.matchesSelection(repo.state(key)?.collaborationMode, settings.codexCollaborationMode)
+                submittedModes[key.id] = sent.copy(mode = mode, selectedMode = if (syncSelection) mode else sent.selectedMode)
+                if (syncSelection) {
                     repo.update(key) { it.copy(collaborationMode = mode) }
-                    submittedOptions[key.id] = sent.copy(collaborationMode = mode)
                     repo.persistOptions(key)
                 }
             }
             "thread/deleted" -> threadKey?.let { key ->
                 repo.settings.removeConversationOptions(key)
-                submittedOptions.remove(key.id)
+                submittedModes.remove(key.id)
                 billedTotalUsage.remove(key.id)
                 recentlyEndedTurns.remove(key.id)
                 threadProviderIds.remove(key.id)
@@ -1684,7 +1684,8 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                         val prior = previous as? TimelineItem.Plan
                         val text = if (mapped.text.length < (prior?.text?.length ?: 0)) prior!!.text else mapped.text
                         val isLive = event.method == "item/started"
-                        val inPlanCollab = (repo.state(key)?.collaborationMode ?: settings.codexCollaborationMode) == "plan"
+                        val inPlanCollab = (submittedModes[key.id]?.mode
+                            ?: effectiveCodexCollaborationMode(repo.state(key)?.collaborationMode, settings.codexCollaborationMode)) == "plan"
                         mapped.copy(
                             text = text,
                             title = extractPlanTitle(text, mapped.filePath ?: prior?.filePath),
@@ -1959,7 +1960,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         emptyThreadNames.clear()
         newEmptyThreads.clear()
         repo.conversations.value.keys.filter { it.engine == kind }.forEach { finishTextItems(it) }
-        attached.clear(); legacyRequests.clear(); submittedOptions.clear(); billedTotalUsage.clear()
+        attached.clear(); legacyRequests.clear(); submittedModes.clear(); billedTotalUsage.clear()
         hydratingThreads.clear(); recentlyEndedTurns.clear(); threadProviderIds.clear()
         stepStartedAt.clear(); stepFirstTokenAt.clear(); stepLastTokenAt.clear()
         loginFlowMutable.value = null
