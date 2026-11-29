@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -597,7 +598,7 @@ private fun MetaRow(label: String, value: String) {
 private fun SheetActionRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     enabled: Boolean = true,
     danger: Boolean = false,
     onClick: () -> Unit,
@@ -630,7 +631,7 @@ private fun SheetActionRow(
                     else -> G.ink
                 },
             )
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (enabled) G.inkMuted else G.inkSubtle)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (enabled) G.inkMuted else G.inkSubtle)
         }
     }
 }
@@ -722,7 +723,7 @@ fun builtInSlashCommands(engine: EngineKind): List<SlashCommand> = buildList {
         add(SlashCommand("plan", "切换计划 / 协作模式", localAction = "plan"))
         add(SlashCommand("add-dir", "为当前会话附加额外工作区目录", localAction = "add-dir"))
         add(SlashCommand("doctor", "执行官方环境与协议健康诊断", localAction = "doctor"))
-        add(SlashCommand("tui", "同会话 ID 无缝切入原生 CLI 终端模式", localAction = "tui"))
+        add(SlashCommand("tui", "在原生 CLI 中打开当前会话", localAction = "tui"))
     }
     if (caps.archive) {
         add(SlashCommand("archive", "将当前会话归档，可随时恢复", localAction = "archive"))
@@ -840,6 +841,9 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
 ) {
     var filter by remember { mutableStateOf("") }
+    var targetProvider by remember(currentProviderId) { mutableStateOf<CustomProvider?>(null) }
+    var targetModel by remember(targetProvider) { mutableStateOf("") }
+    var visibleCount by remember(models, filter) { androidx.compose.runtime.mutableIntStateOf(40) }
     val filtered = remember(models, filter) {
         val q = filter.trim().lowercase()
         if (q.isEmpty()) models
@@ -870,7 +874,7 @@ fun ModelPickerSheet(
             if (missingProvider) {
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint) {
                     Text(
-                        "当前会话绑定的服务商已被删除，请在下方重新选择服务商或切回官方配置。",
+                        "此会话的服务商不可用，请重新选择。",
                         style = MaterialTheme.typography.bodySmall,
                         color = G.danger,
                         modifier = Modifier.padding(10.dp),
@@ -893,8 +897,6 @@ fun ModelPickerSheet(
                     SectionLabel("服务商")
                     if (switchingProvider) {
                         TagPill("切换中…", fg = G.accent, bg = G.accentContainer)
-                    } else if (engine == EngineKind.CODEX) {
-                        Text("保留对话上下文无缝迁移", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
                     }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -906,13 +908,18 @@ fun ModelPickerSheet(
                             else -> "Agent 自带配置"
                         },
                         selected = activeProvider == null && currentProviderId == null,
-                        onClick = { if (!switchingProvider) onSelectProvider(null, null) },
+                        onClick = { if (!switchingProvider && currentProviderId != null) onSelectProvider(null, null) },
                     )
                     providers.forEach { p ->
                         SelectableChip(
                             text = "${p.name} · ${p.displayTypeBadge()}",
                             selected = activeProvider?.id == p.id,
-                            onClick = { if (!switchingProvider) onSelectProvider(p.id, p.models.firstOrNull()) },
+                            onClick = {
+                                if (!switchingProvider && p.id != currentProviderId) {
+                                    val only = p.models.singleOrNull()
+                                    if (only == null) targetProvider = p else onSelectProvider(p.id, only)
+                                }
+                            },
                         )
                     }
                 }
@@ -1026,7 +1033,7 @@ fun ModelPickerSheet(
                         modifier = Modifier.padding(14.dp),
                     )
                 }
-                filtered.forEachIndexed { idx, opt ->
+                filtered.take(visibleCount).forEachIndexed { idx, opt ->
                     ModelOptionRow(
                         title = opt.label,
                         subtitle = opt.description.ifBlank { if (opt.id != opt.label) opt.id else "" },
@@ -1035,6 +1042,29 @@ fun ModelPickerSheet(
                         onClick = { onSelectModel(opt.id); onDismiss() },
                     )
                     if (idx < filtered.lastIndex) Hairline()
+                }
+                if (visibleCount < filtered.size) SecondaryPillButton("显示更多模型", onClick = { visibleCount += 40 })
+            }
+        }
+    }
+    targetProvider?.let { target ->
+        val validModel = targetModel.isNotBlank() && (!com.galiais.agent.engine.MANAGED_PROVIDER_ID.matches(target.id) || targetModel.trim() in target.models)
+        GaliaisAlertDialog(title = "切换到${target.name}", confirmText = "切换", confirmEnabled = validModel,
+            onDismissRequest = { targetProvider = null }, onConfirm = {
+                onSelectProvider(target.id, targetModel.trim())
+                targetProvider = null
+            }) {
+            OutlinedTextField(value = targetModel, onValueChange = { targetModel = it }, label = { Text("模型 ID") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            val matches = remember(target, targetModel) {
+                target.models.filter { it.contains(targetModel.trim(), ignoreCase = true) }
+            }
+            if (matches.isNotEmpty()) {
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
+                    items(matches.size) { index ->
+                        val id = matches[index]
+                        ModelOptionRow(id, "", id == targetModel, null) { targetModel = id }
+                    }
                 }
             }
         }

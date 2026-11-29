@@ -182,7 +182,7 @@ class CliUpdateRepository(private val repo: ConversationRepository) {
             when (id) {
                 "codex" -> {
                     repo.codex.reset()
-                    runCatching { repo.syncProvidersNow() }
+                    repo.syncProviderConfigurations()
                 }
                 "claude" -> {
                     repo.claude.reset()

@@ -31,7 +31,7 @@ import {
 } from "./acp-driver.mjs";
 import {CliBridgeDriver} from "./cli-bridge-driver.mjs";
 import {createDevToolsHub} from "./dev-tools-hub.mjs";
-import {createCliUpdater, resolveCliInstallation, bundledCliInstallation, cliPathDirectories} from "./cli-components.mjs";
+import {applyClaudeProviderEnv, createCliUpdater, resolveCliInstallation, bundledCliInstallation, cliPathDirectories} from "./cli-components.mjs";
 import * as extSync from "./extension-sync.mjs";
 import * as worktreeMgr from "./worktree-manager.mjs";
 import * as envSsh from "./env-ssh-hub.mjs";
@@ -232,6 +232,9 @@ function baseEnv(manifest, providerInfo, config = networkConfig, userEnv = userG
   }
   // 将 GALIAIS 本地多协议回环网关注入到支持环境变量的第三方 CLI（API Key 不落盘）
   const bridge = manifest?.providerBridge;
+  if (providerInfo?.id && manifest?.id === "antigravity" && (!gatewayConfig.port || !gatewayConfig.token || !bridge?.envMapping)) {
+    throw new Error("Antigravity 本地服务商网关未就绪");
+  }
   if (providerInfo && providerInfo.id && gatewayConfig.port > 0 && gatewayConfig.token && bridge?.envMapping) {
     // 自定义网关服务商隔离宿主机云认证/OAuth 变量，防止抢占本地回环网关令牌
     delete env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -414,7 +417,18 @@ function markSessionDeleted(key) {
   }
 }
 
+const sessionWrites = new Map();
+
 async function saveSession(record) {
+  const key = `${record.agentId}:${record.id}`;
+  const previous = sessionWrites.get(key);
+  const write = (previous ? previous.catch(() => {}) : Promise.resolve()).then(() => writeSession(record));
+  sessionWrites.set(key, write);
+  try { await write; }
+  finally { if (sessionWrites.get(key) === write) sessionWrites.delete(key); }
+}
+
+async function writeSession(record) {
   const key = `${record.agentId}:${record.id}`;
   if (deletedSessions.has(key)) return;
   compactRecordDiffsInPlace(record);
@@ -430,17 +444,48 @@ async function saveSession(record) {
   if (!deletedSessions.has(key)) touchSessionCache(key, record);
 }
 
-async function listStoredSessions(agentId) {
+async function listStoredSessions(agentId, reportUnreadable) {
   const dir = path.join(SESSIONS_ROOT, agentId);
   let names;
-  try { names = await fs.readdir(dir); } catch { return []; }
+  try { names = await fs.readdir(dir); }
+  catch (error) { if (error.code === "ENOENT") return []; throw error; }
   const result = [];
   for (const name of names) {
     if (!name.endsWith(".json")) continue;
+    const id = name.slice(0, -5);
     try {
-      const data = JSON.parse(await fs.readFile(path.join(dir, name), "utf8"));
-      if (data && data.id) result.push(data);
-    } catch {}
+      const file = sessionFile(agentId, id);
+      const stat = await fs.stat(file, {bigint: true});
+      const stamp = `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+      const indexDir = path.join(dir, ".summaries");
+      const indexFile = path.join(indexDir, name);
+      let cached;
+      try { cached = JSON.parse(await fs.readFile(indexFile, "utf8")); }
+      catch (error) {
+        if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) console.error("读取会话摘要索引失败", error.code);
+      }
+      if (cached?.stamp === stamp && cached.record?.id === id && cached.record.agentId === agentId) {
+        result.push(cached.record);
+        continue;
+      }
+      const data = JSON.parse(await fs.readFile(file, "utf8"));
+      if (data?.id !== id || data.agentId !== agentId || !Array.isArray(data.messages)) throw new Error("会话记录无效");
+      const summary = {id, agentId, title: sessionTitle(data), preview: data.preview,
+        remoteSessionId: data.remoteSessionId, archived: data.archived, cwd: data.cwd,
+        updatedAt: data.updatedAt, driverName: data.driverName, model: data.model, mode: data.mode, providerId: data.providerId};
+      result.push(summary);
+      const tmp = indexFile + "." + randomUUID() + ".part";
+      try {
+        await fs.mkdir(indexDir, {recursive:true, mode:0o700});
+        await fs.writeFile(tmp, JSON.stringify({stamp, record:summary}), {mode:0o600});
+        await fs.rename(tmp, indexFile);
+      } catch (error) { console.error("写入会话摘要索引失败", error.code); }
+      finally { await fs.rm(tmp, {force:true}).catch(error => console.error("清理摘要暂存文件失败", error.code)); }
+    } catch (error) {
+      if (error.code === "ENOENT") continue;
+      if (reportUnreadable) { reportUnreadable(); continue; }
+      throw new Error(`无法读取会话 ${id}，请检查会话文件`, {cause:error});
+    }
   }
   return result.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 }
@@ -466,6 +511,59 @@ async function loadStoredSession(agentId, sessionId) {
 
 function cleanInstallOutput(value) {
   return redactNetworkText(value);
+}
+
+function sessionTitle(record) {
+  return record.title || record.nativeTitle || record.firstPromptPreview || "新会话";
+}
+
+function nativeTitleOf(item) {
+  for (const value of [item?.title, item?.name]) {
+    if (typeof value === "string" && value.trim()) return value.trim().slice(0, 120);
+  }
+  return null;
+}
+
+async function* nativeSessions(driver, cwd) {
+  const seen = new Set();
+  let cursor = null;
+  do {
+    const page = await driver.listSessions(cwd, cursor);
+    yield* (Array.isArray(page?.sessions) ? page.sessions : Array.isArray(page?.data) ? page.data : []);
+    cursor = page?.nextCursor;
+    if (cursor && seen.has(cursor)) throw new Error("原生会话列表返回重复分页标识");
+    seen.add(cursor);
+  } while (cursor);
+}
+
+async function adoptNativeTitle(agentId, localId, remoteId, name) {
+  if (!name) return;
+  const record = await loadStoredSession(agentId, localId);
+  if (!record || record.remoteSessionId !== remoteId || record.title || record.nativeTitle === name) return;
+  record.nativeTitle = name;
+  await saveSession(record);
+  if (!deletedSessions.has(`${agentId}:${localId}`))
+    notify("agent/event", {agentId, sessionId: localId, kind: "session-title", title: sessionTitle(record)});
+}
+
+const pendingTitleReads = new Set();
+
+function refreshNativeTitle(record, manifest) {
+  const {id, agentId, remoteSessionId, cwd} = record;
+  if (agentId !== "antigravity" || !manifest || !remoteSessionId || record.title || record.nativeTitle || pendingTitleReads.has(id)) return;
+  pendingTitleReads.add(id);
+  const lookupId = `__title_${id}`;
+  void (async () => {
+    const active = drivers.get(`${agentId}:${id}`);
+    const driver = active?.listSessions && !active.closed ? active : await getDriver(manifest, cwd, null, lookupId);
+    for await (const item of nativeSessions(driver, cwd)) {
+      if ((item?.sessionId || item?.id) === remoteSessionId) {
+        await adoptNativeTitle(agentId, id, remoteSessionId, nativeTitleOf(item));
+        break;
+      }
+    }
+  })().catch(error => console.error("读取 Antigravity 会话标题失败", error.code || error.name))
+    .finally(() => { pendingTitleReads.delete(id); stopSessionDriver(`${agentId}:${lookupId}`); });
 }
 
 class InstallCancelledError extends Error {
@@ -1300,6 +1398,56 @@ function requireManifest(agentId, actionLabel = "") {
   throw new Error(`Agent 或插件驱动「${agentId}」已卸载、停用或处于安全模式${suffix}（历史会话仍可浏览、导出或删除）`);
 }
 
+async function prepareNativeCli(cwd, options) {
+  const {agentId, sessionId, model} = options;
+  sessionFile(agentId, sessionId);
+  const userEnv = await envSsh.loadEffectiveUserEnv(cwd, process.env.PATH || "");
+  if (agentId === "antigravity") {
+    const record = await loadStoredSession(agentId, sessionId);
+    if (!record?.remoteSessionId) throw new Error("请先发送一条消息，待 Antigravity 保存会话后再打开原生 CLI");
+    if ((options.provider?.id || null) !== (record.providerId || null)) throw new Error("会话配置已更新，请重新打开");
+    const env = baseEnv(requireManifest(agentId), options.provider, networkConfig, userEnv, options.apiKey, sessionId);
+    const {args, effectiveModel} = agyConversationArgs(record, options.provider);
+    if (options.provider?.id && !effectiveModel) throw new Error("请填写目标服务商的模型 ID");
+    // 与 stream-json 驱动写入同一会话的 settings 文件，原生终端按相同的自定义模型键解析 --model。
+    const settingsFile = options.provider?.id ? await writeAgyCustomSettings(options.provider, effectiveModel, sessionId) : null;
+    const modelOptions = agyModelOptions(env, record.effort, Boolean(options.provider?.id));
+    return {argv: [antigravityInstallation.binary, ...(settingsFile ? ["--settings", settingsFile] : []), ...args, ...modelOptions.args],
+      env: modelOptions.env};
+  }
+  const env = baseEnv(null, null, networkConfig, userEnv);
+  if (agentId === "codex") {
+    const {binary} = await resolveCliInstallation(agentId);
+    if (typeof options.wire !== "string" || !options.wire.trim()) throw new Error("Codex 服务商标识无效");
+    env.CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, ".codex");
+    const args = [binary, "-c", "thread_unload_delay_secs=0", "-c", "model_provider=" + JSON.stringify(options.wire)];
+    if (options.baseUrl) {
+      const url = new URL(options.baseUrl);
+      if (!/^(?:solbraid|galiais_[a-z0-9_-]+)$/i.test(options.wire) || url.protocol !== "http:" ||
+          url.hostname !== "127.0.0.1" || !url.port || url.username || url.password || url.search || url.hash ||
+          !/^\/openai-responses\/[a-z0-9_-]+\/sid\/[a-f0-9-]+$/i.test(url.pathname)) throw new Error("Codex 会话网关地址无效");
+      args.push("-c", "model_providers." + options.wire + ".base_url=" + JSON.stringify(url.href));
+    }
+    if (options.approvalPolicy) args.push("--ask-for-approval", options.approvalPolicy);
+    if (model) args.push("--model", model);
+    args.push("resume", sessionId);
+    return {argv: args, env};
+  }
+  if (agentId === "claude") {
+    const {binary} = await resolveCliInstallation(agentId);
+    applyClaudeProviderEnv(env, options, sessionId);
+    env.DISABLE_AUTOUPDATER = "1";
+    const args = [binary, options.resume ? "--resume" : "--session-id", sessionId];
+    if (model) args.push("--model", model);
+    if (options.permissionMode) args.push("--permission-mode", options.permissionMode);
+    if (options.effort) args.push("--effort", options.effort);
+    return {argv: args, env};
+  }
+  const binary = await resolveBinary(requireManifest(agentId));
+  if (!binary) throw new Error("此 Agent 没有可用的原生 CLI");
+  return {argv: [binary], env};
+}
+
 const devTools = createDevToolsHub({
   home: HOME, baseEnv, notify, prepareSshPtyLaunch: envSsh.prepareSshPtyLaunch,
   preparePtyEnv: async cwd => baseEnv(null, null, networkConfig, await envSsh.loadEffectiveUserEnv(cwd, process.env.PATH || "")),
@@ -1410,6 +1558,13 @@ async function mcpServersForSession(agentId, sessionId, cwd, allowDelegation) {
 
 const replayingSessions = new Set();
 
+function missingNativeConversation(message) {
+  if (/\b(?:token|credentials?|authentication|authorization)\b/i.test(message)) return false;
+  const detail = message.replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/gi, "")
+    .replace(/[\s:"'\x60]+/g, " ");
+  return /\b(?:unknown|invalid|no such) (?:session|conversation|trajectory)\b|\b(?:session|conversation|trajectory)(?: (?:with )?id)? (?:was |is )?(?:not found|does not exist|expired)\b/i.test(detail);
+}
+
 async function attachAcpSession(driver, record, options = {}) {
   await driver.start();
   if (driver._attachedSessionId === record.remoteSessionId && record.remoteSessionId) {
@@ -1434,10 +1589,8 @@ async function attachAcpSession(driver, record, options = {}) {
       try {
         meta = await driver.resumeSession(record.remoteSessionId, record.cwd, servers, extraDirs);
       } catch (resumeErr) {
-        const msg = String(resumeErr?.message || resumeErr || "");
-        // 远端 ACP 会话已过期、未落盘或版本变更导致无法恢复时（含 agy 1.5.16 标准的 -32002），平滑重建并桥接历史上下文而不卡死；
-        // 注意显式排除 "unknown model key ...: model not found" 这类断网冷启模型表缺失错误，避免误毁有效会话 ID。
-        if (!isAgyModelCatalogError(msg) && (resumeErr?.code === -32002 || /not found|no such|invalid session|unknown session|enoent|does not exist/i.test(msg))) {
+        const msg = String(resumeErr?.message || "");
+        if (!isAgyModelCatalogError(msg) && (resumeErr?.code === -32002 || missingNativeConversation(msg))) {
           const created = await driver.newSession(record.cwd, servers, extraDirs);
           if (!created?.sessionId) throw new Error("Agent 未返回有效会话标识");
           record.remoteSessionId = created.sessionId;
@@ -1738,7 +1891,23 @@ function stepContextTokensOf(u, exclusiveByDefault = false) {
   return total;
 }
 
-/** Antigravity CLI 原生 Stream-JSON 双工流式驱动（与 Claude Code stream-json 对等，支持 --settings 自定义网关与精准 Token 统计）。 */
+/**
+ * stream-json 与原生终端共用的会话参数。推理强度（agyModelOptions）与自定义模型注册
+ * （writeAgyCustomSettings 生成 --settings）由调用方处理，两条路径因此保持同一模型、档位与服务商配置。
+ */
+function agyConversationArgs({model, effort, mode, remoteSessionId, availableModels, launchOpts = {}}, provider) {
+  const effectiveModel = provider?.id ? (model || provider.model) : resolveAgyConcreteModel(model, effort, null, availableModels);
+  const args = [];
+  if (effectiveModel) args.push("--model", effectiveModel);
+  if (launchOpts?.bypassPermissions || mode === "bypass") args.push("--dangerously-skip-permissions");
+  else if (["accept-edits", "auto", "plan"].includes(mode)) args.push("--mode", mode);
+  if (launchOpts?.sandbox) args.push("--sandbox");
+  if (launchOpts?.agentName) args.push("--agent", launchOpts.agentName);
+  if (remoteSessionId) args.push("--conversation", remoteSessionId);
+  return {args, effectiveModel};
+}
+
+/** Antigravity 自定义服务商通过官方网关环境变量配置，stream-json 与原生终端使用同一模型。 */
 class AgyStreamJsonDriver {
   constructor({agentId, binary, env, cwd, launchOpts, providerInfo, onEvent}) {
     this.agentId = agentId;
@@ -1758,28 +1927,13 @@ class AgyStreamJsonDriver {
   async prompt(sessionId, text, {cwd, model, effort, mode, remoteSessionId, availableModels, allowDelegation = false} = {}) {
     const generation = this.cancelGeneration;
     this.lastActivity = Date.now();
-    const args = ["--output-format", "stream-json"];
-    // 自定义服务商模型名不走官方 agy 变体后缀拼接，避免给第三方模型名错误追加 -high 等后缀
-    const effectiveModel = this.providerInfo?.id
-      ? (String(model || "").trim() || null)
-      : resolveAgyConcreteModel(model, effort, null, availableModels);
-    if (this.providerInfo?.id) {
-      const settingsFile = await writeAgyCustomSettings(this.providerInfo, effectiveModel || model, sessionId);
-      if (settingsFile) {
-        this.settingsFiles.add(settingsFile);
-        args.push("--settings", settingsFile);
-      }
-    }
-    if (effectiveModel) args.push("--model", effectiveModel);
+    const {args: sessionArgs, effectiveModel} = agyConversationArgs(
+      {model, effort, mode, remoteSessionId, availableModels, launchOpts: this.launchOpts}, this.providerInfo);
+    const settingsFile = this.providerInfo?.id ? await writeAgyCustomSettings(this.providerInfo, effectiveModel, sessionId) : null;
+    if (settingsFile) this.settingsFiles.add(settingsFile);
     const modelOptions = agyModelOptions(this.env, effort, Boolean(this.providerInfo?.id));
-    args.push(...modelOptions.args);
-    if (this.launchOpts.bypassPermissions || mode === "bypass") args.push("--dangerously-skip-permissions");
-    else if (mode && ["accept-edits", "auto", "plan"].includes(mode)) args.push("--mode", mode);
-    if (this.launchOpts.sandbox) args.push("--sandbox");
-    if (this.launchOpts.agentName) args.push("--agent", this.launchOpts.agentName);
-    if (remoteSessionId) args.push("--conversation", remoteSessionId);
-    args.push("-p", text);
-
+    const args = ["--output-format", "stream-json", ...(settingsFile ? ["--settings", settingsFile] : []),
+      ...sessionArgs, ...modelOptions.args, "-p", text];
     const env = modelOptions.env;
     delete env.GALIAIS_DELEGATE_TOKEN;
     delete env.GALIAIS_DELEGATE_SOCKET;
@@ -1810,6 +1964,8 @@ class AgyStreamJsonDriver {
       let emittedStepUsage = false;
       const ctxWindowSize = inferModelContextWindow(effectiveModel || model, Boolean(this.providerInfo?.id));
       let stderrTail = "";
+      let cliError = "";
+      let receivedStep = false;
       let settled = false;
       const seenTools = new Set();
       const activeTools = new Set();
@@ -1840,7 +1996,13 @@ class AgyStreamJsonDriver {
         let obj;
         try { obj = JSON.parse(trimmed); } catch { return; }
         if (obj.conversation_id) convId = String(obj.conversation_id);
+        if (obj.event === "error" || obj.result?.is_error || obj.result?.error) {
+          const detail = obj.error || obj.result?.error || obj.result?.response || obj.message;
+          cliError = typeof detail === "string" ? detail : String(detail?.message || "Antigravity 请求失败");
+          return;
+        }
         if (obj.event === "step_update" && obj.step_update) {
+          receivedStep = true;
           const su = obj.step_update;
           if (su.usage) {
             usage = su.usage;
@@ -1945,13 +2107,28 @@ class AgyStreamJsonDriver {
         clearTimeout(timeoutTimer);
         clearInterval(stallTimer);
         this.activeProcs.delete(child);
-        if (stalledError) { reject(stalledError); return; }
+        if (stalledError) {
+          stalledError.promptStarted = receivedStep;
+          reject(stalledError);
+          return;
+        }
         const ctxUsed = stepContextTokensOf(lastStepUsage || usage, true);
         const contextUsage = ctxUsed > 0 ? {used: ctxUsed, size: ctxWindowSize} : null;
-        if (child.solbraidCancelled || exitSignal === "SIGTERM" || exitSignal === "SIGINT") resolve({text: fullText, stopReason: "cancelled", remoteSessionId: convId, usage, contextUsage});
-        else if (exitCode === 0 && resultStatus === "SUCCESS") resolve({text: fullText, stopReason: "end_turn", remoteSessionId: convId, usage, contextUsage});
-        else if (exitCode === 0) reject(new Error(resultError ? String(resultError).slice(-400) : `Antigravity 未返回成功结果（${resultStatus || "输出提前结束"}）`));
-        else reject(new Error(stderrTail.trim().slice(-400) || `Antigravity Stream-JSON 退出（${exitCode ?? exitSignal}）`));
+        if (child.solbraidCancelled || exitSignal === "SIGTERM" || exitSignal === "SIGINT") {
+          resolve({text: fullText, stopReason: "cancelled", remoteSessionId: convId, usage, contextUsage});
+        } else if (exitCode === 0 && !cliError && resultStatus === "SUCCESS") {
+          resolve({text: fullText, stopReason: "end_turn", remoteSessionId: convId, usage, contextUsage});
+        } else {
+          const detail = cliError || (exitCode === 0
+            ? (resultError ? String(resultError) : `Antigravity 未返回成功结果（${resultStatus || "输出提前结束"}）`)
+            : stderrTail.trim());
+          const error = new Error(detail.slice(-400) || `Antigravity Stream-JSON 退出（${exitCode ?? exitSignal}）`);
+          error.promptStarted = receivedStep;
+          if (remoteSessionId && !receivedStep && !fullText && missingNativeConversation(detail) && !isAgyModelCatalogError(detail)) {
+            error.code = "AGY_CONVERSATION_NOT_FOUND";
+          }
+          reject(error);
+        }
       };
       rl.once("close", () => { rlClosed = true; maybeFinish(); });
       child.once("close", (code, signal) => { exitCode = code; exitSignal = signal; procClosed = true; maybeFinish(); });
@@ -2841,15 +3018,18 @@ async function dispatchRequest(method, params = {}) {
               diskAgentIds.push(e.name);
             }
           }
-        } catch {}
+        } catch (error) { if (error.code !== "ENOENT") throw error; }
       }
       const allIds = [...new Set([...manifests.keys(), ...pluginDriverIds, ...diskAgentIds])];
       const includeArchived = params.includeArchived === true;
+      let unreadableCount = 0;
+      const reportUnreadable = () => { unreadableCount++; };
       const all = (agentId
-        ? await listStoredSessions(agentId)
-        : (await Promise.all(allIds.map(id => listStoredSessions(id)))).flat()
+        ? await listStoredSessions(agentId, reportUnreadable)
+        : (await Promise.all(allIds.map(id => listStoredSessions(id, reportUnreadable)))).flat()
       ).filter(s => includeArchived || !s.archived);
       return {
+        unreadableCount,
         sessions: all.map(s => {
           const resolved = resolveManifestOrNull(s.agentId);
           return {
@@ -2859,7 +3039,7 @@ async function dispatchRequest(method, params = {}) {
             id: s.id,
             remoteSessionId: s.remoteSessionId || null,
             archived: Boolean(s.archived),
-            title: s.title || "新会话",
+            title: sessionTitle(s),
             preview: s.preview || "",
             cwd: s.cwd || path.join(HOME, "workspace"),
             updatedAt: s.updatedAt || Date.now(),
@@ -3008,7 +3188,7 @@ async function dispatchRequest(method, params = {}) {
           driverName: m.name || m.id,
           id,
           remoteSessionId,
-          title: "新会话",
+          title: m.id === "antigravity" ? null : "新会话",
           preview: "",
           cwd,
           updatedAt: Date.now(),
@@ -3057,6 +3237,7 @@ async function dispatchRequest(method, params = {}) {
       const result = {
         session: {
           ...record,
+          title: sessionTitle(record),
           messages,
           driverName: record.driverName || m?.name || null,
           driverAvailable: Boolean(m),
@@ -3064,6 +3245,7 @@ async function dispatchRequest(method, params = {}) {
           brainPlans,
         },
       };
+      if (record.firstPromptPreview) refreshNativeTitle(record, m);
       return page ? historyResponse(owner, {...result, nextCursor: page.nextCursor}) : result;
     }
 
@@ -3071,6 +3253,9 @@ async function dispatchRequest(method, params = {}) {
       const m = requireManifest(params.agentId, "继续对话");
       const record = await loadStoredSession(m.id, params.sessionId);
       if (!record) throw new Error("会话不存在");
+      if ((params.provider?.id || null) !== (record.providerId || null)) {
+        throw new Error("会话的服务商已变更，请重新打开会话");
+      }
       if (typeof params.text !== "string") throw new Error("消息内容无效");
       const text = params.text;
       const images = Array.isArray(params.images) ? params.images : [];
@@ -3088,12 +3273,17 @@ async function dispatchRequest(method, params = {}) {
         : `user-${now}`;
       const savedImages = await persistSessionImages(SESSIONS_ROOT, images);
       record.messages.push({id: userMsgId, role: "user", text, imageCount: savedImages.length, images: savedImages, ts: now});
-      if (record.title === "新会话" && text.trim()) {
+      // Antigravity 由原生会话生成标题，这里只保留首条消息预览；其它 Agent 仍用首行作为临时标题。
+      const firstPreview = m.id === "antigravity" && !record.firstPromptPreview && !record.title;
+      if (firstPreview) {
+        record.firstPromptPreview = text.trim().split(/\r?\n/)[0].slice(0, 80) || "[图片]";
+      } else if (m.id !== "antigravity" && record.title === "新会话" && text.trim()) {
         record.title = text.trim().split(/\r?\n/)[0].slice(0, 60);
       }
       record.preview = text.trim().slice(0, 120);
       record.updatedAt = now;
       await saveSession(record);
+      if (firstPreview) notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "session-title", title: sessionTitle(record)});
       const key = `${m.id}:${record.id}`;
       const brainBaseline = m.id === "antigravity" && record.remoteSessionId
         ? await snapshotBrainArtifacts(record.remoteSessionId).catch(() => new Map())
@@ -3347,15 +3537,18 @@ async function dispatchRequest(method, params = {}) {
                 })
                 : {stop() {}};
               if (isAgyStreamJson) {
-                const res = await drv.prompt(record.id, promptWithSessionImages(activePromptText, includeImages ? savedImages : []), {
-                  allowDelegation: record.allowDelegation === true,
-                  cwd: record.cwd,
-                  model: record.model,
-                  effort: record.effort,
-                  mode: record.mode,
-                  remoteSessionId: record.remoteSessionId,
-                  availableModels: record.availableModels,
-                });
+                const args = {cwd: record.cwd, model: record.model, effort: record.effort, mode: record.mode,
+                  remoteSessionId: record.remoteSessionId, availableModels: record.availableModels, allowDelegation:record.allowDelegation === true};
+                const sessionImages = includeImages ? savedImages : [];
+                let res;
+                try {
+                  res = await drv.prompt(record.id, promptWithSessionImages(activePromptText, sessionImages), args);
+                } catch (error) {
+                  if (error.code !== "AGY_CONVERSATION_NOT_FOUND" || turn.cancelled || turn.serverAccepted) throw error;
+                  // 原生会话已不可恢复（例如切换了服务商）：改用带上下文的新会话重试本轮。
+                  const bridged = buildContextBridgedPrompt(record, activePromptText, userMsgId);
+                  res = await drv.prompt(record.id, promptWithSessionImages(bridged, sessionImages), {...args, remoteSessionId: null});
+                }
                 replyText = res.text || turn.text || "";
                 stopReason = res.stopReason || "end_turn";
                 if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
@@ -3406,7 +3599,8 @@ async function dispatchRequest(method, params = {}) {
                 replyText = isSoftNetworkReply(turn.text) ? "" : turn.text;
                 break;
               }
-              const canRetry = attempt < maxRetries && isRetryableAcpError(attemptErr);
+              const streamStarted = isAgyStreamJson && (turn.serverAccepted || attemptErr.promptStarted);
+              const canRetry = attempt < maxRetries && !streamStarted && isRetryableAcpError(attemptErr);
               if (!canRetry) {
                 if (attemptErr?.isSoftNetwork || attemptErr?.code === "ACP_INTERNAL_RETRY_LOOP" || attemptErr?.code === "ACP_MODEL_CATALOG_UNAVAILABLE" || isAgyModelCatalogError(attemptErr?.message)) {
                   const reasonLabel = formatAcpNetworkReason(attemptErr.message);
@@ -3731,6 +3925,7 @@ async function dispatchRequest(method, params = {}) {
           }
         }
         const turnDiff = await devTools.captureGitDiff(record.cwd);
+        refreshNativeTitle(record, m);
         notify("sessions/completed", {agentId: m.id, sessionId: record.id, stopReason, turnDiff, usage: normalizedUsage, contextUsage: finalContextUsage});
         pluginKernel.emitObserve("session.completed", {agentId: m.id, sessionId: record.id, stopReason, cwd: record.cwd});
         const afterHook = await pluginKernel.runAfterResponseHooks({
@@ -3863,7 +4058,10 @@ async function dispatchRequest(method, params = {}) {
       record.pendingContextBridge = hasPrior;
       const lastTextMsg = [...record.messages].reverse().find(msg => (msg?.role === "user" || msg?.role === "agent") && typeof msg.text === "string" && msg.text.trim());
       record.preview = lastTextMsg ? lastTextMsg.text.trim().slice(0, 120) : "";
-      if (record.messages.length === 0) record.title = "新会话";
+      if (record.messages.length === 0) {
+        record.firstPromptPreview = null;
+        if (agentId !== "antigravity") record.title = "新会话";
+      }
       record.updatedAt = Date.now();
       await saveSession(record);
       return {
@@ -3909,6 +4107,9 @@ async function dispatchRequest(method, params = {}) {
       stopSessionDriver(key);
       sessionApiKeys.delete(key);
       await fs.rm(sessionFile(agentId, params.sessionId), {force: true});
+      const indexDir = path.join(SESSIONS_ROOT, agentId, ".summaries");
+      await fs.rm(path.join(indexDir, params.sessionId + ".json"), {force:true}).catch(error => console.error("清理会话摘要失败", error.code));
+      await fs.rmdir(indexDir).catch(error => { if (!["ENOTEMPTY","ENOENT","EEXIST"].includes(error.code)) console.error("清理摘要目录失败", error.code); });
       sessions.delete(key);
       if (agentId === "antigravity") {
         const safeSid = String(params.sessionId || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
@@ -3946,6 +4147,9 @@ async function dispatchRequest(method, params = {}) {
         if (idx >= 0) clonedMsgs = clonedMsgs.slice(0, idx + 1);
       }
       const hasHistory = clonedMsgs.some(m => (m?.role === "user" || m?.role === "agent") && typeof m.text === "string" && m.text.trim());
+      const firstUser = clonedMsgs.find(message => message.role === "user");
+      const firstPromptPreview = firstUser?.text?.trim().split(/\r?\n/)[0].slice(0, 80) || (firstUser?.imageCount ? "[图片]" : "");
+      const defaultTitle = agentId === "antigravity" ? null : `${source.title || "会话"}（分支）`.slice(0, 120);
       const cloned = {
         ...source,
         id: newId,
@@ -3953,7 +4157,9 @@ async function dispatchRequest(method, params = {}) {
         archived: false,
         title: (typeof params.title === "string" && params.title.trim())
           ? params.title.trim().slice(0, 120)
-          : `${source.title || "会话"}（分支）`.slice(0, 120),
+          : defaultTitle,
+        nativeTitle: null,
+        firstPromptPreview,
         updatedAt: Date.now(),
         messages: clonedMsgs,
         pendingContextBridge: hasHistory,
@@ -3961,7 +4167,7 @@ async function dispatchRequest(method, params = {}) {
       };
       sessions.set(`${agentId}:${newId}`, cloned);
       await saveSession(cloned);
-      return {session: cloned};
+      return {session: {...cloned, title: sessionTitle(cloned)}};
     }
 
     case "sessions/addDir": {
@@ -3990,21 +4196,27 @@ async function dispatchRequest(method, params = {}) {
       const probeKey = `${agentId}:__sync_acp__`;
       const drv = await getDriver(m, cwd, null, "__sync_acp__", null, null);
       try {
-        const listed = await drv.listSessions(params.cwd || null);
-        const remoteList = Array.isArray(listed?.sessions) ? listed.sessions : (Array.isArray(listed?.data) ? listed.data : []);
         const existing = await listStoredSessions(agentId);
-        const knownRemote = new Set(existing.map(s => s.remoteSessionId).filter(Boolean));
+        const knownRemote = new Map(existing.map(s => [s.remoteSessionId, s.id]));
         let imported = 0;
-        for (const item of remoteList) {
+        let total = 0;
+        for await (const item of nativeSessions(drv, params.cwd || null)) {
+          total++;
           const rId = String(item?.sessionId || item?.id || "").trim();
-          if (!rId || knownRemote.has(rId)) continue;
+          if (!rId) continue;
+          if (knownRemote.has(rId)) {
+            await adoptNativeTitle(agentId, knownRemote.get(rId), rId, nativeTitleOf(item));
+            continue;
+          }
           const localId = randomUUID();
           const rec = {
             agentId,
             driverName: m.name || agentId,
             id: localId,
             remoteSessionId: rId,
-            title: String(item?.title || item?.name || "原生终端会话").slice(0, 100),
+            title: null,
+            nativeTitle: nativeTitleOf(item),
+            firstPromptPreview: typeof item?.preview === "string" ? item.preview.trim().split(/\r?\n/)[0].slice(0, 80) : "",
             preview: String(item?.preview || item?.summary || "").slice(0, 140),
             cwd: item?.cwd || cwd,
             updatedAt: Number(item?.updatedAt || item?.lastModified || Date.now()),
@@ -4016,10 +4228,10 @@ async function dispatchRequest(method, params = {}) {
           };
           sessions.set(`${agentId}:${localId}`, rec);
           await saveSession(rec);
-          knownRemote.add(rId);
+          knownRemote.set(rId, localId);
           imported++;
         }
-        return {imported, total: remoteList.length};
+        return {imported, total};
       } finally {
         stopSessionDriver(probeKey);
       }
@@ -4266,39 +4478,25 @@ async function dispatchRequest(method, params = {}) {
       if (!record) throw new Error("会话不存在");
       const key = `${params.agentId}:${record.id}`;
       if (activeTurns.has(key)) throw new Error("请先结束当前任务再切换服务商");
-      const previousProvider = record.providerId || null;
-      const previousModel = record.model;
-      const previousRemote = record.remoteSessionId;
-      const previousBridge = record.pendingContextBridge;
-      const previousEffort = record.effort;
       const nextProvider = params.providerId || null;
-      record.providerId = nextProvider;
-      if (params.model !== undefined) record.model = params.model || null;
-      if (previousProvider !== nextProvider) {
-        record.effort = null;
-        record.availableModels = [];
-        record.configOptions = [];
-        if (params.agentId === "antigravity" && Boolean(previousProvider) !== Boolean(nextProvider)) {
-          record.remoteSessionId = null;
-          if (Array.isArray(record.messages) && record.messages.length > 0) {
-            record.pendingContextBridge = true;
-          }
-        }
+      const changed = (record.providerId || null) !== nextProvider;
+      const next = {...record, providerId: nextProvider, model: params.model === undefined ? record.model : params.model};
+      if (nextProvider && (typeof next.model !== "string" || !next.model.trim())) throw new Error("请填写目标服务商的模型 ID");
+      if (changed) {
+        next.availableModels = [];
+        next.configOptions = [];
+        next.defaultModel = null;
+        next.effort = null;
       }
-      try { await saveSession(record); } catch (error) {
-        record.providerId = previousProvider;
-        record.model = previousModel;
-        record.remoteSessionId = previousRemote;
-        record.pendingContextBridge = previousBridge;
-        record.effort = previousEffort;
-        throw error;
-      }
+      next._pendingModelSync = Boolean(next.model);
+      await saveSession(next);
       stopSessionDriver(key);
-      return {ok: true};
+      if (changed) sessionApiKeys.delete(key);
+      return {ok: true, effort: next.effort || null};
     }
 
     case "pty/open":
-      return devTools.openPty(params);
+      return devTools.openPty(params, prepareNativeCli);
     case "pty/write":
       return devTools.writePty(params);
     case "pty/close":

@@ -8,6 +8,7 @@ import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.RuntimeClient
 import com.galiais.agent.engine.SshHostConfig
 import com.galiais.agent.engine.jsonOf
@@ -43,6 +44,7 @@ import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -106,8 +108,8 @@ class LiveTerminalSession(
     private val onCommandRecorded: (String) -> Unit,
     private val onNotification: (title: String?, body: String) -> Unit,
     private val onStatusChanged: () -> Unit,
-    val initialCommand: String? = null,
-    val conversationRoute: String? = null,
+    val conversation: ConversationKey? = null,
+    internal val launchFingerprint: ByteArray? = null,
 ) {
     val isSsh: Boolean get() = sshHost != null
     val status = MutableStateFlow(TermSessionStatus.CONNECTING)
@@ -476,6 +478,7 @@ class NativeTerminalManager(
     private val sshEngine: NativeSshEngine,
     private val allHostsProvider: () -> List<SshHostConfig>,
     private val prepareLocalRuntime: suspend () -> Unit,
+    private val prepareNativeCli: suspend (ConversationKey) -> JSONObject,
     private val onNotify: (String) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -604,7 +607,7 @@ class NativeTerminalManager(
             val wantRemote = sshHost.defaultPath.trim()
             list.lastOrNull { it.sshHost?.id == sshHost.id && it.remoteCwd == wantRemote && it.isActive }
         } else {
-            list.lastOrNull { !it.isSsh && it.initialCommand == null && it.cwd == cwd && it.isActive }
+            list.lastOrNull { !it.isSsh && it.conversation == null && it.cwd == cwd && it.isActive }
         }
     }
 
@@ -704,16 +707,29 @@ class NativeTerminalManager(
         job.invokeOnCompletion { refreshActiveFlag() }
     }
 
-    fun openLocal(
-        cwd: String, cols: Int = 80, rows: Int = 24,
-        initialCommand: String? = null, conversationRoute: String? = null,
-    ): LiveTerminalSession {
-        check(runtime.hubAvailable) { "请先启动本地 Linux 运行环境（SSH 主机无需启动本地环境即可直连）" }
-        if (initialCommand != null && conversationRoute != null) {
-            sessionsFlow.value.lastOrNull {
-                it.conversationRoute == conversationRoute && it.initialCommand == initialCommand && it.cwd == cwd && it.isActive
-            }?.let { return it }
+    fun openLocal(cwd: String, cols: Int = 80, rows: Int = 24): LiveTerminalSession =
+        startLocal(cwd, cols, rows, null, null, null)
+
+    suspend fun openConversation(cwd: String, key: ConversationKey, cols: Int = 80, rows: Int = 24,
+                                 replacing: String? = null): LiveTerminalSession {
+        val options = prepareNativeCli(key)
+        val directory = options.optString("cwd").ifBlank { cwd }
+        val configuration = JSONObject(options.toString()).apply {
+            remove("resume")
+            remove("sessionId")
         }
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(configuration.toString().toByteArray(Charsets.UTF_8))
+        val reusable = sessionsFlow.value.lastOrNull {
+            it.id != replacing && it.conversation == key && it.cwd == directory && it.isActive &&
+                it.launchFingerprint.contentEquals(fingerprint)
+        }
+        if (replacing != null) closeSession(replacing)
+        return reusable ?: startLocal(directory, cols, rows, key, options, fingerprint)
+    }
+
+    private fun startLocal(cwd: String, cols: Int, rows: Int, conversation: ConversationKey?,
+                           options: JSONObject?, fingerprint: ByteArray?): LiveTerminalSession {
+        check(runtime.hubAvailable) { "请先启动本地 Linux 运行环境" }
         check(sessionsFlow.value.size < MAX_SESSIONS) { "最多同时保持 $MAX_SESSIONS 个终端会话，请先关闭不用的标签" }
         val id = "loc-${UUID.randomUUID().toString().take(8)}"
         val shortTitle = cwd.trimEnd('/').substringAfterLast('/').ifBlank { "本地终端" }
@@ -723,8 +739,8 @@ class NativeTerminalManager(
             cwd = cwd,
             sshHost = null,
             remoteCwd = "",
-            initialCommand = initialCommand,
-            conversationRoute = conversationRoute,
+            conversation = conversation,
+            launchFingerprint = fingerprint,
             initialCols = cols,
             initialRows = rows,
             ioScope = scope,
@@ -736,19 +752,20 @@ class NativeTerminalManager(
         )
         sessionsFlow.value = sessionsFlow.value + session
         refreshActiveFlag()
-        connectLocalInto(session, cwd)
+        connectLocalInto(session, cwd, options)
         return session
     }
 
-    private fun connectLocalInto(session: LiveTerminalSession, cwd: String) {
+    private fun connectLocalInto(session: LiveTerminalSession, cwd: String, options: JSONObject?) {
         val job = scope.launch {
             var socket: Socket? = null
             try {
-                runCatching { prepareLocalRuntime() }
+                if (options != null) prepareLocalRuntime() else runCatching { prepareLocalRuntime() }
                 val (c, r) = session.dimensions.value
                 val res = runtime.hubRequest(
                     "pty/open",
-                    jsonOf("cwd" to cwd, "cols" to c.coerceIn(10, 500), "rows" to r.coerceIn(2, 300), "streamOnly" to true),
+                    jsonOf("cwd" to cwd, "cols" to c.coerceIn(10, 500), "rows" to r.coerceIn(2, 300),
+                        "streamOnly" to true, "nativeCli" to options),
                     timeoutMs = 20_000,
                 )
                 val sessJson = res.getJSONObject("session")
@@ -780,7 +797,6 @@ class NativeTerminalManager(
                     return@launch
                 }
                 session.attachLocal(ptyId, sock, out, coroutineContext[Job]!!)
-                session.initialCommand?.let { session.sendBytesAsync(("$it\r").toByteArray(Charsets.UTF_8)) }
 
                 while (true) {
                     val frame = PtyStreamCodec.readFrame(input) ?: break
@@ -810,13 +826,26 @@ class NativeTerminalManager(
 
     fun closeSession(id: String) {
         val target = sessionsFlow.value.firstOrNull { it.id == id } ?: return
-        sessionsFlow.value = sessionsFlow.value.filterNot { it.id == id }
         val backendPty = target.localBackendPtyId
-        target.dispose()
-        refreshActiveFlag()
+        removeSession(target)
         if (!backendPty.isNullOrBlank() && runtime.hubAvailable) {
             scope.launch { runCatching { runtime.hubRequest("pty/close", jsonOf("ptyId" to backendPty), timeoutMs = 6_000) } }
         }
+    }
+
+    suspend fun finishConversationTerminal(target: LiveTerminalSession) {
+        require(target.conversation != null)
+        val ptyId = target.localBackendPtyId
+        if (ptyId != null && runtime.hubAvailable) {
+            runtime.hubRequest("pty/close", jsonOf("ptyId" to ptyId), timeoutMs = 6_000)
+        }
+        removeSession(target)
+    }
+
+    private fun removeSession(target: LiveTerminalSession) {
+        sessionsFlow.value = sessionsFlow.value.filterNot { it.id == target.id }
+        target.dispose()
+        refreshActiveFlag()
     }
 
     fun closeExitedSessions() {
@@ -835,7 +864,7 @@ class NativeTerminalManager(
         refreshActiveFlag()
     }
 
-    fun reconnect(id: String): LiveTerminalSession? {
+    suspend fun reconnect(id: String): LiveTerminalSession? {
         val old = sessionsFlow.value.firstOrNull { it.id == id } ?: return null
         val (cols, rows) = old.dimensions.value
         val host = old.sshHost?.let { h ->
@@ -844,9 +873,9 @@ class NativeTerminalManager(
             } ?: h
         }
         val cwd = old.cwd
+        old.conversation?.let { return openConversation(cwd, it, cols, rows, replacing = id) }
         closeSession(id)
-        return if (host != null) openSsh(host, cwd, cols, rows)
-        else openLocal(cwd, cols, rows, old.initialCommand, old.conversationRoute)
+        return if (host != null) openSsh(host, cwd, cols, rows) else openLocal(cwd, cols, rows)
     }
 
     fun saveSnippet(snippet: TerminalSnippet) {

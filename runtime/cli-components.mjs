@@ -110,6 +110,52 @@ export async function cliPathDirectories() {
   return [...new Set(selected.map(item => path.dirname(item.binary)))];
 }
 
+export function applyClaudeProviderEnv(env, params, id) {
+  function checked(value, label, limit = 4096) {
+    if (typeof value !== "string" || !value || value.length > limit || value.includes("\0")) throw new Error("Invalid " + label);
+    return value;
+  }
+  if (params.customProvider === true) {
+    // 交互式 CLI 会先要求确认新的 API key。网关支持 Bearer，直接使用它已有的会话令牌。
+    delete env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete env.ANTHROPIC_API_KEY;
+    delete env.CLAUDE_CODE_USE_BEDROCK;
+    delete env.CLAUDE_CODE_USE_VERTEX;
+    delete env.CLAUDE_CODE_USE_FOUNDRY;
+    delete env.ANTHROPIC_CUSTOM_HEADERS;
+  }
+  if (params.apiKey !== undefined) {
+    const key = checked(params.apiKey,"API key");
+    if (/[\r\n]/.test(key)) throw new Error("API key contains an invalid newline");
+    if (params.customProvider === true) env.ANTHROPIC_AUTH_TOKEN = key;
+    else env.ANTHROPIC_API_KEY = key;
+  }
+  if (params.oauthToken !== undefined && params.customProvider !== true) {
+    const token = checked(params.oauthToken,"OAuth token");
+    if (/[\r\n]/.test(token)) throw new Error("OAuth token contains an invalid newline");
+    env.CLAUDE_CODE_OAUTH_TOKEN = token;
+  }
+  if (params.baseUrl !== undefined) {
+    const endpoint = new URL(checked(params.baseUrl, "provider URL"));
+    const localGateway = endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1";
+    if ((endpoint.protocol !== "https:" && !localGateway) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
+      throw new Error("Provider URL must use HTTPS (or local 127.0.0.1 gateway) without embedded credentials or query parameters");
+    let base = endpoint.toString().replace(/\/$/,"");
+    if (localGateway && /^\/anthropic\/[a-z0-9_-]+$/i.test(endpoint.pathname)) {
+      base = `${base}/sid/${encodeURIComponent(id)}`;
+    }
+    env.ANTHROPIC_BASE_URL = base;
+  }
+  if (params.customProvider === true && params.model !== undefined) {
+    const customModel = checked(params.model,"model",256);
+    env.ANTHROPIC_MODEL = customModel;
+    env.ANTHROPIC_SMALL_FAST_MODEL = customModel;
+    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = customModel;
+    env.ANTHROPIC_DEFAULT_SONNET_MODEL = customModel;
+    env.ANTHROPIC_DEFAULT_OPUS_MODEL = customModel;
+  }
+}
+
 async function hashFile(file, algorithm, encoding = "hex") {
   const digest = createHash(algorithm);
   for await (const chunk of createReadStream(file)) digest.update(chunk);

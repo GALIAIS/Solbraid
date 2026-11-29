@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import com.galiais.agent.GaliaisApplication
+import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.SshHostConfig
 import com.galiais.agent.engine.WorkspaceFiles
 import com.galiais.agent.engine.fs.FileRef
@@ -101,6 +103,7 @@ import com.galiais.agent.ui.files.UniversalFileViewerDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -121,11 +124,11 @@ fun TerminalSheet(
     cwd: String,
     sshHost: SshHostConfig? = null,
     initialSessionId: String? = null,
-    initialCommand: String? = null,
-    conversationRoute: String? = null,
+    conversation: ConversationKey? = null,
     onDismiss: () -> Unit,
 ) {
     val manager = app.envSsh.nativeTerminals
+    val terminalScope = rememberCoroutineScope()
     val sessions by manager.sessions.collectAsState()
     val snippets by manager.snippets.collectAsState()
     val scheme by manager.theme.collectAsState()
@@ -180,6 +183,7 @@ fun TerminalSheet(
     var sftpHost by remember { mutableStateOf<SshHostConfig?>(null) }
     var detectedUrls by remember { mutableStateOf<List<String>?>(null) }
     var confirmEndTarget by remember { mutableStateOf<LiveTerminalSession?>(null) }
+    var returnAfterClose by remember { mutableStateOf(false) }
     var confirmEndAll by remember { mutableStateOf(false) }
     var pasteDraft by remember { mutableStateOf<String?>(null) }
     var pendingDangerAction by remember { mutableStateOf<Pair<TerminalDangerWarning, () -> Unit>?>(null) }
@@ -189,7 +193,7 @@ fun TerminalSheet(
     var showMediaUrlDialog by remember { mutableStateOf(false) }
     var visualBellPulse by remember { mutableIntStateOf(0) }
     var errorBanner by remember { mutableStateOf<String?>(null) }
-    var autoBootDone by remember(cwd, sshHost?.id, initialSessionId, initialCommand, conversationRoute) { mutableStateOf(false) }
+    var autoBootDone by remember(cwd, sshHost?.id, initialSessionId, conversation) { mutableStateOf(false) }
     var openingPluginSurface by remember { mutableStateOf<Pair<String, String>?>(null) }
     var openingPluginPanel by remember { mutableStateOf<Pair<String, com.galiais.agent.engine.ChatArtifact>?>(null) }
     val stickyModifiers = remember { StickyModifierManager() }
@@ -318,9 +322,32 @@ fun TerminalSheet(
         }
     }
 
-    BackHandler(enabled = !showSnippets && !showQuickConnect && !showAppearance && !showHistorySheet && !showMediaUrlDialog && sftpHost == null && detectedUrls == null && openingEditorFile == null && openingRichViewerFile == null && activeVideo == null) {
+    fun returnToChatOrDismiss() {
+        val owner = if (conversation?.engine?.id == "codex") {
+            manager.sessions.value.lastOrNull { it.conversation == conversation && it.isActive }
+        } else null
+        if (owner == null) onDismiss() else {
+            returnAfterClose = true
+            confirmEndTarget = owner
+        }
+    }
+
+    BackHandler(enabled = !showSnippets && !showQuickConnect && !showAppearance && !showHistorySheet && !showMediaUrlDialog && sftpHost == null && detectedUrls == null && openingEditorFile == null && openingRichViewerFile == null && activeVideo == null && confirmEndTarget == null) {
         if (showSearchBar) { showSearchBar = false; searchQuery = "" }
-        else onDismiss()
+        else returnToChatOrDismiss()
+    }
+
+    fun reconnectSession(id: String) {
+        terminalScope.launch {
+            try {
+                val next = manager.reconnect(id) ?: return@launch
+                if (focusedPaneIndex == 1 && splitSecondId == id) splitSecondId = next.id else selectedId = next.id
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                errorBanner = error.message
+            }
+        }
     }
 
     fun openNewLocal(targetCwd: String, attachToSplit: Boolean = false) {
@@ -355,12 +382,12 @@ fun TerminalSheet(
         }
     }
 
-    LaunchedEffect(runtime.ready, cwd, initialSessionId, sshHost?.id, initialCommand, conversationRoute) {
+    LaunchedEffect(runtime.ready, cwd, initialSessionId, sshHost?.id, conversation) {
         if (autoBootDone) return@LaunchedEffect
         val list = manager.sessions.value
-        if (!initialCommand.isNullOrBlank()) {
+        if (conversation != null) {
             if (!runtime.ready) return@LaunchedEffect
-            val fresh = runCatching { manager.openLocal(cwd, initialCommand = initialCommand, conversationRoute = conversationRoute) }
+            val fresh = runCatching { manager.openConversation(cwd, conversation) }
                 .onFailure { errorBanner = it.message }.getOrNull()
             if (fresh != null) {
                 selectedId = fresh.id
@@ -577,7 +604,7 @@ fun TerminalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = ::returnToChatOrDismiss, modifier = Modifier.size(34.dp)) {
                     Icon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = scheme.fgColor, modifier = Modifier.size(18.dp))
                 }
 
@@ -802,7 +829,7 @@ fun TerminalSheet(
                                 val recording = focusedTranscriptPath != null
                                 GaliaisMenuRow(
                                     title = if (recording) "停止录制会话日志 (REC)" else "录制会话日志 (Transcript)",
-                                    subtitle = if (recording) "正在实时剥离 ANSI 写入 .log" else "PowerShell 标准格式落盘，不限回滚行数",
+                                    subtitle = if (recording) "正在记录纯文本日志" else "将后续终端输出保存为 .log 文件",
                                     icon = if (recording) GaliaisIcons.Stop else GaliaisIcons.Play,
                                     selected = recording,
                                     onClick = {
@@ -877,7 +904,7 @@ fun TerminalSheet(
                                 }
                             })
                             Hairline(Modifier.padding(vertical = 2.dp))
-                            GaliaisMenuRow(if (showCommandBar) "隐藏 PowerShell 着色直发栏" else "显示 PowerShell 着色直发栏", icon = GaliaisIcons.Edit, onClick = { showMoreMenu = false; showCommandBar = !showCommandBar })
+                            GaliaisMenuRow(if (showCommandBar) "隐藏命令输入栏" else "显示命令输入栏", icon = GaliaisIcons.Edit, onClick = { showMoreMenu = false; showCommandBar = !showCommandBar })
                             GaliaisMenuRow(if (showSecondRow) "收起方向/翻页键排" else "展开方向/翻页键排", icon = GaliaisIcons.Keyboard, onClick = {
                                 showMoreMenu = false
                                 showSecondRow = !showSecondRow
@@ -896,12 +923,7 @@ fun TerminalSheet(
                             if (focusedSession != null) {
                                 GaliaisMenuRow("原位重连 (${focusedDims.first}×${focusedDims.second})", icon = GaliaisIcons.Refresh, onClick = {
                                     showMoreMenu = false
-                                    runCatching {
-                                        manager.reconnect(focusedSession.id)?.let { next ->
-                                            if (focusedPaneIndex == 1 && splitSecondId == focusedSession.id) splitSecondId = next.id
-                                            else selectedId = next.id
-                                        }
-                                    }.onFailure { errorBanner = it.message }
+                                    reconnectSession(focusedSession.id)
                                 })
                             }
                             if (sessions.isNotEmpty()) {
@@ -976,14 +998,7 @@ fun TerminalSheet(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Surface(
-                        onClick = {
-                            runCatching {
-                                manager.reconnect(focusedSession.id)?.let { next ->
-                                    if (focusedPaneIndex == 1 && splitSecondId == focusedSession.id) splitSecondId = next.id
-                                    else selectedId = next.id
-                                }
-                            }.onFailure { errorBanner = it.message }
-                        },
+                        onClick = { reconnectSession(focusedSession.id) },
                         shape = RoundedCornerShape(6.dp),
                         color = scheme.accentColor,
                     ) {
@@ -1430,12 +1445,27 @@ fun TerminalSheet(
         }
         confirmEndTarget?.let { target ->
             GaliaisConfirmDialog(
-                title = "结束终端「${target.title}」？",
-                message = "该会话正在运行，关闭后将断开当前连接。",
-                confirmText = "结束",
+                title = if (returnAfterClose) "返回聊天？" else "结束终端「${target.title}」？",
+                message = if (returnAfterClose) "继续在聊天页编辑需要结束此 Codex 终端。终端中正在执行的任务会中断。" else "该会话正在运行，关闭后将断开当前连接。",
+                confirmText = if (returnAfterClose) "结束并返回" else "结束",
                 danger = true,
-                onConfirm = { confirmEndTarget = null; closeSession(target.id) },
-                onDismiss = { confirmEndTarget = null },
+                onConfirm = {
+                    confirmEndTarget = null
+                    if (returnAfterClose) {
+                        returnAfterClose = false
+                        terminalScope.launch {
+                            try {
+                                manager.finishConversationTerminal(target)
+                                onDismiss()
+                            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                throw cancel
+                            } catch (error: Exception) {
+                                errorBanner = error.message
+                            }
+                        }
+                    } else closeSession(target.id)
+                },
+                onDismiss = { confirmEndTarget = null; returnAfterClose = false },
             )
         }
         if (confirmEndAll) {

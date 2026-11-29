@@ -2547,7 +2547,15 @@ async function testClaudeFixesAndSelfBuildDefaultOff() {
   // 2. Claude / Codex / Antigravity 及 PRoot 关键根因修复点源码契约校验
   const claudeHostSrc = fs.readFileSync(path.join(rootDir, "runtime", "claude-host.mjs"), "utf8");
   assert.ok(claudeHostSrc.includes("bundledCliInstallation"), "claude-host must fallback to bundled CLI/SDK");
-  assert.ok(claudeHostSrc.includes("delete env.CLAUDE_CODE_OAUTH_TOKEN"), "claude-host must strip OAuth token for custom providers");
+  // 自定义服务商的环境隔离已抽到 cli-components.mjs，claude-host 与原生终端共用同一实现。
+  assert.ok(claudeHostSrc.includes("applyClaudeProviderEnv(env, params, id)"), "claude-host must apply the shared provider environment");
+  const {applyClaudeProviderEnv} = await import(pathToFileURL(path.join(rootDir, "runtime", "cli-components.mjs")).href);
+  const customProviderEnv = {CLAUDE_CODE_OAUTH_TOKEN: "host-oauth"};
+  applyClaudeProviderEnv(customProviderEnv, {customProvider: true}, "session");
+  assert.ok(!("CLAUDE_CODE_OAUTH_TOKEN" in customProviderEnv), "claude-host must strip OAuth token for custom providers");
+  const officialEnv = {};
+  applyClaudeProviderEnv(officialEnv, {oauthToken: "user-oauth"}, "session");
+  assert.equal(officialEnv.CLAUDE_CODE_OAUTH_TOKEN, "user-oauth", "official Claude sessions must keep the selected OAuth token");
   assert.ok(claudeHostSrc.includes(`mcpServersDelivery:"initialize"`), "claude-host must deliver MCP servers via initialize");
   assert.ok(claudeHostSrc.includes("reattached: true"), "claude-host must support idempotent session reattach");
   assert.ok(claudeHostSrc.includes("activeSessions: listActiveSessionsSnapshot()"), "claude-host must include activeSessions in session/list");

@@ -81,7 +81,7 @@ hydrate_offline_assets() {
     done
     if [ -n "$native_src" ] && [ "$abi" = "arm64-v8a" ]; then
         mkdir -p "$repo/downloads/offline/arm64-v8a"
-        for so in libbin_antigravity.so libpayload_tools.so libbin_claude.so libbin_codex_code_mode_host.so libbin_codex.so libbin_node.so libbin_rg.so libpayload_npm.so libpayload_rootfs.so; do
+        for so in libbin_antigravity.so libpayload_tools.so libbin_claude.so libbin_codex_code_mode_host.so libbin_codex.so libbin_provider_core.so libbin_node.so libbin_rg.so libpayload_npm.so libpayload_rootfs.so; do
             if [ ! -f "$repo/downloads/offline/arm64-v8a/$so" ] && [ -f "$native_src/$so" ]; then
                 ln -sf "$native_src/$so" "$repo/downloads/offline/arm64-v8a/$so"
             fi

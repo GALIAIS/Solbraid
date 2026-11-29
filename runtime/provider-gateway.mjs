@@ -17,6 +17,7 @@ import {recordUsageEvent} from "./usage-ledger.mjs";
 import {readDownloadNetwork} from "./download-network.mjs";
 import {applyGatewayEffort} from "./agent-model-options.mjs";
 import {expandSessionImageReferences} from "./session-images.mjs";
+import {providerService, providerCatalog, managedProviderId, managedRoute, closeProviderService} from "./provider-core.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
 
@@ -249,7 +250,7 @@ function writeSynthesizedAnthropicSse(res, model, translated) {
   return parsed;
 }
 const AUTH_MODES = new Set(["bearer", "x-api-key", "x-goog-api-key", "api-key", "none"]);
-const AUTH_HEADER_KEYS = new Set(["authorization", "x-api-key", "x-goog-api-key", "api-key"]);
+const AUTH_HEADER_KEYS = new Set(["authorization", "x-api-key", "x-goog-api-key", "api-key", "x-solbraid-client"]);
 
 let cachedNetConfig = null;
 let cachedNetConfigAt = 0;
@@ -577,6 +578,77 @@ const learnedAnthropicAuth = new Map(); // providerId -> "bearer" | "x-api-key"
 
 const localToken = randomBytes(32).toString("hex");
 const localTokenBuf = Buffer.from(localToken, "utf8");
+const codexRouteFile = path.join(process.env.HOME || "/home/agent", ".galiais", "codex-routes.json");
+const threadIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const isThreadId = value => typeof value === "string" && threadIdPattern.test(value);
+let storedCodexRoutes;
+let codexRouteWrite = Promise.resolve();
+
+function indexCodexRoutes(records) {
+  const scopes = new Map();
+  for (const [id, record] of Object.entries(records)) {
+    if (!isThreadId(id) || !isThreadId(record?.scope) || typeof record.providerId !== "string" ||
+        !/^[a-z0-9_-]{1,64}$/i.test(record.providerId) || typeof record.model !== "string" || !record.model.trim()) {
+      throw new Error("Codex 会话服务商配置无效");
+    }
+    if (scopes.has(record.scope)) throw new Error("Codex 会话的路由标识重复");
+    scopes.set(record.scope, record);
+  }
+  return {records, scopes};
+}
+
+function readCodexRoutes() {
+  if (!storedCodexRoutes) {
+    storedCodexRoutes = fs.promises.readFile(codexRouteFile, "utf8")
+      .then(raw => {
+        const records = JSON.parse(raw);
+        if (!records || typeof records !== "object" || Array.isArray(records)) throw new Error("Codex 会话服务商配置无效");
+        return indexCodexRoutes(records);
+      }, error => {
+        if (error.code !== "ENOENT") throw error;
+        return indexCodexRoutes({});
+      }).catch(error => { storedCodexRoutes = undefined; throw error; });
+  }
+  return storedCodexRoutes;
+}
+
+function changeCodexRoute({threadId, scope, providerId, model, parentId}, remove = false) {
+  if (!isThreadId(threadId) || (scope !== undefined && !isThreadId(scope)) || (parentId !== undefined && !isThreadId(parentId))) {
+    throw new Error("Codex 线程标识无效");
+  }
+  const write = codexRouteWrite.then(async () => {
+    const {records} = await readCodexRoutes();
+    const previous = records[threadId];
+    if (parentId !== undefined) {
+      if (previous) return previous;
+      const parent = records[parentId];
+      if (!parent) return {};
+      providerId = parent.providerId;
+      model = parent.model;
+    }
+    if (remove && !previous) return {};
+    const next = {...records};
+    if (remove) delete next[threadId];
+    else {
+      const record = {scope: previous?.scope || scope || threadId, providerId, model};
+      if (previous?.providerId === providerId && previous?.model === model) return previous;
+      next[threadId] = record;
+    }
+    const indexed = indexCodexRoutes(next);
+    await fs.promises.mkdir(path.dirname(codexRouteFile), {recursive: true, mode: 0o700});
+    const tmp = codexRouteFile + "." + randomBytes(8).toString("hex");
+    try {
+      await fs.promises.writeFile(tmp, JSON.stringify(next), {flag: "wx", mode: 0o600});
+      await fs.promises.rename(tmp, codexRouteFile);
+    } finally {
+      await fs.promises.rm(tmp, {force: true});
+    }
+    storedCodexRoutes = Promise.resolve(indexed);
+    return next[threadId] || {};
+  });
+  codexRouteWrite = write.catch(() => {});
+  return write;
+}
 let server = null;
 let port = 0;
 let closing = false;
@@ -712,7 +784,7 @@ function resolveMappedModel(provider, requestedModel, targetProtocol = null) {
     const proto = String(targetProtocol || provider?.protocol || "");
     const listedExact = Array.isArray(provider?.models) && provider.models.includes(req);
     const listedStripped = Array.isArray(provider?.models) && provider.models.includes(stripped);
-    if ((proto && proto !== "anthropic_messages") || (listedStripped && !listedExact)) {
+    if (!listedExact && ((proto && proto !== "anthropic_messages") || listedStripped)) {
       return stripped;
     }
   }
@@ -1199,13 +1271,19 @@ function setSessionRouteAffinity(gid, sessionId, providerId) {
   }
 }
 
-function resolveRouteCandidates(targetId, requestedModel, sessionId = "") {
+async function routingProvider(id) {
+  if (!managedProviderId(id)) return providers.get(id);
+  const entry = await managedRoute(id);
+  return entry && normalizeProvider(entry);
+}
+
+async function resolveRouteCandidates(targetId, requestedModel, sessionId = "") {
   if (targetId.startsWith("group_")) {
     const gid = targetId.slice("group_".length);
     const group = routingGroups.get(gid);
     if (!group || !group.targets.length) return [];
-    let ordered = group.targets
-      .map(t => ({provider: providers.get(t.providerId), model: t.model, weight: Math.max(1, Math.min(100, Number(t.weight) || 1))}))
+    let ordered = (await Promise.all(group.targets
+      .map(async t => ({provider: await routingProvider(t.providerId), model: t.model, weight: Math.max(1, Math.min(100, Number(t.weight) || 1))}))))
       .filter(x => x.provider && x.provider.enabled);
     if (!ordered.length) return [];
     if (group.strategy === "round_robin" && ordered.length > 1) {
@@ -1241,7 +1319,7 @@ function resolveRouteCandidates(targetId, requestedModel, sessionId = "") {
       };
     });
   }
-  const p = providers.get(targetId);
+  const p = await routingProvider(targetId);
   return (p && p.enabled) ? [{provider: p, model: requestedModel, fromGroup: false, groupId: ""}] : [];
 }
 
@@ -1307,7 +1385,7 @@ async function handleCompatibleIngress(provider, route, subPath, body, req, res,
   let stream = body.stream === true;
   let action = null;
   if (route === "gemini") {
-    const endpoint = /^\/models\/([^/]+):(generateContent|streamGenerateContent|countTokens)$/.exec(cleanPath);
+    const endpoint = /^\/models\/(.+):(generateContent|streamGenerateContent|countTokens)$/.exec(cleanPath);
     if (!endpoint) { sendError(res, route, 404, "Unknown Gemini endpoint"); return; }
     model = reqMetaExtra.targetModel || decodeURIComponent(endpoint[1]);
     action = endpoint[2];
@@ -1704,26 +1782,43 @@ async function handleClaudeIngress(provider, subPath, query, body, req, res, sig
 
 async function handleHttp(req, res) {
   const url = new URL(req.url || "/", "http://127.0.0.1");
-  const match = /^\/(openai-responses|anthropic|openai-chat|gemini)\/([a-z0-9_-]+)(?:\/sid\/([^/]+))?(\/.*)?$/i.exec(url.pathname);
+  const sharedCodex = /^\/codex(\/.*)?$/.exec(url.pathname);
+  const match = sharedCodex ? [url.pathname, "openai-responses", "", "", sharedCodex[1]]
+    : /^\/(openai-responses|anthropic|openai-chat|gemini)\/([a-z0-9_-]+)(?:\/sid\/([^/]+))?(\/.*)?$/i.exec(url.pathname);
   const ingress = match?.[1] === "anthropic" ? "anthropic" : "openai";
   if (!tokenValid(req)) { sendError(res, ingress, 401, "Unauthorized local gateway request"); return; }
   if (!match || (req.method !== "POST" && !["openai-chat", "gemini"].includes(match[1]))) { sendError(res, ingress, 404, "Not found"); return; }
   const route = match[1];
-  const targetId = match[2];
+  let targetId = match[2];
   const urlSessionId = match[3] ? decodeURIComponent(match[3]) : (url.searchParams.get("solbraid_sid") || "");
   if (url.searchParams.has("solbraid_sid")) url.searchParams.delete("solbraid_sid");
   const effortPath = /^\/effort\/(low|medium|high|xhigh|max)(\/.*)$/.exec(match[4] || "");
   const reasoningEffort = route === "gemini" ? effortPath?.[1] : null;
   const subPath = reasoningEffort ? effortPath[2] : (match[4] || "");
+  const headerThread = req.headers["thread-id"] || req.headers.thread_id;
+  const nativeThread = isThreadId(headerThread) ? headerThread : null;
+  let switchedModel;
+  if (route === "openai-responses") {
+    const {records, scopes} = await readCodexRoutes();
+    const parent = req.headers["x-codex-parent-thread-id"];
+    const own = nativeThread && records[nativeThread];
+    const binding = own || scopes.get(urlSessionId) || (isThreadId(parent) && records[parent]);
+    if (binding) {
+      // 已打开的 CLI 可能仍使用旧地址和模型；只纠正这个线程发往旧服务商的请求。
+      if (own && targetId && targetId !== own.providerId) switchedModel = own.model;
+      targetId = binding.providerId;
+    }
+    if (!targetId) { sendError(res, ingress, 409, "请为此 Codex 会话选择服务商"); return; }
+  }
 
   if (req.method === "GET") {
     const cleanPath = subPath.replace(/^\/(v1|v1beta)(?=\/)/, "");
     if (cleanPath === "/models") {
-      const cands = resolveRouteCandidates(targetId, null, urlSessionId);
+      const cands = await resolveRouteCandidates(targetId, null, urlSessionId);
       if (!cands.length) { sendError(res, route, 404, "该服务商或路由组已删除或未同步"); return; }
       const models = targetId.startsWith("group_")
         ? ["auto", ...new Set(cands.map(c => c.model).filter(Boolean))]
-        : await fetchModels(cands[0].provider);
+        : managedProviderId(targetId) ? cands[0].provider.models : await fetchModels(cands[0].provider);
       res.writeHead(200, {"Content-Type": "application/json"});
       res.end(JSON.stringify(route === "gemini"
         ? {models: models.map(id => ({name: "models/" + id, displayName: id, supportedGenerationMethods: ["generateContent", "streamGenerateContent"]}))}
@@ -1746,14 +1841,12 @@ async function handleHttp(req, res) {
   if (req.method === "POST" || req.method === "PATCH") {
     try { body = await readJsonBody(req); } catch (e) { sendError(res, ingress, 400, e.message); return; }
   }
-  const geminiPathModel = route === "gemini"
-    ? (/^\/(?:v1|v1beta)\/models\/([^/]+):|^\/models\/([^/]+):/.exec(subPath)?.[1] || /^\/(?:v1|v1beta)\/models\/([^/]+):|^\/models\/([^/]+):/.exec(subPath)?.[2] || "")
-    : "";
-  const initialRequestedModel = body.model || (geminiPathModel ? decodeURIComponent(geminiPathModel) : "");
-  const inferredSessionId = urlSessionId
+  const geminiPathModel = route === "gemini" && /^\/(?:(?:v1|v1beta)\/)?models\/(.+):(?:generateContent|streamGenerateContent|countTokens)$/.exec(subPath)?.[1];
+  const initialRequestedModel = switchedModel || body.model || (geminiPathModel ? decodeURIComponent(geminiPathModel) : "");
+  const inferredSessionId = (route === "openai-responses" && nativeThread) || urlSessionId
     || String(req.headers["x-solbraid-session-id"] || req.headers["session_id"] || "")
     || (typeof body?.prompt_cache_key === "string" ? body.prompt_cache_key : "");
-  const candidates = resolveRouteCandidates(targetId, initialRequestedModel, inferredSessionId);
+  const candidates = await resolveRouteCandidates(targetId, initialRequestedModel, inferredSessionId);
   if (!candidates.length) { sendError(res, ingress, 404, "该服务商或路由组已删除、已停用或未同步，请在服务商设置中检查"); return; }
 
   const controller = new AbortController();
@@ -1766,7 +1859,14 @@ async function handleHttp(req, res) {
       const requestedModel = picked.model || initialRequestedModel || "";
       const desiredProto = route === "openai-responses" ? "openai_responses" : route === "anthropic" ? "anthropic_messages" : route === "gemini" ? "google_gemini" : "openai_chat";
       const targetProto = resolveNativeTarget(picked.provider, desiredProto).protocol;
-      const mappedModel = resolveMappedModel(picked.provider, requestedModel, targetProto);
+      const managed = managedProviderId(picked.provider.id);
+      const mappedModel = managed && picked.provider.models.includes(requestedModel)
+        ? requestedModel : resolveMappedModel(picked.provider, requestedModel, targetProto);
+      if (managed && mappedModel && !picked.provider.models.includes(mappedModel)) {
+        if (allowFailover) continue;
+        sendError(res, ingress, 400, "该模型不属于所选服务商，请重新选择模型");
+        return;
+      }
       const effectiveBody = (route !== "gemini" && mappedModel) ? {...body, model: mappedModel} : body;
       const reqMetaExtra = {
         allowFailover,
@@ -2012,7 +2112,10 @@ function output(packet) {
 async function dispatch(method, params) {
   if (method === "initialize") {
     if (initialized) throw new Error("Provider gateway already initialized");
-    server = http.createServer((req, res) => { handleHttp(req, res).catch(() => {}); });
+    server = http.createServer((req, res) => { handleHttp(req, res).catch(error => {
+      if (res.headersSent) res.destroy();
+      else sendError(res, req.url?.startsWith("/anthropic/") ? "anthropic" : "openai", 502, error.message);
+    }); });
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", resolve);
@@ -2022,6 +2125,19 @@ async function dispatch(method, params) {
     return {port, token: localToken, protocols: [...PROTOCOLS]};
   }
   if (!initialized) throw new Error("Provider gateway not initialized");
+  if (method === "providers/codexRoute") {
+    if (!isThreadId(params.threadId)) throw new Error("Codex 线程标识无效");
+    const route = (await readCodexRoutes()).records[params.threadId];
+    if (route || !params.parentId) return route || {};
+    return await changeCodexRoute({threadId: params.threadId, parentId: params.parentId});
+  }
+  if (method === "providers/setCodexRoute") return await changeCodexRoute(params);
+  if (method === "providers/removeCodexRoute") return await changeCodexRoute(params, true);
+  if (method === "providers/manage") {
+    const {port, admin} = await providerService();
+    return {port, password: admin};
+  }
+  if (method === "providers/catalog") return {providers: [...(await providerCatalog(true)).values()]};
   if (method === "providers/sync") {
     const list = Array.isArray(params.providers) ? params.providers : [];
     const next = new Map();
@@ -2119,6 +2235,7 @@ async function dispatch(method, params) {
 function shutdown() {
   if (closing) return;
   closing = true;
+  closeProviderService();
   providers.clear();
   routingGroups.clear();
   server?.close();

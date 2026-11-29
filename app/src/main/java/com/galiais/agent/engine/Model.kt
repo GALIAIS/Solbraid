@@ -822,6 +822,7 @@ data class ModelOption(
     val resolvedModel: String? = null,
     val supportsFastMode: Boolean = false,
     val supportsAutoMode: Boolean = false,
+    val contextWindow: Long? = null,
 )
 
 data class ServiceTierOption(val id: String, val name: String, val description: String = "")

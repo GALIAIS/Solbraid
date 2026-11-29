@@ -74,7 +74,6 @@ import com.galiais.agent.engine.SkillSummary
 import com.galiais.agent.engine.exportProvidersBundleJson
 import com.galiais.agent.engine.newProviderId
 import com.galiais.agent.engine.parseProvidersBundleJson
-import com.galiais.agent.engine.providerPresets
 import com.galiais.agent.engine.str
 import com.galiais.agent.engine.reasoningEfforts
 import com.galiais.agent.engine.selectedModel
@@ -102,6 +101,15 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     var activeTab by rememberSaveable { mutableStateOf("providers") } // "providers" | "groups"
+    var centerSection by rememberSaveable { mutableStateOf<String?>(null) }
+    val section = centerSection
+    if (section != null && runtime.ready) {
+        ProviderCenter(app, section) {
+            centerSection = null
+            app.conversations.launchOperation("刷新服务商目录失败") { app.conversations.refreshProviderCatalog() }
+        }
+        return
+    }
     var editingProvider by remember { mutableStateOf<CustomProvider?>(null) }
     var addingProvider by remember { mutableStateOf(false) }
     var deletingProvider by remember { mutableStateOf<CustomProvider?>(null) }
@@ -184,9 +192,18 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             }
         }
 
+        if (runtime.ready) {
+            CrispCard {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PrimaryPillButton("服务商与账号", onClick = { centerSection = "providers" })
+                    SecondaryPillButton("登录插件", onClick = { centerSection = "plugins" })
+                    SecondaryPillButton("路由策略", onClick = { centerSection = "groups" })
+                }
+            }
+        }
         SegmentedPillBar(
             options = listOf(
-                "providers" to "服务商 (${settings.providers.size})",
+                "providers" to "服务商 (${settings.providers.size + settings.accountProviders.size})",
                 "groups" to "路由组 (${settings.routingGroups.size})",
             ),
             selected = activeTab,
@@ -201,7 +218,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 EmptyStateView(
                     icon = GaliaisIcons.SwapHoriz,
                     title = "尚未创建路由组",
-                    description = "将多个服务商与模型编排为主备故障转移、轮询均衡或最低费率策略，像单个服务商一样绑定到任意 Agent。",
+                    description = "将服务商和模型组成一组，按主备、轮询或最低费率选择。",
                     actionLabel = "新建路由组",
                     onAction = { addingGroup = true },
                 )
@@ -235,7 +252,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 group.targets.forEachIndexed { idx, t ->
-                                    val p = settings.providers.firstOrNull { it.id == t.providerId }
+                                    val p = settings.provider(t.providerId)
                                     val pName = p?.name ?: t.providerId
                                     val missingKey = p != null && p.authMode != ProviderAuthMode.NONE && !p.hasApiKey
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -277,16 +294,22 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     }
                 }
             }
-        } else if (settings.providers.isEmpty()) {
+        } else if (settings.providers.isEmpty() && settings.accountProviders.isEmpty()) {
             EmptyStateView(
                 icon = GaliaisIcons.Plug,
                 title = "尚未添加服务商",
-                description = "内置 ${providerPresets.size} 个主流官方/套餐/中转预设，支持多协议直通与多 Key 池故障转移。",
+                description = "配置 API 地址、模型和密钥。",
                 actionLabel = "添加服务商",
                 onAction = { addingProvider = true },
             )
         } else {
-            SectionLabel("已配置服务商（${settings.providers.size}）")
+            settings.accountProviders.forEach { provider ->
+                CrispCard {
+                    Text(provider.name, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("${provider.models.size} 个模型", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    if (runtime.ready) SecondaryPillButton("管理", onClick = { centerSection = "providers" })
+                }
+            }
             settings.providers.forEachIndexed { pIdx, provider ->
                 val isCodexDefault = settings.codexProviderId == provider.id
                 val isClaudeDefault = settings.claudeProviderId == provider.id
@@ -571,7 +594,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
 
     if (addingGroup || editingGroup != null) {
         RoutingGroupEditorDialog(
-            providers = settings.providers,
+            providers = settings.providers + settings.accountProviders,
             initial = editingGroup,
             onDismiss = { addingGroup = false; editingGroup = null },
             onSave = { group ->
@@ -855,7 +878,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
 
     val codexProvider = settings.provider(settings.codexProviderId)
     var codexLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(runtime.ready, settings.codexProviderId, settings.providers, accountVersion) {
+    LaunchedEffect(runtime.ready, settings.codexProviderId, settings.provider(settings.codexProviderId), accountVersion) {
         if (!runtime.ready) { codexModels = emptyList(); return@LaunchedEffect }
         codexLoading = true
         try { codexModels = app.conversations.codex.models(null) }
@@ -1248,7 +1271,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                     Hairline()
                     Text("已加载 Hooks（${nativeHooks.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink)
                     if (nativeHooks.isEmpty()) {
-                        Text("当前未检测到 Codex 原生 Hook（可在「资源库 → 钩子」中统一配置并自动同步）。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("暂无 Codex 钩子，可在「资源库 → 钩子」添加。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     } else {
                         nativeHooks.take(15).forEach { hk ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1329,7 +1352,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
     }
 
     var claudeLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(runtime.ready, refreshTick, settings.claudeProviderId, settings.providers, claudeAuthState?.done, settings.hasClaudeKey, settings.hasClaudeOauthToken) {
+    LaunchedEffect(runtime.ready, refreshTick, settings.claudeProviderId, settings.provider(settings.claudeProviderId), claudeAuthState?.done, settings.hasClaudeKey, settings.hasClaudeOauthToken) {
         if (!runtime.ready) { claudeModels = emptyList(); claudeMcpServers = emptyList(); claudeAgents = emptyList(); return@LaunchedEffect }
         claudeLoading = true
         try {

@@ -31,7 +31,6 @@ import com.galiais.agent.BuildConfig
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.AgentCatalog
 import com.galiais.agent.engine.RUNTIME_MODE_PROOT
-import com.galiais.agent.engine.providerPresets
 
 /** 设置中心：按功能域分组的清晰分类导航页，点击各项进入独立子页面。 */
 @Composable
@@ -64,13 +63,14 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
         append(installedAgents.take(3).joinToString("、") { it.name })
     }
 
-    val providersSummary = if (settings.providers.isEmpty() && settings.routingGroups.isEmpty()) {
-        "内置 ${providerPresets.size} 个官方/套餐/中转预设 · 多 Key 池 · 路由组"
+    val configuredProviders = settings.providers + settings.accountProviders
+    val providersSummary = if (configuredProviders.isEmpty() && settings.routingGroups.isEmpty()) {
+        "API 服务商、订阅账号与路由组"
     } else {
-        val enabledCnt = settings.providers.count { it.enabled }
-        val names = settings.providers.filter { it.enabled }.take(3).joinToString("、") { it.name }
+        val enabledCnt = configuredProviders.count { it.enabled }
+        val names = configuredProviders.filter { it.enabled }.take(3).joinToString("、") { it.name }
         val grp = if (settings.routingGroups.isNotEmpty()) " · ${settings.routingGroups.size} 路由组" else ""
-        "已启用 $enabledCnt/${settings.providers.size}$grp" + if (names.isNotBlank()) " · $names" else ""
+        "已启用 $enabledCnt/${configuredProviders.size}$grp" + if (names.isNotBlank()) " · $names" else ""
     }
 
     val workspaceSummary = buildString {
@@ -204,7 +204,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 SettingsNavRow(
                     icon = GaliaisIcons.Activity,
                     title = "用量中心",
-                    subtitle = "概览 · 逐请求 · 会话分析 · 上下文监控 · 预估费用",
+                    subtitle = "请求用量、会话统计和估算费用",
                     iconTint = G.success,
                     iconBg = G.successTint,
                     onClick = { onNavigate("settings/usage") },
@@ -225,7 +225,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 SettingsNavRow(
                     icon = GaliaisIcons.GitBranch,
                     title = "Super-Agent 编排",
-                    subtitle = "Worktree 并行 · 并发 ${settings.maxParallelWorkers} 槽 · 按角色分配引擎模型",
+                    subtitle = "最多同时运行 ${settings.maxParallelWorkers} 个任务",
                     badge = if (activeTicketCount > 0) "$activeTicketCount" else null,
                     iconTint = G.inkMuted,
                     iconBg = G.surfaceSubtle,
@@ -287,14 +287,14 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 val mobileSummary = when {
                     mobileStatus.emergencyStopped -> "手机操控已暂停"
                     !mu.enabled -> "已关闭 · 支持 Root / Shizuku / 无障碍三级手机操控"
-                    mobileStatus.activeBackend.id == "root" -> "已就绪 · Root 完全控机 · 14 项能力（GUI/硬件/通知/文件/宿主）"
-                    mobileStatus.activeBackend.id == "shizuku" -> "已就绪 · Shizuku 免 Root 进阶 · GUI/硬件/通知/包管理"
-                    mobileStatus.activeBackend.id == "accessibility" -> "已就绪 · 免 Root 无障碍 · 截屏 / UI 树 / 点击 / 通知 / Intent"
+                    mobileStatus.activeBackend.id == "root" -> "已获得 Root 权限"
+                    mobileStatus.activeBackend.id == "shizuku" -> "已连接 Shizuku"
+                    mobileStatus.activeBackend.id == "accessibility" -> "已连接无障碍服务"
                     else -> "待授权 · 开启 Root、Shizuku 或无障碍服务即可启用"
                 }
                 SettingsNavRow(
                     icon = GaliaisIcons.Smartphone,
-                    title = "手机操控（Mobile-Use）",
+                    title = "手机操控",
                     subtitle = mobileSummary,
                     badge = when {
                         mobileStatus.emergencyStopped -> "急停"
@@ -323,7 +323,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 }
                 SettingsNavRow(
                     icon = GaliaisIcons.Monitor,
-                    title = "电脑操控（Computer Use）",
+                    title = "电脑操控",
                     subtitle = pcSummary,
                     badge = when {
                         pcEmergencyStop -> "急停"
@@ -346,7 +346,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 }
                 SettingsNavRow(
                     icon = GaliaisIcons.Cpu,
-                    title = "本机 APK 自迭代",
+                    title = "本机构建 APK",
                     subtitle = selfBuildSummary,
                     badge = if (sb.enabled) "已开" else null,
                     iconTint = if (sb.enabled) G.accent else G.inkMuted,
@@ -368,7 +368,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 SettingsNavRow(
                     icon = GaliaisIcons.Info,
                     title = "关于 Solbraid",
-                    subtitle = "版本 ${BuildConfig.VERSION_NAME} · 用户协议与开放源代码许可",
+                    subtitle = "版本 ${BuildConfig.VERSION_NAME}",
                     iconTint = G.inkMuted,
                     iconBg = G.surfaceSubtle,
                     onClick = { onNavigate("settings/about") },

@@ -21,7 +21,7 @@ const CHANNELS = {
   "codex": {
     cmd: "/opt/galiais-codex/usr/lib/chatgpt/resources/codex",
     // Android 使用原生执行，初始化时也必须覆盖沙箱默认值，避免检查 bubblewrap。
-    args: ["-c", "sandbox_mode=\"danger-full-access\"", "app-server", "--listen", "stdio://"],
+    args: ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "thread_unload_delay_secs=0", "app-server", "--listen", "stdio://"],
   },
   "claude": {
     cmd: "/opt/galiais-codex/usr/lib/chatgpt/resources/node",

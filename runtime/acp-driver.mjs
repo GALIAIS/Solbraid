@@ -786,10 +786,10 @@ export class AcpDriver {
     return {ok: false, unsupported: true};
   }
 
-  async listSessions(cwd = null) {
+  async listSessions(cwd = null, cursor = null) {
     await this.start();
     if (this.agentCapabilities?.sessionCapabilities?.list) {
-      return await this.request("session/list", cwd ? {cwd} : {}, 30_000);
+      return await this.request("session/list", {...(cwd ? {cwd} : {}), ...(cursor ? {cursor} : {})}, 30_000);
     }
     return {sessions: []};
   }

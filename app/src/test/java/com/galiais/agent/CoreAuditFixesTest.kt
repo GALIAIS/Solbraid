@@ -12,10 +12,8 @@ import com.galiais.agent.engine.TokenUsage
 import com.galiais.agent.engine.inferModelContextWindow
 import com.galiais.agent.engine.maskApiKey
 import com.galiais.agent.engine.parseDotEnvLines
-import com.galiais.agent.engine.providerPresets
 import com.galiais.agent.engine.splitMultiFileDiff
 import com.galiais.agent.engine.suggestProtocolForUrl
-import com.galiais.agent.engine.validateOptionalEndpointUrl
 import com.galiais.agent.engine.validateProviderBaseUrl
 import com.galiais.agent.ui.InlineMathFormatter
 import com.galiais.agent.ui.applyAutoPairEdit
@@ -174,7 +172,7 @@ class CoreAuditFixesTest {
     }
 
     @Test
-    fun providerUrlValidationMaskingProtocolSuggestionAndPresetsIntegrity() {
+    fun providerUrlValidationMaskingProtocolSuggestionAndRoutingGroup() {
         // 本机、局域网、.local mDNS 与 Tailscale 100.64.0.0/10 允许 http://
         assertEquals("http://127.0.0.1:11434/v1", validateProviderBaseUrl("http://127.0.0.1:11434/v1/"))
         assertEquals("http://mac-studio.local:11434/v1", validateProviderBaseUrl("http://mac-studio.local:11434/v1"))
@@ -219,22 +217,6 @@ class CoreAuditFixesTest {
         assertTrue(virtualGroup.isRoutingGroup)
         assertEquals("路由组", virtualGroup.displayTypeBadge())
         assertEquals("路由组", virtualGroup.supportedProtocolsSummary())
-
-        // 校验所有内置服务商预设及其区域端点均合法
-        assertTrue(providerPresets.isNotEmpty())
-        providerPresets.forEach { preset ->
-            validateProviderBaseUrl(preset.baseUrl)
-            validateOptionalEndpointUrl(preset.chatUrl)
-            validateOptionalEndpointUrl(preset.responsesUrl)
-            validateOptionalEndpointUrl(preset.anthropicUrl)
-            validateOptionalEndpointUrl(preset.geminiUrl)
-            preset.regions.forEach { region ->
-                validateOptionalEndpointUrl(region.chatUrl)
-                validateOptionalEndpointUrl(region.responsesUrl)
-                validateOptionalEndpointUrl(region.anthropicUrl)
-                validateOptionalEndpointUrl(region.geminiUrl)
-            }
-        }
     }
 
     @Test

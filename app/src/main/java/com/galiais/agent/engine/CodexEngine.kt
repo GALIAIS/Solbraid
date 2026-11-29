@@ -40,6 +40,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     private val newEmptyThreads = mutableSetOf<String>()
     private val titleJobs = mutableMapOf<String, Job>()
     private val emptyThreadNames = mutableMapOf<String, String>()
+    private val closingForTerminal = mutableMapOf<String, CompletableDeferred<Unit>>()
     /** v1 兼容审批（execCommandApproval/applyPatchApproval）需要不同的响应格式。 */
     private val legacyRequests = mutableSetOf<String>()
     private val turnWaiters = mutableMapOf<String, CompletableDeferred<String>>()
@@ -72,39 +73,75 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             parent = thread.str("parentThreadId")?.let(::key) ?: parent)
     }
 
-    private val syncedCodexProviderIds = mutableSetOf<String>()
+    private val gatewayWire = "solbraid"
+    private val registeredWires = mutableSetOf<String>()
+    private val missingRoute = "@unbound"
+    private val wirePattern = Regex("galiais_[a-zA-Z0-9_-]{1,64}")
 
-    /** 将用户配置的自定义服务商注册到 Codex config.toml（指向本机回环网关，不写入真实 API Key），并清理已删除的残留节。 */
-    suspend fun syncProviders(providers: List<CustomProvider>) {
-        val currentIds = providers.map { it.codexProviderId }.toSet()
-        val staleIds = syncedCodexProviderIds - currentIds
-        if (providers.isEmpty() && staleIds.isEmpty()) return
+    private fun isGatewayWire(wire: String?) = wire == gatewayWire || (wire != null && wirePattern.matches(wire))
+
+    private data class Route(val providerId: String, val model: String, val scope: String) {
+        fun url(port: Int) = "http://127.0.0.1:$port/openai-responses/$providerId/sid/$scope"
+    }
+
+    private suspend fun routeFor(key: ConversationKey, parentId: String? = null): Route? {
+        val data = runtime.gatewayRequest("providers/codexRoute", jsonOf("threadId" to key.id, "parentId" to parentId))
+        val id = data.str("providerId") ?: return null
+        return Route(id, data.getString("model"), data.getString("scope"))
+    }
+
+    private suspend fun bind(key: ConversationKey, route: Route) {
+        runtime.gatewayRequest("providers/setCodexRoute", jsonOf("threadId" to key.id,
+            "scope" to route.scope, "providerId" to route.providerId, "model" to route.model))
+        threadProviderIds[key.id] = route.providerId
+    }
+
+    private suspend fun bindNewThread(key: ConversationKey, route: Route, empty: Boolean) {
+        try {
+            bind(key, route)
+        } catch (failure: Exception) {
+            try {
+                if (empty) call("thread/unsubscribe", jsonOf("threadId" to key.id)) else archive(key)
+                repo.remove(key)
+            } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+            throw failure
+        }
+    }
+
+    private fun forgetRoute(key: ConversationKey) {
+        repo.launchOperation("清理会话服务商配置失败") {
+            runtime.gatewayRequest("providers/removeCodexRoute", jsonOf("threadId" to key.id))
+        }
+    }
+
+    private fun providerEdit(wire: String): JSONObject {
         val (port, token) = runtime.gatewayEndpoint ?: error("本地协议网关未就绪")
-        val edits = JSONArray()
-        for (staleId in staleIds) {
-            edits.put(jsonOf(
-                "keyPath" to "model_providers.$staleId",
-                "mergeStrategy" to "replace",
-                "value" to JSONObject.NULL,
-            ))
+        val legacy = CustomProvider.fromCodexProviderId(wire)
+        val url = if (legacy == null) "http://127.0.0.1:$port/codex" else "http://127.0.0.1:$port/openai-responses/$legacy"
+        return jsonOf("keyPath" to "model_providers.$wire", "mergeStrategy" to "replace",
+            "value" to jsonOf("name" to (legacy?.let { settings.provider(it)?.name } ?: "Solbraid"),
+                "base_url" to url, "wire_api" to "responses", "supports_websockets" to false,
+                "requires_openai_auth" to false, "http_headers" to jsonOf("X-Galiais-Token" to token)))
+    }
+
+    // 原生线程永久引用创建时的 provider 名称，删除上游只移除网关凭据。
+    suspend fun syncProviders(providers: List<CustomProvider>) {
+        val wires = registeredWires + providers.map { it.codexProviderId } + gatewayWire
+        call("config/batchWrite", jsonOf("edits" to JSONArray(wires.map(::providerEdit)), "reloadUserConfig" to true))
+        registeredWires.addAll(wires)
+    }
+
+    private suspend fun ensureWire(wire: String) {
+        repo.syncProvidersNow()
+        if (wire !in registeredWires) {
+            call("config/batchWrite", jsonOf("edits" to JSONArray().put(providerEdit(wire)), "reloadUserConfig" to true))
+            registeredWires += wire
         }
-        for (provider in providers) {
-            edits.put(jsonOf(
-                "keyPath" to "model_providers.${provider.codexProviderId}",
-                "mergeStrategy" to "replace",
-                "value" to jsonOf(
-                    "name" to provider.name,
-                    "base_url" to "http://127.0.0.1:$port/openai-responses/${provider.id}",
-                    "wire_api" to "responses",
-                    "supports_websockets" to false,
-                    "requires_openai_auth" to false,
-                    "http_headers" to jsonOf("X-Galiais-Token" to token),
-                ),
-            ))
-        }
-        call("config/batchWrite", jsonOf("edits" to edits, "reloadUserConfig" to true))
-        syncedCodexProviderIds.clear()
-        syncedCodexProviderIds.addAll(currentIds)
+    }
+
+    private fun JSONObject.useRoute(wire: String, route: Route) {
+        val port = runtime.gatewayEndpoint?.first ?: error("本地协议网关未就绪")
+        put("model_providers.$wire.base_url", route.url(port))
     }
 
     // modelProviders 传空数组 = 全部服务商；省略时 Codex 只返回默认服务商的会话，会隐藏自定义服务商（galiais_*）创建的会话。
@@ -138,27 +175,35 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     private fun normalizeDir(path: String): String = path.trim().trimEnd('/').ifEmpty { "/" }
 
-    private suspend fun attach(key: ConversationKey): JSONObject? {
+    private suspend fun attach(key: ConversationKey, metadata: JSONObject? = null): JSONObject? {
         if (key.id in attached) return null
         val saved = repo.settings.conversationOptions(key)
         val current = repo.state(key)
-        if (current?.providerId != null) repo.syncProvidersNow()
-        val cwd = current?.summary?.cwd ?: call("thread/read", jsonOf("threadId" to key.id, "includeTurns" to false))
-            .getJSONObject("thread").str("cwd")
+        val thread = metadata ?: readThread(key)
+        val wireProvider = thread.str("modelProvider")
+        val binding = if (isGatewayWire(wireProvider)) routeFor(key, thread.str("parentThreadId")) else null
+        val id = binding?.providerId ?: CustomProvider.fromCodexProviderId(wireProvider)
+        if (wireProvider != null && isGatewayWire(wireProvider)) {
+            require(settings.provider(id)?.enabled == true) { "此会话的服务商不可用，请选择其他服务商" }
+            ensureWire(wireProvider)
+        }
+        val cwd = thread.str("cwd") ?: current?.summary?.cwd
         val environment = repo.envSsh.effectiveEnvironment(cwd)
         val params = jsonOf(
             "threadId" to key.id,
+            "modelProvider" to wireProvider,
             "excludeTurns" to true,
             "sandbox" to "danger-full-access",
             "approvalPolicy" to effectivePolicy(key),
             "approvalsReviewer" to effectiveReviewer(key),
-            "model" to current?.model,
+            "model" to (binding?.model ?: current?.model),
             "config" to jsonOf("model_reasoning_effort" to current?.effort,
                 "model_reasoning_summary" to effectiveSummary(key), "web_search" to current?.webSearch)
                 .apply {
+                    if (binding != null && wireProvider != null) useRoute(wireProvider, binding)
                     if (environment.length() > 0) put("shell_environment_policy.set", environment)
                     if (current?.providerId != null) {
-                        inferModelContextWindow(current.model)?.let { win ->
+                        (settings.provider(id)?.catalogOptions?.selectedModel(current.model)?.contextWindow ?: inferModelContextWindow(current.model))?.let { win ->
                             put("model_context_window", win)
                             put("model_auto_compact_token_limit", (win * 85L) / 100L)
                         }
@@ -175,11 +220,11 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             hydratingThreads -= key.id
         }
         attached += key.id
-        val providerId = CustomProvider.fromCodexProviderId(resumed.str("modelProvider"))
+        val providerId = id
         if (providerId != null) threadProviderIds[key.id] = providerId else threadProviderIds.remove(key.id)
         repo.update(key) { state ->
             state.copy(providerId = providerId,
-                model = if (state.model == current?.model) resumed.str("model") ?: state.model else state.model,
+                model = if (state.model == current?.model) binding?.model ?: resumed.str("model") ?: state.model else state.model,
                 effort = if (saved == null && state.effort == current?.effort) resumed.str("reasoningEffort") else state.effort,
                 serviceTier = if (saved == null) resumed.str("serviceTier") else state.serviceTier,
                 collaborationMode = state.collaborationMode ?: resumed.obj("collaborationMode")?.str("mode"))
@@ -188,24 +233,64 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         return resumed.getJSONObject("thread")
     }
 
+    private suspend fun readThread(key: ConversationKey): JSONObject =
+        call("thread/read", jsonOf("threadId" to key.id, "includeTurns" to false)).getJSONObject("thread")
+
+    internal suspend fun nativeCliOptions(key: ConversationKey): JSONObject {
+        val thread = readThread(key)
+        check(key.id !in newEmptyThreads || thread.str("path") != null) { "请先发送一条消息，待 Codex 保存会话后再打开原生 CLI" }
+        val wire = thread.getString("modelProvider")
+        val binding = if (isGatewayWire(wire)) routeFor(key, thread.str("parentThreadId")) else null
+        if (isGatewayWire(wire)) {
+            val id = binding?.providerId ?: CustomProvider.fromCodexProviderId(wire)
+            require(settings.provider(id)?.enabled == true) { "请先选择可用的服务商" }
+            ensureWire(wire)
+        }
+        val current = repo.state(key)
+        check(current?.running != true && thread.obj("status")?.str("type") != "active") { "请先结束当前任务，再进入原生 CLI" }
+        titleJobs.remove(key.id)?.cancel()
+        val closed = CompletableDeferred<Unit>()
+        closingForTerminal[key.id] = closed
+        try {
+            val result = call("thread/unsubscribe", jsonOf("threadId" to key.id))
+            attached -= key.id
+            if (result.getString("status") != "notLoaded") {
+                check(kotlinx.coroutines.withTimeoutOrNull(70_000) { closed.await(); true } == true) {
+                    "Codex 会话仍被占用，请退出其他窗口后重试"
+                }
+            }
+        } finally {
+            closingForTerminal.remove(key.id, closed)
+        }
+        return jsonOf("cwd" to thread.str("cwd"), "wire" to wire,
+            "baseUrl" to binding?.url(runtime.gatewayEndpoint?.first ?: error("本地协议网关未就绪")),
+            "model" to (binding?.model ?: current?.model), "approvalPolicy" to effectivePolicy(key))
+    }
+
     override suspend fun load(key: ConversationKey) {
         val before = repo.state(key)
         val (thread, page) = coroutineScope {
-            val metadata = async {
-                attach(key) ?: call("thread/read", jsonOf("threadId" to key.id, "includeTurns" to false)).getJSONObject("thread")
-            }
+            val metadata = async { readThread(key) }
             val history = async { readHistoryPage(key, null) }
             metadata.await() to history.await()
         }
-        val providerId = CustomProvider.fromCodexProviderId(thread.str("modelProvider"))
+        val wire = thread.str("modelProvider")
+        val binding = if (isGatewayWire(wire)) routeFor(key, thread.str("parentThreadId")) else null
+        val providerId = binding?.providerId ?: CustomProvider.fromCodexProviderId(wire)
+            ?: missingRoute.takeIf { wire == gatewayWire }
         if (providerId != null) threadProviderIds[key.id] = providerId else threadProviderIds.remove(key.id)
         repo.update(key) { state ->
             val turnChanged = state.activeTurnId != before?.activeTurnId || state.running != (before?.running == true)
-            state.copy(summary = summary(thread, state.summary.parent),
+            val loadedSummary = summary(thread, state.summary.parent)
+            state.copy(summary = if (before?.summary?.title == state.summary.title) loadedSummary else loadedSummary.copy(title = state.summary.title),
                 items = state.mergeHistoryItems(before, page.items), loaded = true, historyCursor = page.nextCursor,
                 running = if (turnChanged) state.running else page.activeTurnId != null,
                 activeTurnId = if (turnChanged) state.activeTurnId else page.activeTurnId,
-                turnDurations = page.durations + state.turnDurations, providerId = providerId)
+                turnDurations = page.durations + state.turnDurations, providerId = providerId,
+                model = binding?.model ?: state.model)
+        }
+        if (repo.state(key)?.running == true && (providerId == null || settings.provider(providerId)?.enabled == true)) {
+            attach(key, thread)
         }
         if (key.id !in newEmptyThreads) repo.launchOperation("读取消息队列失败") { listQueue(key) }
     }
@@ -294,8 +379,8 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             "" -> null
             else -> options.providerId
         }
-        val provider = selectedProviderId?.let { settings.provider(it) ?: error("所选自定义服务商不存在") }
-        if (provider != null) repo.syncProvidersNow()
+        val provider = selectedProviderId?.let { settings.provider(it)?.takeIf { p -> p.enabled } ?: error("所选服务商不可用") }
+        if (provider != null) ensureWire(gatewayWire)
         val resolvedModel = if (provider != null) {
             options.model?.takeIf { it.isNotBlank() }
                 ?: (if (settings.codexProviderId == provider.id) settings.codexModel else null)
@@ -305,6 +390,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             options.model?.takeIf { it.isNotBlank() } ?: (if (settings.codexProviderId == null) settings.codexModel else null)
         }
         val capability = modelsForProvider(provider?.id).selectedModel(resolvedModel)
+        val binding = provider?.let { Route(it.id, requireNotNull(resolvedModel), newId()) }
         val effort = settings.codexEffort?.takeIf { it in capability?.reasoningEfforts().orEmpty() }
         val tier = settings.codexServiceTier?.takeIf { value -> capability?.serviceTiers?.any { it.id == value } == true }
         val environment = repo.envSsh.effectiveEnvironment(normCwd)
@@ -313,14 +399,15 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             "approvalPolicy" to settings.approvalPolicy,
             "approvalsReviewer" to settings.approvalsReviewer,
             "sandbox" to "danger-full-access",
-            "modelProvider" to (provider?.codexProviderId ?: "openai"),
+            "modelProvider" to (if (binding != null) gatewayWire else "openai"),
             "model" to resolvedModel,
             "config" to jsonOf("model_reasoning_effort" to effort,
                 "model_reasoning_summary" to settings.reasoningSummary, "web_search" to settings.codexWebSearch)
                 .apply {
+                    if (binding != null) useRoute(gatewayWire, binding)
                     if (environment.length() > 0) put("shell_environment_policy.set", environment)
                     if (provider != null) {
-                        inferModelContextWindow(resolvedModel)?.let { win ->
+                        (capability?.contextWindow ?: inferModelContextWindow(resolvedModel))?.let { win ->
                             put("model_context_window", win)
                             put("model_auto_compact_token_limit", (win * 85L) / 100L)
                         }
@@ -331,12 +418,13 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         val started = call("thread/start", params)
         val thread = started.getJSONObject("thread")
         val key = key(thread.getString("id"))
-        newEmptyThreads += key.id
+        if (binding != null) bindNewThread(key, binding, empty = true)
         attached += key.id
+        newEmptyThreads += key.id
         if (provider != null) threadProviderIds[key.id] = provider.id else threadProviderIds.remove(key.id)
         repo.update(key) { state ->
             state.copy(summary = summary(thread, options.parent ?: state.summary.parent).copy(title = state.summary.title.takeUnless { it == "新会话" } ?: "新会话"),
-                loaded = true, providerId = provider?.id, model = started.str("model") ?: resolvedModel,
+                loaded = true, providerId = provider?.id, model = binding?.model ?: started.str("model") ?: resolvedModel,
                 effort = effort,
                 approvalPolicy = settings.approvalPolicy,
                 approvalsReviewer = settings.approvalsReviewer,
@@ -412,7 +500,13 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             }
         } catch (error: Exception) {
             submittedModes.remove(key.id)
-            repo.update(key) { st -> st.copy(items = st.items.filterNot { it.id == clientId }) }
+            repo.update(key) { st ->
+                val previous = current?.summary
+                val summary = if (firstTurn && previous != null && st.summary.preview == preview)
+                    st.summary.copy(title = if (st.summary.title == preview) previous.title else st.summary.title, preview = previous.preview)
+                else st.summary
+                st.copy(summary = summary, items = st.items.filterNot { it.id == clientId })
+            }
             repo.upsertItem(key, TimelineItem.Notice("send-error-$clientId", "消息未发送：${error.message}", error = true))
             throw error
         }
@@ -487,9 +581,6 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         call("turn/interrupt", jsonOf("threadId" to key.id, "turnId" to turnId))
     }
 
-    private suspend fun readThread(key: ConversationKey): JSONObject =
-        call("thread/read", jsonOf("threadId" to key.id, "includeTurns" to false)).getJSONObject("thread")
-
     private fun isLegacyTitleInstruction(title: String) = title == "生成简短具体的会话标题" ||
         title == "生成简短、具体的会话标题" ||
         title == "根据用户的第一条消息，用用户的语言写一个简短、具体的会话标题。只输出单行标题。"
@@ -531,8 +622,6 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     override suspend fun delete(key: ConversationKey) {
         titleJobs.remove(key.id)?.cancel()
-        newEmptyThreads -= key.id
-        emptyThreadNames.remove(key.id)
         try {
             call("thread/delete", jsonOf("threadId" to key.id))
         } catch (e: Exception) {
@@ -542,6 +631,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 msg.contains("no rollout", ignoreCase = true) ||
                 msg.contains("ENOENT", ignoreCase = true)
             if (!ignorable) throw e
+            forgetRoute(key)
         }
         attached -= key.id
     }
@@ -559,48 +649,52 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     override suspend fun fork(key: ConversationKey): ConversationKey {
         attach(key)
-        val current = repo.state(key)
-        val provider = current?.providerId?.let { settings.provider(it) }
-        val environment = repo.envSsh.effectiveEnvironment(current?.summary?.cwd)
+        val current = repo.state(key) ?: error("会话不存在")
+        val provider = current.providerId?.let { settings.provider(it)?.takeIf { p -> p.enabled } ?: error("所选服务商不可用") }
+        val binding = provider?.let { Route(it.id, current.model ?: it.models.firstOrNull() ?: error("请先选择模型"), newId()) }
+        if (binding != null) ensureWire(gatewayWire)
+        val environment = repo.envSsh.effectiveEnvironment(current.summary.cwd)
         val params = jsonOf(
             "threadId" to key.id,
             "excludeTurns" to true,
-            "modelProvider" to (provider?.codexProviderId ?: "openai"),
-            "model" to current?.model,
+            "modelProvider" to (if (binding != null) gatewayWire else "openai"),
+            "model" to (binding?.model ?: current.model),
             "sandbox" to "danger-full-access",
             "approvalPolicy" to effectivePolicy(key), "approvalsReviewer" to effectiveReviewer(key),
-            "config" to jsonOf("model_reasoning_effort" to current?.effort,
-                "model_reasoning_summary" to effectiveSummary(key), "web_search" to current?.webSearch)
+            "config" to jsonOf("model_reasoning_effort" to current.effort,
+                "model_reasoning_summary" to effectiveSummary(key), "web_search" to current.webSearch)
                 .apply {
+                    if (binding != null) useRoute(gatewayWire, binding)
                     if (environment.length() > 0) put("shell_environment_policy.set", environment)
-                    if (current?.providerId != null) {
-                        inferModelContextWindow(current.model)?.let { win ->
+                    if (binding != null) {
+                        (provider.catalogOptions.selectedModel(binding.model)?.contextWindow ?: inferModelContextWindow(binding.model))?.let { win ->
                             put("model_context_window", win)
                             put("model_auto_compact_token_limit", (win * 85L) / 100L)
                         }
                     }
                 },
-        ).put("serviceTier", current?.serviceTier ?: JSONObject.NULL)
-        val allowDelegation = settings.delegationEnabled && current?.summary?.parent == null
+        ).put("serviceTier", current.serviceTier ?: JSONObject.NULL)
+        val allowDelegation = settings.delegationEnabled && current.summary.parent == null
         if (allowDelegation) params.put("dynamicTools", JSONArray().put(delegateTool()).put(delegateToAgentTool()))
         val forked = call("thread/fork", params)
         val thread = forked.getJSONObject("thread")
         val newKey = key(thread.getString("id"))
+        if (binding != null) bindNewThread(newKey, binding, empty = false)
         attached += newKey.id
-        val providerId = CustomProvider.fromCodexProviderId(forked.str("modelProvider")) ?: current?.providerId
+        val providerId = binding?.providerId
         repo.update(newKey) { state ->
             state.copy(
                 summary = summary(thread, key),
                 loaded = false,
                 providerId = providerId,
-                model = forked.str("model") ?: current?.model,
-                effort = current?.effort,
-                approvalPolicy = current?.approvalPolicy,
-                approvalsReviewer = current?.approvalsReviewer,
-                reasoningSummary = current?.reasoningSummary,
-                serviceTier = current?.serviceTier,
-                collaborationMode = current?.collaborationMode,
-                webSearch = current?.webSearch,
+                model = binding?.model ?: forked.str("model") ?: current.model,
+                effort = current.effort,
+                approvalPolicy = current.approvalPolicy,
+                approvalsReviewer = current.approvalsReviewer,
+                reasoningSummary = current.reasoningSummary,
+                serviceTier = current.serviceTier,
+                collaborationMode = current.collaborationMode,
+                webSearch = current.webSearch,
             )
         }
         return newKey
@@ -992,12 +1086,15 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     }
 
     suspend fun modelsForProvider(providerId: String?): List<ModelOption> {
-        val provider = providerId?.let { settings.provider(it) ?: error("所选服务商不存在") }
+        if (providerId != null) {
+            val provider = settings.provider(providerId)?.takeIf { it.enabled } ?: return emptyList()
+            return provider.configuredModels()
+        }
         val result = linkedMapOf<String, ModelOption>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         do {
-            val page = call("model/list", jsonOf("modelProvider" to (provider?.codexProviderId ?: "openai"),
+            val page = call("model/list", jsonOf("modelProvider" to "openai",
                 "limit" to 100, "cursor" to cursor, "includeHidden" to false))
             page.arr("data").objects().filterNot { it.optBoolean("hidden") }.forEach {
                 val id = it.str("model") ?: it.getString("id")
@@ -1011,173 +1108,103 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             cursor = page.str("nextCursor")?.takeIf { it.isNotBlank() }
             check(cursor == null || cursors.add(cursor)) { "模型列表返回重复分页标识，已停止加载" }
         } while (cursor != null)
-        if (provider != null) return provider.models.map { id ->
-            val native = result[id] ?: ModelOption(id, id, provider.name)
-            val efforts = provider.reasoningEffortsFor(id)
-            native.copy(efforts = efforts, defaultEffort = native.defaultEffort?.takeIf { it in efforts })
-        }
         return result.values.toList()
     }
 
     override suspend fun setProvider(key: ConversationKey, providerId: String?, model: String?): ConversationKey {
         val current = repo.state(key) ?: error("会话不存在")
         check(!current.running && !current.reverting) { "请先结束当前任务再切换服务商" }
-        val targetProvider = providerId?.let {
-            val p = settings.provider(it) ?: error("所选自定义服务商不存在")
-            require(p.enabled) { "服务商「${p.name}」已停用，请先启用" }
-            p
+        val target = providerId?.let { settings.provider(it)?.takeIf { p -> p.enabled } ?: error("所选服务商不可用") }
+        // 新建的空线程可能还没有 rollout；只有本进程确认创建且加载完成的空线程可以重新创建。
+        val knownEmpty = key.id in newEmptyThreads && current.loaded && current.items.isEmpty() &&
+            current.historyCursor == null && current.summary.preview.isBlank()
+        titleJobs.remove(key.id)?.cancel()
+        val metadata = if (knownEmpty) null else readThread(key)
+        check(metadata?.obj("status")?.str("type") != "active") { "请先结束当前任务再切换服务商" }
+        val sourceWire = metadata?.str("modelProvider") ?: if (current.providerId != null) gatewayWire else "openai"
+        if (target == null && sourceWire == "openai") {
+            if (!model.isNullOrBlank() && model != current.model) setModel(key, model)
+            return key
         }
-        if (current.providerId == providerId && (model == null || current.model == model)) return key
-        if (targetProvider != null) repo.syncProvidersNow()
-        val resolvedModel = model?.takeIf { it.isNotBlank() }
-            ?: targetProvider?.models?.firstOrNull()
-            ?: runCatching { modelsForProvider(null).firstOrNull { it.isDefault }?.id }.getOrNull()
-        val cwd = current.summary.cwd ?: settings.defaultCwd
+        val nextModel = model?.takeIf(String::isNotBlank)
+            ?: current.model.takeIf { target != null && current.providerId == target.id }
+            ?: target?.models?.firstOrNull()
+        require(target == null || nextModel != null) { "请填写目标服务商的模型 ID" }
+        val binding = target?.let { Route(it.id, requireNotNull(nextModel), key.id) }
+        val window = target?.catalogOptions?.selectedModel(nextModel)?.contextWindow ?: inferModelContextWindow(nextModel)
+        if (isGatewayWire(sourceWire) && binding != null) {
+            ensureWire(sourceWire)
+            bind(key, binding)
+            repo.update(key) { it.copy(providerId = binding.providerId, model = binding.model, effort = null,
+                serviceTier = null, tokenUsage = it.tokenUsage?.copy(contextWindow = window)) }
+            return key
+        }
+        // Codex 恢复线程时会校验原生服务商标识，只有跨越这条边界才需要分支。
+        if (isGatewayWire(sourceWire)) ensureWire(sourceWire)
+        val targetWire = if (target == null) "openai" else gatewayWire
+        val newRoute = binding?.copy(scope = newId())
+        if (newRoute != null) ensureWire(targetWire)
+        val cwd = metadata?.str("cwd") ?: current.summary.cwd ?: settings.defaultCwd
         val environment = repo.envSsh.effectiveEnvironment(cwd)
-        val configObj = jsonOf(
-            "model_reasoning_effort" to null,
-            "model_reasoning_summary" to effectiveSummary(key),
-            "web_search" to current.webSearch,
-        ).apply {
-            if (environment.length() > 0) put("shell_environment_policy.set", environment)
-            if (targetProvider != null) {
-                inferModelContextWindow(resolvedModel)?.let { win ->
-                    put("model_context_window", win)
-                    put("model_auto_compact_token_limit", (win * 85L) / 100L)
-                }
-            }
+        val config = jsonOf("model_reasoning_summary" to effectiveSummary(key), "web_search" to current.webSearch)
+        if (newRoute != null) config.useRoute(targetWire, newRoute)
+        if (environment.length() > 0) config.put("shell_environment_policy.set", environment)
+        if (target != null && window != null) {
+            config.put("model_context_window", window)
+            config.put("model_auto_compact_token_limit", window * 85L / 100L)
         }
-        val targetCodexProvider = targetProvider?.codexProviderId ?: "openai"
-        val origTitle = current.summary.title.takeUnless { it in setOf("新会话", "未命名会话") }
-        val nextWin = inferModelContextWindow(resolvedModel)
-
-        // 有历史记录的 Codex 线程通过原生 thread/fork(modelProvider) 完整保留上下文并切换服务商；空白线程直接重建。
-        val forkedResult = if (current.items.isNotEmpty() || current.historyCursor != null) {
-            try {
-                attach(key)
-                val forkParams = jsonOf(
-                    "threadId" to key.id,
-                    "excludeTurns" to true,
-                    "modelProvider" to targetCodexProvider,
-                    "model" to resolvedModel,
-                    "sandbox" to "danger-full-access",
-                    "approvalPolicy" to effectivePolicy(key),
-                    "approvalsReviewer" to effectiveReviewer(key),
-                    "config" to configObj,
-                ).put("serviceTier", JSONObject.NULL)
-                if (settings.delegationEnabled && current.summary.parent == null) {
-                    forkParams.put("dynamicTools", JSONArray().put(delegateTool()).put(delegateToAgentTool()))
-                }
-                call("thread/fork", forkParams)
-            } catch (e: Exception) {
-                val msg = e.message.orEmpty()
-                if (msg.contains("no rollout", ignoreCase = true) || msg.contains("not found", ignoreCase = true)) null
-                else throw e
-            }
-        } else null
-
-        if (forkedResult != null) {
-            val thread = forkedResult.getJSONObject("thread")
-            val newKey = key(thread.getString("id"))
-            attached += newKey.id
-            val actualModel = forkedResult.str("model") ?: resolvedModel
-            val actualProvId = CustomProvider.fromCodexProviderId(forkedResult.str("modelProvider")) ?: providerId
-            if (!origTitle.isNullOrBlank()) {
-                runCatching { call("thread/name/set", jsonOf("threadId" to newKey.id, "name" to origTitle)) }
-            }
-            repo.update(newKey) { state ->
-                state.copy(
-                    summary = summary(thread, current.summary.parent).copy(
-                        title = origTitle ?: current.summary.title,
-                        preview = current.summary.preview,
-                        cwd = cwd,
-                        updatedAt = System.currentTimeMillis(),
-                    ),
-                    items = current.items,
-                    loaded = current.historyCursor == null,
-                    running = false,
-                    providerId = actualProvId,
-                    model = actualModel,
-                    effort = null,
-                    approvalPolicy = current.approvalPolicy,
-                    approvalsReviewer = current.approvalsReviewer,
-                    reasoningSummary = current.reasoningSummary,
-                    serviceTier = null,
-                    collaborationMode = current.collaborationMode,
-                    webSearch = current.webSearch,
-                    turnDurations = current.turnDurations,
-                    turnDiff = current.turnDiff,
-                    tokenUsage = current.tokenUsage?.let { u ->
-                        val win = nextWin ?: u.contextWindow
-                        if (win != null) u.copy(contextWindow = win) else u
-                    },
-                    plan = current.plan,
-                    planExplanation = current.planExplanation,
-                    arenaGroupId = current.arenaGroupId,
-                )
-            }
-            // 将切换前的旧线程归档（不丢历史且列表不重复）
-            runCatching { archive(key) }
-            attached -= key.id
-            submittedModes.remove(key.id)
-            billedTotalUsage.remove(key.id)
-            repo.settings.removeConversationOptions(key)
+        val params = jsonOf("cwd" to cwd, "modelProvider" to targetWire, "model" to nextModel,
+            "sandbox" to "danger-full-access", "approvalPolicy" to effectivePolicy(key),
+            "approvalsReviewer" to effectiveReviewer(key), "config" to config).put("serviceTier", JSONObject.NULL)
+        if (knownEmpty && settings.delegationEnabled && current.summary.parent == null) {
+            params.put("dynamicTools", JSONArray().put(delegateTool()).put(delegateToAgentTool()))
+        }
+        val result = if (knownEmpty) call("thread/start", params) else {
+            // fork 按源线程的持久记录读取历史，不要求旧服务商仍可恢复或鉴权。
+            call("thread/fork", params.put("threadId", key.id).put("excludeTurns", true))
+        }
+        val thread = result.getJSONObject("thread")
+        val next = key(thread.getString("id"))
+        val actualWire = result.str("modelProvider") ?: thread.str("modelProvider")
+        check(actualWire == targetWire) { "Codex 未应用所选服务商，原会话已保留" }
+        if (newRoute != null) bindNewThread(next, newRoute, empty = knownEmpty)
+        val title = (metadata?.str("name") ?: emptyThreadNames[key.id])?.takeIf { it.isNotBlank() && !isLegacyTitleInstruction(it.trim()) }
+        attached += next.id
+        if (knownEmpty) newEmptyThreads += next.id
+        repo.update(next) {
+            current.copy(summary = summary(thread, current.summary.parent).copy(title = title ?: current.summary.title, cwd = cwd),
+                loaded = knownEmpty, historyCursor = null, historyError = null,
+                loadingEarlier = false, providerId = providerId, model = newRoute?.model ?: result.str("model") ?: nextModel,
+                effort = null, serviceTier = null, tokenUsage = current.tokenUsage?.copy(contextWindow = window))
+        }
+        repo.persistOptions(next)
+        repo.replaceGroupMember(key, next)
+        // 新线程已可继续时才处理来源；归档失败仍保留两条原生记录。
+        if (title != null) try {
+            rename(next, title)
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (e: Exception) { android.util.Log.w("GALIAIS", "未能同步会话名称", e) }
+        try {
+            if (knownEmpty) {
+                call("thread/unsubscribe", jsonOf("threadId" to key.id))
+                if (isGatewayWire(sourceWire)) forgetRoute(key)
+            } else archive(key)
             repo.remove(key)
-            return newKey
-        }
-
-        // 尚未落盘 rollout 的空白会话：以新服务商直接重建并清理原空白占位线程
-        val startParams = jsonOf(
-            "cwd" to cwd,
-            "approvalPolicy" to effectivePolicy(key),
-            "approvalsReviewer" to effectiveReviewer(key),
-            "sandbox" to "danger-full-access",
-            "modelProvider" to targetCodexProvider,
-            "model" to resolvedModel,
-            "config" to configObj,
-        ).put("serviceTier", JSONObject.NULL)
-        if (settings.delegationEnabled && current.summary.parent == null) startParams.put("dynamicTools", JSONArray().put(delegateTool()).put(delegateToAgentTool()))
-        val started = call("thread/start", startParams)
-        val thread = started.getJSONObject("thread")
-        val newKey = key(thread.getString("id"))
-        attached += newKey.id
-        if (!origTitle.isNullOrBlank()) {
-            runCatching { call("thread/name/set", jsonOf("threadId" to newKey.id, "name" to origTitle)) }
-        }
-        repo.update(newKey) { state ->
-            state.copy(
-                summary = summary(thread, current.summary.parent).copy(
-                    title = origTitle ?: current.summary.title,
-                    cwd = cwd,
-                ),
-                items = current.items,
-                loaded = true,
-                providerId = providerId,
-                model = started.str("model") ?: resolvedModel,
-                effort = null,
-                approvalPolicy = current.approvalPolicy,
-                approvalsReviewer = current.approvalsReviewer,
-                reasoningSummary = current.reasoningSummary,
-                serviceTier = null,
-                collaborationMode = current.collaborationMode,
-                webSearch = current.webSearch,
-                arenaGroupId = current.arenaGroupId,
-            )
-        }
-        runCatching { call("thread/unsubscribe", jsonOf("threadId" to key.id)) }
-        runCatching { call("thread/delete", jsonOf("threadId" to key.id)) }
-        attached -= key.id
-        submittedModes.remove(key.id)
-        billedTotalUsage.remove(key.id)
-        repo.settings.removeConversationOptions(key)
-        repo.remove(key)
-        return newKey
+            attached -= key.id
+            newEmptyThreads -= key.id
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (e: Exception) { repo.notify("已切换服务商，原会话仍保留在列表中") }
+        return next
     }
 
     override suspend fun setModel(key: ConversationKey, model: String?) {
         val selected = model ?: models(key).firstOrNull { it.isDefault }?.id ?: error("未取得默认模型，请选择具体模型")
+        repo.state(key)?.providerId?.let { id ->
+            require(settings.provider(id)?.enabled == true) { "请先选择可用的服务商" }
+            bind(key, Route(id, selected, key.id))
+        }
         repo.update(key) { st ->
-            val nextWin = inferModelContextWindow(selected)
+            val nextWin = settings.provider(st.providerId)?.catalogOptions?.selectedModel(selected)?.contextWindow ?: inferModelContextWindow(selected)
             st.copy(
                 model = selected,
                 effort = null,
@@ -1364,14 +1391,21 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 val tid = thread.getString("id")
                 val key = key(tid)
                 val parentKey = thread.str("parentThreadId")?.let(::key)
-                val startedProvider = CustomProvider.fromCodexProviderId(thread.str("modelProvider"))
-                    ?: parentKey?.let { repo.state(it)?.providerId ?: threadProviderIds[it.id] }
-                if (startedProvider != null) threadProviderIds[tid] = startedProvider
+                val wire = thread.str("modelProvider")
+                val startedProvider = if (wire == null || isGatewayWire(wire)) {
+                    threadProviderIds[tid] ?: repo.state(key)?.providerId
+                        ?: parentKey?.let { threadProviderIds[it.id] ?: repo.state(it)?.providerId }
+                        ?: CustomProvider.fromCodexProviderId(wire)
+                } else null
+                if (startedProvider != null) threadProviderIds[tid] = startedProvider else threadProviderIds.remove(tid)
                 repo.update(key) {
                     it.copy(
                         summary = summary(thread, it.summary.parent).let { s -> if (it.summary.title != "新会话" && thread.str("name") == null) s.copy(title = it.summary.title) else s },
-                        providerId = it.providerId ?: startedProvider,
+                        providerId = startedProvider,
                     )
+                }
+                if (parentKey != null && isGatewayWire(wire)) {
+                    repo.launchOperation("保存子会话服务商失败") { routeFor(key, parentKey.id) }
                 }
             }
             "thread/status/changed" -> threadKey?.let { key ->
@@ -1394,16 +1428,34 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                     repo.persistOptions(key)
                 }
             }
+            "thread/closed" -> threadKey?.let { key ->
+                emptyThreadNames.remove(key.id)
+                titleJobs.remove(key.id)?.cancel()
+                attached -= key.id
+                newEmptyThreads -= key.id
+                closingForTerminal[key.id]?.complete(Unit)
+            }
             "thread/deleted" -> threadKey?.let { key ->
+                emptyThreadNames.remove(key.id)
+                titleJobs.remove(key.id)?.cancel()
+                attached -= key.id
+                newEmptyThreads -= key.id
                 repo.settings.removeConversationOptions(key)
                 submittedModes.remove(key.id)
                 billedTotalUsage.remove(key.id)
                 recentlyEndedTurns.remove(key.id)
                 threadProviderIds.remove(key.id)
+                forgetRoute(key)
                 stepStartedAt.remove(key.id); stepFirstTokenAt.remove(key.id); stepLastTokenAt.remove(key.id)
                 repo.remove(key)
             }
-            "thread/archived" -> threadKey?.let(repo::remove)
+            "thread/archived" -> threadKey?.let { key ->
+                emptyThreadNames.remove(key.id)
+                titleJobs.remove(key.id)?.cancel()
+                attached -= key.id
+                newEmptyThreads -= key.id
+                repo.remove(key)
+            }
             "thread/unarchived" -> repo.refresh()
             "thread/reverted" -> threadKey?.let { key ->
                 if (repo.state(key)?.reverting != true) {
@@ -1411,6 +1463,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 }
             }
             "turn/started" -> threadKey?.let { key ->
+                newEmptyThreads -= key.id
                 val now = System.currentTimeMillis()
                 stepStartedAt[key.id] = now
                 stepFirstTokenAt.remove(key.id)
@@ -1956,15 +2009,17 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     override fun reset() {
         titleJobs.values.toList().forEach { it.cancel() }
-        titleJobs.clear()
         emptyThreadNames.clear()
         newEmptyThreads.clear()
         repo.conversations.value.keys.filter { it.engine == kind }.forEach { finishTextItems(it) }
         attached.clear(); legacyRequests.clear(); submittedModes.clear(); billedTotalUsage.clear()
         hydratingThreads.clear(); recentlyEndedTurns.clear(); threadProviderIds.clear()
+        registeredWires.clear()
         stepStartedAt.clear(); stepFirstTokenAt.clear(); stepLastTokenAt.clear()
         loginFlowMutable.value = null
         turnWaiters.values.forEach { it.completeExceptionally(IllegalStateException("运行环境已停止")) }
         turnWaiters.clear()
+        closingForTerminal.values.forEach { it.completeExceptionally(IllegalStateException("运行环境已停止")) }
+        closingForTerminal.clear()
     }
 }

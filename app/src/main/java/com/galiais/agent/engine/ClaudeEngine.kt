@@ -15,6 +15,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
     private val settings get() = repo.settings
     /** 已在 claude-host 中打开（有活动 SDK 查询）的会话。 */
     private val connected = mutableSetOf<String>()
+    private val newSessions = mutableSetOf<String>()
+    private val awaitingFirstResult = mutableSetOf<String>()
     private val modelCatalogs = mutableMapOf<String?, List<ModelOption>>()
     /** 每个会话当前流式输出的 API 消息 id，用于把 stream_event 与最终 assistant 消息对齐。 */
     private val streaming = mutableMapOf<String, String>()
@@ -41,6 +43,25 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
     override suspend fun list(): List<ConversationSummary> = listSessions(includeArchived = false)
 
     suspend fun listArchived(): List<ConversationSummary> = listSessions(includeArchived = true).filter { it.archived }
+
+    private fun sessionTitle(info: JSONObject): String? =
+        info.str("customTitle")?.takeIf(String::isNotBlank)
+            ?: info.str("summary")?.takeIf(String::isNotBlank)
+            ?: info.str("firstPrompt")?.lineSequence()?.firstOrNull(String::isNotBlank)?.trim()?.take(80)
+
+    private fun refreshTitle(key: ConversationKey) {
+        val previous = repo.state(key)?.summary ?: return
+        repo.scope.launch {
+            try {
+                val info = call("session/info", jsonOf("sessionId" to key.id, "cwd" to previous.cwd)).obj("info") ?: return@launch
+                val title = sessionTitle(info) ?: return@launch
+                if (repo.state(key)?.summary?.title == previous.title)
+                    repo.update(key) { it.copy(summary = it.summary.copy(title = title,
+                        preview = info.str("firstPrompt")?.takeIf(String::isNotBlank) ?: it.summary.preview)) }
+            } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (e: Exception) { android.util.Log.w("GALIAIS", "读取 Claude Code 会话标题失败", e) }
+        }
+    }
 
     private suspend fun listSessions(includeArchived: Boolean): List<ConversationSummary> {
         val summaries = linkedMapOf<ConversationKey, ConversationSummary>()
@@ -69,7 +90,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                 if (!includeArchived && archived) continue
                 val item = ConversationSummary(
                     key = key(info.getString("sessionId")),
-                    title = info.str("customTitle") ?: info.optString("summary").ifBlank { "未命名会话" },
+                    title = sessionTitle(info) ?: "未命名会话",
                     preview = info.optString("firstPrompt"),
                     cwd = info.str("cwd"),
                     updatedAt = normalizeTime(info.optLong("lastModified")),
@@ -97,6 +118,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     override suspend fun load(key: ConversationKey) {
         val before = repo.state(key)
+        refreshTitle(key)
         val history = readHistoryPage(key, null)
         val savedProvider = settings.claudeSessionProvider(key.id)
         val selectedOptions = settings.conversationOptions(key)
@@ -114,7 +136,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                 plan = if (livePlan) base.plan else history.plan,
                 planExplanation = if (livePlan) base.planExplanation else history.explanation,
                 loaded = true, running = base.running && key.id in connected,
-                providerId = base.providerId ?: savedProvider,
+                providerId = savedProvider,
                 model = if (base.model != before?.model) base.model else history.model ?: base.model,
                 permissionMode = if (base.permissionMode != before?.permissionMode) base.permissionMode else history.permissionMode ?: base.permissionMode,
                 tokenUsage = if (base.tokenUsage !== before?.tokenUsage) base.tokenUsage else history.usage ?: base.tokenUsage,
@@ -359,6 +381,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         val extraDirsArr = JSONArray(additionalDirectories)
         if (providerId != null) {
             val provider = state.provider(providerId) ?: error("所选自定义服务商不存在")
+            require(provider.enabled) { "所选服务商已停用" }
             val (port, token) = runtime.gatewayEndpoint ?: error("本地协议网关未就绪")
             val resolvedModel = model?.takeIf { it.isNotBlank() }
                 ?: provider.models.firstOrNull()
@@ -421,23 +444,38 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         }
     }
 
+    private suspend fun releaseIdle(key: ConversationKey): Boolean {
+        val result = call("session/close", jsonOf("sessionId" to key.id, "onlyIfIdle" to true))
+        if (result.optBoolean("busy")) return false
+        connected -= key.id
+        return true
+    }
+
+    internal suspend fun resumeOptions(key: ConversationKey, forTerminal: Boolean = false): JSONObject {
+        val state = repo.state(key) ?: error("会话不存在")
+        val cwd = state.summary.cwd ?: error("会话缺少工作目录，无法恢复")
+        val providerId = settings.claudeSessionProvider(key.id)
+        if (providerId != null) repo.syncProvidersNow()
+        val options = sessionOptions(cwd, providerId, state.model, state.effort, state.permissionMode,
+            state.reasoningSummary, state.fastMode, state.additionalDirectories, state.ultracode)
+        if (forTerminal && key.id in connected && !state.running) releaseIdle(key)
+        // SDK 在首条消息前可能尚未创建记录，只有本进程刚创建的会话可沿用 ID 首次启动。
+        if (key.id in newSessions) {
+            val saved = call("session/hasTranscript", jsonOf("sessionId" to key.id, "cwd" to cwd))
+            if (!saved.getBoolean("exists")) return options.put("sessionId", key.id)
+            newSessions -= key.id
+        }
+        return options.put("resume", key.id)
+    }
+
     private suspend fun ensureOpen(key: ConversationKey) {
         if (key.id in connected) return
-        val state = repo.state(key)
-        val cwd = state?.summary?.cwd ?: error("会话缺少工作目录，无法恢复")
-        val providerId = settings.claudeSessionProvider(key.id) ?: state.providerId
-        val allowDelegation = settings.state.value.delegationEnabled && state.summary.parent == null
-        if (providerId != null) repo.syncProvidersNow()
+        val opts = resumeOptions(key)
+        val providerId = settings.claudeSessionProvider(key.id)
         repo.envSsh.syncBeforeLaunch()
-        val opened = call(
-            "session/open",
-            sessionOptions(
-                cwd, providerId, state.model, state.effort, state.permissionMode,
-                state.reasoningSummary, state.fastMode, state.additionalDirectories, state.ultracode,
-            ).put("resume", key.id).put("allowDelegation", allowDelegation),
-        )
+        val delegation = settings.state.value.delegationEnabled && repo.state(key)?.summary?.parent == null
+        val opened = call("session/open", opts.put("allowDelegation", delegation))
         connected += key.id
-        settings.setClaudeSessionProvider(key.id, providerId)
         repo.update(key) { it.copy(providerId = providerId) }
         applyInitMetadata(key, opened.optJSONObject("initialization"))
     }
@@ -468,6 +506,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         val opened = call("session/open", opts)
         val key = key(opened.getString("sessionId"))
         connected += key.id
+        newSessions += key.id
+        awaitingFirstResult += key.id
         settings.setClaudeSessionProvider(key.id, providerId)
         repo.update(key) {
             it.copy(
@@ -528,11 +568,13 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         // arrive before its response, and must remain authoritative after completion.
         repo.upsertItem(key, outgoing)
         repo.update(key) { state ->
-            val title = if (state.summary.title == "新会话") preview else state.summary.title
+            // 只有尚未产出首轮结果的新会话才用首条消息临时命名，首轮结束后再刷新为 CLI 生成的标题。
+            val title = if (key.id in awaitingFirstResult && state.summary.title == "新会话") preview else state.summary.title
             state.copy(running = true, turnStartedAt = System.currentTimeMillis(), summary = state.summary.copy(title = title, preview = state.summary.preview.ifBlank { preview }))
         }
         try {
             val started = call("turn/start", jsonOf("sessionId" to key.id, "clientMessageId" to outgoing.id, "content" to content))
+            newSessions -= key.id
             val messageId = started.str("messageId") ?: outgoing.id
             if (messageId != outgoing.id) repo.mutateItem(key, outgoing.id, { null }) {
                 if (it is TimelineItem.UserMessage) it.copy(id = messageId) else it
@@ -560,13 +602,16 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     override suspend fun rename(key: ConversationKey, title: String) {
         call("session/rename", jsonOf("sessionId" to key.id, "title" to title, "cwd" to repo.state(key)?.summary?.cwd))
+        awaitingFirstResult -= key.id
     }
 
     override suspend fun delete(key: ConversationKey) {
         runCatching { call("session/close", jsonOf("sessionId" to key.id)) }
         connected -= key.id
         call("session/delete", jsonOf("sessionId" to key.id, "cwd" to repo.state(key)?.summary?.cwd))
+        newSessions -= key.id
         settings.setClaudeSessionProvider(key.id, null)
+        awaitingFirstResult -= key.id
         sessionCumulativeTokens.remove(key.id)
     }
 
@@ -1166,8 +1211,9 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
 
     suspend fun models(key: ConversationKey?, forceRefresh: Boolean): List<ModelOption> {
         val customId = if (key == null) settings.state.value.claudeProviderId else repo.state(key)?.providerId
-        val provider = customId?.let { settings.state.value.provider(it) ?: error("所选服务商不存在") }
+        val provider = customId?.let { settings.state.value.provider(it)?.takeIf { p -> p.enabled } ?: return emptyList() }
         if (provider != null) {
+            if (provider.catalogOptions.isNotEmpty()) return provider.configuredModels()
             val cached = modelCatalogs[customId].orEmpty()
             return provider.models.map { id ->
                 (cached.selectedModel(id)?.copy(id = id) ?: ModelOption(id, id, provider.name)).copy(efforts = provider.reasoningEffortsFor(id))
@@ -1215,12 +1261,12 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
             require(p.enabled) { "服务商「${p.name}」已停用，请先启用" }
             p
         }
-        if (targetProvider != null) repo.syncProvidersNow()
-        // 切换服务商需要更换 ANTHROPIC_BASE_URL，关闭当前 SDK 进程后下次发送自动 resume 生效（即使本地 connected 未同步也幂等关闭）。
-        runCatching { call("session/close", jsonOf("sessionId" to key.id)) }
-        connected -= key.id
-        settings.setClaudeSessionProvider(key.id, providerId)
         val nextModel = model?.takeIf { it.isNotBlank() } ?: targetProvider?.models?.firstOrNull()
+        require(targetProvider == null || nextModel != null) { "请填写目标服务商的模型 ID" }
+        if (targetProvider != null) repo.syncProvidersNow()
+        // 旧进程持有原服务商凭据；确认关闭后才写入新绑定。
+        check(releaseIdle(key)) { "请先结束当前任务再切换服务商" }
+        settings.setClaudeSessionProvider(key.id, providerId)
         val nextWin = inferModelContextWindow(nextModel)
         repo.update(key) {
             it.copy(
@@ -1238,8 +1284,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
     override suspend fun setModel(key: ConversationKey, model: String?) {
         check(repo.state(key)?.running != true) { "请先结束当前任务再切换模型" }
         // 重连统一应用模型及其选项，避免多次实时更新只成功一部分（即使本地 connected 未同步也幂等关闭）。
-        runCatching { call("session/close", jsonOf("sessionId" to key.id)) }
-        connected -= key.id
+        check(releaseIdle(key)) { "请先结束当前任务再切换模型" }
         val nextWin = inferModelContextWindow(model)
         repo.update(key) {
             it.copy(
@@ -1537,6 +1582,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
             "result" -> {
                 val isInterrupted = message.optBoolean("solbraidInterrupted") || message.optString("subtype").contains("interrupt", ignoreCase = true) ||
                     message.optString("subtype").contains("cancel", ignoreCase = true)
+                if (live && awaitingFirstResult.remove(key.id)) refreshTitle(key)
                 val resUsage = message.optJSONObject("usage")
                 // 注意：Claude SDK 的 `result.usage` 是本轮所有工具调用子回合的累加总和，绝不能覆写单次上下文窗口占用！
                 // 这里只提取 modelUsage 中的权威 contextWindow 与累计会话消耗，并在轮次结束时刷新官方 getContextUsage。
@@ -2020,6 +2066,8 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         runtime.respond(kind, id, jsonOf("behavior" to if (success) "completed" else "failed", "text" to text))
 
     override fun reset() {
+        awaitingFirstResult.clear()
+        newSessions.clear()
         connected.clear(); modelCatalogs.clear(); streaming.clear(); dialogRequests.clear(); commandStartedAt.clear(); sessionCumulativeTokens.clear()
         msgStartedAt.clear(); msgFirstTokenAt.clear(); msgLastTokenAt.clear(); msgTimingById.clear(); turnBilledMsgIds.clear()
         turnTtftSum.clear(); turnTtftCount.clear(); turnGenMsSum.clear()

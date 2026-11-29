@@ -9,28 +9,27 @@ enum class ProviderProtocol(
     val id: String,
     val label: String,
     val shortLabel: String,
-    val defaultUrl: String,
     val defaultAuth: ProviderAuthMode,
     val hint: String,
 ) {
     OPENAI_RESPONSES(
         "openai_responses", "OpenAI Responses API", "Responses",
-        "https://api.openai.com/v1", ProviderAuthMode.BEARER,
+        ProviderAuthMode.BEARER,
         "POST /responses（Codex 原生直通，Claude 自动转换）",
     ),
     OPENAI_CHAT(
         "openai_chat", "OpenAI Chat Completions", "Chat 兼容",
-        "https://api.openai.com/v1", ProviderAuthMode.BEARER,
+        ProviderAuthMode.BEARER,
         "POST /chat/completions（兼容 DeepSeek / Kimi / Qwen / OpenRouter / Ollama 等）",
     ),
     ANTHROPIC_MESSAGES(
         "anthropic_messages", "Anthropic Messages API", "Anthropic",
-        "https://api.anthropic.com", ProviderAuthMode.X_API_KEY,
+        ProviderAuthMode.X_API_KEY,
         "POST /v1/messages（Claude Code 原生直通，Codex 自动转换）",
     ),
     GOOGLE_GEMINI(
         "google_gemini", "Google Gemini API", "Gemini",
-        "https://generativelanguage.googleapis.com/v1beta", ProviderAuthMode.X_GOOG_API_KEY,
+        ProviderAuthMode.X_GOOG_API_KEY,
         "POST /models/{model}:streamGenerateContent（Antigravity 直通，Codex/Claude 自动转换）",
     );
 
@@ -74,8 +73,6 @@ data class CustomProvider(
     val headers: Map<String, String> = emptyMap(),
     val queryParams: Map<String, String> = emptyMap(),
     val hasApiKey: Boolean = false,
-    val presetId: String? = null,
-    val regionId: String? = null,
     val chatUrl: String = "",
     val responsesUrl: String = "",
     val anthropicUrl: String = "",
@@ -88,6 +85,7 @@ data class CustomProvider(
     val enabled: Boolean = true,
     val customProtocolId: String = "",
     val modelEfforts: Map<String, List<String>> = emptyMap(),
+    val catalogOptions: List<ModelOption> = emptyList(),
 ) {
     /** 可由用户按服务商声明实际模型能力；未知模型使用协议建议，最终由上游校验。 */
     fun reasoningEffortsFor(model: String): List<String> = modelEfforts[model] ?: when (protocol) {
@@ -95,6 +93,12 @@ data class CustomProvider(
         ProviderProtocol.ANTHROPIC_MESSAGES -> listOf("low", "medium", "high", "max")
         ProviderProtocol.GOOGLE_GEMINI -> listOf("low", "medium", "high")
     }
+    /** 服务商可选模型：优先使用托管目录，推理档位以用户声明为准，其次目录能力，最后按协议建议。 */
+    fun configuredModels(): List<ModelOption> = catalogOptions.ifEmpty { models.map { ModelOption(it, it, name) } }.map { option ->
+        val efforts = modelEfforts[option.id] ?: option.efforts.ifEmpty { reasoningEffortsFor(option.id) }
+        option.copy(efforts = efforts, defaultEffort = option.defaultEffort?.takeIf { it in efforts })
+    }
+
     /** 实际下发至 provider-gateway 的协议标识（优先插件自定义协议 `plugin:<id>`）。 */
     val wireProtocolId: String
         get() = customProtocolId.trim().takeIf { it.startsWith("plugin:") } ?: protocol.id
@@ -140,8 +144,6 @@ data class CustomProvider(
         .put("modelEfforts", JSONObject().apply { modelEfforts.forEach { (model, efforts) -> put(model, JSONArray(efforts)) } })
         .put("headers", JSONObject(headers))
         .put("queryParams", JSONObject(queryParams))
-        .put("presetId", presetId ?: JSONObject.NULL)
-        .put("regionId", regionId ?: JSONObject.NULL)
         .put("chatUrl", chatUrl)
         .put("responsesUrl", responsesUrl)
         .put("anthropicUrl", anthropicUrl)
@@ -194,8 +196,6 @@ data class CustomProvider(
                 headers = headers,
                 queryParams = queryParams,
                 hasApiKey = hasApiKey,
-                presetId = obj.str("presetId"),
-                regionId = obj.str("regionId"),
                 chatUrl = obj.optString("chatUrl", ""),
                 responsesUrl = obj.optString("responsesUrl", ""),
                 anthropicUrl = obj.optString("anthropicUrl", ""),
@@ -259,235 +259,6 @@ data class RoutingGroup(
         )
     }
 }
-
-data class ProviderRegion(
-    val id: String,
-    val label: String,
-    val chatUrl: String = "",
-    val responsesUrl: String = "",
-    val anthropicUrl: String = "",
-    val geminiUrl: String = "",
-    val billingKind: String = "",
-    val sampleModels: List<String> = emptyList(),
-)
-
-/** Magpie 风格服务商预设：按官方/套餐/中转/本地分组，内置多协议端点与多区域/套餐切换。 */
-data class ProviderPreset(
-    val id: String,
-    val label: String,
-    val name: String,
-    val category: String = "vendor", // "vendor" | "plan" | "relay" | "local"
-    val protocol: ProviderProtocol,
-    val baseUrl: String,
-    val authMode: ProviderAuthMode,
-    val chatUrl: String = "",
-    val responsesUrl: String = "",
-    val anthropicUrl: String = "",
-    val geminiUrl: String = "",
-    val billingKind: String = "payg",
-    val note: String = "",
-    val regions: List<ProviderRegion> = emptyList(),
-    val sampleModels: List<String> = emptyList(),
-)
-
-val providerPresets: List<ProviderPreset> = listOf(
-    // ── 官方模型商 ──
-    ProviderPreset(
-        id = "openai", label = "OpenAI", name = "OpenAI", category = "vendor",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://api.openai.com/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.openai.com/v1", responsesUrl = "https://api.openai.com/v1",
-        note = "官方 Responses & Chat API", sampleModels = listOf("gpt-5.4", "gpt-5.3-codex", "o4-mini"),
-    ),
-    ProviderPreset(
-        id = "anthropic", label = "Anthropic", name = "Anthropic", category = "vendor",
-        protocol = ProviderProtocol.ANTHROPIC_MESSAGES, baseUrl = "https://api.anthropic.com", authMode = ProviderAuthMode.X_API_KEY,
-        anthropicUrl = "https://api.anthropic.com",
-        note = "官方 Claude Messages API", sampleModels = listOf("claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"),
-    ),
-    ProviderPreset(
-        id = "gemini", label = "Google Gemini", name = "Google Gemini", category = "vendor",
-        protocol = ProviderProtocol.GOOGLE_GEMINI, baseUrl = "https://generativelanguage.googleapis.com/v1beta", authMode = ProviderAuthMode.X_GOOG_API_KEY,
-        geminiUrl = "https://generativelanguage.googleapis.com/v1beta",
-        chatUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-        note = "Gemini 原生 + OpenAI 兼容", sampleModels = listOf("gemini-2.5-pro", "gemini-2.5-flash"),
-    ),
-    ProviderPreset(
-        id = "deepseek", label = "DeepSeek", name = "DeepSeek", category = "vendor",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://api.deepseek.com/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.deepseek.com/v1", anthropicUrl = "https://api.deepseek.com/anthropic",
-        note = "支持 Chat & Anthropic 原生端点", sampleModels = listOf("deepseek-chat", "deepseek-reasoner"),
-    ),
-    ProviderPreset(
-        id = "xai", label = "xAI Grok", name = "xAI", category = "vendor",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://api.x.ai/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.x.ai/v1", responsesUrl = "https://api.x.ai/v1",
-        note = "支持 Responses & Chat", sampleModels = listOf("grok-4", "grok-3-mini"),
-    ),
-    ProviderPreset(
-        id = "kimi", label = "Kimi / Moonshot", name = "Kimi", category = "vendor",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://api.moonshot.cn/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.moonshot.cn/v1", anthropicUrl = "https://api.moonshot.cn/anthropic",
-        note = "中国区 / 国际区 / Kimi Code 套餐",
-        regions = listOf(
-            ProviderRegion("cn", "中国区按量", chatUrl = "https://api.moonshot.cn/v1", anthropicUrl = "https://api.moonshot.cn/anthropic", billingKind = "payg"),
-            ProviderRegion("intl", "国际区按量", chatUrl = "https://api.moonshot.ai/v1", anthropicUrl = "https://api.moonshot.ai/anthropic", billingKind = "payg"),
-            ProviderRegion("coding-cn", "Kimi Code 中国套餐", chatUrl = "https://api.kimi.com/coding/v1", anthropicUrl = "https://api.kimi.com/coding", billingKind = "plan", sampleModels = listOf("kimi-for-coding")),
-        ),
-        sampleModels = listOf("kimi-k2.5", "kimi-k2-thinking"),
-    ),
-    ProviderPreset(
-        id = "zhipu", label = "智谱 GLM / Z.ai", name = "智谱 GLM", category = "vendor",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://open.bigmodel.cn/api/paas/v4", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://open.bigmodel.cn/api/paas/v4", anthropicUrl = "https://open.bigmodel.cn/api/anthropic",
-        note = "按量 / Coding Plan / Z.ai 国际",
-        regions = listOf(
-            ProviderRegion("cn-api", "国内按量", chatUrl = "https://open.bigmodel.cn/api/paas/v4", anthropicUrl = "https://open.bigmodel.cn/api/anthropic", billingKind = "payg"),
-            ProviderRegion("cn-coding", "国内 Coding Plan", chatUrl = "https://open.bigmodel.cn/api/coding/paas/v4", anthropicUrl = "https://open.bigmodel.cn/api/anthropic", billingKind = "plan", sampleModels = listOf("glm-5", "glm-4.7")),
-            ProviderRegion("zai-api", "Z.ai 国际按量", chatUrl = "https://api.z.ai/api/paas/v4", anthropicUrl = "https://api.z.ai/api/anthropic", billingKind = "payg"),
-            ProviderRegion("zai-coding", "Z.ai 国际 Coding", chatUrl = "https://api.z.ai/api/coding/paas/v4", anthropicUrl = "https://api.z.ai/api/anthropic", billingKind = "plan"),
-        ),
-        sampleModels = listOf("glm-5", "glm-4.7", "glm-4.5-air"),
-    ),
-    ProviderPreset(
-        id = "minimax", label = "MiniMax", name = "MiniMax", category = "vendor",
-        protocol = ProviderProtocol.ANTHROPIC_MESSAGES, baseUrl = "https://api.minimaxi.com/anthropic", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.minimaxi.com/v1", anthropicUrl = "https://api.minimaxi.com/anthropic",
-        note = "中国区 / 国际区 · 支持 Anthropic 原生",
-        regions = listOf(
-            ProviderRegion("cn", "中国区", chatUrl = "https://api.minimaxi.com/v1", anthropicUrl = "https://api.minimaxi.com/anthropic", billingKind = "payg"),
-            ProviderRegion("intl", "国际区", chatUrl = "https://api.minimax.io/v1", anthropicUrl = "https://api.minimax.io/anthropic", billingKind = "payg"),
-        ),
-        sampleModels = listOf("MiniMax-M2.5", "MiniMax-M2.1"),
-    ),
-    // ── 国内云 & Token / Coding 订阅套餐 ──
-    ProviderPreset(
-        id = "volcengine", label = "火山方舟 Ark", name = "火山方舟", category = "plan",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://ark.cn-beijing.volces.com/api/coding/v3", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://ark.cn-beijing.volces.com/api/coding/v3", responsesUrl = "https://ark.cn-beijing.volces.com/api/coding/v3",
-        anthropicUrl = "https://ark.cn-beijing.volces.com/api/coding", billingKind = "plan",
-        note = "Coding / Agent 套餐 · 三协议直通",
-        regions = listOf(
-            ProviderRegion("coding", "Coding Plan", chatUrl = "https://ark.cn-beijing.volces.com/api/coding/v3", responsesUrl = "https://ark.cn-beijing.volces.com/api/coding/v3", anthropicUrl = "https://ark.cn-beijing.volces.com/api/coding", billingKind = "plan"),
-            ProviderRegion("agent", "Agent Plan", chatUrl = "https://ark.cn-beijing.volces.com/api/plan/v3", responsesUrl = "https://ark.cn-beijing.volces.com/api/plan/v3", anthropicUrl = "https://ark.cn-beijing.volces.com/api/plan", billingKind = "plan"),
-            ProviderRegion("api", "按量计费", chatUrl = "https://ark.cn-beijing.volces.com/api/v3", responsesUrl = "https://ark.cn-beijing.volces.com/api/v3", billingKind = "payg"),
-        ),
-        sampleModels = listOf("ark-code-latest", "doubao-seed-2.0-code", "deepseek-v3.2", "glm-5"),
-    ),
-    ProviderPreset(
-        id = "bailian", label = "阿里云百炼 / 通义", name = "阿里云百炼", category = "plan",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", anthropicUrl = "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
-        billingKind = "plan", note = "Token Plan 套餐 & DashScope 按量",
-        regions = listOf(
-            ProviderRegion("bailian-plan", "百炼 Token Plan (北京)", chatUrl = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", anthropicUrl = "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic", billingKind = "plan"),
-            ProviderRegion("qwen-plan", "通义 Token Plan", chatUrl = "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1", anthropicUrl = "https://token-plan.maas.qianwenaiapi.com/apps/anthropic", billingKind = "plan"),
-            ProviderRegion("cn-api", "DashScope 中国按量", chatUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1", anthropicUrl = "https://dashscope.aliyuncs.com/apps/anthropic", billingKind = "payg"),
-            ProviderRegion("intl-api", "DashScope 国际按量", chatUrl = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", anthropicUrl = "https://dashscope-intl.aliyuncs.com/apps/anthropic", billingKind = "payg"),
-        ),
-        sampleModels = listOf("qwen3-coder-plus", "qwen3-max", "deepseek-v3.2"),
-    ),
-    ProviderPreset(
-        id = "tencent-cloud", label = "腾讯云 TokenHub", name = "腾讯云 TokenHub", category = "plan",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://tokenhub.tencentmaas.com/plan/v3", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://tokenhub.tencentmaas.com/plan/v3", responsesUrl = "https://tokenhub.tencentmaas.com/plan/v3",
-        anthropicUrl = "https://tokenhub.tencentmaas.com/plan/anthropic", billingKind = "plan",
-        note = "Token Plan 套餐 · 三协议直通",
-        regions = listOf(
-            ProviderRegion("plan", "Token Plan 中国", chatUrl = "https://tokenhub.tencentmaas.com/plan/v3", responsesUrl = "https://tokenhub.tencentmaas.com/plan/v3", anthropicUrl = "https://tokenhub.tencentmaas.com/plan/anthropic", billingKind = "plan"),
-            ProviderRegion("cn", "按量计费 · 中国", chatUrl = "https://tokenhub.tencentmaas.com/v1", responsesUrl = "https://tokenhub.tencentmaas.com/v1", anthropicUrl = "https://tokenhub.tencentmaas.com", billingKind = "payg"),
-            ProviderRegion("intl", "按量计费 · 国际", chatUrl = "https://tokenhub-intl.tencentmaas.com/v1", responsesUrl = "https://tokenhub-intl.tencentmaas.com/v1", anthropicUrl = "https://tokenhub-intl.tencentmaas.com", billingKind = "payg"),
-        ),
-        sampleModels = listOf("tc-code-latest", "auto", "glm-5", "kimi-k2.6"),
-    ),
-    ProviderPreset(
-        id = "baidu-qianfan", label = "百度千帆", name = "百度千帆", category = "plan",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://qianfan.baidubce.com/v2/tokenplan/personal", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://qianfan.baidubce.com/v2/tokenplan/personal", responsesUrl = "https://qianfan.baidubce.com/v2/tokenplan/personal",
-        anthropicUrl = "https://qianfan.baidubce.com/anthropic/tokenplan/personal", billingKind = "plan",
-        note = "Token Plan 个人/企业 & 按量",
-        regions = listOf(
-            ProviderRegion("personal", "Token Plan 个人", chatUrl = "https://qianfan.baidubce.com/v2/tokenplan/personal", responsesUrl = "https://qianfan.baidubce.com/v2/tokenplan/personal", anthropicUrl = "https://qianfan.baidubce.com/anthropic/tokenplan/personal", billingKind = "plan"),
-            ProviderRegion("team", "Token Plan 企业", chatUrl = "https://qianfan.baidubce.com/v2/tokenplan/team", responsesUrl = "https://qianfan.baidubce.com/v2/tokenplan/team", anthropicUrl = "https://qianfan.baidubce.com/anthropic/tokenplan/team", billingKind = "plan"),
-            ProviderRegion("api", "按量计费", chatUrl = "https://qianfan.baidubce.com/v2", responsesUrl = "https://qianfan.baidubce.com/v2", anthropicUrl = "https://qianfan.baidubce.com/anthropic", billingKind = "payg"),
-        ),
-        sampleModels = listOf("qianfan-code-latest", "deepseek-v3.2", "glm-5"),
-    ),
-    ProviderPreset(
-        id = "huaweicloud", label = "华为云 MaaS", name = "华为云 MaaS", category = "plan",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://api.modelarts-maas.com/plan/v2", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.modelarts-maas.com/plan/v2", anthropicUrl = "https://api.modelarts-maas.com/plan/anthropic",
-        billingKind = "plan", note = "Token Plan · 西南-贵阳一",
-        regions = listOf(
-            ProviderRegion("plan", "Token Plan", chatUrl = "https://api.modelarts-maas.com/plan/v2", anthropicUrl = "https://api.modelarts-maas.com/plan/anthropic", billingKind = "plan"),
-            ProviderRegion("api", "按量计费", chatUrl = "https://api.modelarts-maas.com/openai/v1", anthropicUrl = "https://api.modelarts-maas.com/anthropic", billingKind = "payg"),
-        ),
-    ),
-    // ── 中转聚合 ──
-    ProviderPreset(
-        id = "openrouter", label = "OpenRouter", name = "OpenRouter", category = "relay",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://openrouter.ai/api/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://openrouter.ai/api/v1", anthropicUrl = "https://openrouter.ai/api",
-        note = "全球全模型聚合 · Chat & Anthropic",
-    ),
-    ProviderPreset(
-        id = "siliconflow", label = "硅基流动", name = "硅基流动", category = "relay",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://api.siliconflow.cn/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.siliconflow.cn/v1", note = "中国区 / 国际区",
-        regions = listOf(
-            ProviderRegion("cn", "中国区", chatUrl = "https://api.siliconflow.cn/v1", billingKind = "payg"),
-            ProviderRegion("intl", "国际区", chatUrl = "https://api.siliconflow.com/v1", billingKind = "payg"),
-        ),
-    ),
-    ProviderPreset(
-        id = "aihubmix", label = "AiHubMix", name = "AiHubMix", category = "relay",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://aihubmix.com/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://aihubmix.com/v1", anthropicUrl = "https://aihubmix.com", note = "多厂商聚合中转",
-    ),
-    ProviderPreset(
-        id = "302ai", label = "302.AI", name = "302.AI", category = "relay",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://api.302.ai/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.302.ai/v1", anthropicUrl = "https://api.302.ai", note = "按量中转站",
-    ),
-    ProviderPreset(
-        id = "vercel", label = "Vercel AI Gateway", name = "Vercel AI Gateway", category = "relay",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://ai-gateway.vercel.sh/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://ai-gateway.vercel.sh/v1", responsesUrl = "https://ai-gateway.vercel.sh/v1", anthropicUrl = "https://ai-gateway.vercel.sh",
-        note = "三协议原生直通网关",
-    ),
-    ProviderPreset(
-        id = "opencode-zen", label = "OpenCode Zen", name = "OpenCode Zen", category = "relay",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://opencode.ai/zen/v1", authMode = ProviderAuthMode.NONE,
-        chatUrl = "https://opencode.ai/zen/v1", responsesUrl = "https://opencode.ai/zen/v1", anthropicUrl = "https://opencode.ai/zen",
-        billingKind = "free", note = "内置免费编程模型（可免 Key）",
-    ),
-    ProviderPreset(
-        id = "groq", label = "Groq", name = "Groq", category = "vendor",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://api.groq.com/openai/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api.groq.com/openai/v1", responsesUrl = "https://api.groq.com/openai/v1", note = "超低延迟推理",
-    ),
-    ProviderPreset(
-        id = "nvidia", label = "NVIDIA NIM", name = "NVIDIA NIM", category = "relay",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "https://integrate.api.nvidia.com/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://integrate.api.nvidia.com/v1", note = "NVIDIA 托管推理",
-    ),
-    ProviderPreset(
-        id = "modelscope", label = "魔搭 ModelScope", name = "魔搭 ModelScope", category = "relay",
-        protocol = ProviderProtocol.OPENAI_RESPONSES, baseUrl = "https://api-inference.modelscope.cn/v1", authMode = ProviderAuthMode.BEARER,
-        chatUrl = "https://api-inference.modelscope.cn/v1", responsesUrl = "https://api-inference.modelscope.cn/v1", note = "免费额度开源模型",
-    ),
-    // ── 本地部署 ──
-    ProviderPreset(
-        id = "ollama", label = "本地 Ollama", name = "Ollama", category = "local",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "http://127.0.0.1:11434/v1", authMode = ProviderAuthMode.NONE,
-        chatUrl = "http://127.0.0.1:11434/v1", anthropicUrl = "http://127.0.0.1:11434",
-        billingKind = "free", note = "本机 / 局域网 Ollama",
-    ),
-    ProviderPreset(
-        id = "lmstudio", label = "LM Studio", name = "LM Studio", category = "local",
-        protocol = ProviderProtocol.OPENAI_CHAT, baseUrl = "http://127.0.0.1:1234/v1", authMode = ProviderAuthMode.NONE,
-        chatUrl = "http://127.0.0.1:1234/v1", billingKind = "free", note = "本地服务 1234 端口",
-    ),
-)
 
 /** 协议网关返回的单个服务商实时运行健康快照（密钥冷却与自适应鉴权学习状态）。 */
 data class ProviderHealthSnapshot(
@@ -554,6 +325,22 @@ fun validateOptionalEndpointUrl(raw: String): String {
 }
 
 fun newProviderId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+
+internal val MANAGED_PROVIDER_ID = Regex("mp_[0-9a-f]{32}")
+
+internal fun parseProviderCatalog(entries: JSONArray): List<CustomProvider> =
+    (0 until entries.length()).map { index ->
+        val entry = entries.getJSONObject(index)
+        val id = entry.getString("id")
+        require(MANAGED_PROVIDER_ID.matches(id)) { "服务商目录标识无效" }
+        val models = entry.getJSONArray("models")
+        val options = entry.arr("options").objects().map { opt ->
+            ModelOption(opt.getString("id"), opt.getString("label"), efforts = opt.arr("efforts").strings(),
+                contextWindow = opt.optLong("context").takeIf { it > 0L })
+        }
+        CustomProvider(id, entry.getString("name"), ProviderProtocol.OPENAI_RESPONSES, "http://127.0.0.1",
+            ProviderAuthMode.NONE, (0 until models.length()).map(models::getString).distinct(), catalogOptions = options)
+    }
 
 /** 导出服务商与路由组为便携 JSON（默认不含明文 API Key，确保安全分享与备份）。 */
 fun exportProvidersBundleJson(providers: List<CustomProvider>, groups: List<RoutingGroup>): String =

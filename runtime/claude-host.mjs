@@ -6,7 +6,7 @@ import {execFile} from "node:child_process";
 import {promisify} from "node:util";
 import {loadMcpServersForClaude} from "./extension-sync.mjs";
 import {loadEffectiveUserEnv} from "./env-ssh-hub.mjs";
-import {resolveCliInstallation, bundledCliInstallation} from "./cli-components.mjs";
+import {applyClaudeProviderEnv, resolveCliInstallation, bundledCliInstallation} from "./cli-components.mjs";
 import {captureFileCheckpoint, resolveSafeHomePath} from "./safe-file-io.mjs";
 import {historyWindow, historyResponse, readHistoryChunk} from "./session-history.mjs";
 import {interruptClaudeTurn} from "./claude-turn-lifecycle.mjs";
@@ -252,48 +252,15 @@ function buildSessionFingerprint(params, cwd, env, permissionMode, thinkingDispl
 
 async function openSession(params) {
   if (params.trustProject !== true) throw new Error("Confirm that you trust this project before loading its Claude Code configuration");
-  const id = params.resume === undefined ? randomUUID() : uuid(params.resume);
+  const requestedId = params.resume ?? params.sessionId;
+  const id = requestedId === undefined ? randomUUID() : uuid(requestedId);
   if (opening.has(id)) throw new Error("Claude Code 会话正在连接中，请稍候");
   const cwd = await directory(params.cwd);
   const userEnv = await loadEffectiveUserEnv(cwd, process.env.PATH || "").catch(() => ({}));
   const env = {...process.env, ...userEnv, DISABLE_AUTOUPDATER: "1"};
-  if (params.customProvider === true) {
-    // 自定义网关服务商强制隔离宿主 OAuth / AuthToken / 云平台路由变量，防止抢占 ANTHROPIC_API_KEY
-    delete env.CLAUDE_CODE_OAUTH_TOKEN;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-    delete env.CLAUDE_CODE_USE_BEDROCK;
-    delete env.CLAUDE_CODE_USE_VERTEX;
-    delete env.CLAUDE_CODE_USE_FOUNDRY;
-    delete env.ANTHROPIC_CUSTOM_HEADERS;
-  }
-  if (params.apiKey !== undefined) {
-    const key = string(params.apiKey,"API key");
-    if (/[\r\n]/.test(key)) throw new Error("API key contains an invalid newline");
-    env.ANTHROPIC_API_KEY = key;
-  }
-  if (params.oauthToken !== undefined && params.customProvider !== true) {
-    const token = string(params.oauthToken,"OAuth token");
-    if (/[\r\n]/.test(token)) throw new Error("OAuth token contains an invalid newline");
-    env.CLAUDE_CODE_OAUTH_TOKEN = token;
-  }
-  if (params.baseUrl !== undefined) {
-    const endpoint = new URL(string(params.baseUrl,"provider URL"));
-    const localGateway = endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1";
-    if ((endpoint.protocol !== "https:" && !localGateway) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash)
-      throw new Error("Provider URL must use HTTPS (or local 127.0.0.1 gateway) without embedded credentials or query parameters");
-    let base = endpoint.toString().replace(/\/$/,"");
-    if (localGateway && /^\/anthropic\/[a-z0-9_-]+$/i.test(endpoint.pathname)) {
-      base = `${base}/sid/${encodeURIComponent(id)}`;
-    }
-    env.ANTHROPIC_BASE_URL = base;
-  }
+  applyClaudeProviderEnv(env, params, id);
   if (params.customProvider === true && params.model !== undefined) {
-    const customModel = string(params.model,"model",256);
-    env.ANTHROPIC_MODEL = customModel;
-    env.ANTHROPIC_SMALL_FAST_MODEL = customModel;
-    env.ANTHROPIC_DEFAULT_HAIKU_MODEL = customModel;
-    env.ANTHROPIC_DEFAULT_SONNET_MODEL = customModel;
-    env.ANTHROPIC_DEFAULT_OPUS_MODEL = customModel;
+    const customModel = env.ANTHROPIC_MODEL;
     // 非 Anthropic 128k 等小窗口模型在自定义服务商下按比例下调自动压缩触发线，确保在真正触顶前自动压缩。
     if (!env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE) {
       const inferredWin = inferCustomContextWindow(customModel);
@@ -582,10 +549,19 @@ async function dispatch(method, params) {
   if (!initialized) throw new Error("Claude Code bridge has not initialized");
   switch(method) {
     case "session/open": return openSession(params);
+    case "session/hasTranscript": {
+      const id = uuid(params.sessionId);
+      const dir = await directory(params.cwd);
+      const info = await sdk.getSessionInfo(id, {dir});
+      if (info) return {exists: true};
+      const messages = await sdk.getSessionMessages(id, {dir, limit: 1, includeSystemMessages: true});
+      return {exists: messages.length > 0};
+    }
     case "session/close": {
       const id = uuid(params.sessionId);
       const existing = sessions.get(id);
       if (!existing || existing.closed) return {closed: false};
+      if (params.onlyIfIdle && existing.busy) return {closed: false, busy: true};
       closeSession(existing);
       return {closed: true};
     }
@@ -602,6 +578,10 @@ async function dispatch(method, params) {
       };
     }
     case "session/history": return readHistory(params);
+    case "session/info": {
+      const options = params.cwd == null ? {} : {dir: await directory(params.cwd)};
+      return {info: await sdk.getSessionInfo(uuid(params.sessionId), options)};
+    }
     case "session/read": {
       const id=uuid(params.sessionId), limit=params.limit ?? 50, offset=params.offset ?? 0;
       if (!Number.isInteger(limit) || limit<1 || limit>100 || !Number.isInteger(offset) || offset<0) throw new Error("Invalid session history range");

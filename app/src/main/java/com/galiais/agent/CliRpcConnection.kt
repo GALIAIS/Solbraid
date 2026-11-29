@@ -110,7 +110,14 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
         pending[id] = future
         try {
             val timeout = timers.schedule({ pending.remove(id)?.completeExceptionally(java.util.concurrent.TimeoutException("引擎请求超时：$method；执行结果未知，未自动重试。请先核对任务状态")) }, timeoutMs, TimeUnit.MILLISECONDS)
-            future.whenComplete { _, _ -> timeout.cancel(false); pending.remove(id, future) }
+            future.whenComplete { _, failure ->
+                timeout.cancel(false)
+                pending.remove(id, future)
+                if (method == "thread/sample" && !isClosed && (future.isCancelled || failure is java.util.concurrent.TimeoutException)) {
+                    try { request("thread/sample/cancel", JSONObject().put("requestId", id)) }
+                    catch (e: Exception) { android.util.Log.w("GALIAIS", "取消 Codex 标题请求失败", e) }
+                }
+            }
             send(JSONObject().put("id", id).put("method", method).apply { if (params != null) put("params", params) })
         } catch (error: Exception) { pending.remove(id); future.completeExceptionally(closeCause.get() ?: error) }
         return future

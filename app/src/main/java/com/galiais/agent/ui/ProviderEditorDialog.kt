@@ -3,7 +3,6 @@ package com.galiais.agent.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,7 +59,6 @@ import com.galiais.agent.engine.ProviderAuthMode
 import com.galiais.agent.engine.ProviderProtocol
 import com.galiais.agent.engine.maskApiKey
 import com.galiais.agent.engine.newProviderId
-import com.galiais.agent.engine.providerPresets
 import com.galiais.agent.engine.suggestProtocolForUrl
 import com.galiais.agent.engine.validateProviderBaseUrl
 import kotlinx.coroutines.launch
@@ -117,7 +115,7 @@ fun ProviderEditorDialog(
     var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
     var protocol by remember(initial) { mutableStateOf(initial?.protocol ?: ProviderProtocol.OPENAI_CHAT) }
     var customProtocolId by remember(initial) { mutableStateOf(initial?.customProtocolId ?: "") }
-    var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl ?: ProviderProtocol.OPENAI_CHAT.defaultUrl) }
+    var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl.orEmpty()) }
     var authMode by remember(initial) { mutableStateOf(initial?.authMode ?: ProviderAuthMode.BEARER) }
     var apiKey by remember(initial) { mutableStateOf("") }
     val backupKeys = remember(initial) {
@@ -128,9 +126,6 @@ fun ProviderEditorDialog(
     var newBackupKey by remember { mutableStateOf("") }
     var showKey by remember { mutableStateOf(false) }
     var clearKey by remember(initial) { mutableStateOf(false) }
-    var presetCategory by remember { mutableStateOf("all") }
-    var selectedPresetId by remember(initial) { mutableStateOf(initial?.presetId) }
-    var selectedRegionId by remember(initial) { mutableStateOf(initial?.regionId) }
     var chatUrl by remember(initial) { mutableStateOf(initial?.chatUrl ?: "") }
     var responsesUrl by remember(initial) { mutableStateOf(initial?.responsesUrl ?: "") }
     var anthropicUrl by remember(initial) { mutableStateOf(initial?.anthropicUrl ?: "") }
@@ -161,7 +156,6 @@ fun ProviderEditorDialog(
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>?>(null) }
-    val activePreset = remember(selectedPresetId) { providerPresets.firstOrNull { it.id == selectedPresetId } }
     val suggestedProtocol = remember(baseUrl, protocol, customProtocolId) {
         if (customProtocolId.startsWith("plugin:")) null
         else suggestProtocolForUrl(baseUrl)?.takeIf { it != protocol }
@@ -212,8 +206,6 @@ fun ProviderEditorDialog(
             headers = parsePairs(headersText, ':'),
             queryParams = parsePairs(queryText, '='),
             hasApiKey = (initial?.hasApiKey == true && !clearKey) || apiKey.isNotBlank() || backupKeys.isNotEmpty(),
-            presetId = selectedPresetId,
-            regionId = selectedRegionId,
             chatUrl = if (protocol == ProviderProtocol.OPENAI_CHAT) "" else chatUrl.trim(),
             responsesUrl = if (protocol == ProviderProtocol.OPENAI_RESPONSES) "" else responsesUrl.trim(),
             anthropicUrl = if (protocol == ProviderProtocol.ANTHROPIC_MESSAGES) "" else anthropicUrl.trim(),
@@ -254,79 +246,6 @@ fun ProviderEditorDialog(
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (initial == null) {
-                    Text("快速预设（${providerPresets.size} 个官方/套餐/中转）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("all" to "全部", "vendor" to "官方模型商", "plan" to "Token/Coding 套餐", "relay" to "中转聚合", "local" to "本地").forEach { (cid, label) ->
-                            SelectableChip(text = label, selected = presetCategory == cid, onClick = { presetCategory = cid })
-                        }
-                    }
-                    val visiblePresets = remember(presetCategory) {
-                        if (presetCategory == "all") providerPresets else providerPresets.filter { it.category == presetCategory }
-                    }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        visiblePresets.forEach { preset ->
-                            SelectableChip(
-                                text = preset.label,
-                                selected = selectedPresetId == preset.id,
-                                onClick = {
-                                    selectedPresetId = preset.id
-                                    selectedRegionId = preset.regions.firstOrNull()?.id
-                                    name = preset.name
-                                    protocol = preset.protocol
-                                    customProtocolId = ""
-                                    baseUrl = preset.baseUrl
-                                    authMode = preset.authMode
-                                    chatUrl = if (preset.protocol == ProviderProtocol.OPENAI_CHAT) "" else preset.chatUrl
-                                    responsesUrl = if (preset.protocol == ProviderProtocol.OPENAI_RESPONSES) "" else preset.responsesUrl
-                                    anthropicUrl = if (preset.protocol == ProviderProtocol.ANTHROPIC_MESSAGES) "" else preset.anthropicUrl
-                                    geminiUrl = if (preset.protocol == ProviderProtocol.GOOGLE_GEMINI) "" else preset.geminiUrl
-                                    syncBillingDefaults(preset.billingKind)
-                                    models.clear()
-                                    models.addAll(preset.sampleModels)
-                                },
-                            )
-                        }
-                    }
-                    activePreset?.takeIf { it.note.isNotBlank() }?.let { p ->
-                        Text(p.note, style = MaterialTheme.typography.bodySmall, color = G.accent)
-                    }
-                }
-                activePreset?.takeIf { it.regions.isNotEmpty() }?.let { p ->
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("区域 / 套餐方案（${p.label}）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            p.regions.forEach { region ->
-                                SelectableChip(
-                                    text = region.label,
-                                    selected = selectedRegionId == region.id,
-                                    onClick = {
-                                        selectedRegionId = region.id
-                                        val nextProto = when {
-                                            region.responsesUrl.isNotBlank() -> ProviderProtocol.OPENAI_RESPONSES
-                                            region.chatUrl.isNotBlank() -> ProviderProtocol.OPENAI_CHAT
-                                            region.anthropicUrl.isNotBlank() -> ProviderProtocol.ANTHROPIC_MESSAGES
-                                            else -> ProviderProtocol.GOOGLE_GEMINI
-                                        }
-                                        protocol = nextProto
-                                        customProtocolId = ""
-                                        baseUrl = region.responsesUrl.ifBlank { region.chatUrl.ifBlank { region.anthropicUrl.ifBlank { region.geminiUrl } } }
-                                        chatUrl = if (nextProto == ProviderProtocol.OPENAI_CHAT) "" else region.chatUrl
-                                        responsesUrl = if (nextProto == ProviderProtocol.OPENAI_RESPONSES) "" else region.responsesUrl
-                                        anthropicUrl = if (nextProto == ProviderProtocol.ANTHROPIC_MESSAGES) "" else region.anthropicUrl
-                                        geminiUrl = if (nextProto == ProviderProtocol.GOOGLE_GEMINI) "" else region.geminiUrl
-                                        if (region.billingKind.isNotBlank()) syncBillingDefaults(region.billingKind)
-                                        if (region.sampleModels.isNotEmpty() && initial == null) {
-                                            models.clear()
-                                            models.addAll(region.sampleModels)
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(80) },
@@ -355,10 +274,8 @@ fun ProviderEditorDialog(
                                     title = item.label,
                                     selected = customProtocolId.isBlank() && protocol == item,
                                     onClick = {
-                                        val prevDefault = protocol.defaultUrl
                                         protocol = item
                                         customProtocolId = ""
-                                        if (baseUrl.isBlank() || baseUrl == prevDefault) baseUrl = item.defaultUrl
                                         authMode = item.defaultAuth
                                         protocolMenu = false
                                     },
@@ -403,17 +320,7 @@ fun ProviderEditorDialog(
 
                 OutlinedTextField(
                     value = baseUrl,
-                    onValueChange = { raw ->
-                        val next = raw.trim()
-                        if (next != baseUrl) {
-                            baseUrl = next
-                            // 修改主 Base URL 时清空预设自带的多协议覆盖端点，防止旧厂商地址静默劫持请求。
-                            responsesUrl = ""
-                            chatUrl = ""
-                            anthropicUrl = ""
-                            geminiUrl = ""
-                        }
-                    },
+                    onValueChange = { baseUrl = it.trim() },
                     label = { Text("API 地址（Base URL）") },
                     singleLine = true,
                     shape = D.fieldShape,
@@ -653,7 +560,7 @@ fun ProviderEditorDialog(
                     initiallyOpen = modelMapText.isNotBlank(),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("每行「原模型 -> 目标模型」（支持 * 通配符），便于用 Claude/Codex 默认模型名映射到第三方模型。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("每行填写「原模型 -> 目标模型」，支持通配符 *。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         val firstModel = models.firstOrNull().orEmpty()
                         if (firstModel.isNotBlank()) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -690,7 +597,7 @@ fun ProviderEditorDialog(
                     initiallyOpen = false,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("留空时网关自动通过主协议转换；若服务商另提供其他原生协议地址，可在此单独指定以直通免转换。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("留空时使用主协议转换。服务商提供其他协议的独立地址时，可在此填写。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         if (protocol != ProviderProtocol.OPENAI_RESPONSES) {
                             OutlinedTextField(value = responsesUrl, onValueChange = { responsesUrl = it.trim() }, label = { Text("OpenAI Responses 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
@@ -899,7 +806,8 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
             }
             item {
                 TagPill("全选当前", fg = G.accent, bg = G.accentContainer, onClick = {
-                    filtered.take(60).forEach { if (it !in selected) selected.add(it) }
+                    val existingSelection = selected.toHashSet()
+                    selected.addAll(filtered.filterNot(existingSelection::contains))
                 })
             }
             if (selected.isNotEmpty()) {

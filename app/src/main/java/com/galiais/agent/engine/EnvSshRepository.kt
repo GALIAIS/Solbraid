@@ -32,6 +32,7 @@ class EnvSshRepository(
     private val runtime: RuntimeClient,
     private val settings: AppSettings,
     private val onNotify: (String) -> Unit,
+    prepareNativeCli: suspend (ConversationKey) -> JSONObject,
     private val onReloadCodexMcp: suspend () -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -64,6 +65,7 @@ class EnvSshRepository(
         sshEngine = nativeSsh,
         allHostsProvider = { sshHostsFlow.value },
         prepareLocalRuntime = { syncBeforeLaunch() },
+        prepareNativeCli = prepareNativeCli,
         onNotify = onNotify,
     )
 

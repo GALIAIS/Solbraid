@@ -165,13 +165,14 @@ class AgentHubController(val repo: ConversationRepository) {
     fun adapterFor(kind: EngineKind): UniversalAgentAdapter =
         adapters.getOrPut(kind.id) { UniversalAgentAdapter(this, kind) }
 
-    suspend fun listAllSessions(): List<ConversationSummary> {
-        if (!runtime.hubAvailable) return emptyList()
+    data class SessionList(val sessions: List<ConversationSummary>, val unreadableCount: Int)
+
+    suspend fun listAllSessions(): SessionList {
         val res = runtime.hubRequest("sessions/list", JSONObject())
         val activeDriverNames = repo.extensions.hostPlugins.value.drivers
             .filter { it.executable && it.id.isNotBlank() }
             .associate { it.id to it.name.ifBlank { it.id } }
-        return res.arr("sessions").objects().mapNotNull { s ->
+        val sessions = res.getJSONArray("sessions").objects().mapNotNull { s ->
             val agentId = s.str("agentId")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val id = s.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val known = AgentCatalog.find(agentId)
@@ -185,6 +186,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 running = s.optBoolean("running"),
             )
         }
+        return SessionList(sessions, res.optInt("unreadableCount"))
     }
 
     fun isInstalled(agentId: String): Boolean {
@@ -518,6 +520,7 @@ class AgentHubController(val repo: ConversationRepository) {
     internal fun providerPayload(agentId: String, providerId: String?, model: String?): JSONObject? {
         val pid = providerId ?: return null
         val p = settings.state.value.provider(pid) ?: error("${EngineKind.of(agentId).label} 会话使用的服务商已删除，请重新选择")
+        require(p.enabled) { "所选服务商已停用" }
         return jsonOf("id" to p.id, "model" to (model ?: p.models.firstOrNull()))
     }
 
@@ -632,7 +635,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 efforts = m.arr("efforts").strings(),
             )
         }
-        val models = if (key.engine.id == "antigravity") canonicalizeAgyModels(rawModels) else rawModels
+        val models = if (key.engine.id == "antigravity" && session.str("providerId") == null) canonicalizeAgyModels(rawModels) else rawModels
         if (models.isNotEmpty()) availableModels[key] = models
 
         val modes = session.optJSONArray("availableModes")?.objects().orEmpty().mapNotNull { m ->
@@ -1431,6 +1434,9 @@ class AgentHubController(val repo: ConversationRepository) {
         if (agentId.isBlank() || sessionId.isBlank()) return
         val key = ConversationKey(EngineKind.of(agentId), sessionId)
         when (params.optString("kind")) {
+            "session-title" -> params.str("title")?.takeIf { it.isNotBlank() && repo.state(key) != null }?.let { title ->
+                repo.update(key) { it.copy(summary = it.summary.copy(title = title)) }
+            }
             "notice" -> repo.upsertItem(key, TimelineItem.Notice("notice-" + newId(), params.optString("text"), params.optBoolean("error")))
             "thought-reset" -> {
                 closeActiveThought(key)
@@ -1987,9 +1993,10 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val session = res.getJSONObject("session")
         val (items, restoredSteps) = mapHistory(key, session)
         val restoredPlanExpl = session.str("planExplanation")
-        val rawModel = session.str("model") ?: settings.state.value.agentModels[kind.id]
-        val providerId = if (session.has("providerId")) session.str("providerId") else settings.state.value.agentProviders[kind.id]
-        val (model, splitEff) = if (kind.id == "antigravity" && providerId == null) hub.splitAgyModelEffort(rawModel) else (rawModel to null)
+        // 会话记录是服务商与模型的唯一来源，不用当前全局默认值冒充历史会话的配置。
+        val providerId = session.str("providerId")
+        val rawModel = session.str("model")
+        val (model, splitEff) = if (kind.id == "antigravity" && providerId == null) hub.splitAgyModelEffort(rawModel) else rawModel to null
         val mode = session.str("mode") ?: if (kind.id == "antigravity") settings.state.value.antigravityPermissionMode else "default"
         val effort = session.str("effort") ?: splitEff ?: hub.configOptionsOf(key).firstOrNull { it.id == "thought_level" }?.currentValue
         hub.updateSessionMetadata(key, session)
@@ -1997,7 +2004,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         repo.update(key) { state ->
             state.copy(
                 summary = state.summary.copy(
-                    title = session.str("title") ?: state.summary.title,
+                    title = if (before?.summary?.title == state.summary.title) session.str("title") ?: state.summary.title else state.summary.title,
                     cwd = session.str("cwd") ?: state.summary.cwd,
                 ),
                 items = state.mergeHistoryItems(before, items),
@@ -2008,7 +2015,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                 running = if (before?.running != state.running) state.running else session.optBoolean("running"),
                 providerId = providerId,
                 model = model,
-                effort = if (providerId != null) session.str("effort") else resolvedEffort ?: state.effort,
+                effort = if (providerId != null) session.str("effort") else resolvedEffort,
                 permissionMode = mode,
                 remoteSessionId = session.str("remoteSessionId"),
                 additionalDirectories = session.arr("additionalDirectories").strings().ifEmpty { state.additionalDirectories },
@@ -2151,7 +2158,10 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val resolvedModel = options.model
             ?: st.agentModels[kind.id].takeIf { resolvedProviderId == st.agentProviders[kind.id] }
             ?: st.provider(resolvedProviderId)?.models?.firstOrNull()
-        if (resolvedProviderId != null) repo.syncProvidersNow()
+        if (resolvedProviderId != null) {
+            require(!resolvedModel.isNullOrBlank()) { "请填写服务商的模型 ID" }
+            repo.syncProvidersNow()
+        }
         repo.envSsh.syncBeforeLaunch()
         val directApiKey = if (resolvedProviderId == null && kind.id == "antigravity") settings.antigravityApiKey() else null
         val defaultMode = if (kind.id == "antigravity") st.antigravityPermissionMode else null
@@ -2216,7 +2226,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                 focusText = null,
                 turnDiff = null,
                 summary = st.summary.copy(
-                    title = if (st.summary.title in setOf("新会话", "未命名会话")) preview else st.summary.title,
+                    title = if (kind.id != "antigravity" && st.summary.title in setOf("新会话", "未命名会话")) preview else st.summary.title,
                     updatedAt = System.currentTimeMillis(),
                 ),
             )
@@ -2319,9 +2329,9 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
 
     override suspend fun models(key: ConversationKey?): List<ModelOption> {
         val pid = if (key != null) repo.state(key)?.providerId else settings.state.value.agentProviders[kind.id]
-        val p = settings.state.value.provider(pid)
-        if (p != null) {
-            return p.models.map { ModelOption(it, it, p.name, efforts = p.reasoningEffortsFor(it)) }
+        if (pid != null) {
+            val p = settings.state.value.provider(pid)?.takeIf { it.enabled } ?: return emptyList()
+            return p.configuredModels()
         }
         val fromHub = hub.modelsOf(key)
         if (fromHub.isNotEmpty()) return fromHub
@@ -2342,7 +2352,8 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         }
         if (targetProvider != null) repo.syncProvidersNow()
         val resolvedModel = model?.takeIf { it.isNotBlank() } ?: targetProvider?.models?.firstOrNull()
-        runtime.hubRequest("sessions/setProvider", jsonOf("agentId" to kind.id, "sessionId" to key.id,
+        require(targetProvider == null || resolvedModel != null) { "请填写目标服务商的模型 ID" }
+        val result = runtime.hubRequest("sessions/setProvider", jsonOf("agentId" to kind.id, "sessionId" to key.id,
             "providerId" to (providerId ?: JSONObject.NULL), "model" to (resolvedModel ?: JSONObject.NULL)))
         hub.clearSessionModelCache(key)
         val nextWin = inferModelContextWindow(resolvedModel)
@@ -2350,7 +2361,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
             st.copy(
                 providerId = providerId,
                 model = resolvedModel,
-                effort = if (providerId != null) null else st.effort,
+                effort = result.str("effort"),
                 tokenUsage = st.tokenUsage?.let { u -> if (nextWin != null) u.copy(contextWindow = nextWin) else u },
             )
         }

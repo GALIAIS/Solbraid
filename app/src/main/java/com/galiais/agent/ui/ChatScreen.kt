@@ -204,7 +204,7 @@ fun ChatScreen(
     onReplaceConversation: (ConversationKey) -> Unit = onOpenConversation,
     onOpenDirectory: (String) -> Unit = {},
     onRevealFile: (FileRevealRequest) -> Unit = {},
-    onOpenNativeTui: (cwd: String, command: String, onClosed: () -> Unit) -> Unit = { _, _, _ -> },
+    onOpenNativeTui: (cwd: String, onClosed: () -> Unit) -> Unit = { _, _ -> },
 ) {
     val stateHolder = remember(key) { app.conversations.observeConversation(key) }.collectAsState(initial = app.conversations.state(key))
     val state = stateHolder.value
@@ -246,7 +246,7 @@ fun ChatScreen(
     var pendingEditConfirm by remember(key) { mutableStateOf<PendingEditResend?>(null) }
     var editRewindClaudeFiles by remember(key) { mutableStateOf(false) }
     var editSubmitting by remember(key) { mutableStateOf(false) }
-    var models by remember(key.engine, state?.providerId) { mutableStateOf<List<ModelOption>>(emptyList()) }
+    var models by remember(key, state?.providerId) { mutableStateOf<List<ModelOption>>(emptyList()) }
     var dynamicCommands by remember(key) { mutableStateOf<List<SlashCommand>>(emptyList()) }
     var inlineFileMatches by remember { mutableStateOf<List<FuzzyMatch>>(emptyList()) }
     var permissionMenu by remember { mutableStateOf(false) }
@@ -444,11 +444,14 @@ fun ChatScreen(
     }
     androidx.compose.runtime.DisposableEffect(key) {
         app.conversations.setActiveConversation(key)
-        onDispose { app.conversations.setActiveConversation(null) }
+        onDispose { app.conversations.clearActiveConversation(key) }
     }
     LaunchedEffect(key, runtime.ready) { if (runtime.ready) app.conversations.open(key) }
-    LaunchedEffect(key.engine, runtime.ready, state?.providerId, settings.providers, showModelPopover, showModelSheet) {
-        if (!runtime.ready) { models = emptyList(); return@LaunchedEffect }
+    LaunchedEffect(key, runtime.ready, state?.loaded, state?.providerId, activeProvider, showModelPopover, showModelSheet) {
+        if (!runtime.ready || state?.loaded != true || (state.providerId != null && activeProvider?.enabled != true)) {
+            models = emptyList()
+            return@LaunchedEffect
+        }
         if (models.isEmpty() && !showModelPopover && !showModelSheet) kotlinx.coroutines.delay(240L)
         models = try { app.conversations.adapter(key.engine).models(key) }
         catch (cancel: CancellationException) { throw cancel }
@@ -473,7 +476,7 @@ fun ChatScreen(
 
     val effectiveModels = when {
         models.isNotEmpty() -> models
-        activeProvider != null -> activeProvider.models.map { ModelOption(it, it) }
+        state?.providerId != null -> activeProvider?.takeIf { it.enabled }?.configuredModels().orEmpty()
         key.engine == EngineKind.CLAUDE -> claudeFallbackModels
         else -> emptyList()
     }
@@ -1097,13 +1100,7 @@ fun ChatScreen(
     }
 
     fun launchNativeTui() {
-        val targetCwd = cwd ?: settings.defaultCwd
-        val cmd = app.conversations.buildNativeTuiCommand(key)
-        if (cmd == null) {
-            app.conversations.notify("此会话还没有 Antigravity 原生会话 ID")
-            return
-        }
-        onOpenNativeTui(targetCwd, cmd) {
+        onOpenNativeTui(cwd ?: settings.defaultCwd) {
             if (app.conversations.state(key) != null) app.conversations.open(key, reload = true)
         }
     }
@@ -1120,7 +1117,10 @@ fun ChatScreen(
             "reload" -> showClaudeReloadSheet = true
             "add-dir" -> showAddDirDialog = true
             "doctor" -> showDiagnosticsSheet = true
-            "tui" -> launchNativeTui()
+            "tui" -> {
+                app.settings.setConversationDraft(key.route, "")
+                launchNativeTui()
+            }
             "plan" -> {
                 if (key.engine == EngineKind.CODEX) {
                     val next = if (effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode) == "plan") "default" else "plan"
@@ -1362,7 +1362,7 @@ fun ChatScreen(
                     ) {
                         Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.warning, modifier = Modifier.size(16.dp))
                         Text(
-                            if (deleted) "此会话绑定的服务商已被删除，继续发送将失败。" else "此会话服务商「${activeProvider.name}」已停用。",
+                            if (deleted) "此会话的服务商不可用，请重新选择。" else "服务商「${activeProvider.name}」已停用。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.ink,
                             modifier = Modifier.weight(1f),
@@ -2884,6 +2884,7 @@ fun ChatScreen(
                     providerId = pid,
                     model = m,
                     onMigrated = { nextKey ->
+                        app.conversations.keepComposerForSwitch(nextKey, draftValue.text, attachments.toList())
                         showModelSheet = false
                         onReplaceConversation(nextKey)
                     },
@@ -3663,7 +3664,7 @@ private fun ModelSwitcherPopoverContent(
                     onClick = { onSelectModel(currentModel) },
                 )
             }
-            models.forEach { opt ->
+            models.take(12).forEach { opt ->
                 GaliaisMenuRow(
                     title = opt.label,
                     subtitle = opt.id.takeIf { it != opt.label },
@@ -3673,7 +3674,7 @@ private fun ModelSwitcherPopoverContent(
             }
             if (models.isEmpty() && activeProvider != null) {
                 Text(
-                    "该服务商尚未预设模型，可点击下方指定。",
+                    "该服务商尚未配置模型。",
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkMuted,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),

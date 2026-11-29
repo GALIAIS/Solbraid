@@ -97,7 +97,6 @@ private data class TerminalLaunchRequest(
     val cwd: String,
     val sshHost: SshHostConfig? = null,
     val initialSessionId: String? = null,
-    val initialCommand: String? = null,
     val conversation: ConversationKey? = null,
     val onClosed: (() -> Unit)? = null,
 )
@@ -158,7 +157,7 @@ fun GaliaisApp(app: GaliaisApplication) {
     var pendingFileReveal by remember { mutableStateOf<FileRevealRequest?>(null) }
     var terminalRequest by remember { mutableStateOf<TerminalLaunchRequest?>(null) }
     val openTerminal: (cwd: String, sshHost: SshHostConfig?, initialSessionId: String?, onClosed: (() -> Unit)?) -> Unit = { cwd, sshHost, sessionId, onClosed ->
-        terminalRequest = TerminalLaunchRequest(cwd, sshHost, sessionId, initialCommand = null, onClosed = onClosed)
+        terminalRequest = TerminalLaunchRequest(cwd, sshHost, sessionId, onClosed = onClosed)
         safeNavigate("terminal")
     }
 
@@ -497,8 +496,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                         cwd = req?.cwd ?: settings.defaultCwd,
                         sshHost = req?.sshHost,
                         initialSessionId = req?.initialSessionId,
-                        initialCommand = req?.initialCommand,
-                        conversationRoute = req?.conversation?.route,
+                        conversation = req?.conversation,
                         onDismiss = {
                             req?.onClosed?.invoke()
                             safePopBack()
@@ -565,8 +563,11 @@ fun GaliaisApp(app: GaliaisApplication) {
                         onBack = ::safePopBack,
                         onOpenConversation = openConversation,
                         onReplaceConversation = { nextKey ->
-                            navigation.popBackStack()
-                            safeNavigate("chat/${nextKey.route}")
+                            if (navigation.currentBackStackEntry == entry) {
+                                navigation.navigate("chat/${nextKey.route}") {
+                                    popUpTo(entry.destination.id) { inclusive = true }
+                                }
+                            }
                         },
                         onRevealFile = { target ->
                             pendingBrowseDir = null
@@ -580,12 +581,9 @@ fun GaliaisApp(app: GaliaisApplication) {
                             tab = 2
                             navigation.popBackStack("home", inclusive = false)
                         },
-                        onOpenNativeTui = { tuiCwd, cmd, onClosed ->
+                        onOpenNativeTui = { tuiCwd, onClosed ->
                             terminalRequest = TerminalLaunchRequest(
                                 cwd = tuiCwd,
-                                sshHost = null,
-                                initialSessionId = null,
-                                initialCommand = cmd,
                                 conversation = key,
                                 onClosed = onClosed,
                             )

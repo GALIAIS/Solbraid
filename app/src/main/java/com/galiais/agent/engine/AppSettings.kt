@@ -42,6 +42,7 @@ data class SettingsState(
     val antigravityTransport: String = "acp",
     val artifactsModeEnabled: Boolean = true,
     val providers: List<CustomProvider> = emptyList(),
+    val accountProviders: List<CustomProvider> = emptyList(),
     val routingGroups: List<RoutingGroup> = emptyList(),
     /** Codex 审批策略：on-request（按需询问）、untrusted（严格询问）或 never（完全访问）。 */
     val approvalPolicy: String = "on-request",
@@ -116,6 +117,7 @@ data class SettingsState(
     val effectiveRuntimeMode: String get() = runtimeMode ?: RUNTIME_MODE_ROOT
     fun provider(id: String?): CustomProvider? = id?.let { target ->
         providers.firstOrNull { it.id == target }
+            ?: accountProviders.firstOrNull { it.id == target }
             ?: routingGroups.firstOrNull { it.virtualProviderId == target }?.let { g ->
                 CustomProvider(
                     id = g.virtualProviderId,
@@ -128,7 +130,8 @@ data class SettingsState(
                 )
             }
     }
-    fun allSelectableProviders(): List<CustomProvider> = providers.filter { it.enabled } + routingGroups.filter { it.targets.isNotEmpty() }.mapNotNull { provider(it.virtualProviderId) }
+    fun allSelectableProviders(): List<CustomProvider> = providers.filter { it.enabled } + accountProviders +
+        routingGroups.filter { it.targets.isNotEmpty() }.mapNotNull { provider(it.virtualProviderId) }
     fun defaultProviderIdFor(agent: EngineKind): String? = when (agent.id) {
         "codex" -> codexProviderId
         "claude" -> claudeProviderId
@@ -433,6 +436,8 @@ val ANTIGRAVITY_EFFORTS = setOf("low", "medium", "high", "xhigh", "max")
 /** 应用设置：普通项存 SharedPreferences，密钥（含所有自定义服务商 API Key）均用 Android Keystore AES-GCM 加密后保存。 */
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("galiais-settings", Context.MODE_PRIVATE)
+    private val providerKeyCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private var catalogCache: Pair<String?, List<CustomProvider>> = null to emptyList()
     private val stateFlow = MutableStateFlow(run {
         if (prefs.contains("codex.sandbox")) {
             // 旧“只读”选项实际使用严格审批，迁移时保留该行为。
@@ -448,8 +453,6 @@ class AppSettings(context: Context) {
         load()
     })
     val state: StateFlow<SettingsState> = stateFlow.asStateFlow()
-
-    private val providerKeyCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     private fun cachedProviderKeyCount(id: String): Int =
         providerKeyCountCache.getOrPut(id) { providerApiKeys(id).size }
@@ -518,7 +521,8 @@ class AppSettings(context: Context) {
     private fun load(): SettingsState {
         val providers = loadProviders()
         val routingGroups = loadRoutingGroups()
-        val ids = providers.map { it.id }.toSet() + routingGroups.map { it.virtualProviderId }.toSet()
+        val accountProviders = loadProviderCatalog()
+        val ids = providers.map { it.id }.toSet() + accountProviders.map { it.id } + routingGroups.map { it.virtualProviderId }
         val customAgents = loadCustomAgents()
         val defaultCwd = prefs.getString("defaultCwd", DEFAULT_WORKSPACE)!!
         return SettingsState(
@@ -546,6 +550,7 @@ class AppSettings(context: Context) {
             antigravityTransport = prefs.getString("antigravity.transport", "acp")?.takeIf { it in setOf("acp", "stream-json") } ?: "acp",
             artifactsModeEnabled = prefs.getBoolean("chat.artifactsMode", true),
             providers = providers,
+            accountProviders = accountProviders,
             routingGroups = routingGroups,
             approvalPolicy = prefs.getString("codex.approvalPolicy", "on-request")?.takeIf { it in CODEX_APPROVAL_POLICIES } ?: "on-request",
             approvalsReviewer = prefs.getString("codex.approvalsReviewer", "user")?.takeIf { it in CODEX_APPROVAL_REVIEWERS } ?: "user",
@@ -883,6 +888,7 @@ class AppSettings(context: Context) {
     fun untrust(project: String) = edit { putStringSet("claude.trusted", stateFlow.value.trustedProjects - project) }
 
     fun saveProvider(provider: CustomProvider, apiKey: String? = null, clearKey: Boolean = false, apiKeysPool: List<String>? = null) {
+        require(!MANAGED_PROVIDER_ID.matches(provider.id)) { "该标识由服务商中心管理" }
         require(provider.name.isNotBlank() && provider.name.length <= 80) { "请填写服务商名称（不超过 80 字）" }
         require(Regex("^[a-z0-9_-]{1,64}$", RegexOption.IGNORE_CASE).matches(provider.id)) { "服务商标识无效" }
         val normalizedUrl = validateProviderBaseUrl(provider.baseUrl)
@@ -934,6 +940,27 @@ class AppSettings(context: Context) {
             }
         }
     }
+
+    private fun loadProviderCatalog(): List<CustomProvider> {
+        val raw = prefs.getString(providerCatalogKey(), null)
+        if (catalogCache.first != raw) {
+            val parsed = try { parseProviderCatalog(JSONArray(raw ?: "[]")) }
+            catch (e: org.json.JSONException) { android.util.Log.w("GALIAIS", "读取服务商目录缓存失败", e); emptyList() }
+            catch (e: IllegalArgumentException) { android.util.Log.w("GALIAIS", "服务商目录缓存无效", e); emptyList() }
+            catalogCache = raw to parsed
+        }
+        return catalogCache.second
+    }
+
+    fun saveProviderCatalog(encoded: String, providers: List<CustomProvider>) {
+        val key = providerCatalogKey()
+        if (prefs.getString(key, null) == encoded) return
+        catalogCache = encoded to providers
+        edit { putString(key, encoded) }
+    }
+
+    private fun providerCatalogKey() = "providers.catalog." + (prefs.getString("runtime.mode", null) ?: RUNTIME_MODE_ROOT)
+    fun hasProviderCatalog(): Boolean = prefs.contains(providerCatalogKey())
 
     fun moveProvider(id: String, delta: Int) {
         val list = stateFlow.value.providers.toMutableList()

@@ -308,7 +308,7 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
     return entry;
   };
 
-  async function openPty({cwd, cols = 80, rows = 24, sshHostId = null, sshAlias = null, remoteCwd = "", streamOnly = false} = {}) {
+  async function openPty({cwd, cols = 80, rows = 24, sshHostId = null, sshAlias = null, remoteCwd = "", streamOnly = false, nativeCli = null} = {}, prepareNativeCli) {
     dimensions(cols, rows);
     if (sessions.size + opening >= MAX_SESSIONS) throw new Error("终端已达 8 个，请先结束不用的会话");
     opening++;
@@ -325,9 +325,12 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
         serializer = new SerializeAddon();
         terminal.loadAddon(serializer);
       }
-      let env = {...(preparePtyEnv ? await preparePtyEnv(target) : baseEnv(null, null)), TERM: "xterm-256color", COLORTERM: "truecolor", COLUMNS: String(cols), LINES: String(rows)};
-      delete env.NO_COLOR;
       tempDir = await fs.mkdtemp("/tmp/solbraid-pty-");
+      if (nativeCli && (sshHostId || sshAlias || !prepareNativeCli)) throw new Error("原生 CLI 需要本地终端");
+      const cli = nativeCli ? await prepareNativeCli(target, nativeCli) : null;
+      const shellEnv = cli ? cli.env : (preparePtyEnv ? await preparePtyEnv(target) : baseEnv(null, null));
+      let env = {...shellEnv, TERM: "xterm-256color", COLORTERM: "truecolor", COLUMNS: String(cols), LINES: String(rows)};
+      delete env.NO_COLOR;
       const profileFile = path.join(home, ".galiais", "env", "profile.sh");
       let argv = ["/bin/bash", "-i"];
       let commandStr = "/bin/bash -i";
@@ -340,6 +343,9 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
         argv = ["/bin/sh", "-c", launch.command];
         env = launch.env;
         cleanup = launch.cleanup;
+      } else if (cli) {
+        argv = cli.argv;
+        commandStr = argv.map(quote).join(" ");
       } else {
         const rcFile = path.join(tempDir, "bashrc");
         const userRc = path.join(home, ".bashrc");
