@@ -245,13 +245,61 @@ class VmRuntimeService : Service() {
     }
 
     private fun runtimeMain(mode: String) {
+        val checkpoint = RuntimeCheckpoint(this, mode)
+        var recovered = checkpoint.useBaseline
+        try {
+            startRuntimeVersion(mode, checkpoint, recovered)
+        } catch (first: Exception) {
+            if (recovered || firstTimeSetup || !checkpoint.changed || cancelled.get() || stopping.get()) throw first
+            // 同一份新组件先冷启动重试，瞬时断连不会直接进入安全模式。
+            try {
+                closeStartupConnections(mode)
+                startRuntimeVersion(mode, checkpoint, false)
+            } catch (second: Exception) {
+                if (cancelled.get() || stopping.get()) throw second
+                update("preparing", "新组件启动失败，正在尝试上次可用版本", progress = 0.25f, step = 1, label = "恢复运行组件")
+                try {
+                    closeStartupConnections(mode, stopDaemons = false)
+                    checkpoint.restore(File(filesDir, "vm-runtime")) { cancelled.get() }
+                    syncHotRuntimeScripts(mode)
+                    if (daemonPresent(mode)) stopMuxDaemons(mode)
+                    startRuntimeVersion(mode, checkpoint, true, restored = true)
+                    recovered = true
+                } catch (fallback: Exception) {
+                    throw IllegalStateException("新组件启动失败：${second.message}；上次可用版本启动失败：${fallback.message}", fallback)
+                }
+            }
+        }
+        if (stopping.get() || cancelled.get() || state != "ready") return
+        try {
+            checkpoint.markReady(recovered)
+        } catch (error: Exception) {
+            update("ready", "$message；无法保存启动恢复记录：${error.message}", progress = 1f)
+        }
+    }
+
+    private fun closeStartupConnections(mode: String, stopDaemons: Boolean = true) {
+        agentHub?.close(); agentHub = null
+        claude?.close(); claude = null
+        engine?.close(); engine = null
+        gateway?.close(); gateway = null
+        synchronized(serverRequests) { serverRequests.clear(); serverRequestBytes = 0 }
+        reattached = false
+        if (stopDaemons && daemonPresent(mode)) stopMuxDaemons(mode)
+    }
+
+    private fun startRuntimeVersion(mode: String, checkpoint: RuntimeCheckpoint, recovered: Boolean, restored: Boolean = false) {
+        check(!cancelled.get()) { "启动已取消" }
         writeNativeLibMarker()
         if (mode == RUNTIME_MODE_PROOT) {
             check(LinuxRuntime.prootBinariesPresent(this)) { "安装包缺少内置 PRoot 用户态引擎（libproot.so）" }
         }
         update("preparing", if (firstTimeSetup) "正在准备安装文件" else "正在检查本地运行环境",
             progress = if (firstTimeSetup) 0.05f else 0.18f, step = 1, label = if (firstTimeSetup) "安装 Linux 系统" else "检查运行环境")
-        copyRuntimeAssets()
+        if (!restored) {
+            if (recovered) checkpoint.restore(File(filesDir, "vm-runtime")) { cancelled.get() }
+            else copyRuntimeAssets()
+        }
         val linux = LinuxRuntime(this, mode)
         linux.syncResolvConf(installControl)
         if (linux.ready && linux.vmProvisioned && (daemonPresent(mode) || linux.hasAnyMuxArtifacts())) {
@@ -259,7 +307,7 @@ class VmRuntimeService : Service() {
             if (daemonPresent(mode) && linux.daemonGenerationMatches(applicationInfo.nativeLibraryDir)) {
                 reattached = true
                 update("starting-engine", "正在重新连接后台引擎", progress = 0.68f, step = 2, label = "连接引擎")
-                startEngine(mode)
+                startEngine(mode, recovered = recovered)
                 return
             }
             // APK 覆盖安装升级后 nativeLibraryDir 已变更，旧后台引擎已无法继续服务新版本，自动无缝重启并刷新组件。
@@ -271,7 +319,7 @@ class VmRuntimeService : Service() {
             check(!cancelled.get()) { "已取消运行环境更新" }
         }
         prepare(linux)
-        startEngine(mode)
+        startEngine(mode, recovered = recovered)
     }
 
     fun observe(callback: (RuntimePacket) -> Unit): AutoCloseable {
@@ -711,7 +759,7 @@ class VmRuntimeService : Service() {
             if (tail.length > 16384) tail.delete(0, tail.length - 16384)
         }
     }
-    private fun startEngine(mode: String, retriedFallback: Boolean = false) {
+    private fun startEngine(mode: String, retriedFallback: Boolean = false, recovered: Boolean = false) {
         if (stopping.get() || engine != null) return
         val engStep = if (firstTimeSetup) 3 else 2
         val proot = mode == RUNTIME_MODE_PROOT
@@ -742,17 +790,15 @@ class VmRuntimeService : Service() {
                     if (proot) "launch-claude-proot.sh" else "launch-claude.sh", mode).also { claude = it }
             }
             val claudeInfo = claudeConnection.start()
+            connecting = "Agent 服务"
             update("starting-engine", "正在启动 Agent 服务", progress = 0.98f, step = engStep, label = "连接 Agent 引擎")
-            val hubInfo = try {
+            val hubInfo = run {
                 val hubConnection = synchronized(processLock) {
                     if (stopping.get()) return
                     CliRpcConnection(this, { engineEvent("agent-hub", it) }, ::hubDisconnected,
                         if (proot) "launch-agent-hub-proot.sh" else "launch-agent-hub.sh", mode).also { agentHub = it }
                 }
                 hubConnection.start()
-            } catch (_: Exception) {
-                agentHub = null
-                JSONObject().put("error", "unavailable")
             }
             engineInfo = JSONObject().put("codex", codexInfo).put("claude", claudeInfo).put("gateway", gatewayInfo).put("agentHub", hubInfo).toString()
             if (!stopping.get()) {
@@ -760,6 +806,7 @@ class VmRuntimeService : Service() {
                 wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
                 val modeTag = if (proot) "免 Root" else "Root"
                 val readyText = when {
+                    recovered -> "$modeTag 环境已就绪（安全模式）"
                     restoredSnapshot -> "$modeTag 环境已就绪，项目备份已恢复"
                     reattached -> "已连接 $modeTag 环境的后台引擎"
                     else -> "$modeTag 环境已就绪"
@@ -776,10 +823,10 @@ class VmRuntimeService : Service() {
                 runCatching { engine?.close() }; engine = null
                 runCatching { gateway?.close() }; gateway = null
                 update("starting-engine", "检测到 $connecting 在线更新版异常，已自动回退内置稳定版并重试…", progress = 0.72f, step = engStep, label = "自动回退恢复")
-                startEngine(mode, retriedFallback = true)
+                startEngine(mode, retriedFallback = true, recovered = recovered)
                 return
             }
-            if (!stopping.get()) fail("$connecting：${error.message ?: "引擎连接失败"}")
+            throw IllegalStateException("$connecting：${error.message ?: "引擎连接失败"}", error)
         }
     }
     private fun fail(reason: String) { stopRuntime(reason, killDaemons = false) }
