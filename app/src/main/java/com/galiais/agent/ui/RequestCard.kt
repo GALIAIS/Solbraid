@@ -18,13 +18,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -349,10 +353,14 @@ fun RequestCard(
         Column(Modifier.heightIn(max = bodyMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             when (request) {
                 is PendingRequest.CommandApproval -> {
-                    CodeBlock(request.command, request.cwd ?: "sh")
+                    CodeBlock(request.command, "sh")
+                    request.cwd?.takeIf { it.isNotBlank() }?.let { directory ->
+                        Text("工作目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        SelectionContainer { Text(directory, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink) }
+                    }
                     if (!request.networkHost.isNullOrBlank()) {
-                        val proto = request.networkProtocol?.uppercase()?.let { "$it · " } ?: ""
-                        TagPill("网络访问：$proto${request.networkHost}", fg = G.accent, bg = G.accentContainer)
+                        val endpoint = listOfNotNull(request.networkProtocol?.uppercase(), request.networkHost).joinToString(" · ")
+                        SelectionContainer { Text("网络访问 · $endpoint", style = MaterialTheme.typography.bodySmall, color = G.ink) }
                     }
                     request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
                 }
@@ -398,17 +406,13 @@ fun RequestCard(
                                                 content = request.planMarkdown,
                                             )
                                         }
-                                        TagPill("工作台全屏查看方案", fg = G.accent, bg = G.accentContainer, onClick = { onOpenArtifact(planArt) })
+                                        TagPill("全屏查看方案", fg = G.accent, bg = G.accentContainer, onClick = { onOpenArtifact(planArt) })
                                     }
                                 }
                             }
                         }
-                        if (request.allowedPrompts.isNotEmpty()) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                request.allowedPrompts.take(6).forEach { prompt ->
-                                    TagPill("预授权：$prompt", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
-                                }
-                            }
+                        request.allowedPrompts.forEach { prompt ->
+                            Text("预授权 · $prompt", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         }
                     } else {
                         if (request.changes.isNotEmpty()) InlineDiffList(request.changes, inlineCompact = false)
@@ -418,7 +422,7 @@ fun RequestCard(
                 }
                 is PendingRequest.PermissionGrant -> {
                     request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
-                    CodeBlock(request.permissions.pretty(), "json")
+                    CodeBlock(request.permissions.toString(2), "json")
                 }
                 is PendingRequest.Elicitation -> {
                     if (request.schemaFields.isNotEmpty()) {
@@ -487,45 +491,70 @@ fun RequestCard(
     }
 }
 
+internal data class ApprovalScopeOption(val label: String, val detail: String, val decision: Decision)
+
+internal fun approvalScopeOptions(request: PendingRequest): List<ApprovalScopeOption> = buildList {
+    when (request) {
+        is PendingRequest.CommandApproval -> {
+            add(ApprovalScopeOption("本会话允许", "仅在当前会话内允许同类操作。", Decision.AllowForSession))
+            if (request.proposedExecPolicy.isNotEmpty()) {
+                val prefix = JSONArray(request.proposedExecPolicy).toString()
+                add(ApprovalScopeOption("保存命令规则", "以后允许匹配以下参数前缀的命令。\n$prefix",
+                    Decision.AllowWithRule(execPolicy = request.proposedExecPolicy)))
+            }
+            if (request.allowNetworkAmendment && !request.networkHost.isNullOrBlank()) {
+                add(ApprovalScopeOption("保存网络规则", "以后允许访问此主机。\n${request.networkHost}",
+                    Decision.AllowWithRule(networkHost = request.networkHost, networkAction = "allow")))
+            }
+        }
+        is PendingRequest.FileApproval -> add(ApprovalScopeOption("本会话允许",
+            listOfNotNull("仅在当前会话内允许同类文件操作。", request.grantRoot).joinToString("\n"), Decision.AllowForSession))
+        is PendingRequest.PermissionGrant -> add(ApprovalScopeOption("本会话允许",
+            "以下权限持续到当前会话结束。\n${request.permissions.toString(2)}", Decision.AllowForSession))
+        is PendingRequest.ToolApproval -> {
+            if (request.engine.id !in setOf("codex", "claude") && request.permissionOptions.isNotEmpty()) {
+                request.permissionOptions.filter { it.kind == "allow_always" }.forEach { option ->
+                    add(ApprovalScopeOption(option.name, "持续授权 · ${request.toolName}\n${option.name}",
+                        Decision.Answers(mapOf("optionId" to listOf(option.id)))))
+                }
+            } else if (!request.suppressAlwaysAllowRule && !request.claudeSuggestionsJson.isNullOrBlank()) {
+                val rules = JSONArray(request.claudeSuggestionsJson)
+                if (rules.length() > 0) add(ApprovalScopeOption(
+                    if (request.isExitPlanMode) "批准并自动编辑" else "应用权限规则",
+                    "Claude Code 将应用以下权限变更。\n${rules.toString(2)}",
+                    Decision.AllowWithRule(claudePermissionsJson = request.claudeSuggestionsJson),
+                ))
+            }
+        }
+        else -> Unit
+    }
+}
+
 @Composable
 private fun DecisionButtonsRow(
     request: PendingRequest,
     onDecision: (Decision) -> Unit,
     onOpenDeny: () -> Unit,
 ) {
+    val scopes = remember(request) { approvalScopeOptions(request) }
+    var reviewing by remember(request) { mutableStateOf(false) }
+    var selected by remember(request) { mutableIntStateOf(-1) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         when (request) {
-            is PendingRequest.CommandApproval -> {
+            is PendingRequest.CommandApproval, is PendingRequest.FileApproval -> {
                 PrimaryPillButton("允许本次", onClick = { onDecision(Decision.Allow) })
-                if (request.proposedExecPolicy.isNotEmpty()) {
-                    val ruleHint = request.proposedExecPolicy.joinToString(" ").take(20)
-                    SecondaryPillButton("记住规则：$ruleHint", onClick = {
-                        onDecision(Decision.AllowWithRule(execPolicy = request.proposedExecPolicy))
-                    })
-                } else if (request.allowNetworkAmendment && !request.networkHost.isNullOrBlank()) {
-                    SecondaryPillButton("始终允许 ${request.networkHost.take(22)}", onClick = {
-                        onDecision(Decision.AllowWithRule(networkHost = request.networkHost, networkAction = "allow"))
-                    })
-                }
-                SecondaryPillButton("本会话允许", onClick = { onDecision(Decision.AllowForSession) })
-                SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
-            }
-            is PendingRequest.FileApproval -> {
-                PrimaryPillButton("允许本次", onClick = { onDecision(Decision.Allow) })
-                SecondaryPillButton("本会话允许", onClick = { onDecision(Decision.AllowForSession) })
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.PermissionGrant -> {
                 PrimaryPillButton("仅本轮允许", onClick = { onDecision(Decision.Allow) })
-                SecondaryPillButton("本会话允许", onClick = { onDecision(Decision.AllowForSession) })
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.ToolApproval -> {
                 if (request.engine.id !in setOf("codex", "claude") && request.permissionOptions.isNotEmpty()) {
-                    request.permissionOptions.filter { it.kind in setOf("allow_once", "allow_always") }.forEachIndexed { idx, option ->
-                        val label = if (option.kind == "allow_always") "始终允许：${option.name}" else option.name
-                        if (idx == 0) PrimaryPillButton(label, onClick = { onDecision(Decision.Answers(mapOf("optionId" to listOf(option.id)))) })
-                        else SecondaryPillButton(label, onClick = { onDecision(Decision.Answers(mapOf("optionId" to listOf(option.id)))) })
+                    request.permissionOptions.filter { it.kind == "allow_once" }.forEachIndexed { idx, option ->
+                        val select = { onDecision(Decision.Answers(mapOf("optionId" to listOf(option.id)))) }
+                        if (idx == 0) PrimaryPillButton(option.name, onClick = select)
+                        else SecondaryPillButton(option.name, onClick = select)
                     }
                     SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
                 } else {
@@ -534,12 +563,6 @@ private fun DecisionButtonsRow(
                         SecondaryPillButton(allowLabel, onClick = { onDecision(Decision.Allow) })
                     } else {
                         PrimaryPillButton(allowLabel, onClick = { onDecision(Decision.Allow) })
-                    }
-                    if (!request.suppressAlwaysAllowRule && !request.claudeSuggestionsJson.isNullOrBlank()) {
-                        val ruleLabel = if (request.isExitPlanMode) "批准并自动编辑" else "始终允许"
-                        SecondaryPillButton(ruleLabel, onClick = {
-                            onDecision(Decision.AllowWithRule(claudePermissionsJson = request.claudeSuggestionsJson))
-                        })
                     }
                     SecondaryPillButton(if (request.isExitPlanMode) "继续修改" else "拒绝", onClick = onOpenDeny, danger = true)
                 }
@@ -560,6 +583,32 @@ private fun DecisionButtonsRow(
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.UserInput -> Unit
+        }
+        if (scopes.isNotEmpty()) SecondaryPillButton("更多授权", onClick = {
+            selected = if (scopes.size == 1) 0 else -1
+            reviewing = true
+        })
+    }
+    if (reviewing) {
+        val choice = scopes.getOrNull(selected)
+        GaliaisAlertDialog(title = "授权范围", confirmText = "确认授权", confirmEnabled = choice != null,
+            onDismissRequest = { reviewing = false }, onConfirm = {
+                if (choice != null) {
+                    reviewing = false
+                    onDecision(choice.decision)
+                }
+            }) {
+            scopes.forEachIndexed { index, option ->
+                Row(Modifier.fillMaxWidth().selectable(selected == index, role = Role.RadioButton, onClick = { selected = index })
+                    .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RadioButton(selected = selected == index, onClick = null)
+                    Text(option.label, style = MaterialTheme.typography.bodyMedium, color = G.ink)
+                }
+                if (selected == index) SelectionContainer {
+                    Text(option.detail, style = MaterialTheme.typography.bodySmall, color = G.ink)
+                }
+            }
         }
     }
 }

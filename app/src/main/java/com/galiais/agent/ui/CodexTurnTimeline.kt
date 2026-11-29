@@ -92,7 +92,8 @@ data class TurnBlock(
 private val VISUAL_TOOL_NAMES = setOf("show_widget", "visualize", "render_artifact", "create_artifact")
 
 private fun isVisualToolCallWithArtifact(item: TimelineItem): Boolean =
-    item is TimelineItem.ToolCall && item.name in VISUAL_TOOL_NAMES && extractArtifactsFromItems(listOf(item)).isNotEmpty()
+    item is TimelineItem.ToolCall && item.status != ItemStatus.FAILED && item.name in VISUAL_TOOL_NAMES &&
+        extractArtifactsFromItems(listOf(item)).isNotEmpty()
 
 /** 供 LazyColumn 使用的稳定回调聚合体，避免在非 Composable 的 LazyListScope 中反复分配闭包触发整屏重组。 */
 @Stable
@@ -655,6 +656,15 @@ fun TurnBlockView(
     }
 }
 
+internal fun TimelineItem.isFailedExecution(): Boolean = when (this) {
+    is TimelineItem.CommandRun -> status == ItemStatus.FAILED ||
+        (status == ItemStatus.COMPLETED && exitCode != null && exitCode != 0)
+    is TimelineItem.FileEdit -> status == ItemStatus.FAILED
+    is TimelineItem.ToolCall -> status == ItemStatus.FAILED
+    is TimelineItem.Delegation -> status == ItemStatus.FAILED
+    else -> false
+}
+
 private sealed interface TraceSegment {
     data class Single(val item: TimelineItem) : TraceSegment
     data class ActivityCluster(val id: String, val items: List<TimelineItem>) : TraceSegment
@@ -670,6 +680,10 @@ private fun buildTraceSegments(items: List<TimelineItem>): List<TraceSegment> {
     }
     for (it in items) {
         when {
+            it.isFailedExecution() && (it is TimelineItem.CommandRun || it is TimelineItem.FileEdit || it is TimelineItem.ToolCall) -> {
+                flush()
+                out += TraceSegment.ActivityCluster("cluster-${it.id}", listOf(it))
+            }
             it is TimelineItem.ToolCall && it.name in VISUAL_TOOL_NAMES -> {
                 flush()
                 out += TraceSegment.Single(it)
@@ -716,7 +730,7 @@ private fun LiveTraceHeaderText(
     )
 }
 
-/** Codex 风格可折叠执行轨迹：完成后默认折叠为「用时 X分Y秒 >」，尊重用户手动展开/折叠意图且每秒计时零父级重组。 */
+/** 手动选择的折叠状态优先于轮次的运行状态。 */
 @Composable
 private fun CodexTurnTrace(
     block: TurnBlock,
@@ -734,9 +748,6 @@ private fun CodexTurnTrace(
     val defaultOpen = block.inProgress || expandByDefault || autoKeepOpen
     val open = userOverride ?: defaultOpen
 
-    val cmdCount = block.traceItems.count { it is TimelineItem.CommandRun }
-    val editCount = block.traceItems.count { it is TimelineItem.FileEdit }
-    val toolCount = block.traceItems.count { it is TimelineItem.ToolCall }
     val liveAction = remember(block.traceItems, block.inProgress, focusText) {
         if (!block.inProgress) null
         else {
@@ -768,17 +779,7 @@ private fun CodexTurnTrace(
     }
     val durationMs = block.durationMs
     val hasDurationHeader = !block.inProgress && durationMs != null && durationMs >= 1000L
-    val staticHeaderLabel = when {
-        durationMs != null && durationMs >= 1000L -> "用时 ${formatTurnDuration(durationMs)}"
-        else -> {
-            val parts = buildList {
-                if (editCount > 0) add("编辑了文件")
-                if (cmdCount > 0) add("运行了命令")
-                if (toolCount > 0) add("调用了工具")
-            }
-            if (parts.isNotEmpty()) parts.joinToString(" · ") else "执行过程"
-        }
-    }
+    val staticHeaderLabel = listOfNotNull("执行记录", durationMs?.takeIf { it >= 1000L }?.let(::formatTurnDuration)).joinToString(" · ")
 
     val segments = remember(block.traceItems) { buildTraceSegments(block.traceItems) }
 
@@ -869,7 +870,11 @@ private fun FramelessActivityCluster(
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
     onInspectSubagent: ((String?) -> Unit)? = null,
 ) {
-    // 始终默认折叠（尤其是读取/搜索/目录浏览等高频只读工具），仅响应用户主动点击展开，不再因运行中自动撑开刷屏
+    val failed = cluster.items.singleOrNull()?.takeIf { it.isFailedExecution() }
+    if (failed != null) {
+        CompactActivityRow(failed, cwd, onOpenArtifact, onInspectSubagent)
+        return
+    }
     var open by rememberSaveable(cluster.id) { mutableStateOf(false) }
     val kinds = remember(cluster.items) {
         cluster.items.map { item ->
@@ -1001,18 +1006,28 @@ private fun FramelessActivityCluster(
                     ) {
                         cluster.items.forEach { item ->
                             key(item.id) {
-                                when (item) {
-                                    is TimelineItem.CommandRun -> CompactCommandRow(item, cwd)
-                                    is TimelineItem.FileEdit -> CompactFileEditRow(item, cwd)
-                                    is TimelineItem.ToolCall -> CompactToolRow(item, cwd, onOpenArtifact, onInspectSubagent)
-                                    else -> Unit
-                                }
+                                CompactActivityRow(item, cwd, onOpenArtifact, onInspectSubagent)
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun CompactActivityRow(
+    item: TimelineItem,
+    cwd: String?,
+    onOpenArtifact: ((ChatArtifact) -> Unit)?,
+    onInspectSubagent: ((String?) -> Unit)?,
+) {
+    when (item) {
+        is TimelineItem.CommandRun -> CompactCommandRow(item, cwd)
+        is TimelineItem.FileEdit -> CompactFileEditRow(item, cwd)
+        is TimelineItem.ToolCall -> CompactToolRow(item, cwd, onOpenArtifact, onInspectSubagent)
+        else -> Unit
     }
 }
 
@@ -1027,8 +1042,9 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
 
     val cmdLines = remember(item.command) { item.command.lines() }
     val isLongCommand = remember(item.command) { cmdLines.size > 2 || item.command.length > 140 }
-    val oneLinePreview = remember(item.command, item.actionSummary) {
-        item.actionSummary?.takeIf { it.isNotBlank() }
+    val failed = item.isFailedExecution()
+    val oneLinePreview = remember(item.command, item.actionSummary, failed) {
+        item.actionSummary?.takeIf { !failed && it.isNotBlank() }
             ?: item.command.replace(Regex("\\s+"), " ").trim().ifBlank { "执行命令" }
     }
 
@@ -1042,7 +1058,6 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            val failed = item.status == ItemStatus.FAILED || (item.exitCode != null && item.exitCode != 0)
             if (item.status == ItemStatus.RUNNING) PulsingDot(G.warning, size = 6.dp)
             Icon(
                 commandRunIcon(item),
@@ -1063,11 +1078,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             item.durationMs?.takeIf { it >= 200L }?.let { ms ->
                 Text(formatCompactDuration(ms), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
             }
-            item.exitCode?.let { code ->
-                if (code != 0) {
-                    TagPill("exit $code", fg = G.danger, bg = G.dangerTint)
-                }
-            }
+            if (failed) TagPill(item.exitCode?.let { "退出码 $it" } ?: "失败", fg = G.danger, bg = G.dangerTint)
         }
         AnimatedExpandable(expanded = showOutput) {
             Surface(
@@ -1218,6 +1229,7 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
             )
             Text(names, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
+            if (item.isFailedExecution()) TagPill("失败", fg = G.danger, bg = G.dangerTint)
             if (stats.first > 0) {
                 Text("+${stats.first}", fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = G.diffAddedInk, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(G.diffAddedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
@@ -1280,7 +1292,7 @@ private fun CompactToolRow(
                 TagPill("查看记录", fg = G.claude, bg = G.claudeTint, onClick = { onInspectSubagent(hintId) })
             }
             if (item.status == ItemStatus.FAILED) {
-                Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.danger, modifier = Modifier.size(12.dp))
+                TagPill("失败", fg = G.danger, bg = G.dangerTint)
             }
         }
         AnimatedExpandable(expanded = open) {

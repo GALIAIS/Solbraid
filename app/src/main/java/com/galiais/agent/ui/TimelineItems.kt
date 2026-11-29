@@ -936,7 +936,7 @@ fun PlanArtifactCard(
                             }
                             if (onOpenArtifact != null && item.text.isNotBlank()) {
                                 TagPill(
-                                    "工作台全屏",
+                                    "全屏查看",
                                     fg = G.accent,
                                     bg = G.accentContainer,
                                     onClick = { onOpenArtifact(planArtifact) },
@@ -1314,15 +1314,9 @@ private fun ThinkingHeaderText(
             delay(1000)
         }
     }
-    val label = if (streaming) {
-        val head = previewTitle?.take(26) ?: "正在思考"
-        val liveSec = liveElapsedMs.takeIf { it >= 1000L }?.let(::formatTurnDuration)
-        if (liveSec != null) "$head · $liveSec" else "$head…"
-    } else {
-        val base = doneElapsed?.let { "已思考 $it" } ?: "推理过程"
-        val titleHint = previewTitle?.take(22)
-        if (!titleHint.isNullOrBlank()) "$base · $titleHint" else base
-    }
+    val title = previewTitle ?: if (streaming) "正在思考" else "推理摘要"
+    val elapsed = if (streaming) liveElapsedMs.takeIf { it >= 1000L }?.let(::formatTurnDuration) else doneElapsed
+    val label = if (elapsed != null) "$title · $elapsed" else title
     Text(
         text = label,
         style = MaterialTheme.typography.labelMedium,
@@ -1345,14 +1339,10 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1200); copied = false } }
 
-    val effectiveBody = preview.body.ifBlank { summary }
+    val effectiveBody = preview.body
     val hasBody = effectiveBody.isNotBlank()
-    val showBody = hasBody && (item.streaming || expanded)
+    val showBody = hasBody && expanded
     val scroll = rememberScrollState()
-    LaunchedEffect(item.streaming, scroll.maxValue) {
-        if (item.streaming && !scroll.isScrollInProgress) scroll.scrollTo(scroll.maxValue)
-        else if (!item.streaming && !scroll.isScrollInProgress) scroll.scrollTo(0)
-    }
 
     val doneElapsed = item.durationMs?.takeIf { it >= 1000L }?.let(::formatTurnDuration)
 
@@ -1361,8 +1351,8 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
         Row(
             Modifier
                 .clip(D.shape(8.dp))
-                .clickable(enabled = !item.streaming && hasBody, role = Role.Button) { expanded = !expanded }
-                .semantics { if (!item.streaming && hasBody) stateDescription = if (expanded) "已展开" else "已折叠" }
+                .clickable(enabled = hasBody, role = Role.Button) { expanded = !expanded }
+                .semantics { if (hasBody) stateDescription = if (expanded) "已展开" else "已折叠" }
                 .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1379,7 +1369,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
                 doneElapsed = doneElapsed,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (!item.streaming && hasBody) {
+            if (hasBody) {
                 AnimatedChevron(expanded = expanded, tint = G.inkSubtle, size = 14.dp)
             }
         }
@@ -1425,7 +1415,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(11.dp))
-                            Text(if (copied) "已复制" else "复制思考", fontSize = 10.5.sp, color = if (copied) G.success else G.inkSubtle)
+                            Text(if (copied) "已复制" else "复制摘要", fontSize = 10.5.sp, color = if (copied) G.success else G.inkSubtle)
                         }
                     }
                 }

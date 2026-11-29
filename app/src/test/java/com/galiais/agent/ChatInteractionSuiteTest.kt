@@ -1,8 +1,11 @@
 package com.galiais.agent
 
 import com.galiais.agent.engine.AgentCatalog
+import com.galiais.agent.engine.Decision
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.ItemStatus
+import com.galiais.agent.engine.PendingRequest
+import com.galiais.agent.engine.PermissionOption
 import com.galiais.agent.engine.PlanStep
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.computeStats
@@ -11,6 +14,8 @@ import com.galiais.agent.engine.normalizeAcpMetaToolName
 import com.galiais.agent.engine.parseElicitationSchema
 import com.galiais.agent.engine.parseRecommendedLabel
 import com.galiais.agent.ui.ToolCallKind
+import com.galiais.agent.ui.approvalScopeOptions
+import com.galiais.agent.ui.isFailedExecution
 import com.galiais.agent.ui.describeToolCall
 import com.galiais.agent.ui.extractTaskListMarker
 import com.galiais.agent.ui.groupIntoTurnBlocks
@@ -27,6 +32,51 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatInteractionSuiteTest {
+
+    @Test
+    fun executionDetailsIdentifyFailedCommandsAndTools() {
+        val success = TimelineItem.CommandRun("a", "cmd", null, "", 0, ItemStatus.COMPLETED)
+        val nonZero = success.copy(id = "b", exitCode = 7)
+        val failed = success.copy(id = "c", exitCode = null, status = ItemStatus.FAILED)
+        val denied = nonZero.copy(id = "d", status = ItemStatus.DECLINED)
+        val tool = TimelineItem.ToolCall("e", "read", "", null, ItemStatus.FAILED)
+        assertFalse(success.isFailedExecution())
+        assertFalse(denied.isFailedExecution())
+        assertTrue(nonZero.isFailedExecution())
+        assertTrue(failed.isFailedExecution())
+        assertTrue(tool.isFailedExecution())
+    }
+
+    @Test
+    fun approvalScopePreviewPreservesCompletePrefixAndHostname() {
+        val prefix = listOf("git", "-C", "/workspace/a project with spaces", "status")
+        val host = "preview-api.internal.example.org"
+        val request = PendingRequest.CommandApproval(EngineKind.CODEX, "r", null, "git status", "/workspace", null,
+            proposedExecPolicy = prefix, networkHost = host, allowNetworkAmendment = true)
+        val options = approvalScopeOptions(request)
+        assertEquals(Decision.AllowForSession, options.first().decision)
+        val command = options.single { (it.decision as? Decision.AllowWithRule)?.execPolicy == prefix }
+        assertTrue(command.detail.contains(org.json.JSONArray(prefix).toString()))
+        val network = options.single { (it.decision as? Decision.AllowWithRule)?.networkHost == host }
+        assertTrue(network.detail.endsWith(host))
+        assertEquals(1, approvalScopeOptions(request.copy(proposedExecPolicy = emptyList(), allowNetworkAmendment = false)).size)
+    }
+
+    @Test
+    fun persistentToolOptionsKeepTheEngineDecisionIntact() {
+        val options = listOf(PermissionOption("once", "仅此操作", "allow_once"), PermissionOption("always", "允许读取此目录", "allow_always"))
+        val request = PendingRequest.ToolApproval(EngineKind.of("antigravity"), "r", null, "read", JSONObject(), null, emptyList(),
+            permissionOptions = options)
+        val scope = approvalScopeOptions(request).single()
+        assertTrue(scope.detail.contains(options.last().name))
+        assertEquals(Decision.Answers(mapOf("optionId" to listOf("always"))), scope.decision)
+        val rules = """[{"type":"addRules","destination":"session","rules":[{"toolName":"Read","ruleContent":"src/**"}]}]"""
+        val claude = request.copy(engine = EngineKind.CLAUDE, permissionOptions = emptyList(), claudeSuggestionsJson = rules)
+        val suggested = approvalScopeOptions(claude).single()
+        assertTrue(suggested.detail.contains("src/**"))
+        assertEquals(Decision.AllowWithRule(claudePermissionsJson = rules), suggested.decision)
+        assertTrue(approvalScopeOptions(claude.copy(suppressAlwaysAllowRule = true)).isEmpty())
+    }
 
     @Test
     fun `plan step stats treats skipped as settled terminal state`() {

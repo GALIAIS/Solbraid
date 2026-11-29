@@ -1,0 +1,1290 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-accent="terracotta">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Solbraid · 审批与计划组件设计规范</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,500;9..144,700&family=Noto+Serif+SC:wght@600;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* ───────────── 设计令牌：与 Theme.kt 的 GaliaisColors / D 一一对应 ───────────── */
+:root{
+  --font-sans:"Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --font-serif:"Noto Serif SC","Songti SC","STSong",serif;
+  --font-display:"Fraunces","Noto Serif SC",serif;
+  --font-mono:"Cascadia Mono","JetBrains Mono",ui-monospace,Menlo,Consolas,monospace;
+  --r-card:16px; --r-field:12px; --r-dialog:20px; --r-code:12px; --r-pill:999px;
+  --ease:cubic-bezier(.2,.8,.2,1); --t-fast:120ms; --t-med:220ms; --t-slow:420ms;
+}
+html[data-theme="light"]{
+  --canvas:#F8F6F1; --surface:#FFFFFF; --subtle:#EFECE4; --filled:#F4F2EC; --border:#E3DFD6; --border-strong:#CEC9BE;
+  --ink:#181715; --ink-muted:#69655C; --ink-subtle:#9A9489; --on-ink:#FFFFFF;
+  --success:#15803D; --success-tint:#E9F7EE; --warning:#B45309; --warning-tint:#FEF4E6;
+  --danger:#C63636; --danger-tint:#FDECEC; --on-danger:#FFFFFF;
+  --codex:#0F8A68; --codex-tint:#E7F5F0; --claude:#C86442; --claude-tint:#FBEDE7; --agy:#4466E6; --agy-tint:#EDF1FE;
+  --code-bg:#F6F4EF; --code-border:#E6E1D7; --code-ink:#2A2824; --code-muted:#8C867B;
+  --diff-add-bg:#E6F6EC; --diff-add-ink:#166534; --diff-del-bg:#FCEAEA; --diff-del-ink:#991B1B; --diff-hunk-bg:#EDF2FA; --diff-hunk-ink:#365687;
+  --shadow-soft:0 1px 2px rgba(40,30,20,.06),0 8px 24px -12px rgba(40,30,20,.18);
+  --frame:#1B1917; --grain-opacity:.05;
+}
+html[data-theme="dark"]{
+  --canvas:#141210; --surface:#1E1B18; --subtle:#292420; --filled:#24201C; --border:#3B342E; --border-strong:#524940;
+  --ink:#F4EFE8; --ink-muted:#A89E91; --ink-subtle:#736A5F; --on-ink:#141210;
+  --success:#4ADE80; --success-tint:#142A1E; --warning:#FBBF24; --warning-tint:#2D2312;
+  --danger:#F87171; --danger-tint:#31181A; --on-danger:#1A0B0B;
+  --codex:#34D399; --codex-tint:#132C24; --claude:#E28462; --claude-tint:#2F1D17; --agy:#8EA6FF; --agy-tint:#1B2240;
+  --code-bg:#191613; --code-border:#332D27; --code-ink:#EDE6DC; --code-muted:#8A8073;
+  --diff-add-bg:#132D20; --diff-add-ink:#6EE7B7; --diff-del-bg:#37181D; --diff-del-ink:#FCA5A5; --diff-hunk-bg:#1B2638; --diff-hunk-ink:#93C5FD;
+  --shadow-soft:0 1px 2px rgba(0,0,0,.4),0 10px 28px -14px rgba(0,0,0,.7);
+  --frame:#050505; --grain-opacity:.07;
+}
+html[data-accent="terracotta"]{--accent:#C86442;--accent-container:#FBEDE7;--on-accent:#FFFFFF;--on-accent-container:#6B2A14}
+html[data-theme="dark"][data-accent="terracotta"]{--accent:#E28462;--accent-container:#2F1D17;--on-accent:#1A0F0A;--on-accent-container:#F6C9B6}
+html[data-accent="ink"]{--accent:var(--ink);--accent-container:var(--subtle);--on-accent:var(--on-ink);--on-accent-container:var(--ink)}
+html[data-accent="indigo"]{--accent:#4F5BD5;--accent-container:#EBEDFC;--on-accent:#FFFFFF;--on-accent-container:#232A7A}
+html[data-theme="dark"][data-accent="indigo"]{--accent:#8B95F5;--accent-container:#1E2242;--on-accent:#0D0F22;--on-accent-container:#CDD2FF}
+
+/* ───────────── 文档版式 ───────────── */
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0}
+body{
+  font-family:var(--font-sans); color:var(--ink); background:var(--canvas);
+  font-size:15px; line-height:1.65; -webkit-font-smoothing:antialiased;
+  transition:background var(--t-med) var(--ease),color var(--t-med) var(--ease);
+}
+body::before{ /* 纸张颗粒 */
+  content:""; position:fixed; inset:0; pointer-events:none; z-index:0; opacity:var(--grain-opacity);
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+}
+.page{position:relative; z-index:1; max-width:1200px; margin:0 auto; padding:48px 28px 140px}
+a{color:inherit}
+code,.mono{font-family:var(--font-mono); font-size:.92em}
+.kicker{font:600 11px/1.2 var(--font-mono); letter-spacing:.2em; text-transform:uppercase; color:var(--accent)}
+.muted{color:var(--ink-muted)} .subtle{color:var(--ink-subtle)}
+
+/* 刊头 */
+.masthead{display:grid; grid-template-columns:minmax(0,1fr) auto; gap:28px 40px; align-items:end;
+  padding-bottom:26px; border-bottom:2px solid var(--ink)}
+.masthead h1{font-family:var(--font-serif); font-weight:900; font-size:clamp(46px,8vw,96px); line-height:.95;
+  letter-spacing:-.03em; margin:14px 0 10px}
+.masthead h1 em{font-style:normal; color:var(--accent)}
+.masthead .lede{max-width:620px; font-size:17px; color:var(--ink-muted); margin:0}
+.meta-row{display:flex; flex-wrap:wrap; gap:6px 18px; margin-top:18px; font:12px/1.6 var(--font-mono); color:var(--ink-subtle)}
+.controls{display:flex; flex-direction:column; gap:12px; align-items:flex-end}
+.control-group{display:flex; align-items:center; gap:10px; font-size:12px; color:var(--ink-muted)}
+.toggle{display:inline-flex; padding:3px; border:1px solid var(--border-strong); border-radius:var(--r-pill); background:var(--surface)}
+.toggle button{border:0; background:transparent; color:var(--ink-muted); font:500 12px/1 var(--font-sans);
+  padding:7px 12px; border-radius:var(--r-pill); cursor:pointer; transition:all var(--t-fast) var(--ease)}
+.toggle button[aria-pressed="true"]{background:var(--ink); color:var(--on-ink)}
+.swatch{width:22px; height:22px; border-radius:50%; border:2px solid var(--surface); box-shadow:0 0 0 1px var(--border-strong); cursor:pointer}
+.swatch[aria-pressed="true"]{box-shadow:0 0 0 2px var(--ink)}
+
+/* 目录 */
+.toc{position:sticky; top:0; z-index:20; display:flex; gap:4px; overflow-x:auto; padding:12px 0;
+  background:linear-gradient(var(--canvas) 70%,transparent); scrollbar-width:none}
+.toc a{flex:none; text-decoration:none; font:500 13px/1 var(--font-sans); color:var(--ink-muted);
+  padding:8px 12px; border-radius:var(--r-pill); border:1px solid transparent}
+.toc a:hover{border-color:var(--border-strong); color:var(--ink)}
+.toc a b{font:500 12px var(--font-display); color:var(--accent); margin-right:6px}
+
+/* 章节 */
+.section{margin-top:84px}
+.section-head{display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 22px; align-items:end;
+  border-top:1px solid var(--border-strong); padding-top:20px; margin-bottom:12px}
+.section-no{font:300 clamp(64px,9vw,112px)/.8 var(--font-display); color:var(--accent); letter-spacing:-.04em}
+.section-head h2{font:900 clamp(28px,4vw,40px)/1.1 var(--font-serif); margin:0; letter-spacing:-.01em}
+.section-head p{grid-column:2; margin:4px 0 0; color:var(--ink-muted); max-width:720px}
+
+.spec{display:grid; grid-template-columns:minmax(0,440px) minmax(0,1fr); gap:30px 44px; align-items:start; margin-top:52px}
+.spec.wide{grid-template-columns:minmax(0,1fr)}
+.spec.flip{grid-template-columns:minmax(0,1fr) minmax(0,440px)}
+.spec.flip > .stage{order:2}
+@media (max-width:900px){ .spec,.spec.flip{grid-template-columns:minmax(0,1fr)} .spec.flip > .stage{order:0} .masthead{grid-template-columns:1fr} .controls{align-items:flex-start} }
+.spec-title{display:flex; align-items:baseline; gap:12px; margin:0 0 6px}
+.spec-title .no{font:500 14px var(--font-display); color:var(--accent)}
+.spec-title h3{font:700 21px/1.3 var(--font-serif); margin:0}
+.badge-new,.badge-opt{font:600 10px/1 var(--font-mono); letter-spacing:.08em; padding:4px 7px; border-radius:6px; vertical-align:3px}
+.badge-new{background:var(--accent); color:var(--on-accent)}
+.badge-opt{border:1px solid var(--accent); color:var(--accent)}
+
+/* 舞台：组件摆放区 */
+.stage{position:relative; border-radius:22px; padding:22px; background:
+  radial-gradient(circle at 1px 1px,var(--border) 1px,transparent 1.5px) 0 0/16px 16px, var(--filled);
+  border:1px solid var(--border)}
+.stage.bare{background:transparent; border:0; padding:0}
+.stage-label{position:absolute; top:-9px; left:18px; padding:0 8px; background:var(--canvas);
+  font:600 10px/1.6 var(--font-mono); letter-spacing:.16em; color:var(--ink-subtle); text-transform:uppercase}
+.stack{display:flex; flex-direction:column; gap:14px}
+.grid-2{display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:18px}
+
+/* 批注 */
+.notes{font-size:14.5px}
+.notes p{margin:0 0 12px}
+.notes h4{font:600 12px/1.4 var(--font-mono); letter-spacing:.12em; text-transform:uppercase; color:var(--ink-subtle); margin:22px 0 8px}
+.callouts{list-style:none; padding:0; margin:0; counter-reset:c}
+.callouts li{position:relative; padding:0 0 10px 34px}
+.callouts li::before{counter-increment:c; content:counter(c); position:absolute; left:0; top:1px; width:22px; height:22px;
+  border-radius:50%; background:var(--accent); color:var(--on-accent); font:600 12px/22px var(--font-display); text-align:center}
+.pin{position:absolute; width:20px; height:20px; border-radius:50%; background:var(--accent); color:var(--on-accent);
+  font:600 11px/20px var(--font-display); text-align:center; box-shadow:0 0 0 3px var(--canvas); z-index:5; pointer-events:none}
+.delta{border-left:2px solid var(--accent); padding:2px 0 2px 14px; margin:10px 0}
+.delta b{color:var(--accent); font-weight:600}
+.impl{font:12.5px/1.7 var(--font-mono); color:var(--ink-muted); background:var(--subtle); border-radius:10px; padding:10px 12px}
+.impl b{color:var(--ink); font-weight:600}
+table.rules{width:100%; border-collapse:collapse; font-size:13.5px}
+table.rules th,table.rules td{text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); vertical-align:top}
+table.rules th{font:600 11px var(--font-mono); letter-spacing:.08em; color:var(--ink-subtle); text-transform:uppercase}
+
+/* 手机外框 */
+.phone{position:relative; width:360px; max-width:100%; height:740px; margin:0 auto; border-radius:44px;
+  border:10px solid var(--frame); background:var(--canvas); box-shadow:0 30px 60px -30px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.04) inset;
+  overflow:hidden; display:flex; flex-direction:column; font-size:14px}
+.phone.short{height:560px}
+.statusbar{flex:none; display:flex; justify-content:space-between; align-items:center; padding:10px 22px 4px;
+  font:600 12.5px var(--font-sans); color:var(--ink)}
+.statusbar .sys{display:flex; gap:6px; align-items:center}
+.appbar{flex:none; display:flex; align-items:center; gap:10px; padding:8px 14px 10px; border-bottom:1px solid var(--border)}
+.appbar .t{min-width:0; flex:1}
+.appbar .t b{display:block; font-size:15px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.screen{flex:1; min-height:0; overflow:auto; padding:14px 12px; scrollbar-width:none}
+.screen::-webkit-scrollbar{display:none}
+.dock{flex:none; padding:0 10px 6px; position:relative}
+</style>
+<style>
+/* ───────────── 应用内组件（Compose 实现的视觉基准） ───────────── */
+.ui{font-family:var(--font-sans); color:var(--ink); font-size:14px; line-height:1.55}
+.card{background:var(--surface); border:1px solid var(--border); border-radius:var(--r-card); padding:14px}
+.row{display:flex; align-items:center; gap:8px}
+.row.wrap{flex-wrap:wrap}
+.grow{flex:1; min-width:0}
+.ico{width:16px; height:16px; flex:none; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round}
+.ico.sm{width:13px; height:13px} .ico.lg{width:20px; height:20px}
+.eng{display:inline-flex; align-items:center; gap:5px; padding:2px 8px 2px 6px; border-radius:var(--r-pill); font:600 11.5px/1.6 var(--font-sans)}
+.eng i{width:7px; height:7px; border-radius:50%; background:currentColor}
+.eng.codex{color:var(--codex); background:var(--codex-tint)} .eng.claude{color:var(--claude); background:var(--claude-tint)} .eng.agy{color:var(--agy); background:var(--agy-tint)}
+.chip{display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:var(--r-pill); font:500 11.5px/1.6 var(--font-sans);
+  background:var(--subtle); color:var(--ink-muted); white-space:nowrap}
+.chip.low{background:var(--success-tint); color:var(--success)} .chip.mid{background:var(--warning-tint); color:var(--warning)}
+.chip.high{background:var(--danger-tint); color:var(--danger)} .chip.accent{background:var(--accent-container); color:var(--on-accent-container)}
+.chip.line{background:transparent; border:1px solid var(--border-strong)}
+.tiny{font-size:11.5px; color:var(--ink-subtle)}
+.btn{display:inline-flex; align-items:center; justify-content:center; gap:6px; height:36px; padding:0 15px; border-radius:var(--r-pill);
+  border:1px solid transparent; font:600 13.5px/1 var(--font-sans); cursor:pointer; white-space:nowrap; background:transparent; color:var(--ink);
+  transition:transform var(--t-fast) var(--ease),background var(--t-fast),opacity var(--t-fast)}
+.btn:active{transform:scale(.97)}
+.btn.primary{background:var(--accent); color:var(--on-accent)}
+.btn.danger{background:var(--danger); color:var(--on-danger)}
+.btn.outline{border-color:var(--border-strong); background:var(--surface)}
+.btn.danger-outline{border-color:color-mix(in srgb,var(--danger) 45%,transparent); color:var(--danger); background:var(--surface)}
+.btn.quiet{color:var(--ink-muted); padding:0 10px}
+.btn.sm{height:30px; padding:0 12px; font-size:12.5px}
+.btn[disabled]{opacity:.4; pointer-events:none}
+.btn.block{width:100%}
+.split{display:inline-flex}
+.split .btn:first-child{border-radius:var(--r-pill) 0 0 var(--r-pill); padding-right:12px}
+.split .btn:last-child{border-radius:0 var(--r-pill) var(--r-pill) 0; padding:0 10px; border-left:1px solid color-mix(in srgb,var(--on-accent) 30%,transparent)}
+.iconbtn{width:30px; height:30px; display:inline-grid; place-items:center; border-radius:50%; border:0; background:transparent; color:var(--ink-muted); cursor:pointer}
+.iconbtn:hover{background:var(--subtle)}
+
+/* 审批卡 */
+.appr{position:relative; padding:13px 14px 14px 20px; overflow:hidden; box-shadow:var(--shadow-soft)}
+.appr .rail{position:absolute; left:0; top:0; bottom:0; width:5px}
+.appr.low .rail{background:var(--success)} .appr.mid .rail{background:var(--warning)}
+.appr.high .rail{background:repeating-linear-gradient(-45deg,var(--danger) 0 5px,color-mix(in srgb,var(--danger) 35%,var(--surface)) 5px 9px)}
+.appr.high{border-color:color-mix(in srgb,var(--danger) 40%,var(--border))}
+.appr .src{display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--ink-subtle); margin-bottom:7px}
+.appr .src .q{margin-left:auto; font:600 11px var(--font-mono)}
+.appr h5{margin:0 0 7px; font:700 15.5px/1.35 var(--font-sans)}
+.appr .risk{display:flex; flex-wrap:wrap; gap:5px; margin-bottom:10px}
+.kv{display:grid; grid-template-columns:auto 1fr; gap:3px 10px; font-size:12.5px; margin:8px 0 2px}
+.kv dt{color:var(--ink-subtle)} .kv dd{margin:0; font-family:var(--font-mono); font-size:12px; color:var(--ink-muted); word-break:break-all}
+.code{border:1px solid var(--code-border); background:var(--code-bg); border-radius:var(--r-code); overflow:hidden}
+.code .hd{display:flex; align-items:center; gap:6px; padding:6px 10px; font:600 11px var(--font-mono); color:var(--code-muted); border-bottom:1px solid var(--code-border)}
+.code pre{margin:0; padding:9px 11px; font:12.5px/1.6 var(--font-mono); color:var(--code-ink); white-space:pre-wrap; word-break:break-all}
+.tok-c{color:var(--accent); font-weight:600} .tok-f{color:var(--codex)} .tok-p{color:var(--diff-hunk-ink)} .tok-d{color:var(--danger); font-weight:600}
+.mark{background:color-mix(in srgb,var(--accent) 22%,transparent); border-radius:3px; box-shadow:0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent)}
+.diff{font:12px/1.65 var(--font-mono)}
+.diff .f{display:flex; align-items:center; gap:6px; padding:7px 10px; background:var(--surface); border-bottom:1px solid var(--code-border); font-weight:600; color:var(--ink)}
+.diff .l{padding:0 10px; white-space:pre-wrap} .diff .add{background:var(--diff-add-bg); color:var(--diff-add-ink)}
+.diff .del{background:var(--diff-del-bg); color:var(--diff-del-ink)} .diff .hunk{background:var(--diff-hunk-bg); color:var(--diff-hunk-ink)}
+.plus{color:var(--diff-add-ink); font:600 11.5px var(--font-mono)} .minus{color:var(--diff-del-ink); font:600 11.5px var(--font-mono)}
+
+/* 授权范围选择器 */
+.seg{display:grid; grid-auto-flow:column; grid-auto-columns:1fr; padding:3px; gap:2px; border-radius:12px; background:var(--subtle); margin:12px 0 0}
+.seg button{border:0; background:transparent; border-radius:9px; padding:7px 4px; font:500 12.5px/1.25 var(--font-sans); color:var(--ink-muted); cursor:pointer}
+.seg button small{display:block; font-size:10.5px; color:var(--ink-subtle); font-weight:400}
+.seg button[aria-pressed="true"]{background:var(--surface); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.rule{margin-top:8px; padding:8px 10px; border-radius:10px; background:var(--accent-container); color:var(--on-accent-container); font-size:12px}
+.rule code{font-size:11.5px}
+.actions{display:flex; gap:8px; align-items:center; margin-top:12px}
+.actions .grow{display:flex; justify-content:flex-end; gap:8px}
+
+/* 拒绝面板 */
+.deny{margin-top:12px; padding:11px; border-radius:12px; background:var(--danger-tint); animation:rise var(--t-med) var(--ease)}
+.deny .qr{display:flex; flex-wrap:wrap; gap:6px; margin:6px 0 8px}
+.deny .qr button{border:1px solid color-mix(in srgb,var(--danger) 30%,transparent); background:var(--surface); color:var(--ink-muted);
+  border-radius:var(--r-pill); padding:4px 10px; font:12px var(--font-sans); cursor:pointer}
+.deny .qr button[aria-pressed="true"]{color:var(--danger); border-color:var(--danger)}
+textarea.field,input.field,select.field{width:100%; border:1px solid var(--border-strong); background:var(--surface); color:var(--ink);
+  border-radius:var(--r-field); padding:9px 11px; font:13px/1.5 var(--font-sans); resize:none; outline:none}
+textarea.field:focus,input.field:focus,select.field:focus{border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+.switch{display:flex; align-items:center; gap:9px; font-size:12.5px; cursor:pointer; user-select:none; margin-top:9px}
+.switch i{position:relative; width:34px; height:20px; border-radius:20px; background:var(--border-strong); transition:background var(--t-fast)}
+.switch i::after{content:""; position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:var(--surface); transition:transform var(--t-fast) var(--ease)}
+.switch[aria-checked="true"] i{background:var(--danger)} .switch[aria-checked="true"] i::after{transform:translateX(14px)}
+
+/* 回执 */
+.receipt{display:flex; align-items:flex-start; gap:9px; padding:8px 10px; border-radius:12px; border:1px dashed var(--border-strong);
+  font-size:12.5px; color:var(--ink-muted); animation:rise var(--t-med) var(--ease)}
+.receipt .dot{width:20px; height:20px; border-radius:50%; display:grid; place-items:center; flex:none; margin-top:1px}
+.receipt.ok .dot{background:var(--success-tint); color:var(--success)} .receipt.no .dot{background:var(--danger-tint); color:var(--danger)}
+.receipt.rule .dot{background:var(--accent-container); color:var(--accent)} .receipt.ans .dot{background:var(--agy-tint); color:var(--agy)}
+.receipt b{color:var(--ink); font-weight:600} .receipt q{font-style:normal; color:var(--ink)}
+.receipt .time{margin-left:auto; font:11px var(--font-mono); color:var(--ink-subtle)}
+
+/* 提问步进 */
+.steps-dots{display:flex; gap:5px} .steps-dots i{width:18px; height:4px; border-radius:4px; background:var(--border-strong)}
+.steps-dots i.on{background:var(--accent)}
+.opt{display:flex; gap:10px; align-items:flex-start; padding:10px 11px; border:1px solid var(--border); border-radius:12px; cursor:pointer; margin-top:7px; background:var(--surface)}
+.opt .r{width:16px; height:16px; border-radius:50%; border:1.5px solid var(--border-strong); flex:none; margin-top:2px}
+.opt[aria-checked="true"]{border-color:var(--accent); background:color-mix(in srgb,var(--accent-container) 55%,var(--surface))}
+.opt[aria-checked="true"] .r{border:5px solid var(--accent)}
+.opt b{display:block; font-weight:600; font-size:13.5px} .opt span{font-size:12px; color:var(--ink-muted)}
+.tag-rec{font:600 10px/1 var(--font-mono); color:var(--accent); border:1px solid var(--accent); border-radius:5px; padding:2px 4px; margin-left:6px}
+
+/* 停靠队列 */
+.deck{position:relative; padding-top:10px}
+.deck::before,.deck::after{content:""; position:absolute; left:14px; right:14px; height:14px; border-radius:16px 16px 0 0; border:1px solid var(--border); border-bottom:0; background:var(--surface)}
+.deck::before{top:0; left:26px; right:26px; opacity:.6} .deck::after{top:5px; opacity:.85}
+.deck > .appr{position:relative; z-index:1}
+.qbar{display:flex; align-items:center; gap:8px; padding:7px 4px 6px; font-size:12px; color:var(--ink-muted)}
+.qbar b{color:var(--ink)}
+.sheet{position:absolute; left:0; right:0; bottom:0; z-index:8; background:var(--surface); border-radius:22px 22px 0 0; border-top:1px solid var(--border);
+  box-shadow:0 -20px 40px -20px rgba(0,0,0,.35); padding:10px 14px 16px; transform:translateY(105%); transition:transform var(--t-slow) var(--ease)}
+.sheet.open{transform:none}
+.sheet .grab{width:36px; height:4px; border-radius:4px; background:var(--border-strong); margin:0 auto 10px}
+.qitem{display:flex; gap:10px; align-items:center; padding:10px 2px; border-bottom:1px solid var(--border)}
+.qitem .ti{width:30px; height:30px; border-radius:10px; display:grid; place-items:center; background:var(--subtle); color:var(--ink-muted); flex:none}
+.scrim{position:absolute; inset:0; z-index:7; background:rgba(0,0,0,.28); opacity:0; pointer-events:none; transition:opacity var(--t-med)}
+.scrim.open{opacity:1; pointer-events:auto}
+
+/* 计划 */
+.plan{padding:0; overflow:hidden}
+.plan .ph{display:flex; align-items:center; gap:8px; padding:12px 14px 0}
+.plan .pt{padding:6px 14px 0; font:700 16px/1.35 var(--font-serif)}
+.plan .ps{padding:4px 14px 0; font-size:13px; color:var(--ink-muted)}
+.plan ol{margin:10px 14px 0; padding:0; list-style:none; counter-reset:s}
+.plan ol li{position:relative; padding:6px 0 6px 30px; border-top:1px solid var(--border); font-size:13.5px}
+.plan ol li::before{counter-increment:s; content:counter(s); position:absolute; left:0; top:7px; width:20px; height:20px; border-radius:7px;
+  background:var(--subtle); color:var(--ink-muted); font:600 11px/20px var(--font-display); text-align:center}
+.plan ol li.new::after{content:"新增"; margin-left:6px; font:600 10px var(--font-mono); color:var(--success)}
+.plan ol li.chg::after{content:"调整"; margin-left:6px; font:600 10px var(--font-mono); color:var(--warning)}
+.plan .meta{margin:10px 14px 0; display:grid; gap:6px}
+.plan .assume{margin:10px 14px 0; padding:9px 11px; border-radius:10px; background:var(--warning-tint); color:var(--warning); font-size:12.5px}
+.plan .pa{display:flex; gap:8px; align-items:center; padding:12px 14px 14px; margin-top:12px; border-top:1px solid var(--border); background:var(--filled); position:relative}
+.menu{position:absolute; bottom:56px; left:14px; z-index:6; width:250px; background:var(--surface); border:1px solid var(--border); border-radius:14px;
+  box-shadow:var(--shadow-soft); padding:6px; display:none}
+.menu.open{display:block; animation:rise var(--t-fast) var(--ease)}
+.menu button{display:block; width:100%; text-align:left; border:0; background:transparent; padding:8px 10px; border-radius:10px; font:13px var(--font-sans); color:var(--ink); cursor:pointer}
+.menu button:hover{background:var(--subtle)} .menu button small{display:block; color:var(--ink-subtle); font-size:11.5px}
+.skel{height:10px; border-radius:6px; margin:8px 14px 0; background:linear-gradient(90deg,var(--subtle) 0%,var(--border) 50%,var(--subtle) 100%);
+  background-size:200% 100%; animation:shimmer 1.4s linear infinite}
+
+/* 计划时间轨 */
+.prail{padding:12px 14px}
+.prail .top{display:flex; align-items:center; gap:10px}
+.ring{width:34px; height:34px; flex:none} .ring circle{fill:none; stroke-width:4} .ring .bg{stroke:var(--subtle)}
+.ring .fg{stroke:var(--accent); stroke-linecap:round; transition:stroke-dashoffset var(--t-slow) var(--ease)}
+.ring.fail .fg{stroke:var(--danger)} .ring.done .fg{stroke:var(--success)}
+.nodes{list-style:none; margin:10px 0 0; padding:0}
+.nodes li{position:relative; display:grid; grid-template-columns:22px 1fr auto; gap:0 10px; padding:6px 0}
+.nodes li::before{content:""; position:absolute; left:10.5px; top:26px; bottom:-6px; width:1.5px; background:var(--border)}
+.nodes li:last-child::before{display:none}
+.nodes .n{width:22px; height:22px; border-radius:50%; display:grid; place-items:center; border:1.5px solid var(--border-strong); background:var(--surface); color:var(--ink-subtle); z-index:1}
+.nodes .lbl{font-size:13.5px; padding-top:1px} .nodes .tm{font:11px var(--font-mono); color:var(--ink-subtle); padding-top:3px}
+.nodes .done .n{background:var(--success); border-color:var(--success); color:var(--surface)} .nodes .done .lbl{color:var(--ink-muted)}
+.nodes .run .n{border-color:var(--accent); color:var(--accent); animation:pulse 1.6s ease-out infinite} .nodes .run .lbl{font-weight:600}
+.nodes .pause .n{border-color:var(--warning); color:var(--warning)}
+.nodes .fail .n{background:var(--danger); border-color:var(--danger); color:var(--surface)}
+.nodes .skip .n{border-style:dashed} .nodes .skip .lbl{color:var(--ink-subtle); text-decoration:line-through}
+.nodes .sub{grid-column:2/4; font-size:12px; color:var(--ink-muted); margin-top:3px}
+.nodes .err{grid-column:2/4; margin-top:6px; padding:8px 10px; border-radius:10px; background:var(--danger-tint); color:var(--danger); font-size:12px}
+.nodes .done::before{background:var(--success)}
+.miniprog{display:flex; align-items:center; gap:9px; margin:0 0 6px; padding:8px 12px; border-radius:14px; background:var(--surface); border:1px solid var(--border); font-size:12.5px; cursor:pointer}
+.miniprog .bar{position:absolute; left:0; bottom:0; height:2px; background:var(--accent); transition:width var(--t-slow) var(--ease)}
+
+/* 输入框与模式 */
+.composer{margin:0 10px 10px; border:1px solid var(--border); border-radius:22px; background:var(--surface); padding:10px 10px 8px}
+.composer .ph{color:var(--ink-subtle); font-size:14px; padding:2px 4px 10px}
+.composer .tb{display:flex; align-items:center; gap:6px}
+.composer .send{margin-left:auto; width:34px; height:34px; border-radius:50%; display:grid; place-items:center; background:var(--subtle); color:var(--ink-muted)}
+.composer .send.on{background:var(--accent); color:var(--on-accent)}
+.modeseg{display:inline-flex; padding:2px; border-radius:var(--r-pill); background:var(--subtle)}
+.modeseg button{border:0; background:transparent; font:600 12px/1 var(--font-sans); color:var(--ink-muted); padding:6px 10px; border-radius:var(--r-pill); cursor:pointer}
+.modeseg button[aria-pressed="true"]{background:var(--surface); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.modeseg button.plan[aria-pressed="true"]{background:var(--accent); color:var(--on-accent)}
+.banner{display:flex; gap:9px; align-items:flex-start; padding:9px 11px; border-radius:12px; background:var(--accent-container); color:var(--on-accent-container); font-size:12.5px; margin-bottom:12px}
+.bubble{margin-left:auto; max-width:82%; padding:9px 12px; border-radius:16px 16px 4px 16px; background:var(--subtle); border:1px solid var(--border); font-size:13.5px}
+.msg{font-size:13.5px; margin:10px 2px} .msg p{margin:0 0 6px}
+.trace{display:flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-subtle); margin:8px 2px}
+
+/* 新组件：通知、倒计时、长按、规则、委派、结果、排队 */
+.lock{background:linear-gradient(160deg,#3A2E28,#171310 60%); color:#F4EFE8}
+.lock .clock{text-align:center; font:300 64px/1 var(--font-display); margin:26px 0 2px} .lock .date{text-align:center; font-size:13px; opacity:.75; margin-bottom:22px}
+.notif{margin:0 10px 10px; padding:11px 12px; border-radius:20px; background:rgba(250,246,240,.92); color:#181715; font-size:13px; box-shadow:0 8px 20px -10px rgba(0,0,0,.5)}
+.notif .nh{display:flex; align-items:center; gap:7px; font-size:11.5px; color:#69655C; margin-bottom:4px}
+.notif .nh .appi{width:18px; height:18px; border-radius:6px; background:#C86442; display:grid; place-items:center; color:#fff}
+.notif b{display:block; font-size:13.5px} .notif .na{display:flex; gap:16px; margin-top:8px; padding-top:8px; border-top:1px solid rgba(0,0,0,.08)}
+.notif .na span{font-weight:600; font-size:12.5px; color:#C86442}
+.notif .na span.d{color:#C63636}
+.cd{position:relative; width:44px; height:44px; flex:none} .cd svg{transform:rotate(-90deg)} .cd circle{fill:none; stroke-width:4}
+.cd .bg{stroke:var(--subtle)} .cd .fg{stroke:var(--danger); stroke-linecap:round}
+.cd b{position:absolute; inset:0; display:grid; place-items:center; font:600 12px var(--font-mono); color:var(--danger)}
+.hold{position:relative; overflow:hidden}
+.hold .fill{position:absolute; inset:0; width:0; background:color-mix(in srgb,var(--on-danger) 25%,transparent); pointer-events:none}
+.estop{display:inline-flex; align-items:center; gap:7px; padding:8px 14px 8px 10px; border-radius:var(--r-pill); background:var(--danger); color:var(--on-danger);
+  font:700 13px var(--font-sans); box-shadow:0 8px 20px -8px color-mix(in srgb,var(--danger) 80%,transparent)}
+.estop i{width:10px; height:10px; border-radius:2px; background:currentColor}
+.rulerow{display:grid; grid-template-columns:30px 1fr auto; gap:4px 10px; align-items:center; padding:11px 0; border-bottom:1px solid var(--border)}
+.rulerow .ti{width:30px; height:30px; border-radius:10px; display:grid; place-items:center; background:var(--subtle); color:var(--ink-muted)}
+.rulerow .pat{font:600 12.5px var(--font-mono); word-break:break-all} .rulerow .rm{grid-column:2/4; font-size:11.5px; color:var(--ink-subtle)}
+.rulerow.revoked{opacity:.45} .rulerow.revoked .pat{text-decoration:line-through}
+.filters{display:flex; gap:6px; overflow:auto; scrollbar-width:none; margin:4px 0 6px}
+.filters button{flex:none; border:1px solid var(--border-strong); background:var(--surface); color:var(--ink-muted); border-radius:var(--r-pill); padding:5px 11px; font:12.5px var(--font-sans); cursor:pointer}
+.filters button[aria-pressed="true"]{background:var(--ink); color:var(--on-ink); border-color:var(--ink)}
+.dlg{padding:0; overflow:hidden} .dlg .dh{display:flex; align-items:center; gap:8px; padding:12px 14px}
+.dlg .flow{display:flex; align-items:center; gap:6px; font-size:12.5px}
+.dlg .events{border-top:1px solid var(--border); padding:8px 14px; display:grid; gap:4px; font-size:12px; color:var(--ink-muted)}
+.dlg .events div{display:flex; gap:7px; align-items:center}
+.dlg .df{display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--border); background:var(--filled)}
+.livebar{height:2px; background:linear-gradient(90deg,transparent,var(--accent),transparent); background-size:50% 100%; background-repeat:no-repeat; animation:slide 1.6s linear infinite}
+.stats{display:grid; grid-template-columns:repeat(3,1fr); gap:8px; margin:10px 0}
+.stats div{padding:9px 10px; border-radius:12px; background:var(--filled); border:1px solid var(--border)}
+.stats b{display:block; font:500 20px/1.2 var(--font-display)} .stats span{font-size:11.5px; color:var(--ink-muted)}
+.qtray{display:grid; gap:6px; margin:0 10px 6px}
+.qchip{display:flex; align-items:center; gap:8px; padding:7px 10px; border-radius:12px; background:var(--surface); border:1px solid var(--border); font-size:12.5px}
+.qchip .h{color:var(--ink-subtle); cursor:grab}
+.steerbar{display:flex; gap:6px; align-items:center; margin-top:8px}
+
+/* 令牌 */
+.tokens{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:10px}
+.tok{border:1px solid var(--border); border-radius:14px; overflow:hidden; background:var(--surface); font-size:12px}
+.tok .sw{height:54px} .tok div.t{padding:7px 9px} .tok b{display:block; font:600 11.5px var(--font-mono)} .tok span{font:11px var(--font-mono); color:var(--ink-subtle)}
+
+@keyframes rise{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 45%,transparent)} 100%{box-shadow:0 0 0 8px transparent}}
+@keyframes slide{from{background-position:-50% 0} to{background-position:150% 0}}
+.reveal{opacity:0; transform:translateY(12px); transition:opacity .6s var(--ease),transform .6s var(--ease)}
+.reveal.in{opacity:1; transform:none}
+@media (prefers-reduced-motion:reduce){*{animation:none!important; transition:none!important}}
+</style>
+</head>
+<body>
+<div class="page">
+<header class="masthead">
+  <div>
+    <div class="kicker">Solbraid · 交互设计规范 · v1</div>
+    <h1>审批<em>与</em>计划</h1>
+    <p class="lede">在 Agent 需要你点头的那一刻，先讲清楚它要做什么、会影响什么、需要多大的授权，再让你一键做决定。这份规范重做现有的审批卡和计划卡，并补齐还没有的组件。</p>
+    <div class="meta-row"><span>2026-11-29</span><span>对应 RequestCard.kt · TimelineItems.kt · CodexTurnTimeline.kt · ChatScreen.kt</span><span>所有组件均可交互</span></div>
+  </div>
+  <div class="controls">
+    <div class="control-group">主题
+      <div class="toggle" id="themeToggle"><button data-theme="light" aria-pressed="true">暖纸</button><button data-theme="dark" aria-pressed="false">浓缩咖啡</button></div>
+    </div>
+    <div class="control-group">强调色
+      <button class="swatch" data-accent="terracotta" aria-pressed="true" style="background:#C86442" title="赤陶"></button>
+      <button class="swatch" data-accent="ink" aria-pressed="false" style="background:#181715" title="墨"></button>
+      <button class="swatch" data-accent="indigo" aria-pressed="false" style="background:#4F5BD5" title="靛"></button>
+    </div>
+  </div>
+</header>
+
+<nav class="toc">
+  <a href="#s0"><b>00</b>原则</a><a href="#s1"><b>01</b>审批</a><a href="#s2"><b>02</b>计划</a>
+  <a href="#s3"><b>03</b>新组件</a><a href="#s4"><b>04</b>令牌</a><a href="#s5"><b>05</b>落地</a>
+</nav>
+
+<section class="section" id="s0">
+  <div class="section-head"><div class="section-no">00</div><h2>五条原则</h2>
+    <p>后面每个组件都按这五条取舍。和现状冲突时，以这里为准。</p></div>
+  <div class="grid-2" style="margin-top:28px">
+    <div class="card reveal"><div class="kicker">风险先行</div><p style="margin:8px 0 0">卡片第一眼要传达的是风险高低，其次才是具体内容。左侧风险边带配合等级标签和原因标签，不用读命令也知道该不该停下来细看。</p></div>
+    <div class="card reveal"><div class="kicker">范围可见</div><p style="margin:8px 0 0">"仅本次 / 本会话 / 保存规则"直接摆在卡片上，不再藏进"更多授权"弹窗。选中哪个范围，主按钮的文字就跟着变，点下去之前就知道会授权多少。</p></div>
+    <div class="card reveal"><div class="kicker">拒绝也要好用</div><p style="margin:8px 0 0">拒绝时给出快捷理由，再加一个"同时中断本轮"开关，只有一个"拒绝"按钮。Agent 能拿到原因、换种做法，不必在三个按钮之间犹豫。</p></div>
+    <div class="card reveal"><div class="kicker">不打断节奏</div><p style="margin:8px 0 0">审批停靠在输入框上方，多条请求叠成一摞，可以一眼看到总数和其中的高风险项。处理完留下回执，事后随时可以查到当时的决定。</p></div>
+    <div class="card reveal"><div class="kicker">一种方案语言</div><p style="margin:8px 0 0">Codex 计划模式、Claude 退出计划审批、Antigravity 计划，统一用同一张"方案评审卡"和同一条执行时间轨，三个引擎的操作方式完全一致。</p></div>
+  </div>
+</section>
+
+<section class="section" id="s1">
+  <div class="section-head"><div class="section-no">01</div><h2>审批</h2>
+    <p>覆盖全部 7 种请求：命令、文件、工具、额外权限、提问、补充信息、委派；以及全部 6 种决定：仅本次允许、本会话允许、按规则允许、拒绝（可同时中断本轮）、回答、提交表单。</p></div>
+
+  <div class="spec reveal">
+    <div class="stage" id="anatomy"><span class="stage-label">解剖</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.1</span><h3>一张审批卡的结构</h3><span class="badge-opt">优化</span></div>
+      <ol class="callouts">
+        <li><b>风险边带</b>：5px 的左侧色带。低风险为绿，中风险为琥珀，高风险为红色斜纹。</li>
+        <li><b>来源行</b>：发起的引擎、所在会话，以及在队列中的位置（如 2/3）。</li>
+        <li><b>标题</b>：用一句话说清要做什么，优先使用引擎提供的 actionSummary。</li>
+        <li><b>风险说明</b>：等级标签加原因标签，原因从命令、路径、主机推断。</li>
+        <li><b>证据区</b>：命令、改动或参数，原样展示，关键片段高亮。</li>
+        <li><b>授权范围</b>：分段选择器。选中"保存规则"时，下方预览将要保存的规则。</li>
+        <li><b>决定</b>：主按钮文字随所选范围变化；"拒绝"会就地展开拒绝面板。</li>
+      </ol>
+      <div class="delta"><b>相对现状：</b>新增风险边带和原因标签；授权范围从"更多授权 → 二级弹窗"改为直接摆在卡片上；去掉 6 种 approvalStyle 皮肤，统一为一种由风险驱动的样式，风格选项保留给卡片外观。</div>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage" id="tiers"><span class="stage-label">风险分级</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.2</span><h3>三级风险与对应行为</h3><span class="badge-new">新增</span></div>
+      <p>分级在客户端本地完成，只用于呈现，不替代引擎自身的审批策略。判断依据是命令关键字、路径是否在工作区内、是否联网、是否需要 Root。</p>
+      <table class="rules">
+        <tr><th>等级</th><th>典型情形</th><th>交互差异</th></tr>
+        <tr><td><span class="chip low">低</span></td><td>只读、可重复：git status、rg、运行测试</td><td>主按钮默认获得焦点；后台通知可直接允许</td></tr>
+        <tr><td><span class="chip mid">中</span></td><td>写入工作区、安装依赖、访问已知主机</td><td>默认选"仅本次"；通知可允许，但需解锁</td></tr>
+        <tr><td><span class="chip high">高</span></td><td>删除或覆盖、工作区外写入、强制推送、Root、上传、设备操作</td><td>需<b>长按 1 秒</b>才能允许；不提供"保存规则"；通知里没有"允许"按钮</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="spec reveal">
+    <div class="stage" id="scope"><span class="stage-label">授权范围</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.3</span><h3>授权范围选择器</h3><span class="badge-opt">优化</span></div>
+      <p>三个分段分别对应现有的三种允许决定：</p>
+      <table class="rules">
+        <tr><th>分段</th><th>Decision</th><th>主按钮</th></tr>
+        <tr><td>仅本次</td><td><code>Allow</code></td><td>允许本次</td></tr>
+        <tr><td>本会话</td><td><code>AllowForSession</code></td><td>本会话允许</td></tr>
+        <tr><td>保存规则</td><td><code>AllowWithRule</code></td><td>保存并允许</td></tr>
+      </table>
+      <p style="margin-top:12px">只有引擎给出 proposedExecPolicy、可补充的网络规则或 Claude 权限建议时，才显示"保存规则"。规则预览会把命令中将被固化的前缀高亮出来。</p>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage" id="deny"><span class="stage-label">拒绝流程</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.4</span><h3>拒绝：一个按钮，一个开关</h3><span class="badge-opt">优化</span></div>
+      <p>现状是"拒绝并让其继续 / 拒绝并中断本轮 / 返回"三个按钮，其中"让其继续"还用了主按钮样式，容易误点。</p>
+      <p>改为：快捷理由（可多选，自动拼入原因）、补充说明输入框、"同时中断本轮"开关（默认关闭），加一个危险色的"拒绝"按钮。开关打开后，按钮文字变为"拒绝并中断"。</p>
+      <div class="impl">Decision.Deny(reason = 快捷理由 + 补充说明, interrupt = 开关状态)</div>
+    </div>
+  </div>
+
+  <div class="spec wide reveal">
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.5</span><h3>七种请求</h3><span class="badge-opt">优化</span></div>
+      <p>同一套结构，证据区按类型变化。每张卡都可以点击，体验允许、拒绝后生成的回执。</p>
+    </div>
+    <div class="stage" id="gallery"><span class="stage-label">请求类型</span></div>
+  </div>
+
+  <div class="spec reveal">
+    <div class="stage" id="question"><span class="stage-label">提问</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.6</span><h3>提问：一次一问，最后统一提交</h3><span class="badge-opt">优化</span></div>
+      <p>Codex 的 request_user_input 和 Claude 的 AskUserQuestion 常常一次给出多个问题。改为逐题步进：顶部进度条，单选或多选卡片选项，推荐项带"推荐"标记，每题都可以选"其他…"自由填写。最后一题的按钮变为"提交"，生成回执"已回答 2 个问题"。</p>
+      <div class="impl">Decision.Answers(mapOf(questionId → 选中项 / 自由文本))</div>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage bare" id="queuePhone"></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.7</span><h3>停靠队列与总览</h3><span class="badge-opt">优化</span></div>
+      <p>多条审批叠成一摞停靠在输入框上方，标题栏显示"3 项待确认 · 1 项高风险"。点"全部"打开底部面板，按风险排序列出每一项，可以跳到任意一项处理。</p>
+      <p>面板底部提供"允许全部低风险（仅本次）"：只要队列里有中、高风险项，它就只作用于低风险项，并写明数量；高风险项永远不能批量批准。</p>
+      <div class="delta"><b>相对现状：</b>原来只有 1/N 前后翻页。现在增加了叠放提示、风险统计、总览面板和安全的批量操作。</div>
+    </div>
+  </div>
+
+  <div class="spec reveal">
+    <div class="stage" id="receipts"><span class="stage-label">回执</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">01.8</span><h3>回执：决定留痕</h3><span class="badge-opt">优化</span></div>
+      <p>每个决定在时间线留下一行虚线回执：做了什么决定、作用范围、原因摘录和时间。如果保存了规则，回执里带"管理规则"链接，直接跳到 03.1 授权规则中心。</p>
+      <p>这样回看会话时，能分清哪些操作是 Agent 自己做的，哪些是你批准的。</p>
+    </div>
+  </div>
+</section>
+<section class="section" id="s2">
+  <div class="section-head"><div class="section-no">02</div><h2>计划</h2>
+    <p>方案从起草、评审、修订到执行，全程只有一张卡和一条时间轨。Codex 的计划产物（TimelineItem.Plan）、Claude 的 ExitPlanMode（ToolApproval.isExitPlanMode）、Antigravity 的计划条目都映射到这里。</p></div>
+
+  <div class="spec reveal">
+    <div class="stage bare" id="planPhone"></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">02.1</span><h3>方案评审卡</h3><span class="badge-opt">统一</span></div>
+      <ol class="callouts">
+        <li><b>状态与版本</b>：起草中 / 待批准 / 已批准 / 已执行，加上 v1、v2 版本号。</li>
+        <li><b>摘要与步骤</b>：步骤编号列出，超过 5 步时折叠。</li>
+        <li><b>影响面</b>：预计改动的文件、需要的权限、是否会提交或推送，在批准前讲清楚。</li>
+        <li><b>假设与风险</b>：琥珀色提示框，列出方案依赖的前提。</li>
+        <li><b>批准方式</b>：主按钮"批准并执行"带下拉菜单，可选"执行时逐项确认（推荐）"或"执行时自动批准编辑"（对应 Claude 的 acceptEdits）。</li>
+      </ol>
+      <p>点击右上角的"演示起草"，可以看到流式起草时的骨架占位。</p>
+      <div class="delta"><b>相对现状：</b>PlanArtifactCard（标签式按钮）和 Claude 的"批准方案 / 继续修改"审批卡合二为一；"批准并执行"成为唯一的主操作，"提出修改"和"全屏"作为次要操作。</div>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage" id="revise"><span class="stage-label">修订</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">02.2</span><h3>修改意见与版本对比</h3><span class="badge-new">新增</span></div>
+      <p>点"提出修改"后，就地展开意见框；也可以点某一步，把它引用为意见的锚点。新版本到达后，卡片顶部显示"v1 → v2：新增 1 步，调整 1 步"，步骤上用"新增 / 调整"标记，不必逐字比对。</p>
+    </div>
+  </div>
+
+  <div class="spec reveal">
+    <div class="stage" id="railStage"><span class="stage-label">执行时间轨</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">02.3</span><h3>执行时间轨</h3><span class="badge-opt">优化</span></div>
+      <p>PlanChecklistCard 改为竖向时间轨，节点覆盖 PlanStepDisplayState 的全部 6 种状态：</p>
+      <table class="rules">
+        <tr><th>状态</th><th>节点</th><th>补充信息</th></tr>
+        <tr><td>待办</td><td>空心圆</td><td>—</td></tr>
+        <tr><td>进行中</td><td>强调色脉冲环</td><td>activeForm 文案与耗时</td></tr>
+        <tr><td>暂停</td><td>琥珀色暂停符</td><td>暂停原因（如等待审批）</td></tr>
+        <tr><td>完成</td><td>绿色实心勾</td><td>耗时</td></tr>
+        <tr><td>失败</td><td>红色实心叉</td><td>错误摘录，加"重试 / 跳过 / 交给 Agent 处理"</td></tr>
+        <tr><td>跳过</td><td>虚线圆、删除线</td><td>跳过原因</td></tr>
+      </table>
+      <p style="margin-top:10px">点"播放"可以看到一次完整执行，其中第 5 步会失败。</p>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage bare" id="execPhone"></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">02.4</span><h3>模式切换与停靠进度</h3><span class="badge-opt">优化</span></div>
+      <p>"计划 / 执行"从模型弹层里移到输入框工具栏，作为分段开关。进入计划模式后，聊天顶部出现说明横幅："Agent 只读取和分析，不会改动文件"。</p>
+      <p>执行中，输入框上方停靠一条进度条，显示"计划 4/7 · 正在合并 agent-hub.mjs"，点击可以展开完整时间轨。这条进度条对应 upstream 新增的 PlanProgress 跟踪。</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="s3">
+  <div class="section-head"><div class="section-no">03</div><h2>新组件</h2>
+    <p>以下 6 个组件在现有代码里没有对应实现，或只有很简陋的版本。</p></div>
+
+  <div class="spec reveal">
+    <div class="stage bare" id="rulesPhone"></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">03.1</span><h3>授权规则中心</h3><span class="badge-new">新增</span></div>
+      <p>现在通过"保存命令规则 / 保存网络规则 / 应用权限规则"保存下来的规则，之后既看不到也删不掉。规则中心按类型列出全部规则：命令前缀、网络主机、工具规则、ACP 持续授权。每条显示所属引擎、生效范围、来源会话、命中次数，并可以一键撤销。</p>
+      <div class="impl"><b>依赖</b>：需要引擎侧提供读取和撤销接口（Codex 的 exec policy 与网络规则、Claude 的 settings permissions、Hub 的 ACP allow_always 记录）。没有接口的类型先只读展示，并标注"需在原生 CLI 中撤销"。</div>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage bare" id="lockPhone"></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">03.2</span><h3>后台审批通知</h3><span class="badge-opt">优化</span></div>
+      <p>VmRuntimeService 已经有 APPROVE_REQ / DENY_REQ 两个通知动作，这里把通知的内容与安全规则补完整：</p>
+      <table class="rules">
+        <tr><th>情形</th><th>通知内容</th><th>动作</th></tr>
+        <tr><td>低 / 中风险</td><td>引擎、标题、命令摘要</td><td>允许本次 · 拒绝 · 打开</td></tr>
+        <tr><td>高风险</td><td>标题与风险原因</td><td>只有"打开 Solbraid 处理"</td></tr>
+        <tr><td>锁屏</td><td>隐藏命令与路径</td><td>允许操作需先解锁</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <div class="spec reveal">
+    <div class="stage" id="device"><span class="stage-label">设备操控</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">03.3</span><h3>设备操控高风险确认</h3><span class="badge-new">新增</span></div>
+      <p>手机操控（卸载、清除数据、授权）和电脑操控（删除目录、执行脚本）共用这张卡：</p>
+      <ul>
+        <li>倒计时环：默认 60 秒，与 computer-use 的"超时默认拒绝"一致，到时自动拒绝。</li>
+        <li>"允许"需要长按 1 秒，按住时按钮从左往右填充，松手即取消。</li>
+        <li>卡片下方始终显示急停胶囊，与悬浮急停按钮联动。</li>
+      </ul>
+      <p>可以试着长按"按住允许"。</p>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage" id="delegate"><span class="stage-label">委派</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">03.4</span><h3>委派实时进度</h3><span class="badge-opt">优化</span></div>
+      <p>现有的 DelegationCard 只显示任务和"查看子会话 / 取消委派"。改为：</p>
+      <ul>
+        <li>"Codex → Claude Code"流向标识；</li>
+        <li>子会话的实时状态与耗时；</li>
+        <li>最近 3 条事件（读取、编辑、命令）；</li>
+        <li>完成后显示结果摘要，并提供"插入结果到输入框"。</li>
+      </ul>
+      <p>子会话里出现审批时，这张卡会显示"子会话等待你确认"，点击直接跳过去处理。</p>
+    </div>
+  </div>
+
+  <div class="spec reveal">
+    <div class="stage" id="outcome"><span class="stage-label">本轮结果</span></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">03.5</span><h3>本轮结果卡</h3><span class="badge-new">新增</span></div>
+      <p>一轮结束时，把 EditedFilesSummaryCard 扩展为结果卡，包含：</p>
+      <ul>
+        <li>耗时；</li>
+        <li>改动文件数和增删行数；</li>
+        <li>命令成功与失败的数量；</li>
+        <li>测试结果；</li>
+        <li>Token 用量和估算费用。</li>
+      </ul>
+      <p>卡片上的快捷操作：查看改动、代码审查、回退到本轮之前（对应 revertBeforeTurn）。</p>
+    </div>
+  </div>
+
+  <div class="spec flip reveal">
+    <div class="stage bare" id="trayPhone"></div>
+    <div class="notes">
+      <div class="spec-title"><span class="no">03.6</span><h3>排队与插话托盘</h3><span class="badge-opt">优化</span></div>
+      <p>Agent 运行中输入新消息时，现在只有"排队 / 插话"两个胶囊按钮，排了几条、排了什么都看不到。改为在输入框上方显示托盘，列出已排队的消息，可以拖动排序、编辑或删除。</p>
+      <p>输入框下方用两个按钮写清楚区别："插话（立即进入当前轮）"和"排队（本轮结束后发送）"。对应 thread/queue/* 和 turn/steer。</p>
+    </div>
+  </div>
+</section>
+
+<section class="section" id="s4">
+  <div class="section-head"><div class="section-no">04</div><h2>设计令牌</h2>
+    <p>直接复用 Theme.kt 的语义色，切换右上角的主题与强调色可以实时查看取值。下面的取值读自当前主题。</p></div>
+  <div class="tokens" id="tokenGrid" style="margin-top:28px"></div>
+  <table class="rules" style="margin-top:28px">
+    <tr><th>令牌</th><th>取值</th><th>Compose</th></tr>
+    <tr><td>卡片圆角</td><td>16dp（material 为 14dp）</td><td><code>D.cardShape</code></td></tr>
+    <tr><td>胶囊 / 输入框 / 对话框</td><td>999 / 12 / 20dp</td><td><code>D.chipShape · fieldShape · dialogShape</code></td></tr>
+    <tr><td>风险边带</td><td>5dp，高风险为 45° 斜纹，条纹宽 5 / 4dp</td><td>新增 <code>RiskRail(tier)</code></td></tr>
+    <tr><td>动效</td><td>120ms 点按，220ms 展开 / 切换，420ms 面板</td><td><code>tween(...)</code>，减少动态效果时关闭</td></tr>
+    <tr><td>长按确认</td><td>1000ms 线性填充，松手回退 160ms</td><td>新增 <code>HoldToConfirmButton</code></td></tr>
+  </table>
+</section>
+
+<section class="section" id="s5">
+  <div class="section-head"><div class="section-no">05</div><h2>落地顺序</h2>
+    <p>按用户价值和改动量分三期。P0 只改 UI 层，不需要改引擎协议。</p></div>
+  <table class="rules" style="margin-top:24px">
+    <tr><th>期</th><th>组件</th><th>主要改动</th></tr>
+    <tr><td><b>P0</b></td><td>风险边带与分级、授权范围选择器、拒绝面板、回执</td><td>RequestCard.kt：用 ScopeSelector 替换 DecisionButtonsRow 与"授权范围"弹窗；新增纯函数 <code>classifyRisk(request)</code>，配单元测试；InteractionReceipt 增加 decision、scope 字段</td></tr>
+    <tr><td><b>P0</b></td><td>方案评审卡、执行时间轨、停靠进度</td><td>合并 PlanArtifactCard 与 ToolApproval.isExitPlanMode 的渲染分支；PlanChecklistCard 改为时间轨；复用 PlanProgress 的 PlanStepDisplayState</td></tr>
+    <tr><td><b>P1</b></td><td>停靠队列总览、提问步进、排队托盘、本轮结果卡、委派实时进度</td><td>DockedApprovalPanel 增加总览面板；thread/queue/list 的数据接入托盘；Delegation 增加子会话事件订阅</td></tr>
+    <tr><td><b>P2</b></td><td>授权规则中心、后台通知分级、设备操控长按确认</td><td>需要引擎侧提供规则读取和撤销接口；VmRuntimeService 通知按风险等级决定是否提供"允许"动作；MobileUseEngine 与 ComputerUseRepository 接入倒计时和长按确认</td></tr>
+  </table>
+</section>
+</div>
+<script>
+/* ───────────── 基础：图标、工具函数、手机外框 ───────────── */
+const ICONS = {
+  terminal:'<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>',
+  file:'<path d="M12.5 22H18a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v9.5"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M13.4 12.6a2 2 0 1 1 3 3L11 21l-4 1 1-4Z"/>',
+  tool:'<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  globe:'<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+  key:'<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  fork:'<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',
+  form:'<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>',
+  help:'<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  check:'<polyline points="20 6 9 17 4 12"/>', x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  down:'<path d="m6 9 6 6 6-6"/>', up:'<path d="m18 15-6-6-6 6"/>', right:'<path d="m9 18 6-6-6-6"/>', left:'<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  shield:'<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  alert:'<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  list:'<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
+  play:'<polygon points="6 3 20 12 6 21 6 3"/>', pause:'<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>',
+  skip:'<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>', clock:'<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  retry:'<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/>',
+  max:'<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  copy:'<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>', plus:'<path d="M5 12h14"/><path d="M12 5v14"/>',
+  send:'<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+  phone:'<rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/>', monitor:'<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
+  trash:'<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  grip:'<circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>',
+  edit:'<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/>',
+  arrow:'<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>', lock:'<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  quote:'<path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/>',
+  layers:'<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  signal:'<path d="M2 20h.01"/><path d="M7 20v-4"/><path d="M12 20v-8"/><path d="M17 20V8"/>', battery:'<rect x="2" y="7" width="16" height="10" rx="2"/><path d="M22 11v2"/>',
+  spark:'<path d="M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4Z"/>',
+};
+const I = (n, c = '') => `<svg class="ico ${c}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const now = () => new Date().toTimeString().slice(0, 5);
+const ENG = {codex:'Codex', claude:'Claude Code', agy:'Antigravity'};
+const eng = e => `<span class="eng ${e}"><i></i>${ENG[e]}</span>`;
+const TIER = {low:'低风险', mid:'中风险', high:'高风险'};
+
+function phone({title, sub = '', engine = '', body = '', dock = '', composer = '', extra = '', cls = '', bar = true}) {
+  return `<div class="phone ui ${cls}">
+    <div class="statusbar"><span>22:18</span><span class="sys">${I('signal','sm')}${I('battery','sm')}</span></div>
+    ${bar ? `<div class="appbar">${I('left')}<div class="t"><b>${title}</b><div class="row tiny">${engine ? eng(engine) : ''}<span>${sub}</span></div></div>${I('more')}</div>` : ''}
+    <div class="screen">${body}</div>
+    ${dock ? `<div class="dock">${dock}</div>` : ''}${composer}${extra}
+  </div>`;
+}
+function composerHTML({placeholder = '和 Codex 一起工作', mode = null, running = false, model = 'gpt-6.1-sol', effort = '极高'} = {}) {
+  const seg = mode ? `<span class="modeseg"><button class="plan" aria-pressed="${mode === 'plan'}" data-mode="plan">计划</button><button aria-pressed="${mode === 'exec'}" data-mode="exec">执行</button></span>` : '';
+  return `<div class="composer"><div class="ph">${placeholder}</div><div class="tb">${I('plus')}${seg}
+    <span class="chip line">${model} · ${effort}</span><span class="send ${running ? 'on' : ''}">${running ? I('pause','sm') : I('send','sm')}</span></div></div>`;
+}
+
+/* ───────────── 审批卡：模板 + 交互 ───────────── */
+const CARDS = {};   // id → 配置
+const SCOPE = {once:['仅本次','只放行这一次','允许本次'], session:['本会话','同类不再询问','本会话允许'], rule:['保存规则','以后自动放行','保存并允许']};
+
+function apprCard(o) {
+  CARDS[o.id] = o;
+  const scopes = o.scopes || [];
+  const pick = o.scope || scopes[0];
+  const seg = scopes.length > 1 ? `<div class="seg" data-pin="6">${scopes.map(s =>
+      `<button data-scope="${s}" aria-pressed="${s === pick}">${SCOPE[s][0]}<small>${SCOPE[s][1]}</small></button>`).join('')}</div>` : '';
+  const rule = o.rule ? `<div class="rule" data-rule ${pick === 'rule' ? '' : 'hidden'}>${I('shield','sm')} ${o.rule}</div>` : '';
+  const allowText = o.allowLabel || SCOPE[pick || 'once'][2];
+  const allow = o.tier === 'high' && !o.noHold
+    ? `<button class="btn danger hold" data-hold="${o.id}"><span class="fill"></span>${I('lock','sm')}<span data-label>按住${allowText}</span></button>`
+    : `<button class="btn primary" data-act="allow"><span data-label>${allowText}</span></button>`;
+  return `<div class="card appr ${o.tier}" data-card="${o.id}">
+    <div class="rail" data-pin="1"></div>
+    <div class="src" data-pin="2">${I(o.icon,'sm')}${eng(o.engine)}<span>${o.session || '同步程序上游最新源码'}</span>${o.queue ? `<span class="q">${o.queue}</span>` : ''}</div>
+    <h5 data-pin="3">${o.title}</h5>
+    <div class="risk" data-pin="4"><span class="chip ${o.tier}">${I(o.tier === 'high' ? 'alert' : 'shield','sm')}${TIER[o.tier]}</span>${(o.reasons || []).map(r => `<span class="chip line">${r}</span>`).join('')}</div>
+    <div data-pin="5">${o.evidence || ''}</div>
+    ${o.kv ? `<dl class="kv">${o.kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>` : ''}
+    ${seg}${rule}
+    <div class="actions" data-pin="7" ${o.denying ? 'hidden' : ''}><button class="btn danger-outline" data-act="deny">${o.denyLabel || '拒绝'}</button><div class="grow">${o.extra || ''}${allow}</div></div>
+    ${o.denying ? denyPanel(o.id) : ''}
+  </div>`;
+}
+function denyPanel(id) {
+  const quick = CARDS[id].quick || ['换一种做法', '需要先问我', '命令有误', '先别动这些文件'];
+  return `<div class="deny" data-deny>
+    <div class="tiny" style="color:var(--danger)">告诉 Agent 为什么拒绝（选填，会随拒绝一起回传）</div>
+    <div class="qr">${quick.map(q => `<button aria-pressed="false" data-quick>${q}</button>`).join('')}</div>
+    <textarea class="field" rows="2" placeholder="补充说明，例如：改用 --force-with-lease，或先推到新分支"></textarea>
+    <div class="switch" role="switch" aria-checked="false" data-switch><i></i><span>同时中断本轮，不让 Agent 继续尝试</span></div>
+    <div class="actions"><button class="btn quiet" data-act="deny-cancel">返回</button><div class="grow"><button class="btn danger" data-act="deny-confirm">拒绝</button></div></div>
+  </div>`;
+}
+function receiptHTML(kind, main, detail = '', link = '') {
+  const icon = {ok:'check', no:'x', rule:'shield', ans:'help'}[kind];
+  return `<div class="receipt ${kind}"><span class="dot">${I(icon,'sm')}</span><div class="grow"><b>${main}</b>${detail ? `<div>${detail}</div>` : ''}${link}</div><span class="time">${now()}</span></div>`;
+}
+function settle(card, html) {
+  const id = card.dataset.card, holder = document.createElement('div');
+  holder.innerHTML = html + `<div style="text-align:right;margin-top:6px"><button class="btn quiet sm" data-reset="${id}">${I('retry','sm')} 重新演示</button></div>`;
+  holder.dataset.settled = id;
+  card.replaceWith(holder);
+}
+function decide(card, kind) {
+  const o = CARDS[card.dataset.card];
+  const scope = $('.seg button[aria-pressed="true"]', card)?.dataset.scope || (o.scopes || ['once'])[0] || 'once';
+  if (kind === 'deny') {
+    const reasons = $$('[data-quick][aria-pressed="true"]', card).map(b => b.textContent);
+    const extra = $('textarea', card)?.value.trim();
+    const why = [...reasons, extra].filter(Boolean).join('；') || '用户拒绝';
+    const interrupt = $('[data-switch]', card)?.getAttribute('aria-checked') === 'true';
+    return settle(card, receiptHTML('no', `已拒绝${interrupt ? '，并中断本轮' : '，Agent 将换种做法'} · ${o.short || o.title}`, `原因：<q>${why}</q>`));
+  }
+  if (o.onAllow) return settle(card, o.onAllow());
+  if (scope === 'rule') return settle(card, receiptHTML('rule', `已保存规则并允许 · ${o.short || o.title}`, o.ruleShort || '', ' <a href="#s3" class="tiny">管理规则 →</a>'));
+  if (scope === 'session') return settle(card, receiptHTML('ok', `本会话允许 · ${o.short || o.title}`, '同类操作在本会话内不再询问'));
+  settle(card, receiptHTML('ok', `已允许本次 · ${o.short || o.title}`));
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('button,[data-switch],[data-quick]');
+  if (!t) return;
+  const card = t.closest('[data-card]');
+  if (t.dataset.reset) {
+    const holder = t.closest('[data-settled]'), o = CARDS[t.dataset.reset];
+    holder.outerHTML = apprCard({...o, denying:false});
+    return;
+  }
+  if (!card) return;
+  if (t.dataset.scope) {
+    $$('.seg button', card).forEach(b => b.setAttribute('aria-pressed', b === t));
+    const rule = $('[data-rule]', card); if (rule) rule.hidden = t.dataset.scope !== 'rule';
+    const label = $('[data-label]', card), o = CARDS[card.dataset.card];
+    if (label && !o.allowLabel) label.textContent = (o.tier === 'high' && !o.noHold ? '按住' : '') + SCOPE[t.dataset.scope][2];
+    return;
+  }
+  if (t.dataset.act === 'allow') return decide(card, 'allow');
+  if (t.dataset.act === 'deny') {
+    if (!$('[data-deny]', card)) { card.insertAdjacentHTML('beforeend', denyPanel(card.dataset.card)); $('.actions', card).hidden = true; }
+    return;
+  }
+  if (t.dataset.act === 'deny-cancel') { $('[data-deny]', card).remove(); $('.actions', card).hidden = false; return; }
+  if (t.dataset.act === 'deny-confirm') return decide(card, 'deny');
+  if (t.hasAttribute('data-quick')) { t.setAttribute('aria-pressed', t.getAttribute('aria-pressed') !== 'true'); return; }
+  if (t.hasAttribute('data-switch')) {
+    const on = t.getAttribute('aria-checked') !== 'true';
+    t.setAttribute('aria-checked', on);
+    const btn = $('[data-act="deny-confirm"]', card); if (btn) btn.textContent = on ? '拒绝并中断' : '拒绝';
+  }
+});
+/* 高风险：长按 1 秒确认 */
+function bindHold(root = document) {
+  $$('[data-hold]', root).forEach(btn => {
+    if (btn.dataset.bound) return; btn.dataset.bound = 1;
+    let start = 0, raf = 0;
+    const fill = $('.fill', btn);
+    const step = ts => {
+      const p = Math.min(1, (ts - start) / 1000);
+      fill.style.width = (p * 100) + '%';
+      if (p >= 1) { const card = btn.closest('[data-card]'); if (card) decide(card, 'allow'); else btn.dispatchEvent(new CustomEvent('held', {bubbles:true})); return; }
+      raf = requestAnimationFrame(step);
+    };
+    const down = e => { e.preventDefault(); start = performance.now(); raf = requestAnimationFrame(step); };
+    const up = () => { cancelAnimationFrame(raf); fill.style.transition = 'width 160ms'; fill.style.width = '0'; setTimeout(() => fill.style.transition = '', 170); };
+    btn.addEventListener('pointerdown', down); ['pointerup','pointerleave','pointercancel'].forEach(ev => btn.addEventListener(ev, up));
+  });
+}
+new MutationObserver(() => bindHold()).observe(document.body, {childList:true, subtree:true});
+
+/* ───────────── 01.1–01.4 ───────────── */
+const cmd = (s) => `<div class="code"><div class="hd">${I('terminal','sm')} 命令 <span style="margin-left:auto">/home/agent/workspace/Solbraid</span></div><pre>${s}</pre></div>`;
+$('#anatomy').insertAdjacentHTML('beforeend', apprCard({
+  id:'anat', tier:'mid', engine:'codex', icon:'terminal', queue:'2/3', title:'构建 arm64 正式安装包',
+  reasons:['写入构建目录','联网下载依赖','约 4 分钟'], short:'构建 arm64 正式安装包',
+  evidence: cmd(`<span class="mark"><span class="tok-c">./gradlew</span> :app:assembleRelease</span> <span class="tok-f">-PsolbraidAbis</span>=arm64-v8a`),
+  scopes:['once','session','rule'], rule:'以后自动允许以 <code>./gradlew :app:assembleRelease</code> 开头的命令 · Codex · 全局', ruleShort:'前缀 ./gradlew :app:assembleRelease',
+}));
+$('#tiers').insertAdjacentHTML('beforeend', `<div class="stack">
+  ${apprCard({id:'t1', tier:'low', engine:'codex', icon:'terminal', title:'运行单元测试', reasons:['只读工作区','可重复执行'], evidence:cmd('<span class="tok-c">./gradlew</span> :app:testDebugUnitTest'), scopes:['once','session']})}
+  ${apprCard({id:'t2', tier:'mid', engine:'claude', icon:'file', title:'修改 3 个文件', reasons:['写入工作区'], short:'修改 3 个文件',
+     evidence:`<div class="code diff"><div class="f">${I('file','sm')} runtime/agent-hub.mjs<span class="grow"></span><span class="plus">+12</span> <span class="minus">−4</span></div><div class="f">${I('file','sm')} ui/ChatScreen.kt<span class="grow"></span><span class="plus">+3</span> <span class="minus">−9</span></div><div class="f" style="border:0">${I('file','sm')} engine/DiffHistoryCache.kt<span class="grow"></span><span class="plus">+2</span> <span class="minus">−1</span></div></div>`, scopes:['once','session']})}
+  ${apprCard({id:'t3', tier:'high', engine:'codex', icon:'trash', title:'删除构建产物与 Gradle 缓存', reasons:['删除文件','工作区外','不可撤销'],
+     evidence:cmd('<span class="tok-d">rm -rf</span> <span class="tok-p">app/build</span> <span class="tok-p">~/.gradle/caches</span>'), scopes:['once']})}
+</div>`);
+$('#scope').insertAdjacentHTML('beforeend', apprCard({
+  id:'sc', tier:'low', engine:'codex', icon:'terminal', title:'只运行计划相关的测试', scope:'rule', short:'运行计划相关测试',
+  reasons:['只读工作区'], evidence:cmd(`<span class="mark"><span class="tok-c">./gradlew</span> :app:testDebugUnitTest</span> <span class="tok-f">--tests</span> "*Plan*"`),
+  scopes:['once','session','rule'], rule:'以后自动允许以 <code>./gradlew :app:testDebugUnitTest</code> 开头的命令。高亮部分即会被保存的前缀。', ruleShort:'前缀 ./gradlew :app:testDebugUnitTest',
+}));
+$('#deny').insertAdjacentHTML('beforeend', apprCard({
+  id:'dn', tier:'high', engine:'claude', icon:'terminal', title:'强制推送到 main', reasons:['改写远端历史','联网'], short:'强制推送到 main', denying:true,
+  quick:['先别动 main 分支','改用 --force-with-lease','推到新分支','需要先问我'],
+  evidence:cmd('<span class="tok-c">git</span> push <span class="tok-d">--force</span> origin main'), scopes:['once'],
+}));
+</script>
+<script>
+/* ───────────── 01.5 七种请求 ───────────── */
+const typeLabel = (t, code) => `<div class="row tiny" style="margin:0 0 6px 4px"><b style="color:var(--ink)">${t}</b><code class="subtle">${code}</code></div>`;
+const gallery = [
+  ['命令', 'CommandApproval', apprCard({id:'g1', tier:'low', engine:'codex', icon:'terminal', title:'查看工作区状态', short:'查看工作区状态',
+    reasons:['只读'], evidence:cmd('<span class="tok-c">git</span> status --short && <span class="tok-c">git</span> diff --stat'), scopes:['once','session']})],
+  ['文件改动', 'FileApproval', apprCard({id:'g2', tier:'mid', engine:'codex', icon:'file', title:'修改 2 个文件', short:'修改 2 个文件', reasons:['写入工作区'], scopes:['once','session'],
+    evidence:`<div class="code diff"><div class="f">${I('file','sm')} runtime/agent-hub.mjs<span class="grow"></span><span class="plus">+6</span> <span class="minus">−1</span></div>
+      <div class="l hunk">@@ -1835,7 +1835,6 @@ function agyConversationArgs(</div>
+      <div class="l del">-  if (provider?.id && !effectiveModel) throw …</div><div class="l">   if (effectiveModel) args.push("--model", …)</div>
+      <div class="l add">+  // 推理强度交给 agyModelOptions</div>
+      <div class="f" style="border-top:1px solid var(--code-border);border-bottom:0">${I('file','sm')} engine/DiffHistoryCache.kt<span class="grow"></span><span class="plus">+2</span> <span class="minus">−1</span> ${I('down','sm')}</div></div>`})],
+  ['工具 / MCP', 'ToolApproval', apprCard({id:'g3', tier:'mid', engine:'claude', icon:'tool', title:'创建 GitHub Pull Request', short:'创建 Pull Request',
+    reasons:['联网','对外发布'], kv:[['工具','mcp__github__create_pull_request'],['仓库','GALIAIS/Solbraid'],['分支','sync-upstream → main'],['标题','Sync upstream and migrate WIP']],
+    scopes:['once','rule'], rule:'应用 Claude 权限规则 <code>mcp__github__create_pull_request</code> · 仅本项目', ruleShort:'Claude 规则 mcp__github__create_pull_request'})],
+  ['网络访问', 'CommandApproval · network', apprCard({id:'g4', tier:'mid', engine:'codex', icon:'globe', title:'下载运行时依赖', short:'访问 registry.npmjs.org',
+    reasons:['联网','写入工作区'], evidence:cmd('<span class="tok-c">npm</span> ci <span class="tok-f">--prefix</span> runtime'), kv:[['主机','registry.npmjs.org:443'],['协议','HTTPS']],
+    scopes:['once','session','rule'], rule:'以后允许访问 <code>registry.npmjs.org</code> · Codex 网络规则', ruleShort:'网络规则 registry.npmjs.org'})],
+  ['额外权限', 'PermissionGrant', apprCard({id:'g5', tier:'high', engine:'codex', icon:'key', title:'授予额外权限', short:'授予额外权限', reasons:['工作区外写入','全部主机'],
+    evidence:`<div class="code"><pre>${I('file','sm')} 写入 <span class="tok-p">/home/agent/.gradle</span>（工作区外）\n${I('globe','sm')} 网络访问：全部主机\n${I('clock','sm')} 有效期：本轮结束后失效</pre></div>`, scopes:['once','session']})],
+  ['委派', 'Delegation', apprCard({id:'g6', tier:'low', engine:'codex', icon:'fork', title:'委派给 Claude Code', allowLabel:'允许委派',
+    evidence:`<div class="code"><pre><span class="eng codex"><i></i>Codex</span> ${I('arrow','sm')} <span class="eng claude"><i></i>Claude Code</span>\n审查 agent-hub.mjs 中 Antigravity 驱动的合并结果，重点看 settings 文件与推理强度路由。</pre></div>`,
+    kv:[['工作目录','~/workspace/Solbraid'],['超时','2 小时 · 结果回传上限 6 万字']], onAllow:() => receiptHTML('ok', '已允许委派 · Claude Code 子会话已启动', '完成后结果会回传到本会话')})],
+  ['补充信息', 'Elicitation', apprCard({id:'g7', tier:'low', engine:'claude', icon:'form', title:'Linear 请求补充信息', session:'MCP · linear', allowLabel:'提交', denyLabel:'拒绝提供',
+    evidence:`<div class="stack" style="gap:8px"><label class="tiny">团队<select class="field"><option>移动端</option><option>平台</option></select></label>
+      <div class="tiny">优先级<div class="filters" style="margin-top:4px"><button aria-pressed="false">紧急</button><button aria-pressed="true">高</button><button aria-pressed="false">中</button><button aria-pressed="false">低</button></div></div>
+      <label class="tiny">标题<input class="field" value="审批卡增加风险分级"></label></div>`,
+    onAllow:() => receiptHTML('ans', '已提交 · Linear 表单', '团队：移动端；优先级：高')})],
+];
+$('#gallery').insertAdjacentHTML('beforeend', `<div class="grid-2">${gallery.map(([t, c, h]) => `<div>${typeLabel(t, c)}${h}</div>`).join('')}</div>`);
+document.addEventListener('click', e => { const b = e.target.closest('.filters button'); if (!b) return; $$('button', b.parentElement).forEach(x => x.setAttribute('aria-pressed', x === b)); });
+
+/* ───────────── 01.6 提问步进 ───────────── */
+const QS = [
+  {q:'合并冲突时，以哪一方为准？', opts:[['以远端为准','丢弃冲突段里的本地写法'],['以本地为准','保留本地写法，远端改动可能丢失'],['逐个询问我','每处冲突列出两边差异再决定',true]]},
+  {q:'要同时更新 x86_64 的离线组件吗？', opts:[['现在更新','从 ci-components 下载并校验'],['以后再说','只构建 arm64 不受影响',true]]},
+];
+let qi = 0; const qa = {};
+function renderQ() {
+  const box = $('#qcard'), cur = QS[qi], last = qi === QS.length - 1;
+  box.innerHTML = `<div class="rail"></div><div class="src">${I('help','sm')}${eng('claude')}<span>同步程序上游最新源码</span><span class="q">${qi + 1}/${QS.length}</span></div>
+    <h5>需要你的选择</h5><div class="steps-dots" style="margin-bottom:10px">${QS.map((_, i) => `<i class="${i <= qi ? 'on' : ''}"></i>`).join('')}</div>
+    <div style="font-weight:600;font-size:14px">${cur.q}</div>
+    ${cur.opts.map(([t, d, rec], i) => `<div class="opt" role="radio" data-opt="${i}" aria-checked="${qa[qi] === i}"><span class="r"></span><div><b>${t}${rec ? '<span class="tag-rec">推荐</span>' : ''}</b><span>${d}</span></div></div>`).join('')}
+    <div class="opt" role="radio" data-opt="other" aria-checked="${qa[qi] === 'other'}"><span class="r"></span><div class="grow"><b>其他…</b>${qa[qi] === 'other' ? '<input class="field" style="margin-top:6px" placeholder="写下你的答案">' : '<span>自由填写</span>'}</div></div>
+    <div class="actions"><button class="btn quiet" data-q="prev" ${qi ? '' : 'disabled'}>上一题</button><div class="grow"><button class="btn quiet" data-q="skip">跳过</button>
+    <button class="btn primary" data-q="next" ${qa[qi] === undefined ? 'disabled' : ''}>${last ? '提交' : '下一题'}</button></div></div>`;
+}
+$('#question').insertAdjacentHTML('beforeend', '<div class="card appr low" id="qcard"></div>');
+renderQ();
+$('#question').addEventListener('click', e => {
+  const opt = e.target.closest('[data-opt]'), btn = e.target.closest('[data-q]');
+  if (opt && !e.target.closest('input')) { qa[qi] = opt.dataset.opt === 'other' ? 'other' : +opt.dataset.opt; renderQ(); return; }
+  if (!btn) return;
+  if (btn.dataset.q === 'prev') { qi--; renderQ(); return; }
+  if (btn.dataset.q === 'skip') qa[qi] = 'skip';
+  if (qi < QS.length - 1) { qi++; renderQ(); return; }
+  const summary = QS.map((q, i) => qa[i] === 'skip' ? '跳过' : qa[i] === 'other' ? '自定义回答' : q.opts[qa[i]][0]).join('；');
+  $('#qcard').outerHTML = `<div data-qdone>${receiptHTML('ans', `已回答 ${QS.length} 个问题`, summary)}<div style="text-align:right;margin-top:6px"><button class="btn quiet sm" data-qreset>${I('retry','sm')} 重新演示</button></div></div>`;
+});
+document.addEventListener('click', e => { if (!e.target.closest('[data-qreset]')) return; qi = 0; Object.keys(qa).forEach(k => delete qa[k]);
+  $('[data-qdone]').outerHTML = '<div class="card appr low" id="qcard"></div>'; renderQ(); });
+
+/* ───────────── 01.7 停靠队列 ───────────── */
+const QUEUE = [
+  {id:'qq1', tier:'high', engine:'codex', icon:'trash', title:'删除旧的构建产物', short:'删除旧构建产物', reasons:['删除文件'], evidence:cmd('<span class="tok-d">rm -rf</span> <span class="tok-p">app/build</span>'), scopes:['once']},
+  {id:'qq2', tier:'mid', engine:'codex', icon:'file', title:'修改 11 个冲突文件', short:'修改 11 个冲突文件', reasons:['写入工作区'], scopes:['once','session'],
+    evidence:`<div class="code diff"><div class="f" style="border:0">${I('layers','sm')} 11 个文件<span class="grow"></span><span class="plus">+186</span> <span class="minus">−92</span></div></div>`},
+  {id:'qq3', tier:'low', engine:'codex', icon:'terminal', title:'运行单元测试', short:'运行单元测试', reasons:['只读工作区'], evidence:cmd('<span class="tok-c">./gradlew</span> :app:testDebugUnitTest'), scopes:['once','session']},
+];
+let qCur = 0;
+const pending = () => QUEUE.filter(q => !q.done);
+function renderDock() {
+  const p = pending(), dock = $('#queuePhone .dock');
+  if (!p.length) { dock.innerHTML = `<div class="qbar">${I('check','sm')}<b>全部处理完毕</b><span class="grow"></span><button class="btn quiet sm" data-qrestart>${I('retry','sm')} 重新演示</button></div>`; return; }
+  qCur = Math.min(qCur, p.length - 1);
+  const high = p.filter(q => q.tier === 'high').length, item = p[qCur];
+  dock.innerHTML = `<div class="qbar">${I('layers','sm')}<b>${p.length} 项待确认</b>${high ? `<span class="chip high">${high} 项高风险</span>` : ''}<span class="grow"></span>
+    <button class="iconbtn" data-qnav="-1">${I('up','sm')}</button><button class="iconbtn" data-qnav="1">${I('down','sm')}</button><button class="btn outline sm" data-qsheet>全部</button></div>
+    <div class="${p.length > 1 ? 'deck' : ''}">${apprCard({...item, queue:`${qCur + 1}/${p.length}`})}</div>`;
+  renderSheet();
+}
+function renderSheet() {
+  const p = pending().slice().sort((a, b) => ['high','mid','low'].indexOf(a.tier) - ['high','mid','low'].indexOf(b.tier));
+  const lows = p.filter(q => q.tier === 'low').length;
+  $('#queuePhone .sheet').innerHTML = `<div class="grab"></div><div class="row"><b style="font-size:15px">${p.length} 项待确认</b><span class="grow"></span><button class="iconbtn" data-qclose>${I('x','sm')}</button></div>
+    ${p.map(q => `<div class="qitem" data-qpick="${q.id}"><span class="ti">${I(q.icon,'sm')}</span><div class="grow"><div style="font-weight:600">${q.title}</div><div class="row tiny">${eng(q.engine)}<span class="chip ${q.tier}">${TIER[q.tier]}</span></div></div>${I('right','sm')}</div>`).join('')}
+    <button class="btn primary block" style="margin-top:12px" data-qlow ${lows ? '' : 'disabled'}>允许全部低风险（仅本次）· ${lows} 项</button>
+    <div class="tiny" style="margin-top:6px;text-align:center">高风险项不会被批量允许</div>`;
+}
+$('#queuePhone').innerHTML = phone({title:'同步程序上游最新源码', engine:'codex', sub:'workspace',
+  body:`<div class="bubble">把本地改动迁到远端最新，冲突逐个处理</div><div class="trace">${I('clock','sm')} 执行记录 · 1分钟 12秒 ${I('right','sm')}</div>
+    <div class="msg"><p>已备份当前分支并切到 origin/main。下面 3 个操作需要你确认：</p></div><div data-qlog class="stack"></div>`,
+  dock:' ', composer:composerHTML({running:true}), extra:'<div class="scrim"></div><div class="sheet"></div>'});
+renderDock();
+const toggleSheet = open => { $('#queuePhone .sheet').classList.toggle('open', open); $('#queuePhone .scrim').classList.toggle('open', open); };
+$('#queuePhone').addEventListener('click', e => {
+  const t = e.target;
+  if (t.closest('[data-qsheet]')) return toggleSheet(true);
+  if (t.closest('[data-qclose]') || t.closest('.scrim')) return toggleSheet(false);
+  const nav = t.closest('[data-qnav]'); if (nav) { const n = pending().length; qCur = (qCur + +nav.dataset.qnav + n) % n; return renderDock(); }
+  const pick = t.closest('[data-qpick]'); if (pick) { qCur = pending().findIndex(q => q.id === pick.dataset.qpick); toggleSheet(false); return renderDock(); }
+  if (t.closest('[data-qlow]')) { QUEUE.filter(q => q.tier === 'low' && !q.done).forEach(q => { q.done = true; $('[data-qlog]').insertAdjacentHTML('beforeend', receiptHTML('ok', `已允许本次 · ${q.short}`, '批量：低风险')); }); toggleSheet(false); return renderDock(); }
+  if (t.closest('[data-qrestart]')) { QUEUE.forEach(q => q.done = false); qCur = 0; $('[data-qlog]').innerHTML = ''; return renderDock(); }
+});
+new MutationObserver(() => {
+  const held = $('#queuePhone .dock [data-settled]'); if (!held) return;
+  const item = QUEUE.find(q => q.id === held.dataset.settled); if (item) item.done = true;
+  $('[data-reset]', held)?.parentElement.remove();
+  $('[data-qlog]').insertAdjacentHTML('beforeend', held.innerHTML);
+  renderDock();
+}).observe($('#queuePhone'), {childList:true, subtree:true});
+
+/* ───────────── 01.8 回执 ───────────── */
+const R = (k, m, d, t, l = '') => receiptHTML(k, m, d, l).replace(/<span class="time">[^<]*<\/span>/, `<span class="time">${t}</span>`);
+$('#receipts').insertAdjacentHTML('beforeend', `<div class="stack" style="gap:8px">
+  ${R('ok', '已允许本次 · 运行单元测试', '', '22:05')}
+  ${R('ok', '本会话允许 · 修改文件', '同类文件修改在本会话内不再询问', '22:06')}
+  ${R('rule', '已保存规则并允许 · 构建 arm64 正式包', '前缀 ./gradlew :app:assembleRelease · Codex · 全局', '22:07', ' <a href="#s3" class="tiny">管理规则 →</a>')}
+  ${R('no', '已拒绝，并中断本轮 · 强制推送到 main', '原因：<q>先别动 main 分支；推到新分支</q>', '22:09')}
+  ${R('ans', '已回答 2 个问题', '冲突：逐个询问我；x86_64 组件：以后再说', '22:11')}
+  ${R('ok', '已批准方案 v2 · 执行时逐项确认', '6 个步骤 · 预计改动 11 个文件', '22:12')}
+</div>`);
+</script>
+<script>
+/* ───────────── 02.1 方案评审卡 ───────────── */
+const PLAN_STEPS = ['备份当前分支、标签与完整工作区', '把 main 切到 origin/main 并同步标签', '用三方合并迁移本地未提交改动', '逐个合并 11 个冲突文件', '运行单元测试与运行时自测', '汇报合并决定与验证结果'];
+function planCardHTML() {
+  return `<div class="card plan" id="planCard">
+    <div class="ph">${I('list')}<span class="chip accent">方案 · 待批准</span><span class="chip line">v2</span><span class="grow"></span>${eng('codex')}</div>
+    <div class="pt">同步上游并迁移本地改动</div>
+    <div class="ps">远端 main 被强制推送过（与本地内容一致，另有 11 个新提交）。先完整备份，再把本地未提交改动三方合并到最新代码上。</div>
+    <ol>${PLAN_STEPS.slice(0, 5).map(s => `<li>${s}</li>`).join('')}</ol>
+    <button class="btn quiet sm" style="margin:2px 6px 0" data-more>展开全部 ${PLAN_STEPS.length} 步 ${I('down','sm')}</button>
+    <div class="meta">
+      <div class="row wrap tiny">预计改动<span class="chip">11 个冲突文件</span><span class="chip low">不提交</span><span class="chip low">不推送</span></div>
+      <div class="row wrap tiny">需要权限<span class="chip">Git 操作</span><span class="chip">写入工作区</span><span class="chip">运行 Gradle</span></div>
+    </div>
+    <div class="assume">${I('alert','sm')} 假设：远端只改写了提交信息；本地 85 个未提交改动必须完整保留。</div>
+    <div class="pa">
+      <div class="split"><button class="btn primary" data-plan="approve">批准并执行</button><button class="btn primary" data-plan="menu">${I('down','sm')}</button></div>
+      <button class="btn outline" data-plan="revise">提出修改</button><span class="grow"></span>
+      <button class="iconbtn">${I('copy','sm')}</button><button class="iconbtn">${I('max','sm')}</button>
+      <div class="menu" data-menu>
+        <button data-plan="approve" data-how="逐项确认">执行时逐项确认<small>推荐 · 每个写操作仍会请求审批</small></button>
+        <button data-plan="approve" data-how="自动批准编辑">执行时自动批准编辑<small>Claude acceptEdits · 命令仍需确认</small></button>
+      </div>
+    </div></div>`;
+}
+$('#planPhone').innerHTML = phone({title:'同步程序上游最新源码', engine:'codex', sub:'计划模式',
+  body:`<div class="banner">${I('list','sm')}<div><b>计划模式</b> · Agent 只读取和分析，不改动文件；方案就绪后由你批准执行。</div></div>
+    <div class="bubble">远端好像被强推了，帮我规划一下怎么同步</div><div class="trace">${I('clock','sm')} 已分析 9 个文件 · 48 秒 ${I('right','sm')}</div>
+    <div data-planslot>${planCardHTML()}</div>`,
+  composer:composerHTML({mode:'plan', placeholder:'补充要求，或直接批准方案'})});
+$('#planPhone').insertAdjacentHTML('afterbegin', `<div style="text-align:center;margin-bottom:12px"><button class="btn outline sm" data-draft>${I('spark','sm')} 演示起草</button></div>`);
+$('#planPhone').addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  const card = $('#planCard');
+  if (t.dataset.more !== undefined) { $('ol', card).innerHTML = PLAN_STEPS.map(s => `<li>${s}</li>`).join(''); t.remove(); return; }
+  if (t.dataset.plan === 'menu') { $('[data-menu]', card).classList.toggle('open'); return; }
+  if (t.dataset.plan === 'revise') { $('#revise').scrollIntoView({behavior:'smooth', block:'center'}); return; }
+  if (t.dataset.plan === 'approve') {
+    $('[data-planslot]').innerHTML = receiptHTML('ok', `已批准方案 v2 · 执行时${t.dataset.how || '逐项确认'}`, '执行进度停靠在输入框上方，见 02.4')
+      + `<div style="text-align:right;margin-top:6px"><button class="btn quiet sm" data-replan>${I('retry','sm')} 重新演示</button></div>`;
+    return;
+  }
+  if (t.dataset.replan !== undefined) { $('[data-planslot]').innerHTML = planCardHTML(); return; }
+  if (t.dataset.draft !== undefined) {
+    const slot = $('[data-planslot]'); let n = 0;
+    slot.innerHTML = `<div class="card plan"><div class="ph">${I('list')}<span class="chip accent">方案 · 起草中…</span><span class="chip line" data-n>已写 0 步</span></div>
+      <div class="pt">同步上游并迁移本地改动</div>${'<div class="skel"></div>'.repeat(5)}<div class="skel" style="width:55%;margin-bottom:16px"></div></div>`;
+    const timer = setInterval(() => { n++; const el = $('[data-n]', slot); if (el) el.textContent = `已写 ${n} 步`;
+      if (n >= PLAN_STEPS.length) { clearInterval(timer); setTimeout(() => slot.innerHTML = planCardHTML(), 500); } }, 550);
+  }
+});
+
+/* ───────────── 02.2 修订 ───────────── */
+$('#revise').insertAdjacentHTML('beforeend', `<div class="stack">
+  <div class="card ui" style="padding:12px">
+    <div class="row tiny" style="margin-bottom:8px">${I('quote','sm')} 引用 <b style="color:var(--ink)">第 5 步 · 运行单元测试与运行时自测</b><span class="grow"></span>${I('x','sm')}</div>
+    <textarea class="field" rows="3">自测在 Windows 上会因为 POSIX 权限和 CRLF 失败，改到 WSL 里跑；另外合并前先把旧的 v1.0.0 标签也备份一下。</textarea>
+    <div class="actions"><button class="btn quiet">取消</button><div class="grow"><button class="btn primary">发送修改意见</button></div></div>
+  </div>
+  <div class="tiny" style="text-align:center">${I('down','sm')} Agent 修订后</div>
+  <div class="card plan ui">
+    <div class="ph">${I('list')}<span class="chip accent">方案 · 待批准</span><span class="chip line">v2</span><span class="grow"></span>${eng('codex')}</div>
+    <div class="ps" style="padding-top:8px"><span class="chip low">v1 → v2</span> 新增 1 步 · 调整 1 步 <a href="#" class="tiny">查看差异</a></div>
+    <ol><li class="chg">备份当前分支、旧 v1.0.0 标签与完整工作区</li><li>把 main 切到 origin/main 并同步标签</li><li>用三方合并迁移本地未提交改动</li>
+      <li>逐个合并 11 个冲突文件</li><li class="chg">运行单元测试；运行时自测改在 WSL 中执行</li><li class="new">核对本地独有改动与备份逐字一致</li></ol>
+    <div style="height:12px"></div>
+  </div></div>`);
+
+/* ───────────── 02.3 执行时间轨（可播放） ───────────── */
+const RAIL0 = [['备份分支、标签与工作区','done','0:04'],['切换到远端最新','done','0:12'],['迁移本地改动','done','0:31'],
+  ['合并 11 个冲突文件','run','4:12','正在合并 agent-hub.mjs（9/11）'],['运行单元测试','todo'],['运行时自测（WSL）','todo'],['汇报结果','todo']];
+let rail = [], railTimer = null, railPaused = false;
+const resetRail = () => { rail = RAIL0.map(([l, s, t, sub]) => ({l, s, t, sub})); };
+function renderRail() {
+  const done = rail.filter(x => x.s === 'done' || x.s === 'skip').length, fail = rail.some(x => x.s === 'fail');
+  const run = rail.find(x => x.s === 'run'), pct = done / rail.length, C = 2 * Math.PI * 14;
+  const nodeIcon = {done:'check', run:'play', pause:'pause', fail:'x', skip:'skip', todo:''};
+  $('#railCard').innerHTML = `<div class="top">
+      <svg class="ring ${fail ? 'fail' : done === rail.length ? 'done' : ''}" viewBox="0 0 34 34"><circle class="bg" cx="17" cy="17" r="14"/><circle class="fg" cx="17" cy="17" r="14" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - pct)}" transform="rotate(-90 17 17)"/></svg>
+      <div class="grow"><div style="font-weight:700">${done === rail.length ? '全部步骤已完成' : fail ? '第 5 步失败，等待你的决定' : (run?.sub || run?.l || '执行中')}</div>
+        <div class="tiny">步骤 ${done}/${rail.length}${fail ? ' · 失败 1' : ''}</div></div>
+      <button class="iconbtn" data-rail="toggle" title="播放/暂停">${I(railTimer ? 'pause' : 'play','sm')}</button><button class="iconbtn" data-rail="reset" title="重置">${I('retry','sm')}</button></div>
+    <ol class="nodes">${rail.map(x => `<li class="${x.s}"><span class="n">${nodeIcon[x.s] ? I(nodeIcon[x.s],'sm') : ''}</span><span class="lbl">${x.l}</span><span class="tm">${x.t || ''}</span>
+      ${x.s === 'run' && x.sub ? `<span class="sub">${x.sub}</span>` : ''}
+      ${x.s === 'pause' ? '<span class="sub">已暂停：等待你确认「修改 11 个冲突文件」</span>' : ''}
+      ${x.s === 'skip' ? '<span class="sub">已跳过：平台差异，改由 WSL 自测覆盖</span>' : ''}
+      ${x.s === 'fail' ? `<div class="err">2 个测试失败：ScreenshotFilesTest（Windows 不支持 POSIX 权限）<div class="actions" style="margin-top:8px"><button class="btn sm danger" data-rail="retry">${I('retry','sm')} 重试此步</button><button class="btn sm outline" data-rail="skip">跳过</button><button class="btn sm quiet" data-rail="agent">交给 Agent 处理</button></div></div>` : ''}</li>`).join('')}</ol>`;
+}
+function tickRail() {
+  const i = rail.findIndex(x => x.s === 'run');
+  if (i < 0) { clearInterval(railTimer); railTimer = null; return renderRail(); }
+  const cur = rail[i];
+  if (i === 4 && !cur.retried) { cur.s = 'fail'; cur.t = '1:48'; clearInterval(railTimer); railTimer = null; return renderRail(); }
+  cur.s = 'done'; cur.t = cur.t && cur.t !== '…' ? cur.t : ['0:58','2:40','0:21','0:05'][i - 3] || '0:30'; cur.sub = '';
+  if (rail[i + 1]) { rail[i + 1].s = 'run'; rail[i + 1].t = '…'; rail[i + 1].sub = ['','正在运行 :app:testDebugUnitTest（112/170）','正在 WSL 中运行 tools/self-test.mjs','正在整理结论'][i - 2] || ''; }
+  renderRail();
+}
+$('#railStage').insertAdjacentHTML('beforeend', '<div class="card prail ui" id="railCard"></div>');
+resetRail(); renderRail();
+$('#railStage').addEventListener('click', e => {
+  const b = e.target.closest('[data-rail]'); if (!b) return;
+  const a = b.dataset.rail, f = rail.find(x => x.s === 'fail');
+  if (a === 'toggle') { if (railTimer) { clearInterval(railTimer); railTimer = null; } else if (!f) railTimer = setInterval(tickRail, 1300); }
+  if (a === 'reset') { clearInterval(railTimer); railTimer = null; resetRail(); }
+  if (a === 'retry' && f) { f.s = 'run'; f.retried = true; f.t = '…'; f.sub = '重试：只运行失败的 2 个用例'; railTimer = setInterval(tickRail, 1300); }
+  if (a === 'skip' && f) { f.s = 'skip'; f.t = ''; const n = rail[rail.indexOf(f) + 1]; if (n) { n.s = 'run'; n.t = '…'; n.sub = '正在 WSL 中运行 tools/self-test.mjs'; } railTimer = setInterval(tickRail, 1300); }
+  if (a === 'agent' && f) { f.s = 'run'; f.retried = true; f.t = '…'; f.sub = 'Agent 正在分析失败原因'; railTimer = setInterval(tickRail, 1300); }
+  renderRail();
+});
+
+/* ───────────── 02.4 模式切换与停靠进度 ───────────── */
+function execBody(mode) {
+  return (mode === 'plan' ? `<div class="banner">${I('list','sm')}<div><b>计划模式</b> · Agent 只读取和分析，不改动文件；方案就绪后由你批准执行。</div></div>` : '')
+    + `<div class="bubble">按 v2 方案执行</div><div class="trace">${I('clock','sm')} 正在执行 · 6分钟 03秒</div>
+       <div class="msg"><p>前 3 步已完成。正在逐个合并冲突文件，目前在 <code>runtime/agent-hub.mjs</code>：保留本地的参数拼装，同时恢复远端修正后的 settings 文件格式。</p></div>`;
+}
+function execDock(expanded) {
+  return `<div class="miniprog" style="position:relative;overflow:hidden" data-mini>${I('list','sm')}<b>计划 4/7</b><span class="grow subtle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">正在合并 agent-hub.mjs（9/11）</span>${I(expanded ? 'down' : 'up','sm')}<span class="bar" style="width:57%"></span></div>`
+    + (expanded ? `<div class="card prail" style="margin-bottom:6px;max-height:230px;overflow:auto"><ol class="nodes" style="margin:0">${RAIL0.map(([l, s, t, sub]) => `<li class="${s}"><span class="n">${s === 'done' ? I('check','sm') : s === 'run' ? I('play','sm') : ''}</span><span class="lbl">${l}</span><span class="tm">${t || ''}</span>${sub ? `<span class="sub">${sub}</span>` : ''}</li>`).join('')}</ol></div>` : '');
+}
+let execMode = 'exec', execOpen = false;
+function renderExec() {
+  $('#execPhone').innerHTML = phone({title:'同步程序上游最新源码', engine:'codex', sub: execMode === 'plan' ? '计划模式' : '执行中',
+    body:execBody(execMode), dock:execMode === 'exec' ? execDock(execOpen) : '',
+    composer:composerHTML({mode:execMode, running:execMode === 'exec', placeholder:execMode === 'plan' ? '描述要规划的任务' : '插话或排队下一条消息'})});
+}
+renderExec();
+$('#execPhone').addEventListener('click', e => {
+  const m = e.target.closest('[data-mode]'); if (m) { execMode = m.dataset.mode; return renderExec(); }
+  if (e.target.closest('[data-mini]')) { execOpen = !execOpen; renderExec(); }
+});
+</script>
+<script>
+/* ───────────── 03.1 授权规则中心 ───────────── */
+const RULES = [
+  ['cmd','terminal','./gradlew :app:assembleRelease','codex','全局','命中 6 次 · 来自「同步程序上游最新源码」· 11-29'],
+  ['cmd','terminal','./gradlew :app:testDebugUnitTest','codex','全局','命中 14 次 · 来自「程序更新」· 11-29'],
+  ['cmd','terminal','git status','codex','全局','命中 31 次 · 来自「程序更新」· 11-28'],
+  ['net','globe','registry.npmjs.org','codex','全局','命中 3 次 · 网络规则'],
+  ['net','globe','api.github.com','claude','本项目','命中 2 次 · WebFetch 允许列表'],
+  ['tool','tool','Edit(runtime/**)','claude','本项目','命中 18 次 · Claude 权限规则'],
+  ['agent','fork','fs/write_text_file · allow_always','agy','本会话','会话结束后自动失效'],
+];
+let ruleFilter = 'all';
+function rulesBody() {
+  const label = {all:'全部', cmd:'命令', net:'网络', tool:'工具', agent:'Agent'};
+  const count = k => k === 'all' ? RULES.length : RULES.filter(r => r[0] === k).length;
+  return `<input class="field" placeholder="搜索规则、命令前缀或主机" style="margin-bottom:8px">
+    <div class="filters">${Object.keys(label).map(k => `<button data-rf="${k}" aria-pressed="${ruleFilter === k}">${label[k]} ${count(k)}</button>`).join('')}</div>
+    ${RULES.map((r, i) => ruleFilter !== 'all' && r[0] !== ruleFilter ? '' : `<div class="rulerow ${r.revoked ? 'revoked' : ''}"><span class="ti">${I(r[1],'sm')}</span>
+      <div class="pat">${r[2]}</div><button class="btn sm ${r.revoked ? 'quiet' : 'danger-outline'}" data-revoke="${i}">${r.revoked ? '恢复' : '撤销'}</button>
+      <div class="rm row wrap">${eng(r[3])}<span class="chip">${r[4]}</span><span>${r[5]}</span></div></div>`).join('')}
+    <p class="tiny" style="margin-top:12px">本会话授权在会话结束时自动失效。没有撤销接口的规则会标注"需在原生 CLI 中撤销"。</p>`;
+}
+const renderRules = () => { $('#rulesPhone').innerHTML = phone({title:'授权规则', sub:'设置 · 模型与 Agent', body:rulesBody()}); };
+renderRules();
+$('#rulesPhone').addEventListener('click', e => {
+  const f = e.target.closest('[data-rf]'); if (f) { ruleFilter = f.dataset.rf; return renderRules(); }
+  const r = e.target.closest('[data-revoke]'); if (r) { const x = RULES[+r.dataset.revoke]; x.revoked = !x.revoked; renderRules(); }
+});
+
+/* ───────────── 03.2 锁屏通知 ───────────── */
+$('#lockPhone').innerHTML = phone({bar:false, cls:'lock', body:`<div class="clock">22:18</div><div class="date">11月29日 星期日</div>
+  <div class="notif"><div class="nh"><span class="appi">${I('shield','sm')}</span>Solbraid · Codex · 现在</div>
+    <b>请求执行命令 · 中风险</b><div>构建 arm64 正式安装包</div><div style="font-size:12px;color:#9A9489">${I('lock','sm')} 命令内容已隐藏，解锁后查看</div>
+    <div class="na"><span>允许本次</span><span class="d">拒绝</span><span style="color:#69655C">打开</span></div></div>
+  <div class="notif"><div class="nh"><span class="appi">${I('alert','sm')}</span>Solbraid · Codex · 1 分钟前</div>
+    <b>请求删除文件 · 高风险</b><div>删除文件 · 工作区外 · 不可撤销</div>
+    <div class="na"><span>打开 Solbraid 处理</span></div></div>
+  <div class="notif"><div class="nh"><span class="appi">${I('help','sm')}</span>Solbraid · Claude Code · 3 分钟前</div>
+    <b>需要你的选择 · 2 个问题</b><div>合并冲突时，以哪一方为准？</div>
+    <div class="na"><span>打开回答</span></div></div>`});
+
+/* ───────────── 03.3 设备操控（倒计时 + 长按） ───────────── */
+let cdLeft = 60, cdTimer = null;
+function deviceCard() {
+  const C = 2 * Math.PI * 18;
+  return `<div class="card appr high" data-dev>
+    <div class="rail"></div>
+    <div class="src">${I('phone','sm')}<span>手机操控 · 本机 · Shizuku</span></div>
+    <div class="row" style="align-items:flex-start"><h5 class="grow">卸载应用「微信读书」</h5>
+      <div class="cd"><svg viewBox="0 0 44 44" width="44" height="44"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg" data-cdring cx="22" cy="22" r="18" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - cdLeft / 60)}"/></svg><b data-cdnum>${cdLeft}</b></div></div>
+    <div class="risk"><span class="chip high">${I('alert','sm')}高风险</span><span class="chip line">不可撤销</span><span class="chip line">清除全部数据</span></div>
+    <dl class="kv"><dt>包名</dt><dd>com.tencent.weread</dd><dt>操作</dt><dd>pm uninstall --user 0</dd><dt>发起</dt><dd>Antigravity · 手机整理任务</dd></dl>
+    <div class="actions"><button class="btn danger-outline" data-devdeny>拒绝</button><div class="grow"><button class="btn danger hold" data-hold="dev"><span class="fill"></span>${I('lock','sm')}按住允许</button></div></div>
+    <div class="tiny" style="margin-top:8px">60 秒内未处理将自动拒绝</div></div>
+    <div class="row" style="justify-content:center;margin-top:14px"><span class="estop"><i></i>急停 · 停止所有设备操作</span></div>`;
+}
+function startDevice() {
+  clearInterval(cdTimer); cdLeft = 60;
+  $('#device').innerHTML = '<span class="stage-label">设备操控</span>' + deviceCard();
+  cdTimer = setInterval(() => {
+    cdLeft--; const C = 2 * Math.PI * 18, ring = $('[data-cdring]'), num = $('[data-cdnum]');
+    if (!ring) return clearInterval(cdTimer);
+    ring.setAttribute('stroke-dashoffset', C * (1 - cdLeft / 60)); num.textContent = cdLeft;
+    if (cdLeft <= 0) { clearInterval(cdTimer); devDone('no', '已自动拒绝 · 卸载「微信读书」', '60 秒内未处理'); }
+  }, 1000);
+}
+function devDone(kind, main, detail) {
+  clearInterval(cdTimer);
+  $('#device').innerHTML = '<span class="stage-label">设备操控</span>' + receiptHTML(kind, main, detail)
+    + `<div style="text-align:right;margin-top:6px"><button class="btn quiet sm" data-devreset>${I('retry','sm')} 重新演示</button></div>`;
+}
+startDevice();
+$('#device').addEventListener('click', e => {
+  if (e.target.closest('[data-devdeny]')) devDone('no', '已拒绝 · 卸载「微信读书」', '');
+  if (e.target.closest('[data-devreset]')) startDevice();
+});
+$('#device').addEventListener('held', () => devDone('ok', '已允许 · 卸载「微信读书」', '长按确认 · 已写入操作审计'));
+
+/* ───────────── 03.4 委派实时进度 ───────────── */
+let dlgSec = 130, dlgTimer = null, dlgDone = false;
+const mmss = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+function delegateHTML() {
+  return `<div class="card dlg ui">
+    <div class="dh">${I('fork')}<div class="grow"><div class="flow">${eng('codex')}${I('arrow','sm')}${eng('claude')}</div></div>
+      <span class="chip ${dlgDone ? 'low' : 'accent'}" data-dlgst>${dlgDone ? '已完成' : '运行中'} · ${mmss(dlgSec)}</span></div>
+    ${dlgDone ? '' : '<div class="livebar"></div>'}
+    <div style="padding:10px 14px 4px;font-size:13.5px">审查 agent-hub.mjs 中 Antigravity 驱动的合并结果</div>
+    ${dlgDone ? `<div style="padding:4px 14px 10px"><div class="rule">${I('check','sm')} 未发现问题。建议给 writeAgyCustomSettings 补一条并发写入测试；/tui 与 stream-json 已确认使用同一 settings 文件。</div></div>`
+      : `<div class="events"><div>${I('file','sm')} 读取 runtime/agent-hub.mjs</div><div>${I('terminal','sm')} node --check runtime/agent-hub.mjs <span class="chip low">通过</span></div><div>${I('edit','sm')} 编辑 tools/test-stream-completion.mjs <span class="plus">+4</span> <span class="minus">−1</span></div></div>`}
+    <div class="df">${dlgDone ? `<button class="btn primary sm">插入结果到输入框</button><button class="btn outline sm">查看子会话</button>`
+      : `<button class="btn outline sm">查看子会话</button><button class="btn danger-outline sm">取消委派</button><span class="grow"></span><button class="btn quiet sm" data-dlgfinish>模拟完成</button>`}</div></div>`;
+}
+const renderDlg = () => { $('#delegate').innerHTML = '<span class="stage-label">委派</span>' + delegateHTML(); };
+renderDlg();
+dlgTimer = setInterval(() => { if (dlgDone) return; dlgSec++; const st = $('[data-dlgst]'); if (st) st.textContent = `运行中 · ${mmss(dlgSec)}`; }, 1000);
+$('#delegate').addEventListener('click', e => { if (e.target.closest('[data-dlgfinish]')) { dlgDone = true; renderDlg(); } });
+
+/* ───────────── 03.5 本轮结果 ───────────── */
+$('#outcome').insertAdjacentHTML('beforeend', `<div class="card ui">
+  <div class="row">${I('spark')}<b style="font-size:15px">本轮结果</b><span class="grow"></span><span class="tiny">${I('clock','sm')} 25 分 53 秒</span></div>
+  <div class="stats">
+    <div><b>11</b><span>改动文件 · <span class="plus">+186</span> <span class="minus">−92</span></span></div>
+    <div><b>23<small class="subtle">/24</small></b><span>命令成功 · 1 失败</span></div>
+    <div><b>168<small class="subtle">/170</small></b><span>单元测试通过</span></div>
+    <div><b>2.3M</b><span>Token · 缓存 94%</span></div>
+    <div><b>$0.84</b><span>估算费用</span></div>
+    <div><b>4</b><span>审批 · 3 允许 1 拒绝</span></div>
+  </div>
+  <div class="row wrap"><button class="btn primary sm">${I('layers','sm')} 查看改动</button><button class="btn outline sm">代码审查</button><span class="grow"></span><button class="btn quiet sm">${I('retry','sm')} 回退到本轮之前</button></div>
+</div>`);
+
+/* ───────────── 03.6 排队与插话 ───────────── */
+$('#trayPhone').innerHTML = phone({title:'同步程序上游最新源码', engine:'codex', sub:'执行中',
+  body:`<div class="bubble">按 v2 方案执行</div><div class="trace">${I('clock','sm')} 正在执行 · 1分钟 20秒</div><div class="msg"><p>正在运行单元测试（112/170）…</p></div>`,
+  dock:`<div class="row tiny" style="padding:0 4px 6px">${I('layers','sm')} 本轮结束后依次发送 · 2 条<span class="grow"></span><span>拖动排序</span></div>
+    <div class="qtray" style="margin:0 0 8px">
+      <div class="qchip"><span class="h">${I('grip','sm')}</span><span class="grow">测试通过后，把结果整理成英文提交信息</span>${I('edit','sm')}${I('trash','sm')}</div>
+      <div class="qchip"><span class="h">${I('grip','sm')}</span><span class="grow">再检查一下 x86_64 组件是否需要更新</span>${I('edit','sm')}${I('trash','sm')}</div></div>`,
+  composer:`<div class="composer"><div style="padding:2px 4px 8px">顺便把 ScreenshotFilesTest 标成仅在 Linux 上运行</div>
+    <div class="steerbar"><button class="btn sm" style="background:var(--codex);color:#fff">插话 · 立即进入当前轮</button><button class="btn sm outline">排队 · 本轮结束后</button><span class="grow"></span><span class="send on">${I('pause','sm')}</span></div></div>`});
+
+/* ───────────── 04 令牌 ───────────── */
+const TOKENS = [['--canvas','G.canvas'],['--surface','G.surface'],['--subtle','G.surfaceSubtle'],['--border','G.border'],['--ink','G.ink'],['--ink-muted','G.inkMuted'],
+  ['--accent','G.accent'],['--accent-container','G.accentContainer'],['--success','G.success'],['--warning','G.warning'],['--danger','G.danger'],['--danger-tint','G.dangerTint'],
+  ['--codex','G.codex'],['--claude','G.claude'],['--agy','新增 G.antigravity'],['--diff-add-bg','G.diffAddedBg']];
+function renderTokens() {
+  const cs = getComputedStyle(document.documentElement);
+  $('#tokenGrid').innerHTML = TOKENS.map(([v, k]) => { const val = cs.getPropertyValue(v).trim();
+    return `<div class="tok"><div class="sw" style="background:var(${v})"></div><div class="t"><b>${k}</b><span>${v} · ${val}</span></div></div>`; }).join('');
+}
+
+/* ───────────── 初始化：主题、强调色、标注点、渐显 ───────────── */
+function placePins() {
+  const stage = $('#anatomy'); if (!stage) return;
+  $$('.pin', stage).forEach(p => p.remove());
+  const sr = stage.getBoundingClientRect();
+  $$('[data-pin]', stage).forEach(el => {
+    const r = el.getBoundingClientRect(); if (!r.height) return;
+    const n = el.dataset.pin, x = n === '1' ? r.left - sr.left - 8 : r.right - sr.left - 12, y = r.top - sr.top + (n === '1' ? 14 : -6);
+    stage.insertAdjacentHTML('beforeend', `<span class="pin" style="left:${x}px;top:${y}px">${n}</span>`);
+  });
+}
+function applyTheme() { renderTokens(); requestAnimationFrame(placePins); }
+$('#themeToggle').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return;
+  document.documentElement.dataset.theme = b.dataset.theme; $$('#themeToggle button').forEach(x => x.setAttribute('aria-pressed', x === b)); applyTheme(); });
+$$('.swatch').forEach(s => s.addEventListener('click', () => { document.documentElement.dataset.accent = s.dataset.accent;
+  $$('.swatch').forEach(x => x.setAttribute('aria-pressed', x === s)); applyTheme(); }));
+const io = new IntersectionObserver(es => es.forEach(en => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } }), {rootMargin:'0px 0px -8% 0px'});
+$$('.reveal').forEach((el, i) => { el.style.transitionDelay = (i % 5) * 60 + 'ms'; io.observe(el); });
+window.addEventListener('resize', () => requestAnimationFrame(placePins));
+new MutationObserver(ms => {
+  const real = ms.some(m => m.type === 'attributes' || [...m.addedNodes, ...m.removedNodes].some(n => !(n.classList && n.classList.contains('pin'))));
+  if (real) requestAnimationFrame(placePins);
+}).observe($('#anatomy'), {childList:true, subtree:true, attributes:true, attributeFilter:['hidden']});
+document.fonts?.ready.then(placePins);
+applyTheme(); bindHold();
+</script>
+</body>
+</html>
