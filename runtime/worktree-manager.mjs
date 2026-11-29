@@ -270,9 +270,9 @@ export async function mergeWorktree({repoRoot, worktreePath, branch, baseBranch,
         .trim().split(/\r?\n/).filter(Boolean);
       // 自动回滚冲突暂存状态，避免主仓库残留脏索引/MERGE_HEAD 阻塞后续所有工单
       if (squash) {
-        await git(["reset", "--merge"], repoRoot, 15_000);
+        await checkedGit(["reset", "--merge"], repoRoot, 15_000);
       } else {
-        await git(["merge", "--abort"], repoRoot, 15_000);
+        await checkedGit(["merge", "--abort"], repoRoot, 15_000);
       }
       return {ok: false, conflicts, message: `合并存在冲突，已自动还原主工作区并保留工单分支（${branch}），请解决冲突后重试。${merged.stderr.trim()}`};
     }
@@ -282,7 +282,7 @@ export async function mergeWorktree({repoRoot, worktreePath, branch, baseBranch,
       if (hasStaged) {
         const c = await git(["commit", "-m", msg], repoRoot, 20_000);
         if (!c.ok) {
-          await git(["reset", "--merge"], repoRoot, 15_000);
+          await checkedGit(["reset", "--merge"], repoRoot, 15_000);
           return {ok: false, conflicts: [], message: `合并提交失败，已自动回滚主工作区并保留工单分支（${branch}）：${c.stderr.trim()}`};
         }
       }
