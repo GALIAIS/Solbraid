@@ -891,8 +891,8 @@ fun VisualTemplatePickerSheet(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("打开离线 LaTeX 编译器", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                         Text(
-                            if (latexStatus?.nativeAvailable == true) "已检测到原生 ${latexStatus?.nativeEngine} + 内置离线引擎 · 支持实时编辑与导出 PDF"
-                            else "内置零联网 LaTeX 数学/论文渲染引擎 · 支持实时编辑与导出 PDF",
+                            if (latexStatus?.nativeAvailable == true) "可用引擎：${latexStatus?.nativeEngine}、内置离线预览"
+                            else "内置离线预览，可导出 PDF",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
@@ -972,7 +972,7 @@ fun ConversationArtifactsSheet(
             if (artifacts.isEmpty() && !loadingHistory) {
                 CrispCard {
                     Text(
-                        "当前会话尚未生成可渲染产物。让 Codex、Claude Code 或 Antigravity 输出 HTML / SVG / Mermaid / LaTeX / CSV，或通过输入框「+ → 可视化与产物模板」快速创建。",
+                        "当前会话还没有产物。可在输入框的「+」菜单中选择模板。",
                         style = MaterialTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )

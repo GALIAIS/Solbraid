@@ -104,7 +104,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         timeoutText != saved.watchdogTimeoutSec.toString() ||
         customGradleArgs != saved.customGradleArgs
 
-    SubPageScaffold(title = "本机 APK 自迭代", onBack = onBack, snackbar = snackbar, loading = busyLabel != null) {
+    SubPageScaffold(title = "本机构建 APK", onBack = onBack, snackbar = snackbar, loading = busyLabel != null) {
         // 1. 总开关（默认关闭）
         CrispCard(
             background = if (saved.enabled) G.accentContainer.copy(alpha = 0.22f) else G.surface,
@@ -130,7 +130,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     onCheckedChange = { enabled ->
                         persistAndSync(
                             saved.copy(enabled = enabled),
-                            toast = if (enabled) "已启用本机 APK 自迭代功能" else "已关闭本机 APK 自迭代功能",
+                            toast = if (enabled) "已开启本机构建" else "已关闭本机构建",
                         )
                     },
                     icon = GaliaisIcons.Cpu,
@@ -140,8 +140,8 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
 
         AnimatedExpandable(expanded = saved.enabled) {
             Column(verticalArrangement = Arrangement.spacedBy(D.space(12.dp))) {
-                // 2. Agent 权限与安全护栏
-                SectionLabel("权限与安全护栏")
+                // 2. Agent 构建与安装权限
+                SectionLabel("构建与安装权限")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingsToggleRow(
@@ -309,7 +309,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                             watchdogTimeoutSec = sec,
                                             customGradleArgs = customGradleArgs,
                                         ),
-                                        toast = "已保存并同步本机 APK 自迭代配置",
+                                        toast = "已保存构建配置",
                                     )
                                 },
                             )
@@ -541,8 +541,8 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
 
     if (confirmDialog == "reset") {
         GaliaisConfirmDialog(
-            title = "恢复自迭代默认配置？",
-            message = "将清空自定义路径与 Gradle 参数，并关闭自迭代总开关。",
+            title = "恢复默认构建设置？",
+            message = "将清空自定义路径与 Gradle 参数，并关闭本机构建。",
             confirmText = "恢复默认",
             danger = true,
             onConfirm = {

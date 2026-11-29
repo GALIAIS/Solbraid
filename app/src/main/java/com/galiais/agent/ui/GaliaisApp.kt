@@ -479,7 +479,6 @@ fun GaliaisApp(app: GaliaisApplication) {
             composable("settings/selfbuild") { SelfBuildSettingsScreen(app, snackbar, onBack = ::safePopBack) }
             composable("settings/about") {
                 AboutSettingsScreen(
-                    app = app,
                     snackbar = snackbar,
                     onNavigate = ::safeNavigate,
                     onBack = ::safePopBack,

@@ -1,14 +1,11 @@
 package com.galiais.agent.ui
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
@@ -23,18 +20,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.BuildConfig
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.R
 import com.galiais.agent.engine.DEFAULT_WORKSPACE
-import com.galiais.agent.engine.str
 
 /** 工作区与会话设置子页面。 */
 @Composable
@@ -109,7 +103,7 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             }
         }
         Text(
-            "编辑器模式、自动跟随、执行过程展开、Token 环与快捷键等通用显示偏好，请前往「设置 → 常规」统一配置。",
+            "编辑器、滚动和快捷键可在「设置 → 常规」调整。",
             style = MaterialTheme.typography.labelSmall,
             color = G.inkMuted,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -117,122 +111,74 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     }
 }
 
-/** 关于 Solbraid 子页面。 */
 @Composable
 fun AboutSettingsScreen(
-    app: GaliaisApplication,
-    snackbar: SnackbarHostState? = null,
-    onNavigate: (String) -> Unit = {},
+    snackbar: SnackbarHostState,
+    onNavigate: (String) -> Unit,
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val runtime by app.runtime.snapshot.collectAsState()
-    val cliStates by app.conversations.cliUpdates.states.collectAsState()
-    val hubStatuses by app.conversations.hub.statuses.collectAsState()
-
     SubPageScaffold(title = "关于 Solbraid", onBack = onBack, snackbar = snackbar) {
         CrispCard {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_solbraid_brand),
-                        contentDescription = "Solbraid",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(38.dp).clip(D.shape(10.dp)).border(0.75.dp, G.border, D.shape(10.dp)),
-                    )
-                    Text("Solbraid", style = MaterialTheme.typography.headlineSmall, color = G.ink, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    TagPill("v${BuildConfig.VERSION_NAME}", fg = G.accent, bg = G.accentContainer)
-                }
-                Text(
-                    "在 Android 上使用编程助手、本地 Linux 环境和 SSH 终端。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = G.inkMuted,
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Image(
+                    painter = painterResource(R.drawable.ic_solbraid_brand),
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp),
                 )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Solbraid", style = MaterialTheme.typography.headlineSmall, color = G.ink, fontWeight = FontWeight.Bold)
+                    Text("Android 上的 AI 编程与终端工具", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+                    Text("版本 ${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                }
             }
         }
 
-        SectionLabel("协议与许可")
+        SectionLabel("内置 Agent 版本")
+        CrispCard {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AgentVersionRow("Codex", BuildConfig.BUNDLED_CODEX_VERSION)
+                AgentVersionRow("Claude Code", BuildConfig.BUNDLED_CLAUDE_VERSION)
+                AgentVersionRow("Antigravity CLI", BuildConfig.BUNDLED_ANTIGRAVITY_VERSION)
+                SecondaryPillButton("管理 Agent", onClick = { onNavigate("settings/agents") })
+            }
+        }
+
         CrispCard(padding = PaddingValues(0.dp)) {
+            SettingsNavRow(
+                icon = GaliaisIcons.Globe,
+                title = "GitHub 仓库",
+                subtitle = SOLBRAID_REPO_URL.removePrefix("https://"),
+                iconTint = G.accent,
+                iconBg = G.accentContainer,
+                onClick = { openExternalBrowserUrl(context, SOLBRAID_REPO_URL) },
+            )
+            Hairline(Modifier.padding(start = 66.dp))
             SettingsNavRow(
                 icon = GaliaisIcons.FileLines,
                 title = "用户协议",
-                subtitle = "服务条款、本地执行边界、数据隐私与安全责任",
-                iconTint = G.accent,
-                iconBg = G.accentContainer,
+                subtitle = "服务条款与数据使用",
+                iconTint = G.inkMuted,
+                iconBg = G.surfaceSubtle,
                 onClick = { onNavigate("settings/about/agreement") },
             )
             Hairline(Modifier.padding(start = 66.dp))
             SettingsNavRow(
                 icon = GaliaisIcons.BookOpen,
-                title = "开放源代码许可",
-                subtitle = "GNU AGPL-3.0 与第三方开源组件许可声明",
-                iconTint = G.codex,
-                iconBg = G.codexTint,
-                onClick = { onNavigate("settings/about/licenses") },
-            )
-            Hairline(Modifier.padding(start = 66.dp))
-            SettingsNavRow(
-                icon = GaliaisIcons.Globe,
-                title = "项目源代码仓库",
-                subtitle = "github.com/GALIAIS/Solbraid",
+                title = "开源许可",
+                subtitle = "项目与第三方组件许可证",
                 iconTint = G.inkMuted,
                 iconBg = G.surfaceSubtle,
-                onClick = { openExternalBrowserUrl(context, SOLBRAID_REPO_URL) },
+                onClick = { onNavigate("settings/about/licenses") },
             )
         }
-
-        SectionLabel("引擎与通道版本")
-        CrispCard {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val info = runtime.engineInfo
-                if (info == null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("启动运行环境后可查看引擎与网关版本。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(1f))
-                        if (!runtime.busy && runtime.bound) {
-                            TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = app.runtime::start)
-                        }
-                    }
-                } else {
-                    info.optJSONObject("codex")?.str("userAgent")?.let { InfoRow("Codex CLI", it) }
-                    info.optJSONObject("claude")?.let {
-                        InfoRow("Claude Code", it.optString("cliVersion"))
-                        InfoRow("Claude Agent SDK", it.optString("sdkVersion"))
-                    }
-                    val agyVer = cliStates["antigravity"]?.currentVersion?.takeIf { it.isNotBlank() }
-                        ?: hubStatuses["antigravity"]?.version?.takeIf { it.isNotBlank() }
-                    if (agyVer != null) {
-                        InfoRow("Antigravity", agyVer)
-                    }
-                    app.runtime.gatewayEndpoint?.let { (port, _) ->
-                        InfoRow("本地协议网关", "127.0.0.1:$port")
-                    }
-                    val hubErr = info.optJSONObject("agentHub")?.str("error")
-                    InfoRow("Agent Hub", if (hubErr != null) "异常：$hubErr" else "已连接")
-                }
-            }
-        }
-
-        SectionLabel("运行与数据")
-        CrispCard {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoRow("应用密钥存储", "使用 Android Keystore 和 AES-GCM 加密", mono = false)
-                InfoRow("服务商连接", "本地网关使用随机令牌认证", mono = false)
-                InfoRow("后台运行", "支持重新连接仍在运行的引擎", mono = false)
-                InfoRow("执行方式", "本地 Linux 环境，不启用官方沙箱", mono = false)
-            }
-        }
-        Spacer(Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun InfoRow(label: String, value: String, mono: Boolean = true) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(0.40f))
-        if (mono) {
-            Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(0.60f))
-        } else {
-            Text(value, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(0.60f))
-        }
+private fun AgentVersionRow(name: String, version: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(name, style = MaterialTheme.typography.bodyMedium, color = G.ink, modifier = Modifier.weight(1f))
+        Text(version, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
     }
 }

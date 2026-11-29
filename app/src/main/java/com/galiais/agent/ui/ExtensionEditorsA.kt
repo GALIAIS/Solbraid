@@ -193,7 +193,7 @@ internal fun McpEditorSheet(
 
     GaliaisSheetScaffold(
         title = if (initial == null) "添加 MCP 服务器" else "编辑 MCP · ${initial.name}",
-        subtitle = "单源托管并同步至 Codex / Claude Code / Antigravity，密钥由 Keystore 加密存储",
+        subtitle = "同步到所选 Agent，密钥加密保存在本机。",
         onDismiss = onDismiss,
         footer = {
             SecondaryPillButton("取消", onClick = onDismiss)
@@ -426,7 +426,7 @@ internal fun SkillEditorSheet(
 
     GaliaisSheetScaffold(
         title = if (initial == null) "新建技能 (SKILL.md)" else "编辑技能 · ${initial.name}",
-        subtitle = "遵循开放 SKILL.md 规范，自动软链投影到所选 Agent 发现目录",
+        subtitle = "技能以 SKILL.md 保存，并同步到所选 Agent。",
         onDismiss = onDismiss,
         footer = {
             if (initial != null && initial.pluginId == null) {

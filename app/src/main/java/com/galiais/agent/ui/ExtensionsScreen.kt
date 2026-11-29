@@ -357,7 +357,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                             if (filtered.isEmpty()) {
                                 CrispCard {
                                     Text(
-                                        if (sortedAll.isEmpty()) "配置全局或项目级长期规范，自动通过托管标记块同步至 CLAUDE.md / AGENTS.md / GEMINI.md，支持优先级排序与合并预览。"
+                                        if (sortedAll.isEmpty()) "添加全局或项目指令后，会同步到相应 Agent 的指令文件。"
                                         else "没有匹配「$searchQuery」的指令块。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = G.inkMuted,
@@ -518,7 +518,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                             if (filteredManaged.isEmpty()) {
                                 CrispCard {
                                     Text(
-                                        if (registry.skills.isEmpty()) "支持在线编写、粘贴 SKILL.md 或从 GitHub 仓库导入，自动软链投影到 Codex / Claude Code / Antigravity 技能发现目录，并可直接浏览编辑伴随脚本与参考文档。"
+                                        if (registry.skills.isEmpty()) "新建技能、粘贴 SKILL.md，或从 GitHub 导入。"
                                         else "没有匹配「$searchQuery」的托管技能。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = G.inkMuted,

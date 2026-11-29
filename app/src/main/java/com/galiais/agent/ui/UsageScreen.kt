@@ -636,7 +636,7 @@ fun UsageScreen(
                     item { CrispCard {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                "启动本地运行环境后即可查看实时账本、精确吞吐率、会话分布与上下文历史。",
+                                "启动运行环境后可查看用量记录。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = G.inkMuted,
                                 modifier = Modifier.weight(1f),
@@ -899,7 +899,7 @@ private fun LazyListScope.usageOverview(
             CrispCard(padding = PaddingValues(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Token 精确构成", style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("Token 构成", style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Text("${fmtExactTokens(totals.totalTokens)} tokens", fontFamily = Mono, fontSize = 11.5.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1630,7 +1630,7 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 UsageDetailKv("时间", fmt.format(Date(row.ts)))
                 UsageDetailKv("引擎 / 来源", "${displayAgentName(row.agent)} · ${if (row.source == "direct") "官方直连" else "本地网关"}")
-                UsageDetailKv("数据精度", if (!row.exact) "估算（上游未返回精确 Token）" else if (row.streamed) "流式精确实测" else "API 精确返回（非流式）")
+                UsageDetailKv("数据精度", if (!row.exact) "估算（上游未返回精确 Token）" else if (row.streamed) "实际用量（流式）" else "实际用量（非流式）")
                 UsageDetailKv("服务商", "${row.providerName} (${row.providerId})")
                 if (row.requestedModel.isNotBlank() && row.requestedModel != row.model) {
                     UsageDetailKv("模型映射", "${row.requestedModel} → ${row.model}")
@@ -1648,7 +1648,7 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
         }
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Token 精确拆解", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
+                Text("Token 明细", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
                 UsageDetailKv("总输入（未缓存 + 缓读 + 缓写）", fmtExactTokens(row.inputTokens))
                 UsageDetailKv("未命中缓存输入", fmtExactTokens(row.uncachedInputTokens))
                 UsageDetailKv("缓存读取 / 命中率", "${fmtExactTokens(row.cacheReadTokens)} (${fmtRatePct(row.cacheHitRate)})")

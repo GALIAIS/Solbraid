@@ -116,7 +116,7 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "安装包内含 Ubuntu、Codex 和 Claude Code，环境安装无需下载。使用在线模型仍需联网。",
+                        "Ubuntu 和三个内置 Agent 可离线安装。使用在线模型需要联网。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = G.inkMuted,
                     )
@@ -126,7 +126,7 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                 val (probeText, probeDot, probeBg) = when {
                     requestingRoot -> Triple("等待 Root 授权，请在权限管理器中确认", G.warning, G.warningTint)
                     rootAvailable == null -> Triple("正在检查 Root 权限…", G.warning, G.warningTint)
-                    rootAvailable == true -> Triple("Root 环境权限可用", G.success, G.successTint)
+                    rootAvailable == true -> Triple("已获得 Root 权限", G.success, G.successTint)
                     else -> Triple(rootAccess?.status?.label ?: "Root 启动未确认", G.accent, G.accentContainer)
                 }
                 Row(
@@ -199,7 +199,7 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                 )
 
                 Text(
-                    "两种模式的工作区和会话分别保存，安装包缓存共享。可在「设置 → 运行环境」切换。",
+                    "两种模式分别保存工作区和会话，可在「设置 → 运行环境」切换。",
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkSubtle,
                 )

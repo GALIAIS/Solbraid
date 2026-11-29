@@ -77,46 +77,39 @@ import kotlin.math.sin
 data class StreamAnimationOption(
     val id: String,
     val title: String,
-    val badge: String,
     val subtitle: String,
 )
 
 val STREAM_ANIMATION_OPTIONS: List<StreamAnimationOption> = listOf(
     StreamAnimationOption(
         id = STREAM_ANIM_SMOOTH_FADE,
-        title = "柔光渐现",
-        badge = "默认",
-        subtitle = "逐词柔和透明度淡入，配合微呼吸光点，阅读最自然。",
+        title = "逐词淡入",
+        subtitle = "文字逐词显示，末尾显示光点。",
     ),
     StreamAnimationOption(
         id = STREAM_ANIM_TYPEWRITER,
-        title = "极客打字机",
-        badge = "韵律",
-        subtitle = "利落逐字敲击与标点微顿，搭配终端风格竖块光标。",
+        title = "打字机",
+        subtitle = "文字逐字显示，遇标点稍作停顿。",
     ),
     StreamAnimationOption(
         id = STREAM_ANIM_LUMINOUS_SWEEP,
-        title = "流光扫过",
-        badge = "高光",
-        subtitle = "新出文字由主题强调色高光扫过并沉降为墨色。",
+        title = "高亮",
+        subtitle = "新文字短暂高亮后恢复正文颜色。",
     ),
     StreamAnimationOption(
         id = STREAM_ANIM_INK_BLOOM,
         title = "水墨晕染",
-        badge = "温润",
-        subtitle = "尾部新字伴随淡雅微晕由浅转浓洇实，耐看不刺眼。",
+        subtitle = "新文字由浅变深。",
     ),
     StreamAnimationOption(
         id = STREAM_ANIM_BLUR_SLIDE,
-        title = "轻盈浮现",
-        badge = "层次",
-        subtitle = "新段落轻微上浮滑入并叠加柔光渐显与波浪指示。",
+        title = "上浮",
+        subtitle = "新段落向上滑入。",
     ),
     StreamAnimationOption(
         id = STREAM_ANIM_INSTANT,
-        title = "极速直出",
-        badge = "零延迟",
-        subtitle = "跳过字符缓动与尾部特效，收到增量即刻全量上屏。",
+        title = "直接显示",
+        subtitle = "收到文字后立即显示。",
     ),
 )
 
@@ -420,7 +413,7 @@ internal fun rememberPacedStreamingText(
     var everStreamed by remember(sourceId, globalOffset) { mutableStateOf(streaming || initialRevealed < fullText.length) }
     if (streaming && !everStreamed) everStreamed = true
 
-    // 当目标文本被缩短（如重写/回退）或切至极速直出时立即对齐边界
+    // 当目标文本被缩短（如重写/回退）或切至直接显示时立即对齐边界
     if (revealedLen > fullText.length) {
         revealedLen = fullText.length
     }
@@ -565,7 +558,7 @@ internal fun StreamingTailText(
         }
     }
 
-    // 轻盈浮现：新块初次出现在活跃流式尾部时执行一次极轻量 GPU 上浮滑入
+    // 上浮：新块初次出现在活跃流式尾部时执行一次极轻量 GPU 上浮滑入
     val entryLift = remember(effectKey, style) {
         androidx.compose.animation.core.Animatable(if (streaming && style == STREAM_ANIM_BLUR_SLIDE) 1f else 0f)
     }

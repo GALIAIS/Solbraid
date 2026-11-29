@@ -641,7 +641,7 @@ fun FilesScreen(
                         border = BorderStroke(0.75.dp, G.border),
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Linux 工作区尚未初始化，可一键启动运行环境", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                            Text("启动运行环境后可访问 Linux 工作区", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                             TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = { app.runtime.start() })
                         }
                     }

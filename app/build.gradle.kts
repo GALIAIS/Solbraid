@@ -116,6 +116,11 @@ android {
         versionCode = 10
         versionName = "1.0.0"
         testInstrumentationRunner = "com.galiais.agent.acceptance.DeviceAcceptanceRunner"
+        val engines = componentConfig["engines"] as Map<*, *>
+        for (id in listOf("codex", "claude", "antigravity")) {
+            val version = engines[id] as? String ?: error("Missing bundled version: $id")
+            buildConfigField("String", "BUNDLED_${id.uppercase()}_VERSION", groovy.json.JsonOutput.toJson(version))
+        }
     }
     splits {
         abi {

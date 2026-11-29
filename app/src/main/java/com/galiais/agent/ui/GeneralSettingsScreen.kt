@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.STREAM_ANIM_INSTANT
+import com.galiais.agent.engine.STREAM_ANIM_SMOOTH_FADE
 import com.galiais.agent.engine.STREAM_SPEED_BALANCED
 import com.galiais.agent.engine.STREAM_SPEED_FAST
 import com.galiais.agent.engine.STREAM_SPEED_GENTLE
@@ -186,7 +187,7 @@ fun GeneralSettingsScreen(
                             Hairline()
                             SettingsToggleRow(
                                 title = "聊天流自动内联可视化组件",
-                                subtitle = "开启后直接在对话中渲染 Mermaid、图表、SVG、HTML/React 与块级公式；关闭则仅显示轻量入口卡片，点击再进全屏工作台。",
+                                subtitle = "开启后在对话中显示图表、网页和公式。关闭后可点卡片查看。",
                                 checked = settings.inlineVisualArtifacts,
                                 onCheckedChange = app.settings::setInlineVisualArtifacts,
                             )
@@ -276,9 +277,9 @@ fun GeneralSettingsScreen(
                                                     tint = G.accent,
                                                     modifier = Modifier.size(13.dp),
                                                 )
-                                            } else {
+                                            } else if (opt.id == STREAM_ANIM_SMOOTH_FADE) {
                                                 Text(
-                                                    opt.badge,
+                                                    "默认",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = G.inkSubtle,
                                                     maxLines = 1,
@@ -307,12 +308,12 @@ fun GeneralSettingsScreen(
                         ) {
                             Hairline()
                             Spacer(Modifier.height(2.dp))
-                            Text("流式推进流速", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                            Text("文字显示速度", style = MaterialTheme.typography.titleSmall, color = G.ink)
                             Text(
                                 when (settings.streamSpeed) {
-                                    STREAM_SPEED_GENTLE -> "舒缓节奏：更适合从容阅读长篇思考与逐段解析。"
-                                    STREAM_SPEED_FAST -> "迅捷节奏：低延迟紧跟高吞吐推理模型，同时保持平滑不抖动。"
-                                    else -> "均衡节奏：按屏幕刷新率平滑释放，高速模型下自动动态提速不掉队。"
+                                    STREAM_SPEED_GENTLE -> "逐步显示，方便跟读。"
+                                    STREAM_SPEED_FAST -> "加快显示新收到的文字。"
+                                    else -> "随输出量调整显示速度。"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = G.inkMuted,

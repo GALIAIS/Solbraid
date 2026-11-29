@@ -112,7 +112,7 @@ fun CliUpdateControls(
             if (state?.pendingRestart == true) {
                 if (supportsHotReload) {
                     PrimaryPillButton(
-                        if (isThisReloading) "热重载中…" else "立即热重载",
+                        if (isThisReloading) "正在重新加载…" else "重新加载",
                         enabled = runtime.ready && !anyInstall && !restarting && reloadingEngine == null,
                         onClick = { updater.reloadEngine(agentId) },
                     )

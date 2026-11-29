@@ -1086,24 +1086,24 @@ fun ClaudeSessionControlSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("会话内热重载（不关闭当前会话）", style = MaterialTheme.typography.titleSmall, color = G.ink)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PrimaryPillButton("热重载插件", enabled = !busy, onClick = {
+                        PrimaryPillButton("重新加载插件", enabled = !busy, onClick = {
                             scope.launch {
                                 busy = true
                                 try {
                                     val res = app.conversations.claude.reloadPlugins(key, holdOnCacheImpact = true)
                                     if (res.held) heldResult = res
-                                    else app.conversations.notify("已热重载插件（${res.pluginCount} 插件 · ${res.commandCount} 命令）")
+                                    else app.conversations.notify("已重新加载插件（${res.pluginCount} 插件 · ${res.commandCount} 命令）")
                                 } catch (e: Exception) {
-                                    app.conversations.notify("热重载插件失败：${e.message}")
+                                    app.conversations.notify("重新加载插件失败：${e.message}")
                                 } finally { busy = false }
                             }
                         })
-                        SecondaryPillButton("热重载技能", enabled = !busy, onClick = {
+                        SecondaryPillButton("重新加载技能", enabled = !busy, onClick = {
                             scope.launch {
                                 busy = true
                                 runCatching { app.conversations.claude.reloadSkills(key) }
-                                    .onSuccess { app.conversations.notify("已热重载 Skills") }
-                                    .onFailure { app.conversations.notify("热重载技能失败：${it.message}") }
+                                    .onSuccess { app.conversations.notify("已重新加载技能") }
+                                    .onFailure { app.conversations.notify("重新加载技能失败：${it.message}") }
                                 busy = false
                             }
                         })

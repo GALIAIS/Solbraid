@@ -267,7 +267,7 @@ fun UniversalAgentDetailScreen(
                             }
                         }
                         Text(
-                            "支持 PTY 交互式 OAuth：点击「开始 OAuth 登录」后在浏览器完成授权，若页面返回授权码，直接粘贴到下方输入框回传给终端。",
+                            "在浏览器中完成授权。如果页面显示授权码，请粘贴到下方。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
@@ -449,7 +449,7 @@ fun UniversalAgentDetailScreen(
                             title = "通信协议（ACP / Stream-JSON）",
                             options = listOf(
                                 "acp" to "ACP 原生交互（默认，支持实时审批）",
-                                "stream-json" to "Stream-JSON 流式直连（精准 Token / --settings）",
+                                "stream-json" to "Stream-JSON（支持 --settings）",
                             ),
                             selected = settings.antigravityTransport,
                             onSelect = { mode ->

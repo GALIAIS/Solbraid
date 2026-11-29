@@ -699,7 +699,7 @@ fun ExportFileSheet(
                 SettingsNavRow(
                     icon = GaliaisIcons.Download,
                     title = "保存到手机下载目录",
-                    subtitle = "Download/Solbraid（一键直存，无需选目录）",
+                    subtitle = "保存到 Download/Solbraid",
                     onClick = {
                         onDismiss()
                         scope.launch {

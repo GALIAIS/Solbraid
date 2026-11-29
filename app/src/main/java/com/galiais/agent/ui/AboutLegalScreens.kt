@@ -1,8 +1,10 @@
 package com.galiais.agent.ui
 
 import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -33,14 +35,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.galiais.agent.BuildConfig
 
 internal const val SOLBRAID_REPO_URL = "https://github.com/GALIAIS/Solbraid"
-private const val SOLBRAID_LICENSE_URL = "https://github.com/GALIAIS/Solbraid/blob/main/LICENSE"
+private const val SOLBRAID_LICENSE_URL = "$SOLBRAID_REPO_URL/blob/main/LICENSE"
 
 internal fun openExternalBrowserUrl(context: Context, url: String) {
-    runCatching {
+    try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(context, "没有可打开此链接的应用", Toast.LENGTH_SHORT).show()
+    } catch (_: SecurityException) {
+        Toast.makeText(context, "系统限制了外部链接的打开", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -48,28 +53,28 @@ private data class LegalClause(val title: String, val body: String)
 
 private val USER_AGREEMENT_CLAUSES = listOf(
     LegalClause(
-        title = "一、协议适用与开源性质",
-        body = "Solbraid 是一款自由开源的 Android 移动开发与多智能体编码客户端，依据 GNU Affero General Public License v3.0（AGPL-3.0）协议开放源代码。您在安装、启动或使用本应用前，应完整阅读并理解本协议全部条款；继续使用即视为同意接受本协议约束。",
+        title = "适用范围",
+        body = "Solbraid 项目代码采用 AGPL-3.0 许可证。请在使用前阅读本协议，继续使用即表示同意。",
     ),
     LegalClause(
-        title = "二、本地运行与第三方服务",
-        body = "Solbraid 的本地 Linux 运行环境、纯 Kotlin 原生终端、文件管理与 SSH/SFTP 工具均在您的自有设备上执行。应用本身不内置商业模型额度；您自行配置或登录的第三方模型服务商（如 OpenAI、Anthropic、Google、OpenRouter 或自托管接口）及远端服务器均受对应服务商的条款与计费规则约束，相关费用与合规责任由您自行承担。",
+        title = "本地运行与第三方服务",
+        body = "Linux 工作区和本地终端在手机上运行，SSH 命令在远程主机上执行。使用在线模型需自行登录或配置服务商，并遵守相应的条款、计费规则。相关费用由您承担。",
     ),
     LegalClause(
-        title = "三、系统权限与高风险操作责任",
-        body = "当您主动开启 Root 模式、Shizuku、无障碍手机操控（Mobile-Use）、通知监听、SSH 远端命令执行、系统级文件读写或本机 APK 自构建功能时，应用及您授权的智能体可能对设备状态、系统文件或远端主机产生实质性变更。请务必在执行前审阅操作内容与审批提示；因误操作、恶意指令或未审慎授权造成的设备异常、服务中断或数据丢失，由操作者自行承担责任。",
+        title = "权限与操作责任",
+        body = "启用 Root、Shizuku、无障碍、通知监听、SSH 或本机构建后，已授权的操作可能读取数据、修改文件或更改设备状态。执行前请核对目标、命令和权限。因误操作或不当授权造成的数据丢失、设备异常或服务中断，由操作者承担责任。",
     ),
     LegalClause(
-        title = "四、插件、MCP 与社区扩展",
-        body = "Solbraid 支持加载本地插件、MCP 服务、技能、子代理与自定义脚本。除项目核心内置组件外，第三方或用户自行引入的扩展不构成官方背书；请在启用前核验来源与能力权限声明，切勿运行不受信任的脚本或插件。",
+        title = "第三方扩展",
+        body = "插件、MCP 服务、技能、子代理和脚本可在获授权的范围内执行操作。第三方扩展由其提供者负责，请在启用前核对来源和权限。",
     ),
     LegalClause(
-        title = "五、数据存储与隐私保护",
-        body = "Solbraid 遵循本地优先原则：您的会话历史、工作区文件、环境变量、SSH 主机配置、密钥及 API 凭据均仅保存在本机，敏感凭据通过 Android Keystore 与 AES-GCM 加密存储。Solbraid 不设中心化遥测或广告服务器，不会主动收集、上传或出售您的代码与个人隐私数据；仅当您主动发起 AI 请求、SSH 连接或访问外部仓库时，数据才会按您的配置直连对应目标节点。",
+        title = "数据与隐私",
+        body = "会话和工作区保存在本机。应用使用 Android Keystore 保护由其管理的敏感凭据。使用在线模型、SSH、远程仓库或扩展时，相关数据会发送至所连接的服务。Solbraid 不设广告或集中遥测服务，不出售用户数据。",
     ),
     LegalClause(
-        title = "六、免责声明与条款更新",
-        body = "依据开源协议原则，本软件按“现状（AS IS）”提供，不附带任何明示或默示的适销性、特定用途适用性或不侵权担保。AI 智能体生成的代码、命令或分析结果可能存在错误，您在生产环境采用前应自行审查与测试。本协议可能随版本迭代更新并在本页面公示。",
+        title = "免责声明与条款更新",
+        body = "本软件按现状提供，不作明示或默示担保，包括适销性、特定用途适用性和不侵权担保。采用 AI 生成的代码或命令前，请自行审查和测试。协议更新后会在本页公布。",
     ),
 )
 
@@ -77,20 +82,6 @@ private val USER_AGREEMENT_CLAUSES = listOf(
 @Composable
 fun UserAgreementScreen(snackbar: SnackbarHostState? = null, onBack: () -> Unit) {
     SubPageScaffold(title = "用户协议", onBack = onBack, snackbar = snackbar) {
-        CrispCard {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(GaliaisIcons.ShieldCheck, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
-                    Text("Solbraid 用户服务协议", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
-                }
-                Text(
-                    "适用版本：v${BuildConfig.VERSION_NAME} · 更新日期：2026 年 11 月",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = G.inkMuted,
-                )
-            }
-        }
-
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 USER_AGREEMENT_CLAUSES.forEachIndexed { idx, clause ->
@@ -156,10 +147,10 @@ private val OPEN_SOURCE_ENTRIES = listOf(
     ),
     OpenSourceEntry(
         name = "JSch (mwiede fork)",
-        license = "BSD-3-Clause",
+        license = "BSD-3-Clause / ISC",
         copyright = "Copyright (C) ymnk, JCraft, Inc. & Matthias Wiedemann",
         url = "https://github.com/mwiede/jsch",
-        notice = BSD_NOTICE,
+        notice = "JSch 和 JZlib 使用 BSD 许可证；jBCrypt 使用 ISC 许可证。详见项目中的 LICENSE.txt、LICENSE.JZlib.txt 和 LICENSE.jBCrypt.txt。",
     ),
     OpenSourceEntry(
         name = "Bouncy Castle Crypto APIs",
@@ -170,10 +161,10 @@ private val OPEN_SOURCE_ENTRIES = listOf(
     ),
     OpenSourceEntry(
         name = "Shizuku API & Provider",
-        license = "Apache-2.0",
+        license = "MIT",
         copyright = "Copyright (C) RikkaW / Shizuku contributors",
-        url = "https://github.com/RikkaApps/Shizuku-API",
-        notice = APACHE_2_SHORT,
+        url = "https://github.com/RikkaApps/Shizuku-API/blob/master/LICENSE",
+        notice = MIT_NOTICE,
     ),
     OpenSourceEntry(
         name = "Cascadia Code / CascadiaMonoNF",
@@ -218,11 +209,11 @@ private val OPEN_SOURCE_ENTRIES = listOf(
         notice = APACHE_2_SHORT,
     ),
     OpenSourceEntry(
-        name = "JUnit 4 & JSON-java (Test Dependencies)",
-        license = "EPL-1.0 / Public Domain",
-        copyright = "Copyright (C) JUnit Team & JSON.org contributors",
-        url = "https://github.com/junit-team/junit4",
-        notice = "Used exclusively for unit testing: JUnit 4 under Eclipse Public License 1.0; org.json under the JSON / Public Domain license.",
+        name = "xterm.js",
+        license = "MIT",
+        copyright = "xterm.js contributors",
+        url = "https://github.com/xtermjs/xterm.js/blob/master/LICENSE",
+        notice = MIT_NOTICE,
     ),
 )
 
@@ -232,8 +223,7 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
     val context = LocalContext.current
     var expandedNames by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    SubPageScaffold(title = "开放源代码许可", onBack = onBack, snackbar = snackbar) {
-        SectionLabel("本项目开源许可")
+    SubPageScaffold(title = "开源许可", onBack = onBack, snackbar = snackbar) {
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -246,26 +236,11 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
                     fontSize = 11.5.sp,
                     color = G.inkMuted,
                 )
-                Text(
-                    "本程序为自由软件：您可以根据自由软件基金会发布的 GNU Affero 通用公共许可证第 3 版（或任一更新版本）的条款重新分发和/或修改本程序。本程序以希望其有用的前提分发，但不提供任何担保（包括适销性或特定用途适用性的默示担保）。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = G.inkMuted,
-                    lineHeight = 19.sp,
-                )
-                Text(
-                    "查看完整 AGPL-3.0 协议全文 ->",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = G.accent,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .clip(D.shape(6.dp))
-                        .clickable { openExternalBrowserUrl(context, SOLBRAID_LICENSE_URL) }
-                        .padding(vertical = 2.dp),
-                )
+                SecondaryPillButton("查看许可证全文", onClick = { openExternalBrowserUrl(context, SOLBRAID_LICENSE_URL) })
             }
         }
 
-        SectionLabel("第三方开源组件（${OPEN_SOURCE_ENTRIES.size}）")
+        SectionLabel("第三方开源组件")
         CrispCard(padding = PaddingValues(0.dp)) {
             OPEN_SOURCE_ENTRIES.forEachIndexed { index, entry ->
                 val expanded = entry.name in expandedNames
@@ -282,7 +257,6 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
-                            Text(entry.copyright, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         }
                         TagPill(entry.license, fg = G.inkMuted, bg = G.surfaceSubtle)
                         Icon(
@@ -302,14 +276,9 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(entry.notice, fontFamily = Mono, fontSize = 11.sp, color = G.ink, lineHeight = 16.sp)
-                            Text(
-                                entry.url,
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
-                                color = G.accent,
-                                modifier = Modifier.clickable { openExternalBrowserUrl(context, entry.url) },
-                            )
+                            Text(entry.copyright, style = MaterialTheme.typography.bodySmall, color = G.ink)
+                            Text(entry.notice, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            SecondaryPillButton("查看上游资料", onClick = { openExternalBrowserUrl(context, entry.url) })
                         }
                     }
                 }
