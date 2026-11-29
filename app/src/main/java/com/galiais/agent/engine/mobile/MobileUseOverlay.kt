@@ -137,7 +137,7 @@ internal class MobileUseGuardUi(
             val display = dm?.getDisplay(Display.DEFAULT_DISPLAY)
             if (display != null) {
                 return runCatching {
-                    app.createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                    app.createDisplayContext(display).createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
                 }.getOrDefault(app)
             }
         }

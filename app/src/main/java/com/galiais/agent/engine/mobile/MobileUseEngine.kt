@@ -59,6 +59,9 @@ class MobileUseEngine(
     @Volatile private var activeJob: Job? = null
     @Volatile private var operationGeneration = 0
     private var guardedForeground: String? = null
+    @Volatile private var privateDisplay: MobileDisplaySession? = null
+    private var displayPackage: String? = null
+    @Volatile private var operationForeground = false
     data class Approval(val id: String, val action: String, val packageName: String, val details: String, val returnToApp: Boolean = true)
     private val approvalFlow = MutableStateFlow<Approval?>(null)
     val pendingApproval: StateFlow<Approval?> = approvalFlow.asStateFlow()
@@ -80,6 +83,7 @@ class MobileUseEngine(
     fun requestShizukuPermission(): Boolean = shizuku.requestPermission().also { refreshStatus() }
 
     fun refreshStatus(): MobileUseStatus {
+        if (!config.enabled || config.allowForeground || emergencyStoppedFlag.get()) closeDisplay()
         if (!config.enabled) activeJob?.cancel(CancellationException("手机操控已关闭"))
         val snap = computeStatus()
         statusFlow.value = snap
@@ -111,9 +115,13 @@ class MobileUseEngine(
             rootAvailable = rootOk,
             accessibilityReady = a11yConn,
             shizukuReady = shizukuSt.ready,
+            needsIndependentDisplay = !cfg.allowForeground,
         )
         return MobileUseStatus(
             enabled = cfg.enabled,
+            foreground = cfg.allowForeground,
+            displayId = privateDisplay?.id,
+            displaySupported = MobileDisplaySession.supported(backend),
             activeBackend = backend,
             preferredBackend = cfg.preferredBackend,
             safetyMode = cfg.safetyMode,
@@ -177,6 +185,7 @@ class MobileUseEngine(
 
     private fun ensureOperationActive() {
         activeJob?.ensureActive()
+        check(activeJob == null || config.allowForeground == operationForeground) { "操作屏幕已切换，请重新发起操作" }
         if (!config.enabled || emergencyStoppedFlag.get() || operationGeneration != stopGeneration.get()) {
             throw CancellationException("手机操控已停止")
         }
@@ -209,6 +218,8 @@ class MobileUseEngine(
             val st = refreshStatus()
             val (sw, sh) = currentScreenSize()
             return@withContext st.toJson().apply {
+                put("controlMode", if (config.allowForeground) "foreground" else "background")
+                put("displayId", privateDisplay?.id ?: JSONObject.NULL)
                 put("ok", true)
                 put("screenWidth", sw)
                 put("screenHeight", sh)
@@ -245,13 +256,36 @@ class MobileUseEngine(
                 throw IllegalStateException("AI 手机操控已被用户紧急停止")
             }
             operationGeneration = generation
+            operationForeground = config.allowForeground
             activeJob = currentCoroutineContext()[Job]
             guardedForeground = null
             var showedGuard = false
             try {
                 ensureOperationActive()
                 val liveConfig = config
+                check(!operationForeground || !params.has("displayId")) { "副屏请求不能用于当前屏幕" }
                 val backend = resolveActiveBackend(liveConfig, requireUiBackend = requireUiBackend)
+                if (!operationForeground) {
+                    if (act == "app" && opLower == "close_display") {
+                        check(params.optInt("displayId", -1) == privateDisplay?.id) { "副屏已关闭或更换" }
+                        closeDisplay()
+                        return@withLock JSONObject().put("ok", true)
+                    }
+                    if (requireUiBackend || (act == "app" && opLower in setOf("launch", "foreground"))) {
+                        activeActionLabel = actionDisplayLabel(act, params)
+                        actionCounter.incrementAndGet()
+                        refreshStatus()
+                        if (isMutating || act == "screenshot") {
+                            showedGuard = true
+                            guardUi.showActive("副屏 · $activeActionLabel", showPill = liveConfig.showOverlayPill, autoHideDelayMs = 0L)
+                        }
+                        return@withLock executeOnDisplay(backend, liveConfig, act, params)
+                    }
+                    check(act == "files" || (act == "device" && opLower in setOf("", "telemetry", "info")) ||
+                        (act == "app" && opLower in setOf("list", "info", "extract_apk"))) {
+                        "此操作会使用当前设备环境。请在手机操控设置中选择「控制当前屏幕」。"
+                    }
+                }
                 if (isHighRiskConfirm && liveConfig.safetyMode != MOBILE_SAFETY_UNRESTRICTED) {
                     val targetPkg = params.optString("packageName").trim().ifEmpty { app.packageName }
                     requestUserConfirmation(
@@ -340,13 +374,13 @@ class MobileUseEngine(
         }
         val shizukuOk = shizuku.refreshStatus().ready
         val a11yOk = SolbraidAccessibilityService.instance != null
-        val backend = MobileUseLogic.resolveBackend(cfg.preferredBackend, runtimeMode, rootOk, a11yOk, shizukuOk)
+        val backend = MobileUseLogic.resolveBackend(cfg.preferredBackend, runtimeMode, rootOk, a11yOk, shizukuOk, !cfg.allowForeground)
         if (requireUiBackend && backend == MobileBackendKind.NONE) {
             val hint = when {
                 cfg.preferredBackend == MOBILE_BACKEND_ROOT -> "当前强制使用 Root 驱动，但设备未获取 Root 权限"
                 cfg.preferredBackend == MOBILE_BACKEND_SHIZUKU -> "当前强制使用 Shizuku 驱动，请先启动 Shizuku 并在「设置 → 手机操控」完成授权"
                 cfg.preferredBackend == MOBILE_BACKEND_ACCESSIBILITY -> "当前强制使用无障碍服务，请前往系统无障碍设置开启「Solbraid AI 手机操控」"
-                runtimeMode == RUNTIME_MODE_PROOT -> "免 Root（PRoot）模式需开启无障碍服务或 Shizuku：请前往「设置 → 手机操控（Mobile-Use）」一键启用"
+                runtimeMode == RUNTIME_MODE_PROOT -> "请在「设置 → 手机操控」检查驱动授权。副屏需要 Root 或 Shizuku。"
                 else -> "当前未检测到 Root、Shizuku 或无障碍服务，请在「设置 → 手机操控（Mobile-Use）」完成授权"
             }
             throw IllegalStateException(hint)
@@ -408,7 +442,108 @@ class MobileUseEngine(
         ensureMutationAllowed(backend)
     }
 
+    @Synchronized private fun closeDisplay() {
+        val session = privateDisplay ?: return
+        privateDisplay = null
+        session.close()
+        displayPackage = null
+        lastUiNodes = emptyList()
+    }
+
+    private suspend fun executeOnDisplay(backend: MobileBackendKind, cfg: MobileUseConfig, act: String, params: JSONObject): JSONObject {
+        check(MobileDisplaySession.supported(backend)) {
+            "独立副屏需要 Android 14 及以上和已授权的 Root 或 Shizuku"
+        }
+        val launch = act == "app" && params.optString("operation") == "launch"
+        if (!launch) check(privateDisplay != null && params.optInt("displayId", -1) == privateDisplay?.id) {
+            "请使用启动目标应用时返回的 displayId，副屏关闭后需重新启动应用"
+        }
+        val pkg = if (launch) resolveLaunchPackage(params) else displayPackage ?: error("请先在副屏启动目标应用")
+        if (cfg.safetyMode != MOBILE_SAFETY_UNRESTRICTED && (cfg.safetyMode == MOBILE_SAFETY_STRICT || MobileUseLogic.isSensitivePackage(pkg, cfg.customSensitivePackages))) {
+            requestUserConfirmation(Approval(UUID.randomUUID().toString(), actionDisplayLabel(act, params), pkg, "操作独立副屏中的 $pkg", returnToApp = false))
+        }
+        ensureOperationActive()
+        if (launch) {
+            val component = app.packageManager.getLaunchIntentForPackage(pkg)?.component ?: error("目标应用缺少启动入口")
+            val tasks = privilegedExec(backend, "dumpsys activity activities") ?: error("无法检查目标应用的任务")
+            check(tasks.exitCode == 0 && tasks.stdout.contains("Display #0")) { "无法确认任务所在屏幕" }
+            var screen: Int? = null
+            for (line in tasks.stdout.lineSequence()) {
+                Regex("""^\s*Display #(\d+)""").find(line)?.let { screen = it.groupValues[1].toInt() }
+                if (screen != privateDisplay?.id && line.contains("ActivityRecord{") && line.contains(" $pkg/"))
+                    error("目标应用在其他屏幕已有任务，请先关闭该任务或选择其他应用")
+            }
+            if (displayPackage != null && displayPackage != pkg) closeDisplay()
+            if (privateDisplay == null) {
+                val session = MobileDisplaySession.start { name ->
+                    val command = "CLASSPATH=${shQuote(app.applicationInfo.sourceDir)} /system/bin/app_process /system/bin com.galiais.agent.engine.mobile.MobileDisplayHost $name </dev/null >/dev/null 2>&1 &"
+                    check(privilegedExec(backend, command)?.exitCode == 0) { "启动副屏服务失败" }
+                }
+                privateDisplay = session
+            }
+            try {
+                ensureOperationActive()
+                val id = requireNotNull(privateDisplay).id
+                val start = privilegedExec(backend, "am start -W --display $id -f 0x18000000 -n ${shQuote(component.flattenToString())}")
+                check(start?.exitCode == 0 && !start.stdout.contains("Error:")) { "副屏启动失败：${start?.stdout?.take(240).orEmpty()}" }
+                check(withTimeoutOrNull(5000) {
+                    while (detectForegroundPackage(backend) != pkg) { ensureOperationActive(); delay(120) }
+                    true
+                } == true) { "系统未将目标窗口放在副屏" }
+                displayPackage = pkg
+                lastUiNodes = emptyList()
+                return JSONObject().put("ok", true).put("displayId", id).put("packageName", pkg)
+            } catch (e: Throwable) { closeDisplay(); throw e }
+        }
+        val display = privateDisplay ?: error("副屏已关闭，请重新启动目标应用")
+        check(pkg == detectForegroundPackage(backend)) { "目标窗口已离开副屏，操作已暂停" }
+        guardedForeground = pkg
+        val input = "input -d ${display.id}"
+        val result = when (act) {
+            "app" -> JSONObject().put("ok", true).put("packageName", pkg)
+            "screenshot" -> {
+                require(!params.optBoolean("wakeScreen") && params.optInt("recordSec") <= 0) { "副屏不支持唤醒主屏或主屏录制" }
+                doScreenshot(backend, cfg, params)
+            }
+            "ui_tree" -> doUiTree(backend, params)
+            "tap" -> doTap(backend, params)
+            "swipe" -> {
+                require(!params.has("scale") && !params.has("pinch")) { "副屏不支持双指缩放" }
+                doSwipe(backend, params)
+            }
+            "type" -> {
+                val text = params.getString("text")
+                val svc = SolbraidAccessibilityService.instance
+                if (svc != null) {
+                    check(svc.performTextInput(text, params.optBoolean("clearFirst"), params.optBoolean("submit"),
+                        ::ensureOperationActive, display.id, pkg)) { "副屏没有可编辑的输入框" }
+                } else {
+                    require(text.isNotEmpty() && text.all { it.code in 32..126 } && !text.contains("%s")) { "副屏输入此文本需要开启 Solbraid 无障碍服务" }
+                    val commands = buildList {
+                        if (params.optBoolean("clearFirst")) { add("$input keycombination 113 29"); add("$input keyevent 67") }
+                        add("$input text ${shQuote(text.replace(" ", "%s"))}")
+                        if (params.optBoolean("submit")) add("$input keyevent 66")
+                    }
+                    for (cmd in commands) check(privilegedExec(backend, cmd, mutating = true)?.exitCode == 0) { "副屏输入失败" }
+                }
+                JSONObject().put("ok", true).put("length", text.length)
+            }
+            "key" -> {
+                val key = MobileUseLogic.normalizeKeyName(params.getString("key"))
+                require(key in setOf("back", "enter", "delete", "tab", "escape")) { "该按键作用于整台设备，副屏无法执行" }
+                val code = MobileUseLogic.toAndroidKeyCode(key) ?: error("副屏不支持此按键")
+                check(privilegedExec(backend, "$input keyevent $code", mutating = true)?.exitCode == 0) { "副屏按键失败" }
+                JSONObject().put("ok", true)
+            }
+            else -> error("副屏不支持此操作")
+        }
+        return result.put("displayId", display.id)
+    }
+
+    private fun inputCommand(): String = if (operationForeground) "input" else "input -d ${requireNotNull(privateDisplay).id}"
+
     private fun currentScreenSize(): Pair<Int, Int> {
+        if (privateDisplay != null && !operationForeground) return 720 to 1280
         val wm = app.getSystemService(WindowManager::class.java)
         if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = wm.maximumWindowMetrics.bounds
@@ -496,6 +631,16 @@ class MobileUseEngine(
     }
 
     private suspend fun detectForegroundPackage(backend: MobileBackendKind): String {
+        if (!operationForeground && privateDisplay != null) {
+            val id = requireNotNull(privateDisplay).id
+            val dump = privilegedExec(backend, "dumpsys window displays") ?: return ""
+            var selected = false
+            for (line in dump.stdout.lineSequence()) {
+                if (line.trimStart().startsWith("Display: mDisplayId=")) selected = line.trimStart().substringAfter("mDisplayId=").takeWhile(Char::isDigit) == id.toString()
+                if (selected && line.contains("mCurrentFocus=")) return Regex("""\bu\d+ ([A-Za-z0-9_.]+)/""").find(line)?.groupValues?.get(1).orEmpty()
+            }
+            return ""
+        }
         if (backend == MobileBackendKind.ACCESSIBILITY) {
             SolbraidAccessibilityService.instance?.currentForegroundPackage()?.takeIf { it.isNotEmpty() }?.let { return it }
         }
@@ -548,7 +693,7 @@ class MobileUseEngine(
             if (arr.length() >= 4) intArrayOf(arr.optInt(0), arr.optInt(1), arr.optInt(2), arr.optInt(3)) else null
         }
 
-        var rawBitmap: Bitmap = when (backend) {
+        var rawBitmap: Bitmap = if (!operationForeground) requireNotNull(privateDisplay).screenshot() else when (backend) {
             MobileBackendKind.ACCESSIBILITY -> {
                 val svc = SolbraidAccessibilityService.instance ?: throw IllegalStateException("无障碍服务未连接")
                 svc.captureScreenshotBitmap()
@@ -654,6 +799,11 @@ class MobileUseEngine(
         maxNodes: Int,
         allWindows: Boolean = false,
     ): Pair<String, List<UiTreeNode>> {
+        if (!operationForeground) {
+            val service = SolbraidAccessibilityService.instance ?: error("读取副屏控件需要开启 Solbraid 无障碍服务")
+            val dump = service.dumpUiTree(maxNodes, displayId = requireNotNull(privateDisplay).id, targetPackage = displayPackage)
+            return dump.packageName to dump.nodes
+        }
         if (allWindows && SolbraidAccessibilityService.instance != null) {
             val dump = SolbraidAccessibilityService.instance!!.dumpUiTree(maxNodes, allWindows = true)
             return dump.packageName to dump.nodes
@@ -804,9 +954,9 @@ class MobileUseEngine(
             }
             MobileBackendKind.ROOT, MobileBackendKind.SHIZUKU -> {
                 val cmd = when {
-                    doubleTap -> "input tap $tx $ty && input tap $tx $ty"
-                    longPress -> "input swipe $tx $ty $tx $ty $durationMs"
-                    else -> "input tap $tx $ty"
+                    doubleTap -> "${inputCommand()} tap $tx $ty && ${inputCommand()} tap $tx $ty"
+                    longPress -> "${inputCommand()} swipe $tx $ty $tx $ty $durationMs"
+                    else -> "${inputCommand()} tap $tx $ty"
                 }
                 val res = privilegedExec(backend, cmd, timeoutSec = 15, mutating = true)
                 if (res == null || res.exitCode != 0) throw IllegalStateException("${backend.label} 点击失败：${res?.stdout}")
@@ -915,7 +1065,7 @@ class MobileUseEngine(
             else svc.performSwipe(x1, y1, x2, y2, durationMs, ::ensureOperationActive)
         }
         MobileBackendKind.ROOT, MobileBackendKind.SHIZUKU -> {
-            val cmd = if (drag) "input draganddrop $x1 $y1 $x2 $y2 ${durationMs.coerceAtLeast(500L)}" else "input swipe $x1 $y1 $x2 $y2 $durationMs"
+            val cmd = if (drag) "${inputCommand()} draganddrop $x1 $y1 $x2 $y2 ${durationMs.coerceAtLeast(500L)}" else "${inputCommand()} swipe $x1 $y1 $x2 $y2 $durationMs"
             val res = privilegedExec(backend, cmd, timeoutSec = 15, mutating = true)
             if (res == null || res.exitCode != 0) throw IllegalStateException("${backend.label} 滑动失败：${res?.stdout}")
             true

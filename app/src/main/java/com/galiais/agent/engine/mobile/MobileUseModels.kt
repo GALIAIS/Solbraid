@@ -33,6 +33,7 @@ data class MobileUseConfig(
     val customSensitivePackages: List<String> = emptyList(),
     val allowHostShell: Boolean = false,
     val allowNotifications: Boolean = false,
+    val allowForeground: Boolean = false,
 ) {
     fun validated(): MobileUseConfig {
         require(preferredBackend in MOBILE_BACKEND_OPTIONS) { "请选择有效的手机操控驱动模式" }
@@ -59,6 +60,7 @@ data class MobileUseConfig(
         .put("customSensitivePackages", JSONArray(customSensitivePackages))
         .put("allowHostShell", allowHostShell)
         .put("allowNotifications", allowNotifications)
+        .put("allowForeground", allowForeground)
 
     companion object {
         fun fromJson(raw: String?): MobileUseConfig {
@@ -84,6 +86,7 @@ data class MobileUseConfig(
                     customSensitivePackages = pkgs,
                     allowHostShell = obj.optBoolean("allowHostShell", false),
                     allowNotifications = obj.optBoolean("allowNotifications", false),
+                    allowForeground = obj.optBoolean("allowForeground", false),
                 )
             } catch (_: Exception) {
                 MobileUseConfig()
@@ -135,6 +138,9 @@ data class UiTreeNode(
 }
 
 data class MobileUseStatus(
+    val foreground: Boolean = false,
+    val displayId: Int? = null,
+    val displaySupported: Boolean = false,
     val enabled: Boolean = true,
     val activeBackend: MobileBackendKind = MobileBackendKind.NONE,
     val preferredBackend: String = MOBILE_BACKEND_AUTO,
@@ -160,7 +166,7 @@ data class MobileUseStatus(
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("enabled", enabled)
-        .put("ready", enabled && !emergencyStopped && activeBackend != MobileBackendKind.NONE)
+        .put("ready", enabled && !emergencyStopped && activeBackend != MobileBackendKind.NONE && (foreground || displaySupported))
         .put("activeBackend", activeBackend.id)
         .put("activeBackendLabel", activeBackend.label)
         .put("preferredBackend", preferredBackend)
@@ -225,6 +231,7 @@ object MobileUseLogic {
         rootAvailable: Boolean,
         accessibilityReady: Boolean,
         shizukuReady: Boolean = false,
+        needsIndependentDisplay: Boolean = false,
     ): MobileBackendKind = when (preferred) {
         MOBILE_BACKEND_ROOT -> if (rootAvailable) MobileBackendKind.ROOT else MobileBackendKind.NONE
         MOBILE_BACKEND_SHIZUKU -> if (shizukuReady) MobileBackendKind.SHIZUKU else MobileBackendKind.NONE
@@ -232,6 +239,7 @@ object MobileUseLogic {
         else -> if (runtimeMode == RUNTIME_MODE_PROOT) {
             when {
                 shizukuReady -> MobileBackendKind.SHIZUKU
+                needsIndependentDisplay && rootAvailable -> MobileBackendKind.ROOT
                 accessibilityReady -> MobileBackendKind.ACCESSIBILITY
                 rootAvailable -> MobileBackendKind.ROOT
                 else -> MobileBackendKind.NONE

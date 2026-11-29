@@ -330,6 +330,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         maxWidth: {type: "integer", description: "可选最大宽度像素（360–1440，默认按设置 720）"},
         quality: {type: "integer", description: "可选 JPEG 质量（40–95，默认 78）"},
         includeImage: {type: "boolean", description: "是否在 MCP 返回中内嵌多模态图片内容块（默认 true）"},
@@ -347,6 +348,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         maxNodes: {type: "integer", description: "可选最大节点数（10–240，默认 140）"},
         query: {type: "string", description: "可选过滤关键词，仅返回文本/描述/resourceId 匹配的节点"},
         allWindows: {type: "boolean", description: "为 true 时遍历全部交互窗口（含软键盘、弹窗、画中画与分屏，需无障碍服务）"},
@@ -363,6 +365,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         x: {type: "integer", description: "点击 X 坐标（像素）"},
         y: {type: "integer", description: "点击 Y 坐标（像素）"},
         nodeIndex: {type: "integer", description: "按最近一次 ui_tree 或 screenshot(annotate=true) 返回的节点索引直点"},
@@ -385,6 +388,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         direction: {type: "string", enum: ["up", "down", "left", "right"], description: "手指滑动方向（如 up=向上滑以向下浏览列表）"},
         distanceRatio: {type: "number", description: "语义方向滑动占屏幕比例（0.15–0.85，默认 0.48）"},
         x1: {type: "integer", description: "起点 X"},
@@ -409,6 +413,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         text: {type: "string", description: "要输入的文本内容（支持中文与 Emoji）"},
         clearFirst: {type: "boolean", description: "输入前是否清空当前输入框内容（默认 false）"},
         submit: {type: "boolean", description: "输入完成后是否触发回车/搜索提交（默认 false）"},
@@ -423,6 +428,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         key: {type: "string", description: "按键名称或 Android KeyCode 数字"},
       },
       required: ["key"],
@@ -435,9 +441,10 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
+        displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
         operation: {
           type: "string",
-          enum: ["list", "launch", "foreground", "info", "open_settings", "extract_apk", "install", "uninstall", "stop", "clear_data", "freeze", "unfreeze", "grant", "revoke"],
+          enum: ["list", "launch", "close_display", "foreground", "info", "open_settings", "extract_apk", "install", "uninstall", "stop", "clear_data", "freeze", "unfreeze", "grant", "revoke"],
           description: "操作类型（默认 list）",
         },
         packageName: {type: "string", description: "目标应用包名"},

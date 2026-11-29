@@ -94,7 +94,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         }
     }
 
-    SubPageScaffold(title = "手机操控（Mobile-Use）", onBack = onBack, snackbar = snackbar, loading = busyLabel != null) {
+    SubPageScaffold(title = "手机操控", onBack = onBack, snackbar = snackbar, loading = busyLabel != null) {
         // 1. 急停状态卡（熔断时优先置顶）
         if (status.emergencyStopped) {
             CrispCard(
@@ -104,11 +104,11 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("手机操控已暂停", style = MaterialTheme.typography.titleSmall, color = G.danger, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "所有 Agent 的截屏、点击、滑动与文本输入请求当前都会被拦截，确认安全后可随时恢复。",
+                        "已暂停截屏、点击、滑动和输入。",
                         style = MaterialTheme.typography.bodySmall,
                         color = G.ink,
                     )
-                    PrimaryPillButton("解除急停并恢复操控", onClick = {
+                    PrimaryPillButton("恢复操控", onClick = {
                         app.mobileUse.resumeFromEmergencyStop()
                         app.conversations.notify("已恢复 AI 手机操控")
                     })
@@ -117,7 +117,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         }
 
         // 2. 总开关与当前生效双后端卡片
-        val ready = cfg.enabled && !status.emergencyStopped && status.activeBackend != MobileBackendKind.NONE
+        val ready = cfg.enabled && !status.emergencyStopped && status.activeBackend != MobileBackendKind.NONE && (cfg.allowForeground || status.displaySupported)
         val modeLabel = if (settings.effectiveRuntimeMode == RUNTIME_MODE_PROOT) "免 Root（PRoot）" else "Root（chroot）"
         CrispCard(
             background = if (ready) G.accentContainer.copy(alpha = 0.22f) else G.surface,
@@ -126,7 +126,14 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     TagPill(
-                        text = if (ready) "已就绪 · ${status.activeBackend.label}" else if (!cfg.enabled) "已关闭" else "待授权驱动",
+                        text = when {
+                            !cfg.enabled -> "已关闭"
+                            status.emergencyStopped -> "已急停"
+                            ready -> "已就绪 · ${status.activeBackend.label}"
+                            !cfg.allowForeground && android.os.Build.VERSION.SDK_INT < 34 -> "当前系统不支持独立副屏"
+                            !cfg.allowForeground -> "副屏需要 Root 或 Shizuku"
+                            else -> "待授权驱动"
+                        },
                         fg = if (ready) G.success else G.warning,
                         bg = if (ready) G.successTint else G.warningTint,
                     )
@@ -134,56 +141,58 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 }
                 SettingsToggleRow(
                     title = "允许 AI 操控本机屏幕与应用",
-                    subtitle = "开启后，Codex、Claude Code、Antigravity 等全部 Agent 均可在 Root chroot 与免 Root PRoot 双模式下统一调用截屏、UI 树、点击、滑动、中文输入、应用与剪贴板能力。",
+                    subtitle = "Agent 可按已授权的权限读取屏幕、操作应用和访问剪贴板。",
                     checked = cfg.enabled,
                     onCheckedChange = { enabled ->
-                        updateCfg(cfg.copy(enabled = enabled), if (enabled) "已开启 Mobile-Use 手机操控" else "已关闭 Mobile-Use 手机操控")
+                        updateCfg(cfg.copy(enabled = enabled), if (enabled) "已开启手机操控" else "已关闭手机操控")
                     },
                     icon = GaliaisIcons.Smartphone,
                 )
+                SettingsToggleRow(title = "控制当前屏幕", subtitle = "关闭时使用独立副屏。需要 Android 14 及以上，以及 Root 或 Shizuku。", checked = cfg.allowForeground,
+                    onCheckedChange = { updateCfg(cfg.copy(allowForeground = it), "已切换操作屏幕") })
             }
         }
 
         // 3. 三级后端与扩展权限状态
-        SectionLabel("三级驱动与扩展能力状态（Root / Shizuku / 无障碍）")
+        SectionLabel("驱动与权限")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val items = listOf(
                     Triple(
                         "Root 驱动",
                         status.rootAvailable,
-                        if (status.rootAvailable) "已就绪 · 常驻 RootFsDaemon，全 GUI/硬件开关/包管理/宿主 Shell 与 Logcat" else "未检测到 Root 权限（免 Root 环境将自动使用 Shizuku 或无障碍）",
+                        if (status.rootAvailable) "已获得 Root 权限" else "未获得 Root 权限",
                     ),
                     Triple(
-                        "Shizuku 进阶驱动（免 Root 无线调试 uid=2000）",
+                        "Shizuku",
                         status.shizukuAlive && status.shizukuGranted,
                         when {
-                            status.shizukuAlive && status.shizukuGranted -> "已授权连接（uid=${status.shizukuUid}）· PRoot 免 Root 亦可解锁静默装卸、强杀、全按键与系统设置"
-                            status.shizukuAlive -> "Shizuku 已运行但尚未授权 · 点下方「授权 Shizuku」立即解锁"
-                            status.shizukuInstalled -> "已安装 Shizuku 但服务未启动 · 打开 Shizuku 通过无线调试激活即可"
-                            else -> "可选 · 未安装 Shizuku（免 Root 手机接入后可获得近 Root 级控机能力）"
+                            status.shizukuAlive && status.shizukuGranted -> "已授权（UID ${status.shizukuUid}）"
+                            status.shizukuAlive -> "服务已启动，等待授权"
+                            status.shizukuInstalled -> "已安装，请打开 Shizuku 启动服务"
+                            else -> "未安装"
                         },
                     ),
                     Triple(
-                        "Solbraid 无障碍服务（PRoot 免 Root 基础核心）",
+                        "无障碍服务",
                         status.accessibilityConnected,
                         when {
-                            status.accessibilityConnected -> "已连接 · Android 11+ 免 Root 截屏、多窗口 UI 树、双指缩放/拖拽与原生中文输入"
-                            status.accessibilitySettingEnabled -> "系统已启用但服务正在重连，请稍候或重新开关一次"
-                            else -> "未开启 · 前往系统无障碍开启「Solbraid AI 手机操控」即可免 Root 完整使用"
+                            status.accessibilityConnected -> "已连接，可读取控件和执行手势。截屏需要 Android 11 或更高版本。"
+                            status.accessibilitySettingEnabled -> "正在重连。若持续未连接，请重新开启服务。"
+                            else -> "请在系统无障碍设置中开启「Solbraid AI 手机操控」"
                         },
                     ),
                     Triple(
-                        "通知监听与内联回复（双模式通用）",
+                        "通知读取与回复",
                         status.notificationListenerConnected,
                         when {
-                            status.notificationListenerConnected -> "已连接 · 支持读取全部通知、提取验证码、点击按钮与免切屏回复"
+                            status.notificationListenerConnected -> "已连接，可读取通知和验证码，并回复支持快捷回复的消息"
                             status.rootAvailable || (status.shizukuAlive && status.shizukuGranted) -> "未开启 · 可点下方「授权通知监听」或前往系统通知使用权开启"
                             else -> "未开启 · 前往系统设置授予「Solbraid 通知读取与回复」即可启用"
                         },
                     ),
                     Triple(
-                        "急停悬浮胶囊与系统设置写入",
+                        "悬浮急停与系统设置权限",
                         status.accessibilityConnected || status.overlayPermissionGranted,
                         buildString {
                             append(
@@ -289,11 +298,11 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             }
         }
 
-        // 4. 驱动路由与安全护栏策略
-        SectionLabel("驱动路由与安全护栏")
+        // 4. 驱动与操作限制策略
+        SectionLabel("驱动与操作限制")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("执行驱动偏好", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                Text("首选驱动", style = MaterialTheme.typography.labelMedium, color = G.ink)
                 SegmentedPillBar(
                     options = listOf(
                         MOBILE_BACKEND_AUTO to "自动路由",
@@ -305,15 +314,15 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     onSelect = { updateCfg(cfg.copy(preferredBackend = it)) },
                 )
                 Text(
-                    "自动路由：chroot 模式按 Root → Shizuku → 无障碍优先；PRoot 免 Root 模式按 Shizuku → 无障碍 → Root 优先。",
+                    "自动模式按当前操作选择可用驱动。独立副屏需要 Root 或 Shizuku。",
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkMuted,
                 )
                 Hairline()
-                Text("敏感界面安全护栏", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                Text("敏感界面操作", style = MaterialTheme.typography.labelMedium, color = G.ink)
                 SegmentedPillBar(
                     options = listOf(
-                        MOBILE_SAFETY_BALANCED to "平衡护栏",
+                        MOBILE_SAFETY_BALANCED to "标准保护",
                         MOBILE_SAFETY_STRICT to "严格确认",
                         MOBILE_SAFETY_UNRESTRICTED to "自由执行",
                     ),
@@ -324,7 +333,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     when (cfg.safetyMode) {
                         MOBILE_SAFETY_STRICT -> "每次点击、滑动、输入、按键、应用操作和剪贴板写入均需在手机上确认。"
                         MOBILE_SAFETY_UNRESTRICTED -> "允许操作系统安装器和权限对话框。可通过悬浮按钮紧急停止。"
-                        else -> "平衡护栏（推荐）：普通应用流畅执行；遇到支付、银行、系统权限授权、应用安装器与 Root 管理器界面时自动拦截保护。"
+                        else -> "拦截识别到的支付、银行、权限授权、应用安装器和 Root 管理器界面。"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkMuted,
@@ -338,8 +347,8 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "允许 AI 执行 Android 宿主底层命令（高危）",
-                    subtitle = "默认关闭。开启后在 Root（chroot）或 Shizuku 驱动下解锁 solbraid_mobile_host（宿主 Shell、logcat、settings 读写、dumpsys、getprop/setprop）；破坏性清盘命令仍会被硬性拦截。",
+                    title = "允许 Agent 执行 Android 系统命令",
+                    subtitle = "需要 Root 或 Shizuku。启用后，Agent 可读取系统日志、修改系统设置并运行 Shell 命令。",
                     checked = cfg.allowHostShell,
                     onCheckedChange = {
                         updateCfg(
@@ -350,7 +359,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "操控期间显示悬浮急停胶囊",
+                    title = "显示悬浮急停按钮",
                     subtitle = "AI 执行截屏或交互动作时在屏幕右上角显示「点此停止」胶囊（空闲 7 秒自动隐去），同时通知栏常驻急停按钮。",
                     checked = cfg.showOverlayPill,
                     onCheckedChange = { updateCfg(cfg.copy(showOverlayPill = it)) },
@@ -375,21 +384,21 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
-                        text = "现场测试（截屏 + UI 树）",
-                        enabled = ready && busyLabel == null,
+                        text = if (!cfg.allowForeground && status.displayId == null) "等待副屏应用启动" else "检查截屏与控件",
+                        enabled = ready && busyLabel == null && (cfg.allowForeground || status.displayId != null),
                         onClick = {
                             scope.launch {
                                 busyLabel = "正在通过 ${status.activeBackend.label} 执行截屏与 UI 树自检…"
                                 try {
-                                    val shot = app.mobileUse.execute("screenshot", JSONObject().put("includeImage", false))
-                                    val tree = app.mobileUse.execute("ui_tree", JSONObject().put("maxNodes", 80))
+                                    val shot = app.mobileUse.execute("screenshot", JSONObject().put("includeImage", false).put("displayId", status.displayId))
+                                    val tree = app.mobileUse.execute("ui_tree", JSONObject().put("maxNodes", 80).put("displayId", status.displayId))
                                     testSummary = buildString {
                                         appendLine("驱动后端：${shot.optString("backend")}（运行模式：${settings.effectiveRuntimeMode}）")
                                         appendLine("屏幕尺寸：${shot.optInt("screenWidth")}×${shot.optInt("screenHeight")} → 压缩 ${shot.optInt("width")}×${shot.optInt("height")}（${shot.optInt("bytes") / 1024} KB）")
                                         appendLine("容器截屏路径：${shot.optString("guestPath")}")
                                         append("前台应用：${tree.optString("packageName").ifBlank { "未知" }} · 识别到 ${tree.optInt("nodeCount")} 个可交互/文本节点")
                                     }
-                                    app.conversations.notify("Mobile-Use 现场自检通过")
+                                    app.conversations.notify("手机操控检查通过")
                                 } catch (cancel: CancellationException) {
                                     throw cancel
                                 } catch (e: Exception) {
@@ -407,7 +416,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             danger = true,
                             onClick = {
                                 app.mobileUse.triggerEmergencyStop()
-                                app.conversations.notify("已触发 AI 手机操控紧急停止")
+                                app.conversations.notify("已停止手机操控")
                             },
                         )
                     }

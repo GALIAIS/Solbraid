@@ -155,10 +155,17 @@ class SolbraidAccessibilityService : AccessibilityService() {
     }
 
     /** 毫秒级遍历当前活动窗口（可选遍历全部交互窗口，含输入法、弹窗、画中画与分屏）返回统一精简节点列表。 */
-    suspend fun dumpUiTree(maxNodes: Int = 160, allWindows: Boolean = false): UiTreeDump = withContext(Dispatchers.Main) {
-        val activeRoot = rootInActiveWindow
+    private fun displayRoot(id: Int?, pkg: String?): AccessibilityNodeInfo? {
+        if (id == null) return rootInActiveWindow
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || id <= 0) return null
+        return windowsOnAllDisplays[id].orEmpty().sortedByDescending { it.layer }
+            .firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName?.toString() == pkg }?.root
+    }
+
+    suspend fun dumpUiTree(maxNodes: Int = 160, allWindows: Boolean = false, displayId: Int? = null, targetPackage: String? = null): UiTreeDump = withContext(Dispatchers.Main) {
+        val activeRoot = displayRoot(displayId, targetPackage)
         val roots = ArrayList<AccessibilityNodeInfo>()
-        if (allWindows) {
+        if (allWindows && displayId == null) {
             val winList = runCatching { windows.orEmpty() }.getOrDefault(emptyList())
                 .sortedByDescending { it.layer }
             for (win in winList) {
@@ -369,11 +376,11 @@ class SolbraidAccessibilityService : AccessibilityService() {
         }
 
     /** 原生中文/Unicode 文本输入：自动寻找当前聚焦或可见可编辑输入框并执行 ACTION_SET_TEXT。 */
-    suspend fun performTextInput(text: String, clearFirst: Boolean, submit: Boolean, beforeAction: () -> Unit = {}): Boolean =
+    suspend fun performTextInput(text: String, clearFirst: Boolean, submit: Boolean, beforeAction: () -> Unit = {}, displayId: Int? = null, targetPackage: String? = null): Boolean =
         withContext(Dispatchers.Main) {
-            val root = rootInActiveWindow ?: return@withContext false
+            val root = displayRoot(displayId, targetPackage) ?: return@withContext false
             val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                ?.takeIf { it.isEditable }
+                ?.takeIf { it.isEditable && (displayId == null || it.windowId == root.windowId) }
                 ?: findFirstEditable(root, 0)
                 ?: return@withContext false
 

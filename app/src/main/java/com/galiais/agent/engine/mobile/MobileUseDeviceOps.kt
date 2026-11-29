@@ -237,7 +237,7 @@ internal object MobileUseDeviceOps {
             return JSONObject().put("ok", true).put("method", "privileged").put("brightness", value).put("auto", auto)
         }
         if (!Settings.System.canWrite(app)) {
-            throw IllegalStateException("免 Root 修改屏幕亮度需要授予「修改系统设置」权限，请先在「设置 → 手机操控」中一键授权")
+            throw IllegalStateException("请在「设置 → 手机操控」授予修改系统设置权限，再调整亮度。")
         }
         if (auto != null) {
             Settings.System.putInt(app.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, if (auto) 1 else 0)
