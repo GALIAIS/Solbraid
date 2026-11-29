@@ -29,10 +29,18 @@ export PROOT_LOADER="$nlib/libproot-loader.so"
 export PROOT_LOADER_32="$nlib/libproot-loader32.so"
 export PROOT_TMP_DIR="$cache/proot-tmp"
 export TMPDIR="$cache/proot-tmp"
+if [ "$(getprop ro.build.version.sdk)" = 28 ] && [ "$(uname -m)" = x86_64 ]; then
+    export PROOT_NO_SECCOMP=1
+fi
 if test "$mode_root" = 1; then
-    exec "$nlib/libproot.so" --link2symlink -0 -r "$root" -b /dev -b /proc -b /sys -b "$nlib:/opt/galiais-native" -b "$nlib/libbin_codex.so:$codex_path" -w / \
+    set -- --link2symlink -0 -r "$root" -b /dev -b /proc -b /sys -b "$nlib:/opt/galiais-native" -b "$nlib/libbin_codex.so:$codex_path" -w / \
         /usr/bin/env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt GALIAIS_RUNTIME_MODE=proot GALIAIS_LAUNCH_ID="${GALIAIS_LAUNCH_ID:-}" GALIAIS_RUNTIME_GENERATION="$nlib" "$@"
 else
-    exec "$nlib/libproot.so" --link2symlink -i 60000:60000 -r "$root" -b /dev -b /proc -b /sys -b "$nlib:/opt/galiais-native" -b "$nlib/libbin_codex.so:$codex_path" -w /home/agent/workspace \
+    set -- --link2symlink -i 60000:60000 -r "$root" -b /dev -b /proc -b /sys -b "$nlib:/opt/galiais-native" -b "$nlib/libbin_codex.so:$codex_path" -w /home/agent/workspace \
         /usr/bin/env -i HOME=/home/agent USER=agent LOGNAME=agent PATH=/opt/galiais-codex/usr/lib/chatgpt/resources:/home/agent/.local/bin:/home/agent/.galiais/npm-global/bin:/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt GALIAIS_RUNTIME_MODE=proot GALIAIS_LAUNCH_ID="${GALIAIS_LAUNCH_ID:-}" GALIAIS_RUNTIME_GENERATION="$nlib" "$@"
 fi
+if [ "$(uname -m)" = x86_64 ] && { [ "${GALIAIS_HOST_PAGE_SIZE:-4096}" -gt 4096 ] || [ "$(getprop ro.build.version.sdk)" = 28 ]; }; then
+    export PROOT_FORCE_FOREIGN_BINARY=1
+    set -- -q "$nlib/libbin_qemu_x86_64.so" "$@"
+fi
+exec "$nlib/libproot.so" "$@"

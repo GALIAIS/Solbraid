@@ -123,6 +123,8 @@ class ManagedLocalProcess(context: Context, script: File, arguments: List<String
         builder.environment().apply {
             put("GALIAIS_APP_FILES", context.filesDir.absolutePath)
             put("GALIAIS_APP_CACHE", context.cacheDir.absolutePath)
+            put("TMPDIR", context.cacheDir.absolutePath)
+            put("GALIAIS_HOST_PAGE_SIZE", android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE).toString())
             put("GALIAIS_NATIVE_LIB", context.applicationInfo.nativeLibraryDir)
             put("GALIAIS_RUNTIME_MODE", RUNTIME_MODE_PROOT)
             put("GALIAIS_LAUNCH_ID", key)

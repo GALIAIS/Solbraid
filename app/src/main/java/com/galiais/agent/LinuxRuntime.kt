@@ -615,7 +615,10 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
             export PROOT_LOADER_32="${'$'}nlib/libproot-loader32.so"
             export PROOT_TMP_DIR="${'$'}ptmp"
             export TMPDIR="${'$'}ptmp"
-            "${'$'}nlib/libproot.so" --link2symlink -i 60000:60000 -r "${'$'}stage" -b /dev -b /proc -b /sys -w /home/agent/workspace /usr/bin/env -i HOME=/home/agent PATH=/usr/local/bin:/usr/bin:/bin /bin/sh -eu -c 'id; test "${'$'}(id -u)" = 60000; touch .runtime-check; rm .runtime-check'
+            set --
+            ${if (Os.sysconf(OsConstants._SC_PAGESIZE) > 4096 && android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") "export PROOT_FORCE_FOREIGN_BINARY=1; set -- -q \"\$nlib/libbin_qemu_x86_64.so\"" else ""}
+            ${if (android.os.Build.VERSION.SDK_INT == 28 && android.os.Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") "export PROOT_NO_SECCOMP=1" else ""}
+            "${'$'}nlib/libproot.so" "${'$'}@" --link2symlink -i 60000:60000 -r "${'$'}stage" -b /dev -b /proc -b /sys -w /home/agent/workspace /usr/bin/env -i HOME=/home/agent PATH=/usr/local/bin:/usr/bin:/bin /bin/sh -eu -c 'id; test "${'$'}(id -u)" = 60000; touch .runtime-check; rm .runtime-check'
             touch "${'$'}stage/.galiais-ready"
             mv "${'$'}stage" "${'$'}target"
         """.trimIndent()
@@ -639,15 +642,13 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
             val digest = toolsChecksumFile.readText(Charsets.UTF_8).trim().substringBefore(' ').trim()
             if (digest.matches(Regex("^[a-f0-9]{64}$"))) {
                 val toolsTarget = File(root, "opt/galiais-install-tools/$digest")
-                val alreadyValid = File(toolsTarget, "files.sha256").isFile &&
-                    File(toolsTarget, "usr/bin/bunzip2").isFile &&
-                    File(toolsTarget, "usr/bin/bzip2").exists() &&
-                    File(toolsTarget, "usr/bin/bzcat").exists() &&
-                    File(toolsTarget, "usr/bin/curl").isFile
+                val verify = "cd ${quote(toolsTarget.absolutePath)} && test -s files.sha256 && sha256sum -c files.sha256 >/dev/null"
+                val alreadyValid = toolsTarget.isDirectory && runCommand(verify, control, 30).code == 0
                 if (!alreadyValid) {
                     if (toolsTarget.exists()) deleteLocalTree(toolsTarget)
                     toolsTarget.mkdirs()
                     extractTarGzNonRoot(toolsArchive, toolsTarget, control)
+                    check(runCommand(verify, control, 30).code == 0) { "免 Root 安装工具解压后校验失败，请重试" }
                 }
             }
         }
@@ -660,36 +661,20 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
             extractTarGzNonRoot(npmArchive, resourcesDir, control)
         }
 
-        // 3. Claude Agent SDK 与 Official Plan 压缩包
-        val versionsFile = File(runtimeAssetsDir, "engine-versions.sh")
-        if (versionsFile.isFile) {
-            val vars = mutableMapOf<String, String>()
-            val lineRe = Regex("""^([A-Z0-9_]+)='([^']*)'$""")
-            versionsFile.readLines(Charsets.UTF_8).forEach { line ->
-                lineRe.matchEntire(line.trim())?.let { m -> vars[m.groupValues[1]] = m.groupValues[2] }
-            }
-            val sdkVer = vars["CLAUDE_SDK_VERSION"].orEmpty()
-            val sdkArchiveName = vars["CLAUDE_SDK_ARCHIVE"].orEmpty()
-            if (sdkVer.isNotEmpty() && sdkArchiveName.isNotEmpty()) {
-                val sdkDir = File(root, "opt/galiais-codex/claude-sdk-$sdkVer")
-                val sdkTar = File(runtimeAssetsDir, sdkArchiveName)
-                if (sdkTar.isFile && (!File(sdkDir, ".galiais-sdk-ready").isFile || !File(sdkDir, "sdk.mjs").isFile)) {
-                    if (sdkDir.exists()) deleteLocalTree(sdkDir)
-                    sdkDir.mkdirs()
-                    extractTarGzNonRoot(sdkTar, sdkDir, control, stripComponents = 1)
-                }
-            }
-            val planVer = vars["PLAN_VERSION"].orEmpty()
-            val planArchiveName = vars["PLAN_ARCHIVE"].orEmpty()
-            if (planVer.isNotEmpty() && planArchiveName.isNotEmpty()) {
-                val planDir = File(root, "opt/galiais-codex/official-plan-$planVer")
-                val planTar = File(runtimeAssetsDir, planArchiveName)
-                if (planTar.isFile && !File(planDir, "skills/plan").isDirectory) {
-                    planDir.mkdirs()
-                    extractTarGzNonRoot(planTar, planDir, control)
-                }
-            }
+        val manifest = org.json.JSONObject(File(runtimeAssetsDir, "components.json").readText())
+        fun unpackVerified(key: String, checksumFile: String, prefix: String, strip: Int) {
+            val spec = manifest.getJSONObject(key)
+            val target = File(root, "opt/galiais-codex/$prefix-${spec.getString("version")}")
+            val checksum = File(runtimeAssetsDir, checksumFile)
+            val verify = "cd ${quote(target.absolutePath)} && sha256sum -c ${quote(checksum.absolutePath)} >/dev/null"
+            if (target.isDirectory && runCommand(verify, control, 60).code == 0) return
+            if (target.exists()) deleteLocalTree(target)
+            check(target.mkdirs()) { "无法创建组件目录：$prefix" }
+            extractTarGzNonRoot(File(runtimeAssetsDir, spec.getString("archive")), target, control, strip)
+            check(runCommand(verify, control, 60).code == 0) { "$prefix 解压后文件校验失败" }
         }
+        unpackVerified("sdk", "claude-sdk-files.sha256", "claude-sdk", 1)
+        unpackVerified("plan", "official-plan-files.sha256", "official-plan", 0)
     }
 
     /**

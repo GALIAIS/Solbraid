@@ -15,6 +15,10 @@ target="$root/opt/galiais-install-tools/$digest"
 mkdir -p "$target"
 # 免 Root (PRoot) 模式下由宿主无硬链接解包器预先解压为相对符号链接，校验通过则跳过 /system/bin/tar 避免 SELinux link(2) 拒绝
 if ! (cd "$target" && sha256sum -c files.sha256 >/dev/null 2>&1); then
+    if [ "${GALIAIS_RUNTIME_MODE:-}" = proot ]; then
+        echo '免 Root 安装工具未通过校验，请重新启动运行环境以修复' >&2
+        exit 1
+    fi
     rm -rf "$target"
     mkdir -p "$target"
     tar -xzf "$nlib/libpayload_tools.so" -C "$target"

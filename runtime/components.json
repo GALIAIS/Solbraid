@@ -300,6 +300,12 @@
     ],
     "x86_64": [
       {
+        "name": "libbin_qemu_x86_64.so",
+        "size": 11789976,
+        "sha256": "994328e6a9422b717cb2b45aab0dea6ea1b547f9d369aabde9685e4d8b4782cd",
+        "source": "offline"
+      },
+      {
         "name": "libbin_antigravity.so",
         "size": 273879752,
         "sha256": "7b004d26c3fdea25a7c9d456de4bfaccef4be1e4cc7fd6db628859c5c941fa2d",

@@ -81,7 +81,8 @@ class VmNetworkBroker(context: Context, existingName: String? = null) : AutoClos
                     val type = args.int
                     val protocol = args.int
                     require(domain == OsConstants.AF_INET || domain == OsConstants.AF_INET6) { "不支持的网络地址类型" }
-                    val socketType = type and (OsConstants.SOCK_CLOEXEC or OsConstants.SOCK_NONBLOCK).inv()
+                    // Android 的 Linux socket 标志与相应的打开文件标志共用位值。
+                    val socketType = type and (OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK).inv()
                     require(socketType == OsConstants.SOCK_STREAM || socketType == OsConstants.SOCK_DGRAM) { "不支持的网络句柄类型" }
                     require(protocol == 0 || (socketType == OsConstants.SOCK_STREAM && protocol == OsConstants.IPPROTO_TCP) ||
                         (socketType == OsConstants.SOCK_DGRAM && protocol == OsConstants.IPPROTO_UDP)) { "不支持的网络协议" }

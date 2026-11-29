@@ -28,10 +28,7 @@ ln -sf /opt/galiais-native/libbin_antigravity.so "$resources/agy"
 if ! test -f "$resources/lib/node_modules/npm/bin/npm-cli.js"; then
     tar -xzf "$nlib/libpayload_npm.so" -C "$resources"
 fi
-cat > "$resources/npm" << 'EOF'
-#!/bin/sh
-exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/usr/lib/chatgpt/resources/lib/node_modules/npm/bin/npm-cli.js "$@"
-EOF
+printf '%s\n' '#!/bin/sh' 'exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/usr/lib/chatgpt/resources/lib/node_modules/npm/bin/npm-cli.js "$@"' > "$resources/npm"
 chmod 755 "$resources/npm"
 /system/bin/sh "$source/prepare-installer-tools.sh" "$root" "$nlib" "$source"
 
@@ -42,21 +39,12 @@ ln -sf /opt/galiais-native/libbin_claude.so "$target/claude"
 ln -sfn "$CLAUDE_VERSION" "$root/opt/galiais-codex/claude/current"
 
 sdk="$root/opt/galiais-codex/claude-sdk-$CLAUDE_SDK_VERSION"
-if ! test -d "$sdk" || ! (cd "$sdk" && sha256sum -c "$source/claude-sdk-files.sha256" >/dev/null 2>&1); then
-    rm -rf "$sdk"
-    mkdir -p "$sdk"
-    tar -xzf "$source/$CLAUDE_SDK_ARCHIVE" -C "$sdk" --strip-components=1
-    (cd "$sdk" && sha256sum -c "$source/claude-sdk-files.sha256" >/dev/null)
-fi
+(cd "$sdk" && sha256sum -c "$source/claude-sdk-files.sha256" >/dev/null)
 printf '%s\n' "$CLAUDE_SDK_VERSION" > "$sdk/.galiais-sdk-ready"
 
 echo "GALIAIS_PROGRESS 85 正在配置本地运行服务"
 plan="$root/opt/galiais-codex/official-plan-$PLAN_VERSION"
-if ! test -d "$plan" || ! (cd "$plan" && sha256sum -c "$source/official-plan-files.sha256" >/dev/null 2>&1); then
-    mkdir -p "$plan"
-    tar -xzf "$source/$PLAN_ARCHIVE" -C "$plan"
-    (cd "$plan" && sha256sum -c "$source/official-plan-files.sha256" >/dev/null)
-fi
+(cd "$plan" && sha256sum -c "$source/official-plan-files.sha256" >/dev/null)
 skills="$root/home/agent/.agents/skills"
 mkdir -p "$skills"
 if test -e "$skills/openai-plan" || test -L "$skills/openai-plan"; then

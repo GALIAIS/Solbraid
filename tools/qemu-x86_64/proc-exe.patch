@@ -1,0 +1,18 @@
+--- a/linux-user/main.c
++++ b/linux-user/main.c
+@@ -816,5 +816,14 @@
+     /* Keep how we started the program in exec_path, e.g. "./my_program" */
+     /* Store real path in real_exec_path, e.g. "/usr/local/bin/my_program" */
+     if (!realpath(exec_path, real_exec_path)) {
+-        printf("Could not resolve %s\n", exec_path);
++        if (errno != ENOSYS) {
++            perror(exec_path);
++            exit(EXIT_FAILURE);
++        }
++        /* 旧版 Android 的应用进程可能无法解析符号链接，保留已打开文件的绝对启动路径。 */
++        g_autofree char *absolute = g_canonicalize_filename(exec_path, NULL);
++        if (g_strlcpy(real_exec_path, absolute, sizeof(real_exec_path)) >= sizeof(real_exec_path)) {
++            fprintf(stderr, "Executable path exceeds PATH_MAX\n");
++            exit(EXIT_FAILURE);
++        }
+     }

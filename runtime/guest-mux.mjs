@@ -408,7 +408,8 @@ async function runProxy(channel) {
   if (!(await canConnect(sockPath))) {
     const selfPath = fileURLToPath(import.meta.url);
     const cwd = fs.existsSync(path.join(HOME, "workspace")) ? path.join(HOME, "workspace") : process.cwd();
-    const daemon = spawn(process.execPath, [selfPath, "--daemon", channel], {
+    // 部分旧版 Android 的 PRoot 环境无法通过 /proc/self/exe 读取 Node 路径。
+    const daemon = spawn(process.execPath || CHANNELS.gateway.cmd, [selfPath, "--daemon", channel], {
       cwd,
       env: process.env,
       detached: true,
