@@ -876,6 +876,8 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
             }
         }
         CrispCard { CliUpdateControls(app, "codex") }
+        AgentConfigurationEntry(app, "codex")
+        ProviderModelEffortsCard(app, "codex")
         SectionLabel("模型与接入方式")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1362,6 +1364,8 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
             }
         }
         CrispCard { CliUpdateControls(app, "claude") }
+        AgentConfigurationEntry(app, "claude")
+        ProviderModelEffortsCard(app, "claude")
         SectionLabel("模型与接入方式")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

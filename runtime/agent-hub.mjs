@@ -6,6 +6,8 @@ import {execFile, spawn} from "node:child_process";
 import {promisify} from "node:util";
 import {createInterface} from "node:readline";
 import {resolveSafeHomePath} from "./safe-file-io.mjs";
+import {agyModelOptions} from "./agent-model-options.mjs";
+import {createAgentConfigStore} from "./agent-config.mjs";
 import {
   AcpDriver,
   AcpStreamStallError,
@@ -43,6 +45,7 @@ import {normalizeDownloadNetwork, saveDownloadNetwork, downloadEnvironment, gith
 
 const execFileAsync = promisify(execFile);
 const HOME = process.env.HOME || "/home/agent";
+const agentConfigStore = createAgentConfigStore(HOME);
 const computerUseHub = createComputerUseHub({
   home: HOME,
   onNotify: (method, params) => notify(method, params),
@@ -1687,7 +1690,9 @@ async function writeAgyCustomSettings(providerInfo, model, sessionId = "default"
     modelProvider: "gemini",
     model: modelName,
     customModelsConfig: {
-      customModels: [{apiProvider: "gemini", modelName}],
+      // CLI 的 customModels 是按模型选择键索引的对象（不是数组）；名称须与 --model 一致。
+      // gemini 指 CLI 到本地网关的协议，上游模型可以是 GPT/Claude 等任意自定义名称。
+      customModels: {[modelName]: {apiProvider: "gemini", modelName}},
     },
   };
   await fs.writeFile(tmpPath, JSON.stringify(payload, null, 2) + "\n", {mode: 0o600});
@@ -1780,7 +1785,8 @@ class AgyStreamJsonDriver {
       }
     }
     if (effectiveModel) args.push("--model", effectiveModel);
-    if (effort && ["low", "medium", "high", "xhigh", "max"].includes(effort)) args.push("--effort", effort);
+    const modelOptions = agyModelOptions(this.env, effort, Boolean(this.providerInfo?.id));
+    args.push(...modelOptions.args);
     if (this.launchOpts.bypassPermissions || mode === "bypass") args.push("--dangerously-skip-permissions");
     else if (mode && ["accept-edits", "auto", "plan"].includes(mode)) args.push("--mode", mode);
     if (this.launchOpts.sandbox) args.push("--sandbox");
@@ -1788,7 +1794,7 @@ class AgyStreamJsonDriver {
     if (remoteSessionId) args.push("--conversation", remoteSessionId);
     args.push("-p", text);
 
-    const env = {...this.env};
+    const env = modelOptions.env;
     delete env.GALIAIS_DELEGATE_TOKEN;
     delete env.GALIAIS_DELEGATE_SOCKET;
     if (allowDelegation) {
@@ -2665,6 +2671,18 @@ async function dispatchRequest(method, params = {}) {
   if (!initialized) throw new Error("Agent Hub 尚未初始化");
 
   switch (method) {
+    case "agentConfig/list": return await agentConfigStore.list(params);
+    case "agentConfig/read": return await agentConfigStore.read(params);
+    case "agentConfig/validate": return await agentConfigStore.validate(params);
+    case "agentConfig/editField": return await agentConfigStore.editField(params);
+    case "agentConfig/write": return await agentConfigStore.write(params);
+    case "agentConfig/restore": return await agentConfigStore.write(params, true);
+    case "agentConfig/reload": {
+      if (params.agentId !== "antigravity") throw new Error("请使用原生引擎重载入口");
+      if ([...activeTurns.keys()].some(key => key.startsWith("antigravity:"))) throw new Error("Antigravity 正在执行任务，请结束本轮后重新加载");
+      stopDriver("antigravity");
+      return {ok: true};
+    }
     case "hub/configure": {
       if (params.gateway) {
         gatewayConfig = {port: Number(params.gateway.port) || 0, token: String(params.gateway.token || "")};
@@ -2860,7 +2878,7 @@ async function dispatchRequest(method, params = {}) {
       const key = `${m.id}:${id}`;
       const requestedMode = typeof params.mode === "string" && params.mode.trim() ? params.mode.trim() : null;
       const requestedEffort = typeof params.effort === "string" && params.effort.trim() ? params.effort.trim() : null;
-      const parsedParamModel = (m.id === "antigravity" && params.model) ? splitAgyModelEffort(params.model) : null;
+      const parsedParamModel = (m.id === "antigravity" && !params.provider?.id && params.model) ? splitAgyModelEffort(params.model) : null;
       const explicitEffort = requestedEffort || parsedParamModel?.effort || null;
       const launchOpts = {
         bypassPermissions: requestedMode === "bypass" || params.bypassPermissions === true,
@@ -2972,7 +2990,7 @@ async function dispatchRequest(method, params = {}) {
           currentMode = requestedMode || "default";
         } else if (useAgyStreamJson) {
           currentMode = requestedMode || "default";
-          if (params.model) currentModel = splitAgyModelEffort(params.model).baseId;
+          if (params.model) currentModel = params.provider?.id ? params.model : splitAgyModelEffort(params.model).baseId;
         }
         const record = {
           agentId: m.id,
@@ -4059,10 +4077,11 @@ async function dispatchRequest(method, params = {}) {
       if (!record) throw new Error("会话不存在");
       const previousModel = record.model;
       const previousConfigOptions = record.configOptions;
+      const previousEffort = record.effort;
       const rawSelected = params.model || (m.protocol === "acp" ? record.defaultModel : null);
       if (m.protocol === "acp" && !rawSelected) throw new Error("此会话未记录默认模型，请选择具体模型");
-      const normalizedModel = m.id === "antigravity" && rawSelected ? splitAgyModelEffort(rawSelected).baseId : rawSelected;
-      const concreteModel = m.id === "antigravity" && normalizedModel
+      const normalizedModel = m.id === "antigravity" && !record.providerId && rawSelected ? splitAgyModelEffort(rawSelected).baseId : rawSelected;
+      const concreteModel = m.id === "antigravity" && !record.providerId && normalizedModel
         ? (resolveAgyConcreteModel(normalizedModel, record.effort, null, record.availableModels) || normalizedModel)
         : normalizedModel;
       let appliedLive = false;
@@ -4083,8 +4102,9 @@ async function dispatchRequest(method, params = {}) {
         }
       }
       record.model = normalizedModel;
+      if (record.providerId && normalizedModel !== previousModel) record.effort = null;
       if (Array.isArray(record.configOptions) && record.configOptions.length && normalizedModel) {
-        const concreteSplit = m.id === "antigravity" ? splitAgyModelEffort(concreteModel) : {baseId: normalizedModel, effort: null};
+        const concreteSplit = m.id === "antigravity" && !record.providerId ? splitAgyModelEffort(concreteModel) : {baseId: normalizedModel, effort: null};
         record.configOptions = updateConfigOptionValues(record.configOptions, {
           model: concreteSplit.baseId || normalizedModel,
           ...(concreteSplit.effort ? {thought_level: concreteSplit.effort} : {}),
@@ -4094,8 +4114,8 @@ async function dispatchRequest(method, params = {}) {
         if (appliedLive) delete record._pendingModelSync;
         else record._pendingModelSync = true;
       }
-      try { await saveSession(record); } catch (error) { record.model = previousModel; record.configOptions = previousConfigOptions; stopSessionDriver(`${m.id}:${record.id}`); throw error; }
-      return {ok: true, model: record.model};
+      try { await saveSession(record); } catch (error) { record.model = previousModel; record.effort = previousEffort; record.configOptions = previousConfigOptions; stopSessionDriver(`${m.id}:${record.id}`); throw error; }
+      return {ok: true, model: record.model, effort: record.effort};
     }
 
     case "sessions/setMode": {
@@ -4138,6 +4158,12 @@ async function dispatchRequest(method, params = {}) {
       if (!record) throw new Error("会话不存在");
       const configId = String(params.configId || "").trim();
       const value = String(params.value || "").trim();
+      if (configId === "thought_level" && params.value == null && record.providerId) {
+        record.effort = null;
+        record.configOptions = updateConfigOptionValues(record.configOptions || [], {[configId]: ""});
+        await saveSession(record);
+        return {ok: true, configOptions: record.configOptions};
+      }
       if (!configId || !value) throw new Error("配置参数不能为空");
       let updatedOptions = record.configOptions || [];
       let appliedLive = false;
@@ -4184,7 +4210,7 @@ async function dispatchRequest(method, params = {}) {
         }
       }
       if (configId === "model") {
-        record.model = m.id === "antigravity" ? (splitAgyModelEffort(value).baseId || value) : value;
+        record.model = m.id === "antigravity" && !record.providerId ? (splitAgyModelEffort(value).baseId || value) : value;
         if (m.protocol === "acp") {
           if (appliedLive) delete record._pendingModelSync;
           else record._pendingModelSync = true;
@@ -4223,10 +4249,12 @@ async function dispatchRequest(method, params = {}) {
       const previousModel = record.model;
       const previousRemote = record.remoteSessionId;
       const previousBridge = record.pendingContextBridge;
+      const previousEffort = record.effort;
       const nextProvider = params.providerId || null;
       record.providerId = nextProvider;
       if (params.model !== undefined) record.model = params.model || null;
       if (previousProvider !== nextProvider) {
+        record.effort = null;
         record.availableModels = [];
         record.configOptions = [];
         if (params.agentId === "antigravity" && Boolean(previousProvider) !== Boolean(nextProvider)) {
@@ -4241,6 +4269,7 @@ async function dispatchRequest(method, params = {}) {
         record.model = previousModel;
         record.remoteSessionId = previousRemote;
         record.pendingContextBridge = previousBridge;
+        record.effort = previousEffort;
         throw error;
       }
       stopSessionDriver(key);

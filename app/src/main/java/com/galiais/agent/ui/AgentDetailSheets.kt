@@ -160,6 +160,8 @@ fun UniversalAgentDetailScreen(
         loading = loadingDetail,
     ) {
             // 状态与主操作卡
+            AgentConfigurationEntry(app, agentId)
+            ProviderModelEffortsCard(app, agentId)
             CrispCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AgentAppIcon(engine = manifest.engineKind, size = 42.dp)
@@ -390,8 +392,9 @@ fun UniversalAgentDetailScreen(
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         AgentOptionChips(
-                            title = "默认推理强度（--effort / thought_level）",
-                            options = listOf(null to "默认", "low" to "低", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高"),
+                            title = "默认推理强度",
+                            options = listOf(null to "默认") + (selectedProvider?.reasoningEffortsFor(selectedModel.ifBlank { selectedProvider.models.firstOrNull().orEmpty() })
+                                ?: agyModels.firstOrNull { it.id == selectedModel }?.efforts.orEmpty()).map { it to effortLabel(it) },
                             selected = settings.antigravityEffort,
                             onSelect = {
                                 app.settings.setAntigravityEffort(it)

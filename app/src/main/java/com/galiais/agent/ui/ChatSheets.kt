@@ -419,19 +419,21 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
     val repo = app.conversations
     val builtin = key.engine == EngineKind.CODEX || key.engine == EngineKind.CLAUDE
     val isAgy = key.engine.id == "antigravity"
+    val customProvider = settings.provider(state?.providerId)
     val acpConfigs = if (!builtin) repo.hub.configOptionsOf(key) else emptyList()
     val thoughtOpt = acpConfigs.firstOrNull { it.id == "thought_level" || it.category == "thought_level" }
     val efforts = when {
+        customProvider != null -> customProvider.reasoningEffortsFor(state?.model.orEmpty())
         builtin -> model?.reasoningEfforts().orEmpty()
         isAgy -> model?.efforts.orEmpty().ifEmpty { thoughtOpt?.options?.map { it.value }.orEmpty() }
         else -> emptyList()
     }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (efforts.isNotEmpty()) {
-            val effortOptions = if (isAgy) efforts.map { it to effortLabel(it) }
+        if (efforts.isNotEmpty() || (customProvider != null && state?.effort != null)) {
+            val effortOptions = if (isAgy && customProvider == null) efforts.map { it to effortLabel(it) }
             else listOf(null to "默认") + efforts.map { it to effortLabel(it) }
-            AgentOptionChips("推理强度", effortOptions, state?.effort ?: thoughtOpt?.currentValue) {
-                if (isAgy && it != null) repo.setEffort(key, it)
+            AgentOptionChips("推理强度", effortOptions, if (customProvider != null) state?.effort else state?.effort ?: thoughtOpt?.currentValue) {
+                if (isAgy && (it != null || customProvider != null)) repo.setEffort(key, it)
                 else if (!isAgy) repo.setEffort(key, it)
             }
         }

@@ -1028,6 +1028,7 @@ class AppSettings(context: Context) {
         edit {
             putString("agents.providers", JSONObject().apply { nextProv.forEach { (k, v) -> put(k, v) } }.toString())
             putString("agents.models", JSONObject().apply { nextMod.forEach { (k, v) -> put(k, v) } }.toString())
+            if (agentId == "antigravity" && existing != providerId) remove("antigravity.effort")
         }
     }
 
@@ -1039,6 +1040,7 @@ class AppSettings(context: Context) {
         }
         edit {
             putString("agents.models", JSONObject().apply { nextMod.forEach { (k, v) -> put(k, v) } }.toString())
+            if (agentId == "antigravity" && stateFlow.value.agentModels[agentId] != model) remove("antigravity.effort")
         }
     }
 

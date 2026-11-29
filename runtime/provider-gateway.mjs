@@ -15,6 +15,7 @@ import {
 } from "./provider-translators.mjs";
 import {recordUsageEvent} from "./usage-ledger.mjs";
 import {readDownloadNetwork} from "./download-network.mjs";
+import {applyGatewayEffort} from "./agent-model-options.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
 
@@ -1365,7 +1366,7 @@ async function handleCompatibleIngress(provider, route, subPath, body, req, res,
     }
     const extraHeaders = {};
     if (req.headers["x-goog-api-client"]) extraHeaders["x-goog-api-client"] = String(req.headers["x-goog-api-client"]);
-    const geminiPayload = {...body};
+    const geminiPayload = applyGatewayEffort({...body}, target.protocol, action === "countTokens" ? null : reqMetaExtra.reasoningEffort, model);
     delete geminiPayload.model;
     upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, `/models/${encodeURIComponent(model)}:${action}`, query), geminiPayload, extraHeaders, signal);
     if (!upstream.ok) { const err = await readErrorText(upstream); failOrSend(res, route, upstream.status, err, meta, startedAt, allowFailover); return; }
@@ -1382,14 +1383,15 @@ async function handleCompatibleIngress(provider, route, subPath, body, req, res,
   }
   catch (error) { sendError(res, route, 400, error.message); return; }
   const writer = new CompatibleResponseWriter(res, model, route, stream);
+  const withEffort = payload => applyGatewayEffort(payload, target.protocol, reqMetaExtra.reasoningEffort, model);
   if (target.protocol === "openai_responses") {
-    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/responses", provider.queryParams), normalized, {Accept: "text/event-stream"}, signal);
+    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/responses", provider.queryParams), withEffort(normalized), {Accept: "text/event-stream"}, signal);
   } else if (target.protocol === "openai_chat") {
-    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/chat/completions", provider.queryParams), responsesToChatRequest(normalized).req, {Accept: "text/event-stream"}, signal, {stripStreamOptions: true});
+    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/chat/completions", provider.queryParams), withEffort(responsesToChatRequest(normalized).req), {Accept: "text/event-stream"}, signal, {stripStreamOptions: true});
   } else if (target.protocol === "anthropic_messages") {
-    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/v1/messages", provider.queryParams), responsesToAnthropicRequest(normalized).req, {"anthropic-version": "2023-06-01", Accept: "text/event-stream"}, signal, {isAnthropic: true, stripCacheControl: true});
+    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/v1/messages", provider.queryParams), withEffort(responsesToAnthropicRequest(normalized).req), {"anthropic-version": "2023-06-01", Accept: "text/event-stream"}, signal, {isAnthropic: true, stripCacheControl: true});
   } else {
-    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, `/models/${encodeURIComponent(model.replace(/^models\//, ""))}:streamGenerateContent`, {...provider.queryParams, alt: "sse"}), responsesToGeminiRequest(normalized).req, {Accept: "text/event-stream"}, signal);
+    upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, `/models/${encodeURIComponent(model.replace(/^models\//, ""))}:streamGenerateContent`, {...provider.queryParams, alt: "sse"}), withEffort(responsesToGeminiRequest(normalized).req), {Accept: "text/event-stream"}, signal);
   }
   if (!upstream.ok) { const err = await readErrorText(upstream); failOrSend(res, route, upstream.status, err, meta, startedAt, allowFailover); return; }
   const {wrapped, usage} = wrapUpstreamForUsage(upstream, startedAt);
@@ -1708,7 +1710,9 @@ async function handleHttp(req, res) {
   const targetId = match[2];
   const urlSessionId = match[3] ? decodeURIComponent(match[3]) : (url.searchParams.get("solbraid_sid") || "");
   if (url.searchParams.has("solbraid_sid")) url.searchParams.delete("solbraid_sid");
-  const subPath = match[4] || "";
+  const effortPath = /^\/effort\/(low|medium|high|xhigh|max)(\/.*)$/.exec(match[4] || "");
+  const reasoningEffort = route === "gemini" ? effortPath?.[1] : null;
+  const subPath = reasoningEffort ? effortPath[2] : (match[4] || "");
 
   if (req.method === "GET") {
     const cleanPath = subPath.replace(/^\/(v1|v1beta)(?=\/)/, "");
@@ -1764,6 +1768,7 @@ async function handleHttp(req, res) {
       const effectiveBody = (route !== "gemini" && mappedModel) ? {...body, model: mappedModel} : body;
       const reqMetaExtra = {
         allowFailover,
+        reasoningEffort,
         sessionId: inferredSessionId,
         searchParams: url.searchParams,
         modelAlreadyMapped: Boolean(mappedModel),

@@ -1211,7 +1211,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         if (provider != null) {
             val cached = modelCatalogs[customId].orEmpty()
             return provider.models.map { id ->
-                cached.selectedModel(id)?.copy(id = id) ?: ModelOption(id, id, provider.name, efforts = listOf("low", "medium", "high", "xhigh", "max"))
+                (cached.selectedModel(id)?.copy(id = id) ?: ModelOption(id, id, provider.name)).copy(efforts = provider.reasoningEffortsFor(id))
             }
         }
         val session = key?.id?.takeIf { it in connected }

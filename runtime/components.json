@@ -137,7 +137,11 @@
     "toolchain-versions.mjs",
     "project-deps-hub.mjs",
     "worktree-manager.mjs",
-    "guest-mux.mjs"
+    "guest-mux.mjs",
+    "agent-model-options.mjs",
+    "agent-config.mjs",
+    "vendor-smol-toml.cjs",
+    "vendor-smol-toml.LICENSE"
   ],
   "native": {
     "arm64-v8a": [

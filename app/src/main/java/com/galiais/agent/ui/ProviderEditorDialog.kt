@@ -208,6 +208,7 @@ fun ProviderEditorDialog(
             authMode = authMode,
             models = models.toList(),
             modelMap = parseModelMap(modelMapText),
+            modelEfforts = initial?.modelEfforts.orEmpty(),
             headers = parsePairs(headersText, ':'),
             queryParams = parsePairs(queryText, '='),
             hasApiKey = (initial?.hasApiKey == true && !clearKey) || apiKey.isNotBlank() || backupKeys.isNotEmpty(),

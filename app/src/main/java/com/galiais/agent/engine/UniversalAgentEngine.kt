@@ -1998,8 +1998,8 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val (items, restoredSteps) = mapHistory(session)
         val restoredPlanExpl = session.str("planExplanation")
         val rawModel = session.str("model") ?: settings.state.value.agentModels[kind.id]
-        val (model, splitEff) = if (kind.id == "antigravity") hub.splitAgyModelEffort(rawModel) else (rawModel to null)
         val providerId = if (session.has("providerId")) session.str("providerId") else settings.state.value.agentProviders[kind.id]
+        val (model, splitEff) = if (kind.id == "antigravity" && providerId == null) hub.splitAgyModelEffort(rawModel) else (rawModel to null)
         val mode = session.str("mode") ?: if (kind.id == "antigravity") settings.state.value.antigravityPermissionMode else "default"
         val effort = session.str("effort") ?: splitEff ?: hub.configOptionsOf(key).firstOrNull { it.id == "thought_level" }?.currentValue
         hub.updateSessionMetadata(key, session)
@@ -2018,7 +2018,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                 running = if (before?.running != state.running) state.running else session.optBoolean("running"),
                 providerId = providerId,
                 model = model,
-                effort = resolvedEffort ?: state.effort,
+                effort = if (providerId != null) session.str("effort") else resolvedEffort ?: state.effort,
                 permissionMode = mode,
                 remoteSessionId = session.str("remoteSessionId"),
                 additionalDirectories = session.arr("additionalDirectories").strings().ifEmpty { state.additionalDirectories },
@@ -2173,7 +2173,10 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         repo.envSsh.syncBeforeLaunch()
         val directApiKey = if (resolvedProviderId == null && kind.id == "antigravity") settings.antigravityApiKey() else null
         val defaultMode = if (kind.id == "antigravity") st.antigravityPermissionMode else null
-        val defaultEffort = if (kind.id == "antigravity") st.antigravityEffort else null
+        val defaultEffort = if (kind.id == "antigravity") st.antigravityEffort?.takeIf { effort ->
+            val provider = st.provider(resolvedProviderId)
+            provider == null || effort in provider.reasoningEffortsFor(resolvedModel.orEmpty())
+        } else null
         val res = runtime.hubRequest("sessions/create", jsonOf(
             "agentId" to kind.id,
             "cwd" to normCwd,
@@ -2323,7 +2326,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val pid = if (key != null) repo.state(key)?.providerId else settings.state.value.agentProviders[kind.id]
         val p = settings.state.value.provider(pid)
         if (p != null) {
-            return p.models.map { ModelOption(it, it, p.name) }
+            return p.models.map { ModelOption(it, it, p.name, efforts = p.reasoningEffortsFor(it)) }
         }
         val fromHub = hub.modelsOf(key)
         if (fromHub.isNotEmpty()) return fromHub
@@ -2366,12 +2369,23 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         repo.update(key) { st ->
             st.copy(
                 model = effectiveModel,
+                effort = if (result.has("effort")) result.str("effort") else st.effort,
                 tokenUsage = st.tokenUsage?.let { u -> if (nextWin != null) u.copy(contextWindow = nextWin) else u },
             )
         }
     }
 
     override suspend fun setEffort(key: ConversationKey, effort: String?) {
+        val custom = settings.state.value.provider(repo.state(key)?.providerId)
+        if (custom != null) {
+            val model = repo.state(key)?.model ?: custom.models.firstOrNull().orEmpty()
+            require(effort == null || effort in custom.reasoningEffortsFor(model)) { "此服务商模型未启用所选推理档位，请在 Agent 管理中配置模型能力" }
+            val result = runtime.hubRequest("sessions/setConfigOption", jsonOf("agentId" to kind.id, "sessionId" to key.id,
+                "configId" to "thought_level", "value" to effort))
+            hub.updateConfigOptions(key, result.optJSONArray("configOptions"))
+            repo.update(key) { it.copy(effort = effort) }
+            return
+        }
         val target = hub.configOptionsOf(key).firstOrNull { opt ->
             val probe = "${opt.category} ${opt.id} ${opt.name}".lowercase()
             "thought" in probe || "thinking" in probe || "effort" in probe || "reasoning" in probe

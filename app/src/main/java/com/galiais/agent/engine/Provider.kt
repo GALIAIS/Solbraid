@@ -87,7 +87,14 @@ data class CustomProvider(
     val anthropicAuthFallback: Boolean = true,
     val enabled: Boolean = true,
     val customProtocolId: String = "",
+    val modelEfforts: Map<String, List<String>> = emptyMap(),
 ) {
+    /** 可由用户按服务商声明实际模型能力；未知模型使用协议建议，最终由上游校验。 */
+    fun reasoningEffortsFor(model: String): List<String> = modelEfforts[model] ?: when (protocol) {
+        ProviderProtocol.OPENAI_RESPONSES, ProviderProtocol.OPENAI_CHAT -> listOf("low", "medium", "high", "xhigh")
+        ProviderProtocol.ANTHROPIC_MESSAGES -> listOf("low", "medium", "high", "max")
+        ProviderProtocol.GOOGLE_GEMINI -> listOf("low", "medium", "high")
+    }
     /** 实际下发至 provider-gateway 的协议标识（优先插件自定义协议 `plugin:<id>`）。 */
     val wireProtocolId: String
         get() = customProtocolId.trim().takeIf { it.startsWith("plugin:") } ?: protocol.id
@@ -130,6 +137,7 @@ data class CustomProvider(
         .put("authMode", authMode.id)
         .put("models", JSONArray(models))
         .put("modelMap", JSONObject(modelMap))
+        .put("modelEfforts", JSONObject().apply { modelEfforts.forEach { (model, efforts) -> put(model, JSONArray(efforts)) } })
         .put("headers", JSONObject(headers))
         .put("queryParams", JSONObject(queryParams))
         .put("presetId", presetId ?: JSONObject.NULL)
@@ -180,6 +188,9 @@ data class CustomProvider(
                 authMode = ProviderAuthMode.of(obj.optString("authMode")),
                 models = obj.arr("models").strings().filter { it.isNotBlank() }.distinct(),
                 modelMap = modelMap,
+                modelEfforts = obj.optJSONObject("modelEfforts")?.let { entries ->
+                    entries.keys().asSequence().associateWith { key -> entries.arr(key).strings().filter { it in setOf("low", "medium", "high", "xhigh", "max") } }
+                }.orEmpty(),
                 headers = headers,
                 queryParams = queryParams,
                 hasApiKey = hasApiKey,

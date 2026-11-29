@@ -52,6 +52,9 @@ import {createComputerUseHub, buildWolPacket, signPcRequest} from "../runtime/co
 import {createPcAgentApp} from "../pc-agent/solbraid-pc-agent.mjs";
 import {createRelayServer} from "../pc-agent/solbraid-relay.mjs";
 import {testRuntimeDeployment} from "./test-runtime-deployment.mjs";
+import {testAntigravityCustomSettings} from "./test-antigravity-custom-settings.mjs";
+import {testAgentConfig} from "./test-agent-config.mjs";
+import {testAgentModelOptions} from "./test-agent-model-options.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -4363,6 +4366,9 @@ await testMermaidCycleAndShapes();
 await testExtensionSyncClaudeHooks();
 await testAcpDriver();
 await testAntigravityResilienceAndWatchdog();
+await testAntigravityCustomSettings();
+await testAgentConfig();
+await testAgentModelOptions();
 await testDiffCompactCacheAndPerStepUsage();
 await testPerfectReadEditCreateRuntime();
 await testMobileUseAndDualModeParity();
