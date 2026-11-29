@@ -189,7 +189,10 @@ class NativeSshEngine(
     }
 
     private fun createConfiguredJsch(): JSch = JSch().apply {
-        if (knownHostsFile.isFile) runCatching { setKnownHosts(knownHostsFile.absolutePath) }
+        if (knownHostsFile.exists()) try {
+            knownHostsFile.inputStream().use { setKnownHosts(it) }
+            setKnownHosts(knownHostsFile.absolutePath)
+        } catch (error: Exception) { throw IllegalStateException("读取 SSH 主机指纹记录失败", error) }
     }
 
     private fun attachIdentity(jsch: JSch, keyName: String) {
@@ -198,11 +201,12 @@ class NativeSshEngine(
         val pass = settings.extensionSecret(EnvSshRepository.SSH_KEY_SECRET_BUCKET, keyName)
             ?.takeIf { it.isNotEmpty() }
             ?.toByteArray(Charsets.UTF_8)
-        runCatching {
+        try {
             val privBytes = priv.readBytes()
             val pubBytes = pub?.readBytes()
             jsch.addIdentity(priv.name, privBytes, pubBytes, pass)
-        }
+        } catch (error: Exception) { throw IllegalStateException("无法加载 SSH 私钥「$keyName」，请检查文件格式和口令", error) }
+        finally { pass?.fill(0) }
     }
 
     private suspend fun askHostKeyVerification(
