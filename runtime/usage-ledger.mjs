@@ -5,56 +5,32 @@ import fs from "node:fs/promises";
 import {createInterface} from "node:readline";
 import {Worker, parentPort, workerData} from "node:worker_threads";
 import path from "node:path";
-import {randomUUID} from "node:crypto";
 
 const HOME = process.env.HOME || "/home/agent";
 export const USAGE_DIR = path.join(HOME, ".galiais", "usage");
 export const LEDGER_FILE = path.join(USAGE_DIR, "ledger.jsonl");
-export const LEDGER_LOCK_FILE = path.join(USAGE_DIR, "ledger.lock");
+const ledgerLockDb = path.join(USAGE_DIR, "ledger-lock.sqlite");
+const LOCK_WAIT_TIMEOUT_MS = 30_000;
 
-const LOCK_STALE_MS = 10_000;
-const LOCK_WAIT_TIMEOUT_MS = 6_000;
-
-/** 跨进程原子文件锁：串行化 provider-gateway 与 agent-hub 对 ledger.jsonl 的并发追加与条件清理，防止丢行。 */
+// SQLite 的写事务由内核在进程退出时释放，慢速清理期间也不会被其他进程抢占。
 async function withCrossProcessLedgerLock(fn) {
   await fs.mkdir(USAGE_DIR, {recursive: true, mode: 0o700});
-  const ownerToken = `${process.pid}:${randomUUID()}`;
-  const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
-  let handle = null;
-  while (!handle) {
-    try {
-      handle = await fs.open(LEDGER_LOCK_FILE, "wx", 0o600);
-      await handle.writeFile(`${ownerToken}\n${Date.now()}\n`, "utf8").catch(() => {});
-      await handle.close().catch(() => {});
-      break;
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      const st = await fs.stat(LEDGER_LOCK_FILE).catch(() => null);
-      if (st && (Date.now() - st.mtimeMs) > LOCK_STALE_MS) {
-        await fs.rm(LEDGER_LOCK_FILE, {force: true}).catch(() => {});
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        // 超时后强行清理陈旧锁并重试一次，避免死锁永久阻塞统计
-        await fs.rm(LEDGER_LOCK_FILE, {force: true}).catch(() => {});
-        handle = await fs.open(LEDGER_LOCK_FILE, "wx", 0o600).catch(() => null);
-        if (handle) {
-          await handle.writeFile(`${ownerToken}\n${Date.now()}\n`, "utf8").catch(() => {});
-          await handle.close().catch(() => {});
-          break;
-        }
-        throw new Error("用量账本跨进程锁获取超时");
-      }
-      await new Promise(r => setTimeout(r, 12 + Math.floor(Math.random() * 12)));
-    }
-  }
+  const {DatabaseSync} = await import("node:sqlite");
+  const db = new DatabaseSync(ledgerLockDb);
   try {
+    const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
+    for (;;) {
+      try {
+        db.exec("BEGIN IMMEDIATE");
+        break;
+      } catch (error) {
+        if (error.errcode !== 5 || Date.now() >= deadline) throw error;
+        await new Promise(resolve => setTimeout(resolve, 20 + Math.random() * 40));
+      }
+    }
     return await fn();
   } finally {
-    const currentOwner = await fs.readFile(LEDGER_LOCK_FILE, "utf8").then(s => s.split("\n")[0]?.trim()).catch(() => "");
-    if (currentOwner === ownerToken) {
-      await fs.rm(LEDGER_LOCK_FILE, {force: true}).catch(() => {});
-    }
+    db.close();
   }
 }
 
@@ -191,21 +167,11 @@ export function recordUsageEvent(entry) {
     source: entry.source ? String(entry.source) : (String(entry.providerId || "").startsWith("official_") ? "direct" : "gateway"),
     keyIdx: Number.isInteger(entry.keyIdx) ? entry.keyIdx : 0,
   };
-  appendTail = appendTail.then(async () => {
-    const line = JSON.stringify(rec) + "\n";
-    await fs.mkdir(USAGE_DIR, {recursive: true, mode: 0o700});
-    try {
-      await withCrossProcessLedgerLock(async () => {
-        await fs.appendFile(LEDGER_FILE, line, {encoding: "utf8", mode: 0o600});
-      });
-    } catch {
-      // 跨进程锁极端竞争超时时，直接走 Linux O_APPEND 原子追加（单行远小于 PIPE_BUF），绝不静默丢行
-      await fs.appendFile(LEDGER_FILE, line, {encoding: "utf8", mode: 0o600});
-    }
-  }).catch(err => {
-    try { process.stderr.write(`[usage-ledger] write failed: ${err?.message || err}\n`); } catch {}
-  });
-  return appendTail;
+  const write = appendTail.then(() => withCrossProcessLedgerLock(() =>
+    fs.appendFile(LEDGER_FILE, JSON.stringify(rec) + "\n", {encoding: "utf8", mode: 0o600})
+  ));
+  appendTail = write.catch(err => { process.stderr.write(`[usage-ledger] write failed: ${err.message}\n`); });
+  return write;
 }
 
 function normalizeUsageRecord(r) {
@@ -670,7 +636,7 @@ export async function clearUsageLedger(params = {}) {
   );
   const run = async () => withCrossProcessLedgerLock(async () => {
     if (!hasFilter) {
-      await fs.rm(LEDGER_FILE, {force: true}).catch(() => {});
+      await fs.rm(LEDGER_FILE, {force: true});
       return {ok: true, clearedAll: true};
     }
     const all = await readAllUsageRecords(0);
