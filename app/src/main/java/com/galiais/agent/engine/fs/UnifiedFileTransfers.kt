@@ -1,6 +1,7 @@
 package com.galiais.agent.engine.fs
 
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import kotlinx.coroutines.Dispatchers
@@ -93,9 +94,11 @@ private suspend fun UnifiedFileRepository.assertTransferDestination(src: FileRef
         if (sourceTree.authority == targetTree.authority) {
             val sourceUri = DocumentsContract.buildDocumentUriUsingTree(sourceTree, sourceDoc)
             val targetUri = DocumentsContract.buildDocumentUriUsingTree(targetTree, targetDoc)
-            val isChild = try {
-                DocumentsContract.isChildDocument(app.contentResolver, sourceUri, targetUri)
-            } catch (_: UnsupportedOperationException) {
+            val providerResult = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try { DocumentsContract.isChildDocument(app.contentResolver, sourceUri, targetUri) }
+                catch (_: UnsupportedOperationException) { null }
+            } else null
+            val isChild = providerResult ?: run {
                 val pending = ArrayDeque<FileRef>().apply { add(src) }
                 val visited = mutableSetOf<String>()
                 var found = false
