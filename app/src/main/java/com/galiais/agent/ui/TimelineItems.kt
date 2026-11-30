@@ -372,13 +372,33 @@ private fun SmartToolCallCard(
                 Hairline()
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.name, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                    if (item.input.isNotBlank()) TerminalOutput(item.input, language = "json")
-                    item.result?.takeIf { it.isNotBlank() }?.let {
-                        Text("输出", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(top = 4.dp))
-                        TerminalOutput(it)
-                    }
+                    ToolCallDetails(item)
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun ToolCallDetails(item: TimelineItem.ToolCall) {
+    val input = item.input.takeUnless { it.isBlank() || it.trim() in setOf("{}", "null") }
+    val output = item.result?.takeIf { it.isNotBlank() }
+    Column(Modifier.fillMaxWidth().testTag("tool-details-${item.id}"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (input != null) {
+            Text("参数", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+            Box(Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState()).testTag("tool-input-${item.id}")) {
+                CodeBlock(input.take(12_000), "json")
+            }
+        }
+        if (output != null) {
+            Text("结果", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+            Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()).testTag("tool-output-${item.id}")) {
+                CodeBlock(output.take(24_000), "txt")
+            }
+        }
+        if (input == null && output == null) {
+            Text(if (item.status == ItemStatus.RUNNING) "等待工具返回详情…" else "该记录未包含工具参数或结果。",
+                style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
         }
     }
 }
@@ -619,6 +639,10 @@ internal fun AgentMessageView(
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
     globalOffset: Int = 0,
 ) {
+    if (item.questions.isNotEmpty()) {
+        AsyncQuestionCard(item)
+        return
+    }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }

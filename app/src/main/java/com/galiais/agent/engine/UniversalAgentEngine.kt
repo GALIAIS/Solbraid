@@ -1500,9 +1500,13 @@ class AgentHubController(val repo: ConversationRepository) {
                     closeActiveThought(key)
                 }
                 val callId = update.str("toolCallId") ?: ("tool-" + newId())
-                val title = update.str("title") ?: ""
-                val kindStr = update.str("kind")?.lowercase().orEmpty()
-                val rawInputObj = update.optJSONObject("rawInput")
+                val existing = repo.findItem(key, callId)
+                val title = update.str("title")?.takeIf { it.isNotBlank() }
+                    ?: (existing as? TimelineItem.ToolCall)?.name.orEmpty()
+                val kindStr = update.str("kind")?.takeIf { it.isNotBlank() }?.lowercase()
+                    ?: (existing as? TimelineItem.ToolCall)?.kind.orEmpty()
+                val rawInputObj = toolInputObject(update.opt("rawInput"))
+                    ?: toolInputObject((existing as? TimelineItem.ToolCall)?.input)
                 val metaTools = interceptedMetaTools.getOrPut(key) { AcpPlanToolTracker() }
                 // 原生步骤清单与焦点状态工具拦截（兼容 Antigravity "Run update_steps" / "Run update_focus" / "Run task_boundary" 及其完成态更新）
                 if (callId in metaTools || isAcpMetaToolTitle(title)) {
@@ -1514,9 +1518,17 @@ class AgentHubController(val repo: ConversationRepository) {
                 val st = when (update.optString("status").lowercase()) {
                     "completed" -> ItemStatus.COMPLETED
                     "failed" -> ItemStatus.FAILED
+                    "cancelled", "canceled", "declined" -> ItemStatus.DECLINED
+                    "" -> when (existing) {
+                        is TimelineItem.ToolCall -> existing.status
+                        is TimelineItem.CommandRun -> existing.status
+                        is TimelineItem.FileEdit -> existing.status
+                        else -> ItemStatus.RUNNING
+                    }
                     else -> ItemStatus.RUNNING
                 }
-                val input = update.opt("rawInput")?.takeUnless { it == JSONObject.NULL }?.toString() ?: ""
+                val input = update.opt("rawInput")?.takeUnless { it == JSONObject.NULL }?.toString()
+                    ?: update.optJSONArray("locations")?.takeIf { it.length() > 0 }?.let { jsonOf("locations" to it).toString() }.orEmpty()
                 val rawOutputAny = update.opt("rawOutput")?.takeUnless { it == JSONObject.NULL }
                 val contentBlocks = update.arr("content").objects()
                 val diffBlocks = extractAcpFileDiffs(kindStr, rawInputObj, contentBlocks)
@@ -1540,41 +1552,28 @@ class AgentHubController(val repo: ConversationRepository) {
                     ))
                 }
 
-                val existing = repo.findItem(key, callId)
-                val isFileEdit = existing is TimelineItem.FileEdit || diffBlocks.isNotEmpty() || kindStr in setOf("edit", "write", "delete")
-                val isCommand = existing is TimelineItem.CommandRun || (!isFileEdit && (kindStr == "execute" || rawInputObj?.str("command") != null || rawInputObj?.str("cmd") != null))
+                // Keep edit calls with no diff as tools so their parameters and errors remain visible.
+                val isFileEdit = existing is TimelineItem.FileEdit || diffBlocks.isNotEmpty()
+                val rawCommand = rawInputObj?.str("command") ?: rawInputObj?.str("cmd") ?: rawInputObj?.str("CommandLine")
+                val isCommand = existing is TimelineItem.CommandRun || (!isFileEdit && (kindStr == "execute" || rawCommand != null))
 
                 when {
                     isFileEdit -> {
-                        repo.mutateItem(key, callId, { TimelineItem.FileEdit(callId, diffBlocks, st) }) {
-                            if (it is TimelineItem.FileEdit) it.copy(
-                                changes = if (diffBlocks.isNotEmpty()) diffBlocks else it.changes,
-                                status = st,
-                            ) else it
-                        }
+                        repo.upsertItem(key, TimelineItem.FileEdit(callId, diffBlocks, st).preserveToolDetails(existing))
                     }
                     isCommand -> {
                         commandStartedAt.putIfAbsent(callId, System.currentTimeMillis())
-                        val cmd = rawInputObj?.str("command") ?: rawInputObj?.str("cmd") ?: title.ifBlank { "执行命令" }
-                        val cmdCwd = rawInputObj?.str("cwd")
+                        val cmd = rawCommand ?: (existing as? TimelineItem.CommandRun)?.command ?: title.ifBlank { "执行命令" }
+                        val cmdCwd = rawInputObj?.str("cwd") ?: rawInputObj?.str("Cwd")
                         val exitCode = (rawOutputAny as? JSONObject)?.let { o ->
                             if (o.has("exitCode")) o.optInt("exitCode") else if (o.has("exit_code")) o.optInt("exit_code") else null
                         } ?: if (st == ItemStatus.COMPLETED) 0 else null
                         val durMs = if (st == ItemStatus.COMPLETED || st == ItemStatus.FAILED) {
                             commandStartedAt.remove(callId)?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
                         } else null
-                        repo.mutateItem(key, callId, {
-                            TimelineItem.CommandRun(callId, cmd, cmdCwd, outputText.orEmpty().takeLast(200_000), exitCode, st, durationMs = durMs)
-                        }) {
-                            if (it is TimelineItem.CommandRun) it.copy(
-                                command = cmd.ifBlank { it.command },
-                                cwd = cmdCwd ?: it.cwd,
-                                output = outputText?.takeLast(200_000) ?: it.output,
-                                exitCode = exitCode ?: it.exitCode,
-                                status = st,
-                                durationMs = durMs ?: it.durationMs,
-                            ) else it
-                        }
+                        val output = outputText ?: (existing as? TimelineItem.ToolCall)?.result
+                        repo.upsertItem(key, TimelineItem.CommandRun(callId, cmd, cmdCwd,
+                            output.orEmpty().takeLast(200_000), exitCode, st, durationMs = durMs).preserveToolDetails(existing))
                     }
                     else -> {
                         val normalizedName = when (kindStr) {
@@ -1584,15 +1583,8 @@ class AgentHubController(val repo: ConversationRepository) {
                             else -> title.ifBlank { "工具调用" }
                         }
                         val preservedKind = kindStr.takeIf { it.isNotBlank() }
-                        repo.mutateItem(key, callId, { TimelineItem.ToolCall(callId, normalizedName, input, outputText, st, kind = preservedKind) }) {
-                            if (it is TimelineItem.ToolCall) it.copy(
-                                name = normalizedName.ifBlank { it.name },
-                                input = input.ifBlank { it.input },
-                                result = outputText ?: it.result,
-                                status = st,
-                                kind = preservedKind ?: it.kind,
-                            ) else it
-                        }
+                        repo.upsertItem(key, TimelineItem.ToolCall(callId, normalizedName, input, outputText, st,
+                            kind = preservedKind).preserveToolDetails(existing))
                     }
                 }
             }
@@ -1808,22 +1800,8 @@ class AgentHubController(val repo: ConversationRepository) {
         }
     }
 
-    private fun extractAcpOutputText(rawOutput: Any?, contentBlocks: List<JSONObject>): String? {
-        val fromBlocks = contentBlocks.mapNotNull { b ->
-            when (b.optString("type").lowercase()) {
-                "content" -> b.optJSONObject("content")?.str("text") ?: b.str("text")
-                "text" -> b.str("text")
-                else -> null
-            }
-        }.joinToString("\n").takeIf { it.isNotBlank() }
-        if (fromBlocks != null) return fromBlocks
-        return when (rawOutput) {
-            is String -> rawOutput.takeIf { it.isNotBlank() }
-            is JSONObject -> rawOutput.str("stdout") ?: rawOutput.str("output") ?: rawOutput.str("text") ?: rawOutput.toString()
-            null -> null
-            else -> rawOutput.toString()
-        }
-    }
+    private fun extractAcpOutputText(rawOutput: Any?, contentBlocks: List<JSONObject>): String? =
+        toolOutputText(rawOutput, JSONArray(contentBlocks))
 
     /** Antigravity / 外部 Agent 的 `/usage` 本地实时统计与原生 TUI 云端限额跳转。 */
     suspend fun usageReport(key: ConversationKey): EngineUsageReport {

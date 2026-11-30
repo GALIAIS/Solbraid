@@ -899,9 +899,34 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             hub.adapterFor(key.engine).setConfigOption(key, configId, value)
             notify("已更新设置：$value")
         }
-    fun steer(key: ConversationKey, expectedTurnId: String, text: String, attachments: List<ImageAttachment>) = launchOperation("插话失败") {
+    fun steer(key: ConversationKey, expectedTurnId: String, text: String, attachments: List<ImageAttachment>) = launchOperation("引导失败") {
         sendRecoverably(key, text, attachments, followUp = true) { codex.steer(key, expectedTurnId, text, attachments) }
     }
+
+    fun answerAsyncQuestion(key: ConversationKey, itemId: String, answers: Map<String, List<String>>) =
+        launchOperation("提交回答失败") {
+            val question = findItem(key, itemId) as? TimelineItem.AgentMessage ?: error("提问已不存在")
+            if (question.questionAnswers != null || question.questionSubmitting) return@launchOperation
+            check(question.questions.isNotEmpty() && key.engine == EngineKind.CODEX) { "当前提问不支持提交回答" }
+            val text = if (answers.isEmpty()) null else formatAsyncQuestionAnswer(question.questions, answers)
+            mutateItem(key, itemId, { null }) { if (it is TimelineItem.AgentMessage) it.copy(questionSubmitting = true) else it }
+            try {
+                if (text != null) withSend(key, waitForPrevious = true) {
+                    // Read the current turn after queued sends settle; never reply to an obsolete RPC.
+                    val current = state(key) ?: error("会话已关闭")
+                    if (current.running) {
+                        val turnId = current.activeTurnId ?: error("当前轮次尚未就绪，请重试")
+                        codex.steer(key, turnId, text, emptyList())
+                    } else codex.send(key, text, emptyList())
+                }
+                settings.saveAsyncQuestionAnswers(key, itemId, answers)
+                mutateItem(key, itemId, { null }) {
+                    if (it is TimelineItem.AgentMessage) it.copy(questionAnswers = answers, questionSubmitting = false) else it
+                }
+            } finally {
+                mutateItem(key, itemId, { null }) { if (it is TimelineItem.AgentMessage) it.copy(questionSubmitting = false) else it }
+            }
+        }
 
     fun enqueue(key: ConversationKey, text: String) = launchOperation("加入队列失败") {
         sendRecoverably(key, text, emptyList(), followUp = true) { codex.enqueueMessage(key, text) }
@@ -927,7 +952,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             val turnStart = current.items.indexOfFirst { it.id == userMessageId }
             val message = current.items.getOrNull(turnStart) as? TimelineItem.UserMessage
                 ?: error("此轮消息已变更，请重新选择")
-            require(isEditableUserMessage(message)) { "运行中插话不支持单独编辑重发，请编辑该轮主消息" }
+            require(isEditableUserMessage(message)) { "运行中引导不支持单独编辑重发，请编辑该轮主消息" }
             val userTurnIndex = current.items.take(turnStart).count { it is TimelineItem.UserMessage && isEditableUserMessage(it) }
             val retained = current.items.take(turnStart)
             val retainedIds = retained.flatMap { item ->

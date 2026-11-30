@@ -706,6 +706,22 @@ class AppSettings(context: Context) {
     internal fun removeConversationOptions(key: ConversationKey) {
         prefs.edit().remove(conversationOptionsKey(key)).apply()
     }
+
+    private fun asyncQuestionKey(key: ConversationKey, itemId: String) =
+        "conversation.question.${stateFlow.value.effectiveRuntimeMode}.${key.engine.id}.${key.id}.$itemId"
+
+    internal fun asyncQuestionAnswers(key: ConversationKey, itemId: String): Map<String, List<String>>? {
+        val raw = prefs.getString(asyncQuestionKey(key, itemId), null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            obj.keys().asSequence().associateWith { obj.arr(it).strings() }
+        }.getOrNull()
+    }
+
+    internal fun saveAsyncQuestionAnswers(key: ConversationKey, itemId: String, answers: Map<String, List<String>>) {
+        val obj = JSONObject().apply { answers.forEach { (id, values) -> put(id, JSONArray(values)) } }
+        prefs.edit().putString(asyncQuestionKey(key, itemId), obj.toString()).apply()
+    }
     fun setDefaultCwd(value: String) {
         val normalized = value.trim().trimEnd('/').ifEmpty { "/" }
         require(normalized.startsWith("/")) { "工作目录必须是绝对路径" }

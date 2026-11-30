@@ -140,7 +140,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
             fun upsertLocal(item: TimelineItem) {
                 if (!showItem) return
                 val prevIdx = idToIdx[item.id]
-                if (prevIdx != null) items[prevIdx] = item
+                if (prevIdx != null) items[prevIdx] = item.preserveToolDetails(items[prevIdx], preserveStatus = true)
                 else {
                     idToIdx[item.id] = items.size
                     items.add(item)
@@ -1271,13 +1271,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         repo.update(key) { it.copy(fastMode = enabled) }
     }
 
-    private fun blockText(content: Any?): String = when (content) {
-        is String -> content
-        is JSONArray -> content.objects().joinToString("\n") { block ->
-            when (block.optString("type")) { "text" -> block.optString("text"); "image" -> "[图片]"; else -> "" }
-        }
-        else -> ""
-    }
+    private fun blockText(content: Any?): String = toolValueText(content)
 
     private fun toolItem(block: JSONObject, live: Boolean): TimelineItem {
         val id = block.optString("id")
@@ -1493,7 +1487,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                                 if (!live) repo.upsertItem(key, TimelineItem.Delegation(toolUseId, EngineKind.of(targetId),
                                     tInput?.optString("task") ?: "", null, null, ItemStatus.COMPLETED))
                             } else if (tName !in CLAUDE_PLAN_TOOLS) {
-                                repo.upsertItem(key, toolItem(block, live))
+                                repo.upsertItem(key, toolItem(block, live).preserveToolDetails(repo.findItem(key, toolUseId), preserveStatus = true))
                             }
                         }
                     }

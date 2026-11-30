@@ -6,6 +6,7 @@ import vm from "node:vm";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
+import {agyFailureMessage, agyToolDetails} from "../runtime/tool-details.mjs";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
 import {AcpStreamStallError} from "../runtime/acp-driver.mjs";
 import {parsePlanSteps} from "../runtime/plan-progress.mjs";
@@ -25,7 +26,7 @@ export async function testStreamCompletion() {
     const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
       fs, path, process, HOME: home, spawn, createInterface,
       setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError,
-      agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
+      agyFailureMessage, agyToolDetails, agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
       writeAgyCustomSettings: () => settingsGate,
     });
     const binary = path.join(home, "agy-fixture");
@@ -46,6 +47,12 @@ const emit = value => process.stdout.write(JSON.stringify(value) + "\\n");
 if (process.argv.includes("failed")) {
   emit({event: "result", result: {status: "ERROR", error: "fixture failure"}});
   process.exit(0);
+}
+if (process.argv.includes("native-failed")) {
+  emit({event: "step_update", step_update: {step_type: "error_message", step_index: 1, state: "DONE"}});
+  emit({event: "result", result: {status: "ERROR", error: "Upstream nonstream response failed: ECONNRESET"}});
+  process.stderr.write("AGY_ERROR: " + JSON.stringify({short_error: "fallback error", error_id: "id"}) + "\\n");
+  process.exit(3);
 }
 if (process.argv.includes("truncated")) process.exit(0);
 if (process.argv.includes("cancel")) {
@@ -85,6 +92,9 @@ emit({event: "result", result: {response: "Fallback response", status: "SUCCESS"
       "agent_message_chunk", "agent_thought_complete", "agent_message_complete",
     ]);
     await assert.rejects(driver.prompt("failed", "failed"), /fixture failure/);
+    updates.length = 0;
+    await assert.rejects(driver.prompt("native-failed", "native-failed"), /Upstream nonstream response failed: ECONNRESET/);
+    assert(!updates.some(update => update.sessionUpdate === "tool_call"), "Native error markers must not become empty tools");
     await assert.rejects(driver.prompt("truncated", "truncated"), /输出提前结束/);
     const started = new Promise(resolve => { driver.onEvent = () => resolve(); });
     const cancelled = driver.prompt("cancel", "cancel");

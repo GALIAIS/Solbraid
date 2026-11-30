@@ -413,6 +413,10 @@ sealed interface TimelineItem {
         val text: String,
         val streaming: Boolean = false,
         val phase: String? = null,
+        val delivery: String? = null,
+        val questions: List<Question> = emptyList(),
+        val questionAnswers: Map<String, List<String>>? = null,
+        val questionSubmitting: Boolean = false,
     ) : TimelineItem
 
     @androidx.compose.runtime.Immutable

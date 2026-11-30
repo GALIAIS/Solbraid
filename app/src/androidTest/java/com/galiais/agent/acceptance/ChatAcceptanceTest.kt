@@ -321,7 +321,7 @@ class ChatAcceptanceTest {
 }
 
 /** Records outbound JSON-RPC bytes while leaving production dispatch and serialization intact. */
-private class ProtocolFixture(private val app: GaliaisApplication) : AutoCloseable {
+internal class ProtocolFixture(private val app: GaliaisApplication, private val ready: Boolean = false) : AutoCloseable {
     private val service = VmRuntimeService()
     private val output = ByteArrayOutputStream()
     private val connections = listOf("engine", "claude", "agentHub").map { field ->
@@ -338,6 +338,12 @@ private class ProtocolFixture(private val app: GaliaisApplication) : AutoCloseab
         }
     }
     init {
+        if (ready) {
+            android.content.ContextWrapper::class.java.getDeclaredField("mBase").apply { isAccessible = true }.set(service, app)
+            android.app.Service::class.java.getDeclaredField("mApplication").apply { isAccessible = true }.set(service, app)
+            service.onCreate()
+            setField(service, "state", "ready")
+        }
         setField(app.runtime, "service", service)
         @Suppress("UNCHECKED_CAST")
         (getField(app.runtime, "snapshotFlow") as MutableStateFlow<RuntimeSnapshot>).value = RuntimeSnapshot("ready", "Device acceptance")
@@ -353,11 +359,24 @@ private class ProtocolFixture(private val app: GaliaisApplication) : AutoCloseab
     }
     fun reply(id: String): JSONObject? = output.toString(Charsets.UTF_8.name()).lineSequence().filter { it.isNotBlank() }
         .mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.firstOrNull { it.optString("id") == id }
+    fun sent(method: String): List<JSONObject> = output.toString(Charsets.UTF_8.name()).lineSequence()
+        .mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.filter { it.optString("method") == method }.toList()
+    fun complete(request: JSONObject, result: JSONObject = JSONObject(), error: String? = null) {
+        val packet = JSONObject().put("id", request.get("id"))
+        if (error == null) packet.put("result", result)
+        else packet.put("error", JSONObject().put("code", -32000).put("message", error))
+        CliRpcConnection::class.java.getDeclaredMethod("receive", JSONObject::class.java).apply { isAccessible = true }
+            .invoke(connections.first(), packet)
+    }
     override fun close() {
         connections.forEach { it.close() }
         setField(app.runtime, "service", null)
+        if (ready) {
+            setField(service, "state", "stopped")
+            service.onDestroy()
+        }
     }
 }
 
-private fun getField(target: Any, name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-private fun setField(target: Any, name: String, value: Any?) = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
+internal fun getField(target: Any, name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
+internal fun setField(target: Any, name: String, value: Any?) = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)

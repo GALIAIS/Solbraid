@@ -87,6 +87,7 @@ data class TurnBlock(
     val editedFiles: List<FileChangeSummary>,
     val durationMs: Long?,
     val inProgress: Boolean,
+    val questionMessages: List<TimelineItem.AgentMessage> = emptyList(),
 )
 
 private val VISUAL_TOOL_NAMES = setOf("show_widget", "visualize", "render_artifact", "create_artifact")
@@ -185,7 +186,7 @@ private fun buildSingleTurnBlock(
     val cleaned = body.filterNot { it is TimelineItem.Reasoning && it.summaryText.isBlank() && !it.streaming }
 
     val finalCandidate: TimelineItem.AgentMessage? = run {
-        val msgs = cleaned.filterIsInstance<TimelineItem.AgentMessage>()
+        val msgs = cleaned.filterIsInstance<TimelineItem.AgentMessage>().filter { it.questions.isEmpty() }
         val explicitFinal = msgs.lastOrNull { it.phase == "final_answer" && (it.text.isNotBlank() || it.streaming) }
         if (explicitFinal != null) explicitFinal
         else {
@@ -207,7 +208,9 @@ private fun buildSingleTurnBlock(
     val planItems = cleaned.filterIsInstance<TimelineItem.Plan>().filter { it.text.isNotBlank() || it.streaming }
     val receipts = cleaned.filterIsInstance<TimelineItem.InteractionReceipt>()
     val visualTools = cleaned.filter(::isVisualToolCallWithArtifact).filterIsInstance<TimelineItem.ToolCall>()
+    val questionMessages = cleaned.filterIsInstance<TimelineItem.AgentMessage>().filter { it.questions.isNotEmpty() }
     val excludedIds = buildSet {
+        questionMessages.forEach { add(it.id) }
         finalCandidate?.id?.let(::add)
         trailingNotices.forEach { add(it.id) }
         planItems.forEach { add(it.id) }
@@ -243,6 +246,7 @@ private fun buildSingleTurnBlock(
         receipts = receipts,
         visualToolCalls = visualTools,
         finalMessage = finalCandidate,
+        questionMessages = questionMessages,
         trailingNotices = trailingNotices,
         editedFiles = editedFiles,
         durationMs = durMs,
@@ -413,6 +417,12 @@ fun LazyListScope.turnBlockItems(
             if (widget != null) {
                 InlineVisualArtifactCard(artifact = widget, onOpenStudio = actions.onOpenArtifact)
             }
+        }
+    }
+
+    block.questionMessages.forEach { question ->
+        item(key = "q-${question.id}", contentType = "async_question") {
+            AsyncQuestionCard(question)
         }
     }
 
@@ -1285,16 +1295,7 @@ private fun CompactToolRow(
         }
         AnimatedExpandable(expanded = open) {
             Column(Modifier.padding(top = 4.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (item.input.isNotBlank()) {
-                    Box(Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState())) {
-                        CodeBlock(item.input.take(4000), "json")
-                    }
-                }
-                item.result?.takeIf { it.isNotBlank() }?.let {
-                    Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                        CodeBlock(it.take(4000), "txt")
-                    }
-                }
+                ToolCallDetails(item)
             }
         }
     }

@@ -8,6 +8,7 @@ import {createInterface} from "node:readline";
 import {resolveSafeHomePath} from "./safe-file-io.mjs";
 import {normalizePlanStepStatus, parsePlanSteps, parsePlanChecklist, advancePlanFocus} from "./plan-progress.mjs";
 import {agyModelOptions} from "./agent-model-options.mjs";
+import {agyFailureMessage, agyToolDetails, toolInputObject, toolOutputText} from "./tool-details.mjs";
 import {createAgentConfigStore} from "./agent-config.mjs";
 import {
   AcpDriver,
@@ -1886,8 +1887,9 @@ class AgyStreamJsonDriver {
               },
             });
           }
-          if (su.step_type && !["user_input", "agent_response", "thinking", "thought", "plan"].includes(su.step_type)) {
-            const st = su.state === "DONE" ? "completed" : su.state === "ERROR" ? "failed" : "in_progress";
+          const toolDetails = su.step_type ? agyToolDetails(su) : null;
+          if (toolDetails) {
+            const st = toolDetails.status;
             const tid = `agy-step-${su.step_index ?? 0}`;
             const kind = seenTools.has(tid) ? "tool_call_update" : "tool_call";
             seenTools.add(tid);
@@ -1898,10 +1900,7 @@ class AgyStreamJsonDriver {
               update: {
                 sessionUpdate: kind,
                 toolCallId: tid,
-                title: String(su.tool_name || su.step_type),
-                status: st,
-                rawInput: su.tool_input || undefined,
-                rawOutput: su.tool_output || undefined,
+                ...toolDetails,
               },
             });
           }
@@ -1951,7 +1950,7 @@ class AgyStreamJsonDriver {
         if (child.solbraidCancelled || exitSignal === "SIGTERM" || exitSignal === "SIGINT") resolve({text: fullText, stopReason: "cancelled", remoteSessionId: convId, usage, contextUsage});
         else if (exitCode === 0 && resultStatus === "SUCCESS") resolve({text: fullText, stopReason: "end_turn", remoteSessionId: convId, usage, contextUsage});
         else if (exitCode === 0) reject(new Error(resultError ? String(resultError).slice(-400) : `Antigravity 未返回成功结果（${resultStatus || "输出提前结束"}）`));
-        else reject(new Error(stderrTail.trim().slice(-400) || `Antigravity Stream-JSON 退出（${exitCode ?? exitSignal}）`));
+        else reject(new Error(agyFailureMessage(resultError, stderrTail, exitCode ?? exitSignal)));
       };
       rl.once("close", () => { rlClosed = true; maybeFinish(); });
       child.once("close", (code, signal) => { exitCode = code; exitSignal = signal; procClosed = true; maybeFinish(); });
@@ -2262,7 +2261,7 @@ function recordTurnToolUpdate(turn, tid, upd, now) {
   const title = isAcpMetaToolName(incomingTitle) ? incomingTitle : turn.metaToolNames.get(tid) || incomingTitle;
   const norm = normalizeAcpMetaToolName(title);
   if (!turn.metaToolIds) turn.metaToolIds = new Set();
-  let rawInput = upd.rawInput && typeof upd.rawInput === "object" ? upd.rawInput : null;
+  let rawInput = toolInputObject(upd.rawInput);
   if (turn.metaToolIds.has(tid) || isAcpMetaToolName(title)) {
     turn.metaToolIds.add(tid);
     turn.metaToolNames.set(tid, title);
@@ -2293,10 +2292,13 @@ function recordTurnToolUpdate(turn, tid, upd, now) {
     }
     return;
   }
-  const kindStr = String(upd.kind || "").toLowerCase();
-  const status = String(upd.status || "").toLowerCase() === "failed"
-    ? "failed"
-    : (String(upd.status || "").toLowerCase() === "completed" ? "completed" : "running");
+  const existing = turn.toolMap.get(tid);
+  const kindStr = String(upd.kind || existing?.kind || "").toLowerCase();
+  const statusValue = String(upd.status || "").toLowerCase();
+  const status = statusValue === "failed" ? "failed"
+    : statusValue === "completed" ? "completed"
+    : ["cancelled", "canceled", "declined"].includes(statusValue) ? "declined"
+    : statusValue ? "running" : existing?.status || "running";
   const contentBlocks = Array.isArray(upd.content) ? upd.content : [];
   const diffs = [];
   for (const b of contentBlocks) {
@@ -2313,24 +2315,16 @@ function recordTurnToolUpdate(turn, tid, upd, now) {
       });
     }
   }
-  const textBlocks = contentBlocks.map(b => {
-    const t = String(b?.type || "").toLowerCase();
-    if (t === "content") return String(b?.content?.text || b?.text || "");
-    if (t === "text") return String(b?.text || "");
-    return "";
-  }).filter(Boolean).join("\n");
-  let outputText = textBlocks;
-  if (!outputText && upd.rawOutput != null) {
-    if (typeof upd.rawOutput === "string") outputText = upd.rawOutput;
-    else if (typeof upd.rawOutput === "object") {
-      outputText = String(upd.rawOutput.stdout || upd.rawOutput.output || upd.rawOutput.text || JSON.stringify(upd.rawOutput));
-    }
-  }
-  const existing = turn.toolMap.get(tid);
+  const outputText = toolOutputText(upd.rawOutput, contentBlocks);
+  const inputText = upd.rawInput == null ? "" : typeof upd.rawInput === "string" ? upd.rawInput : JSON.stringify(upd.rawInput);
+  const command = rawInput?.command || rawInput?.cmd || rawInput?.CommandLine;
+  const cwd = rawInput?.cwd || rawInput?.Cwd;
   if (existing) {
     if (title) existing.name = title;
     if (kindStr) existing.kind = kindStr;
-    if (rawInput) existing.input = JSON.stringify(rawInput).slice(0, 12_000);
+    if (inputText && inputText !== "{}") existing.input = inputText.slice(0, 12_000);
+    if (command) existing.command = String(command).slice(0, 4000);
+    if (cwd) existing.cwd = String(cwd);
     if (outputText) existing.result = outputText.slice(0, 24_000);
     if (diffs.length) existing.diffs = diffs;
     existing.status = status;
@@ -2342,14 +2336,13 @@ function recordTurnToolUpdate(turn, tid, upd, now) {
       if (typeof ec === "number") existing.exitCode = ec;
     }
   } else {
-    const cmd = rawInput?.command || rawInput?.cmd || "";
     const rec = {
       id: tid,
       name: title || (kindStr === "execute" ? "Bash" : (kindStr || "工具调用")),
       kind: kindStr,
-      command: cmd ? String(cmd).slice(0, 4000) : undefined,
-      cwd: rawInput?.cwd ? String(rawInput.cwd) : undefined,
-      input: rawInput ? JSON.stringify(rawInput).slice(0, 12_000) : "",
+      command: command ? String(command).slice(0, 4000) : undefined,
+      cwd: cwd ? String(cwd) : undefined,
+      input: inputText.slice(0, 12_000),
       result: outputText ? outputText.slice(0, 24_000) : "",
       diffs,
       status,

@@ -1552,6 +1552,7 @@ fun ChatScreen(
                     LocalFileLinkHandler provides openFileLink,
                     LocalDiffActions provides diffActions,
                     LocalPluginMessageFooter provides rememberedPluginFooter,
+                    LocalAsyncQuestionAnswer provides { itemId, answers -> app.conversations.answerAsyncQuestion(key, itemId, answers); Unit },
                 ) {
                 if (!runtime.ready || state == null || state.loaded) {
                     val showAllLoadedCap = state?.loaded == true && !hasMoreHistory &&
@@ -2740,7 +2741,7 @@ fun ChatScreen(
                                     )
                                 }
                                 TagPill(
-                                    text = "插话",
+                                    text = "引导",
                                     fg = G.onAccent,
                                     bg = G.codex,
                                     onClick = { submitSteer() },

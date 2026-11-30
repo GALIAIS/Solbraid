@@ -1,3 +1,4 @@
+import {toolInputObject, toolOutputText} from "../runtime/tool-details.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -31,7 +32,7 @@ export async function testPlanProgress() {
   assert.ok(start >= 0 && end > start);
   const {recordTurnPlanUpdate, recordTurnToolUpdate} = vm.runInNewContext(
     hubSource.slice(start, end) + "\n({recordTurnPlanUpdate, recordTurnToolUpdate})",
-    {path, normalizePlanStepStatus, parsePlanSteps, parsePlanChecklist, advancePlanFocus, normalizeAcpMetaToolName, isAcpMetaToolName,
+    {toolInputObject, toolOutputText, path, normalizePlanStepStatus, parsePlanSteps, parsePlanChecklist, advancePlanFocus, normalizeAcpMetaToolName, isAcpMetaToolName,
       extractHubPlanTitle: () => "Task list"},
   );
   const turn = {planMap: new Map(), toolMap: new Map(), timelineOrder: [], planSteps: steps};

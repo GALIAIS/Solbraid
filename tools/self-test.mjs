@@ -59,6 +59,7 @@ import {testStreamCompletion} from "./test-stream-completion.mjs";
 import {testConversationImages} from "./test-conversation-images.mjs";
 import {testSuperAgentWorktrees} from "./test-super-agent-worktrees.mjs";
 import {testClaudeTurnLifecycle} from "./test-claude-turn-lifecycle.mjs";
+import {testToolDetails} from "./test-tool-details.mjs";
 import {testPlanProgress} from "./test-plan-progress.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -4398,6 +4399,7 @@ await testConversationImages();
 await testSuperAgentWorktrees();
 await testClaudeTurnLifecycle();
 await testPlanProgress();
+await testToolDetails();
 await testDiffCompactCacheAndPerStepUsage();
 await testPerfectReadEditCreateRuntime();
 await testMobileUseAndDualModeParity();
