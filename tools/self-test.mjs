@@ -4378,6 +4378,10 @@ async function testThreeAgentProtocolParity() {
 await testProviderTranslators();
 await testUsageLedger();
 await testProviderGatewayE2E();
+await import("./test-provider-setup.mjs");
+await import("./test-provider-parameters.mjs");
+await import("./test-provider-connection.mjs");
+await import("./test-gemini-signatures.mjs");
 await testCacheStabilityAndTelemetryFixes();
 await testComputerUseEndToEnd();
 await testToolchainAndDepsHub();

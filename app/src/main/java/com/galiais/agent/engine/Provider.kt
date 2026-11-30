@@ -34,16 +34,7 @@ enum class ProviderProtocol(
         "POST /models/{model}:streamGenerateContent（Antigravity 直通，Codex/Claude 自动转换）",
     );
 
-    fun resolvedEndpointPreview(rawBaseUrl: String): String {
-        val base = rawBaseUrl.trim().trimEnd('/')
-        if (base.isEmpty()) return ""
-        return when (this) {
-            OPENAI_RESPONSES -> "POST $base/responses"
-            OPENAI_CHAT -> "POST $base/chat/completions"
-            ANTHROPIC_MESSAGES -> if (base.endsWith("/v1")) "POST $base/messages" else "POST $base/v1/messages"
-            GOOGLE_GEMINI -> "POST $base/models/{model}:streamGenerateContent"
-        }
-    }
+    fun resolvedEndpointPreview(rawBaseUrl: String, preserveBase: Boolean = false): String = providerEndpointPreview(rawBaseUrl, this, preserveBase)
 
     companion object {
         fun of(id: String): ProviderProtocol = entries.firstOrNull { it.id == id } ?: OPENAI_CHAT
@@ -88,6 +79,8 @@ data class CustomProvider(
     val enabled: Boolean = true,
     val customProtocolId: String = "",
     val modelEfforts: Map<String, List<String>> = emptyMap(),
+    val autoDetectProtocol: Boolean = false,
+    val requestOptions: ProviderRequestOptions = ProviderRequestOptions(),
 ) {
     /** 可由用户按服务商声明实际模型能力；未知模型使用协议建议，最终由上游校验。 */
     fun reasoningEffortsFor(model: String): List<String> = modelEfforts[model] ?: when (protocol) {
@@ -133,6 +126,8 @@ data class CustomProvider(
         .put("name", name)
         .put("protocol", wireProtocolId)
         .put("customProtocolId", customProtocolId)
+        .put("autoDetectProtocol", autoDetectProtocol)
+        .put("requestOptions", requestOptions.toJson())
         .put("baseUrl", baseUrl)
         .put("authMode", authMode.id)
         .put("models", JSONArray(models))
@@ -207,6 +202,8 @@ data class CustomProvider(
                 anthropicAuthFallback = obj.optBoolean("anthropicAuthFallback", true),
                 enabled = obj.optBoolean("enabled", true),
                 customProtocolId = customProto,
+                autoDetectProtocol = obj.optBoolean("autoDetectProtocol", false),
+                requestOptions = ProviderRequestOptions.fromJson(obj.optJSONObject("requestOptions")),
             )
         }
     }
@@ -509,20 +506,6 @@ fun maskApiKey(raw: String): String {
     return trimmed.take(4) + "••••" + trimmed.takeLast(4)
 }
 
-/** 根据用户粘贴的 API 地址智能推断最可能的上游协议。 */
-fun suggestProtocolForUrl(rawUrl: String): ProviderProtocol? {
-    val lower = rawUrl.trim().lowercase()
-    if (lower.length < 8 || (!lower.startsWith("http://") && !lower.startsWith("https://"))) return null
-    return when {
-        "generativelanguage.googleapis.com" in lower || "/v1beta" in lower && "gemini" in lower -> ProviderProtocol.GOOGLE_GEMINI
-        "api.anthropic.com" in lower || lower.endsWith("/anthropic") || "/anthropic/" in lower -> ProviderProtocol.ANTHROPIC_MESSAGES
-        "api.openai.com" in lower || "api.x.ai" in lower -> ProviderProtocol.OPENAI_RESPONSES
-        ":11434" in lower || ":1234" in lower || "openrouter.ai" in lower || "api.deepseek.com" in lower ||
-            "compatible-mode" in lower || "api.siliconflow" in lower -> ProviderProtocol.OPENAI_CHAT
-        else -> null
-    }
-}
-
 private fun isPrivateHost(host: String): Boolean {
     val lower = host.lowercase()
     if (lower in setOf("localhost", "::1", "[::1]") || lower.endsWith(".local")) return true
@@ -537,12 +520,17 @@ private fun isPrivateHost(host: String): Boolean {
 
 /** 校验并规范化服务商地址：远端必须为 HTTPS，本机/局域网允许 HTTP。 */
 fun validateProviderBaseUrl(raw: String): String {
-    val trimmed = raw.trim().trimEnd('/')
+    var trimmed = raw.trim().trimEnd('/')
     require(trimmed.isNotEmpty()) { "请填写 API 地址" }
+    if (!trimmed.contains("://")) {
+        val host = runCatching { URI("http://$trimmed").host }.getOrNull() ?: error("API 地址缺少主机名")
+        trimmed = (if (isPrivateHost(host)) "http://" else "https://") + trimmed
+    }
     val uri = URI(trimmed)
     val host = uri.host ?: error("API 地址缺少主机名")
     val allowedScheme = uri.scheme == "https" || (uri.scheme == "http" && isPrivateHost(host))
     require(allowedScheme) { "远端服务商地址必须使用 https://（仅本机或局域网允许 http://）" }
+    require(uri.port == -1 || uri.port in 1..65535) { "API 地址端口无效" }
     require(uri.userInfo == null && uri.fragment == null) { "API 地址不能包含账号密码或片段" }
     require(uri.query == null) { "请在查询参数栏填写参数，API 地址仅保留路径" }
     return trimmed
@@ -571,13 +559,7 @@ private fun sanitizeImportedProvider(obj: JSONObject): CustomProvider {
     val safeId = if (SAFE_PROVIDER_ID_REGEX.matches(rawId)) rawId else newProviderId()
     val copy = JSONObject(obj.toString()).put("id", safeId)
     val p = CustomProvider.fromJson(copy, hasApiKey = false)
-    return p.copy(
-        baseUrl = validateProviderBaseUrl(p.baseUrl),
-        chatUrl = validateOptionalEndpointUrl(p.chatUrl),
-        responsesUrl = validateOptionalEndpointUrl(p.responsesUrl),
-        anthropicUrl = validateOptionalEndpointUrl(p.anthropicUrl),
-        geminiUrl = validateOptionalEndpointUrl(p.geminiUrl),
-    )
+    return p.normalizedEndpoints(previous = p)
 }
 
 /** 从 JSON 文本导入服务商配置（兼容单条对象、数组或完整 bundle），校验所有协议端点 URL 与服务商 ID。 */
