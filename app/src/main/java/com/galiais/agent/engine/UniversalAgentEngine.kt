@@ -1972,7 +1972,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val effort = session.str("effort") ?: splitEff ?: hub.configOptionsOf(key).firstOrNull { it.id == "thought_level" }?.currentValue
         hub.updateSessionMetadata(key, session)
         val resolvedEffort = effort ?: hub.configOptionsOf(key).firstOrNull { it.id == "thought_level" }?.currentValue
-        repo.update(key) { state ->
+        repo.update(key, restoringHistory = true) { state ->
             state.copy(
                 summary = state.summary.copy(
                     title = session.str("title") ?: state.summary.title,
@@ -2007,7 +2007,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                     val id = m.str("id") ?: newId()
                     val text = m.optString("text")
                     when (m.optString("role")) {
-                        "user" -> add(repo.restoreMessageImages(key, hubUserMessage(m)))
+                        "user" -> add(repo.restoreMessageMetadata(key, hubUserMessage(m)))
                         "thought" -> add(TimelineItem.Reasoning(
                             id = id,
                             text = text,

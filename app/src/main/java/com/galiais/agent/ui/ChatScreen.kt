@@ -145,6 +145,7 @@ import com.galiais.agent.engine.ModelOption
 import com.galiais.agent.engine.RewindPreviewResult
 import com.galiais.agent.engine.SlashCommand
 import com.galiais.agent.engine.TimelineItem
+import com.galiais.agent.engine.hasLiveExecutionPlan
 import com.galiais.agent.engine.TokenUsage
 import com.galiais.agent.engine.WorkspaceFiles
 import com.galiais.agent.engine.effectiveCodexCollaborationMode
@@ -1381,23 +1382,7 @@ fun ChatScreen(
                     }
                 }
             }
-            var dismissedPlanSig by remember(key) { mutableStateOf<String?>(null) }
-            val currentPlanSig = remember(state?.plan) {
-                state?.plan?.joinToString("|") { "${it.step}:${it.status}" }
-            }
-            if (state != null && state.plan.isNotEmpty() && currentPlanSig != dismissedPlanSig) {
-                PlanChecklistCard(
-                    steps = state.plan,
-                    explanation = state.planExplanation,
-                    focusText = state.focusText,
-                    executing = state.running && requests.isEmpty(),
-                    awaitingApproval = requests.isNotEmpty(),
-                    compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
-                    onDismiss = { dismissedPlanSig = currentPlanSig },
-                    modifier = Modifier.testTag("chat-plan").padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-            }
-
+            val showLivePlan = state?.hasLiveExecutionPlan == true
             val openFileLink: (String, String?) -> Unit = remember(cwd, settings.defaultCwd, onRevealFile) {
                 { rawPath, lineSpec ->
                     onRevealFile(resolveChatFileLink(rawPath, lineSpec, cwd.orEmpty().ifBlank { settings.defaultCwd }))
@@ -1550,6 +1535,7 @@ fun ChatScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 CompositionLocalProvider(
                     LocalFileLinkHandler provides openFileLink,
+                    LocalImageDirectory provides cwd.orEmpty().ifBlank { settings.defaultCwd },
                     LocalDiffActions provides diffActions,
                     LocalPluginMessageFooter provides rememberedPluginFooter,
                     LocalAsyncQuestionAnswer provides { itemId, answers -> app.conversations.answerAsyncQuestion(key, itemId, answers); Unit },
@@ -1559,6 +1545,7 @@ fun ChatScreen(
                         (loadedEarlierOnce || turnBlocks.size >= com.galiais.agent.engine.INITIAL_HISTORY_TURNS)
                     val triggerLoadAction = remember(loadEarlier) { { loadEarlier(false) } }
                     ChatTimelineViewport(
+                        conversationKey = key,
                         list = list,
                         listRevealAlpha = listRevealAlpha,
                         pullOffsetProvider = { pullOffset.value },
@@ -1571,12 +1558,14 @@ fun ChatScreen(
                         starterPrompts = starterPrompts,
                         onPickStarter = stablePickStarter,
                         turnBlocks = turnBlocks,
+                        showLivePlan = showLivePlan,
                         onLoadEarlierTurns = triggerLoadAction.takeIf {
                             hasMoreHistory && !isLoadingEarlier && state?.reverting != true
                         },
                         activeTurnStartedAt = state?.turnStartedAt,
                         expandByDefault = settings.expandThinking,
                         focusText = state?.focusText,
+                        awaitingApproval = requests.isNotEmpty(),
                         editingUserMessageId = editingTarget?.id,
                         inPlanMode = inPlanMode,
                         actions = timelineActions,
@@ -1749,13 +1738,15 @@ fun ChatScreen(
                         )
                     }
 
-                    // 停靠审批面板 + 透明背景悬浮输入框（测量其总高度作为列表底部留白，使最新消息刚好停在输入框上方）
+                    // Measure approvals, plan and composer together so messages remain above the dock.
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onSizeChanged {
                                 dockHeightPx = it.height
-                                if (it.height > 0 && requests.isEmpty()) lastKnownChatDockHeightPx = it.height
+                                if (it.height > 0 && requests.isEmpty() && !showLivePlan) {
+                                    lastKnownChatDockHeightPx = it.height
+                                }
                             },
                     ) {
                         AnimatedVisibility(
@@ -1770,6 +1761,20 @@ fun ChatScreen(
                                 onDecision = { req, dec -> app.conversations.resolve(req, dec) },
                                 onOpenArtifact = { art -> studioArtifact = art },
                             )
+                        }
+
+                        if (state != null && showLivePlan) {
+                            androidx.compose.runtime.key(key) {
+                                PlanChecklistCard(
+                                    steps = state.plan,
+                                    explanation = state.planExplanation,
+                                    focusText = state.focusText,
+                                    executing = state.running && requests.isEmpty(),
+                                    awaitingApproval = requests.isNotEmpty(),
+                                    compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                                    modifier = Modifier.testTag("chat-plan").padding(horizontal = 14.dp, vertical = 4.dp),
+                                )
+                            }
                         }
 
                         // 浮层输入框（透明外框容器，四周圆角与底部导航安全区透出画布与滚动消息）
@@ -3834,6 +3839,7 @@ private fun HistoryPullIndicator(
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ChatTimelineViewport(
+    conversationKey: ConversationKey,
     list: androidx.compose.foundation.lazy.LazyListState,
     listRevealAlpha: Float,
     pullOffsetProvider: () -> Float,
@@ -3846,16 +3852,22 @@ private fun ChatTimelineViewport(
     starterPrompts: List<String>,
     onPickStarter: (String) -> Unit,
     turnBlocks: List<TurnBlock>,
+    showLivePlan: Boolean,
     onLoadEarlierTurns: (() -> Boolean)?,
     activeTurnStartedAt: Long?,
     expandByDefault: Boolean,
     focusText: String?,
+    awaitingApproval: Boolean,
     editingUserMessageId: String?,
     inPlanMode: Boolean,
     actions: ChatTimelineActions,
 ) {
+    var traceChoices by rememberSaveable(conversationKey) { mutableStateOf(emptyMap<String, Boolean>()) }
+    val onTraceExpansionChange: (String, Boolean) -> Unit = remember(conversationKey) {
+        { id, expanded -> traceChoices = traceChoices + (id to expanded) }
+    }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().graphicsLayer {
+        modifier = Modifier.testTag("chat-timeline").fillMaxSize().graphicsLayer {
             alpha = listRevealAlpha
             translationY = pullOffsetProvider()
         }
@@ -3876,7 +3888,7 @@ private fun ChatTimelineViewport(
             top = D.space(12.dp),
             bottom = (composerBottomPadDp + D.space(8.dp)).coerceAtLeast(88.dp),
         ),
-        verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
+        verticalArrangement = Arrangement.spacedBy(ChatTimelineItemSpacing),
     ) {
         if (showAllLoadedCap && !isEmptyConversation) {
             item(key = "history-reached-top", contentType = "history_cap") {
@@ -3927,8 +3939,12 @@ private fun ChatTimelineViewport(
                 expandByDefault = expandByDefault,
                 cwd = cwd,
                 focusText = focusText,
+                awaitingApproval = awaitingApproval && block.inProgress,
                 editingUserMessageId = editingUserMessageId,
                 enablePlanActions = enablePlanActions,
+                showExecutionPlanOutput = !isLastTurn || !showLivePlan,
+                traceExpanded = traceChoices[block.id] ?: block.traceExpandedByDefault(expandByDefault),
+                onTraceExpansionChange = onTraceExpansionChange,
                 actions = actions,
             )
         }

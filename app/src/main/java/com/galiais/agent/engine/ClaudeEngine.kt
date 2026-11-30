@@ -107,7 +107,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
             claudeTasks[key.id] = history.taskTracker
             if (history.planFile != null) latestPlanFile[key.id] = history.planFile else latestPlanFile.remove(key.id)
         }
-        repo.update(key) { base ->
+        repo.update(key, restoringHistory = true) { base ->
             val updated = base.copy(
                 items = base.mergeHistoryItems(before, history.page.items),
                 historyCursor = history.page.nextCursor,
@@ -283,7 +283,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     "user" -> {
                         val body = message.optJSONObject("message") ?: continue
                         val content = body.opt("content")
-                        claudeUserMessage(message)?.let { upsertLocal(repo.restoreMessageImages(key, it)) }
+                        claudeUserMessage(message)?.let { upsertLocal(repo.restoreMessageMetadata(key, it)) }
                         val blocks = (content as? JSONArray)?.objects() ?: continue
                         for (result in blocks.filter { it.optString("type") == "tool_result" }) {
                             val output = blockText(result.opt("content"))

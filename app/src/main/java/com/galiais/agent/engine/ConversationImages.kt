@@ -64,5 +64,6 @@ internal fun hubUserMessage(message: JSONObject) = TimelineItem.UserMessage(
 internal fun TimelineItem.preserveUserImages(previous: TimelineItem?): TimelineItem {
     if (this !is TimelineItem.UserMessage || previous !is TimelineItem.UserMessage || id != previous.id) return this
     return copy(images = images.ifEmpty { previous.images }, imageCount = maxOf(imageCount, previous.imageCount, images.size),
-        turnId = turnId ?: previous.turnId, durationMs = durationMs ?: previous.durationMs)
+        turnId = turnId ?: previous.turnId, durationMs = durationMs ?: previous.durationMs,
+        executionPlan = previous.executionPlan ?: executionPlan)
 }

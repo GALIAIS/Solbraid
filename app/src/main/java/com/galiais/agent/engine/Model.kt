@@ -105,6 +105,9 @@ data class PlanStep(
     val priority: String? = null,
 )
 
+/** Final execution progress retained with its originating turn. */
+data class ExecutionPlanOutput(val steps: List<PlanStep>, val explanation: String? = null)
+
 /** 步骤清单统计：将 completed 与 skipped 统一计为终态 settled，防止含跳过步骤时进度卡死。 */
 data class PlanStepStats(
     val total: Int,
@@ -404,6 +407,7 @@ sealed interface TimelineItem {
         val turnId: String? = null,
         val durationMs: Long? = null,
         val images: List<MessageImage> = emptyList(),
+        val executionPlan: ExecutionPlanOutput? = null,
     ) : TimelineItem
 
     /** [phase]: Codex v2 `commentary`（过程旁白）/ `partial_answer` / `final_answer`。 */

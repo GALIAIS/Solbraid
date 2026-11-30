@@ -199,7 +199,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         }
         val providerId = CustomProvider.fromCodexProviderId(thread.str("modelProvider"))
         if (providerId != null) threadProviderIds[key.id] = providerId else threadProviderIds.remove(key.id)
-        repo.update(key) { state ->
+        repo.update(key, restoringHistory = true) { state ->
             val turnChanged = state.activeTurnId != before?.activeTurnId || state.running != (before?.running == true)
             state.copy(summary = summary(thread, state.summary.parent),
                 items = state.mergeHistoryItems(before, page.items), loaded = true, historyCursor = page.nextCursor,
@@ -272,7 +272,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 val turnItems = turn.arr("items").objects()
                 turnItems.forEachIndexed { index, raw ->
                     val liveOutput = codexHistoryItemIsStreaming(turn.optString("status"), raw, index == turnItems.lastIndex)
-                    val mapped = mapItem(key, raw, live = liveOutput)?.let { repo.restoreMessageImages(key, it) } ?: return@forEachIndexed
+                    val mapped = mapItem(key, raw, live = liveOutput)?.let { repo.restoreMessageMetadata(key, it) } ?: return@forEachIndexed
                     if (mapped is TimelineItem.UserMessage && tid != null) {
                         val withDur = if (!attachedDur && durMs != null) {
                             attachedDur = true

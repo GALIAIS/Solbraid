@@ -107,10 +107,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -1287,7 +1289,7 @@ fun SearchBar(
     }
 }
 
-/** 回到底部悬浮按钮（长对话向上翻阅时居中悬浮于输入框上方；运行中带轻量脉冲提示）。 */
+/** Scroll to the latest message; running turns show animated dots in place of the arrow. */
 @Composable
 fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, running: Boolean = false) {
     Surface(
@@ -1295,7 +1297,11 @@ fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, runnin
         modifier = modifier
             .height(34.dp)
             .widthIn(min = 34.dp)
-            .semantics { contentDescription = "回到底部" },
+            .testTag("scroll-to-latest")
+            .semantics {
+                contentDescription = "回到底部"
+                stateDescription = if (running) "任务运行中" else "回到底部"
+            },
         shape = CircleShape,
         color = if (D.material) MaterialTheme.colorScheme.secondaryContainer else G.surface,
         contentColor = if (D.material) MaterialTheme.colorScheme.onSecondaryContainer else G.ink,
@@ -1307,8 +1313,11 @@ fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, runnin
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         ) {
-            if (running) PulsingDot(G.accent, size = 6.dp)
-            Icon(GaliaisIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(17.dp))
+            if (running) {
+                TypingWaveDots(G.inkMuted, dotSize = 4.dp, modifier = Modifier.testTag("scroll-running-dots"))
+            } else {
+                Icon(GaliaisIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(17.dp).testTag("scroll-idle-arrow"))
+            }
         }
     }
 }

@@ -71,14 +71,16 @@ interface EngineAdapter {
  */
 class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettings) {
     internal val messageImages = MessageImageStore(java.io.File(runtime.app.filesDir, "conversation-images"))
+    private val executionPlans = ExecutionPlanStore(java.io.File(runtime.app.filesDir, "execution-plans"))
+    private val executionPlanWrites = kotlinx.coroutines.sync.Mutex()
 
     internal suspend fun retainSentImages(key: ConversationKey, id: String, text: String, attachments: List<ImageAttachment>): TimelineItem.UserMessage =
         withContext(Dispatchers.IO) {
             messageImages.retain(key, TimelineItem.UserMessage(id, text, attachments.size, images = attachments.map { it.messageImage() }))
         }
 
-    internal fun restoreMessageImages(key: ConversationKey, item: TimelineItem): TimelineItem =
-        if (item is TimelineItem.UserMessage) messageImages.retain(key, item) else item
+    internal fun restoreMessageMetadata(key: ConversationKey, item: TimelineItem): TimelineItem =
+        if (item is TimelineItem.UserMessage) executionPlans.restore(key, messageImages.retain(key, item)) else item
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val conversationsFlow = MutableStateFlow<Map<ConversationKey, ConversationState>>(emptyMap())
@@ -502,7 +504,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         state(key)?.let { settings.saveConversationOptions(key, ConversationOptions.from(it)) }
     }
 
-    fun update(key: ConversationKey, block: (ConversationState) -> ConversationState) {
+    fun update(key: ConversationKey, restoringHistory: Boolean = false, block: (ConversationState) -> ConversationState) {
         flushStreamingDeltas(key)
         val current = conversationsFlow.value
         val existing = current[key] ?: initialState(ConversationSummary(key, "新会话", "", null, System.currentTimeMillis()))
@@ -511,6 +513,22 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             val endedAt = System.currentTimeMillis()
             next = next.copy(items = next.items.map { it.finishStreaming(endedAt) })
         }
+        val finalized = next.finalizeExecutionPlan(existing, restoringHistory)
+        if (finalized.items !== existing.items) {
+            val message = finalized.items.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
+            val previousMessage = if (message?.executionPlan != null)
+                existing.items.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage else null
+            // A provider may acknowledge the final message ID after the turn has ended.
+            if (message?.executionPlan != null &&
+                (message.id != previousMessage?.id || message.executionPlan != previousMessage.executionPlan)) scope.launch {
+                executionPlanWrites.withLock {
+                    try { withContext(Dispatchers.IO) { executionPlans.save(key, message) } }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) { Log.w("GALIAIS", "Unable to retain execution progress", error) }
+                }
+            }
+        }
+        next = finalized
         if (next === existing) return
         val summaryChanged = existing.summary != next.summary || existing.running != next.running || !current.containsKey(key)
         publishConversations(current + (key to next), syncSummaryList = summaryChanged)
@@ -1489,6 +1507,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     }
     fun delete(key: ConversationKey) = launchOperation("删除失败") {
         adapter(key.engine).delete(key)
+        executionPlanWrites.withLock { withContext(Dispatchers.IO) { executionPlans.delete(key) } }
         settings.removeConversationOptions(key)
         arenaGroupsFlow.value = arenaGroupsFlow.value
             .mapValues { (_, list) -> list.filterNot { it == key } }

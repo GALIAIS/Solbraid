@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -61,6 +62,7 @@ import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.FileDiff
 import com.galiais.agent.engine.MessageSegment
+import com.galiais.agent.engine.MessageImage
 import com.galiais.agent.engine.splitMessageSegments
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -158,6 +160,25 @@ fun Markdown(
     overrideTextColor: Color? = null,
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
     streamStyleOverride: String? = null,
+) {
+    var selectedImage by remember(sourceItemId) { mutableStateOf<MessageImage?>(null) }
+    val openImage: (MessageImage) -> Unit = remember(sourceItemId) { { selectedImage = it } }
+    CompositionLocalProvider(LocalMarkdownImagePreview provides openImage) {
+        MarkdownContent(text, modifier, compact, sourceItemId, streaming, overrideTextColor, onOpenArtifact, streamStyleOverride)
+    }
+    selectedImage?.let { MessageImagePreview(it) { selectedImage = null } }
+}
+
+@Composable
+private fun MarkdownContent(
+    text: String,
+    modifier: Modifier,
+    compact: Boolean,
+    sourceItemId: String,
+    streaming: Boolean,
+    overrideTextColor: Color?,
+    onOpenArtifact: ((ChatArtifact) -> Unit)?,
+    streamStyleOverride: String?,
 ) {
     val effectiveStreamStyle = streamStyleOverride ?: RPrefs.streamAnimationStyle
     if (streaming) {
@@ -332,7 +353,7 @@ private fun Block(
                     }
                     val nonImgText = node.children().filterNot { it is MdImage }
                     if (nonImgText.isNotEmpty()) {
-                        val content = inline(node, overrideTextColor)
+                        val content = inline(node, overrideTextColor, omitImages = true)
                         if (isActiveStreamTail) {
                             StreamingTailText(content, streamStyle, textColor, bodyStyle, streaming = true, effectKey = "$tailEffectKey:imgp")
                         } else {
@@ -987,16 +1008,18 @@ private fun inline(
     overrideTextColor: Color? = null,
     stripLeadingChars: Int = 0,
     strikethrough: Boolean = false,
+    omitImages: Boolean = false,
 ): AnnotatedString {
     val renderMath = RPrefs.renderMathFormulas
     val fileLinkHandler = LocalFileLinkHandler.current
+    val imagePreview = LocalMarkdownImagePreview.current
     val codeBg = overrideTextColor?.copy(alpha = 0.16f) ?: if (G.dark) G.surfaceElevated else G.surfaceSubtle
     val codeFg = overrideTextColor ?: G.ink
     val mathBg = overrideTextColor?.copy(alpha = 0.16f) ?: if (G.dark) G.claudeTint.copy(alpha = 0.25f) else G.claudeTint.copy(alpha = 0.45f)
     val mathFg = overrideTextColor ?: G.ink
     val linkColor = overrideTextColor ?: if (D.material) G.accent else G.codex
     val uriHandler = LocalUriHandler.current
-    return remember(node, codeBg, codeFg, mathBg, mathFg, linkColor, renderMath, fileLinkHandler, uriHandler, stripLeadingChars, strikethrough) {
+    return remember(node, codeBg, codeFg, mathBg, mathFg, linkColor, renderMath, fileLinkHandler, imagePreview, uriHandler, stripLeadingChars, strikethrough, omitImages) {
         buildAnnotatedString {
             var remainingStrip = stripLeadingChars
             fun appendBody(current: Node) {
@@ -1053,8 +1076,14 @@ private fun inline(
                     is HardLineBreak -> append("\n")
                     is HtmlInline -> append(current.literal)
                     is MdImage -> {
+                        if (omitImages) return
                         val alt = rawParagraphText(current).ifBlank { current.title.orEmpty() }.ifBlank { "图片" }
-                        withStyle(SpanStyle(color = linkColor)) { append("[$alt]") }
+                        if (imagePreview != null) withLink(LinkAnnotation.Clickable(
+                            tag = "image:${current.destination}",
+                            styles = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                            linkInteractionListener = { imagePreview(MessageImage(current.destination, name = alt)) },
+                        )) { append("[$alt]") }
+                        else withStyle(SpanStyle(color = linkColor)) { append("[$alt]") }
                     }
                     else -> current.children().forEach(::appendBody)
                 }

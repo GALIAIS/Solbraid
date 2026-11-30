@@ -6,6 +6,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,9 +43,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -138,7 +147,48 @@ fun AnimatedChevron(
     )
 }
 
-/** 三点波浪流式输入/思考指示器（纯 GPU graphicsLayer 绘制，零布局重排开销）。 */
+/** A text-only activity indicator. Animation invalidates drawing, never text layout or the timeline. */
+@Composable
+internal fun ActivityStatusText(
+    text: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.labelMedium,
+) {
+    val base = G.inkMuted
+    val highlight = G.ink
+    val shimmer = if (active) {
+        val transition = rememberInfiniteTransition(label = "activityText")
+        val sweep = transition.animateFloat(
+            initialValue = -0.6f,
+            targetValue = 1.6f,
+            animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
+            label = "activityTextSweep",
+        )
+        val colors = remember(base, highlight) { listOf(base, highlight, base) }
+        Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val center = size.width * sweep.value
+                val radius = size.width * 0.5f
+                if (radius > 0f) drawRect(
+                    brush = Brush.linearGradient(colors, Offset(center - radius, 0f), Offset(center + radius, 0f)),
+                    blendMode = BlendMode.SrcIn,
+                )
+            }
+    } else Modifier
+    Text(
+        text = text,
+        modifier = modifier.then(shimmer),
+        style = style,
+        fontWeight = FontWeight.Medium,
+        color = if (active) highlight else base,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
+/** Three animated dots for the running scroll-to-latest control. */
 @Composable
 fun TypingWaveDots(color: Color = G.accent, dotSize: Dp = 5.5.dp, modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "typingWave")

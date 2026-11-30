@@ -2,8 +2,6 @@ package com.galiais.agent.ui
 
 import android.content.ClipData
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -686,10 +685,7 @@ internal fun AgentMessageView(
             }
         }
         if (paced.visualStreaming && paced.visibleText.isEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TypingWaveDots(G.accent, dotSize = 5.5.dp)
-                Text("正在生成…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-            }
+            ActivityStatusText("正在回复", active = true, style = MaterialTheme.typography.bodySmall)
         } else if (!paced.visualStreaming && showFooterActions && item.text.isNotBlank()) {
             Row(
                 modifier = Modifier.padding(top = 2.dp),
@@ -998,69 +994,62 @@ fun PlanChecklistCard(
     executing: Boolean = false,
     awaitingApproval: Boolean = false,
     compact: Boolean = false,
-    onDismiss: (() -> Unit)? = null,
+    archived: Boolean = false,
 ) {
     val stats = remember(steps) { steps.computeStats() }
     val activeStep = remember(steps) {
         steps.firstOrNull { normalizePlanStepStatus(it.status) == "in_progress" }
     }
-    var open by rememberSaveable { mutableStateOf(true) }
-    val expanded = open && !compact
+    // Keep the entry compact by default; opening details is always an explicit choice.
+    // Keyboard/approval mode has its own choice so it cannot consume the input area on entry.
+    val paused = !stats.allSettled && !executing && !awaitingApproval
+    var expandedChoice by rememberSaveable(stats.allSettled, paused) { mutableStateOf(false) }
+    var compactExpanded by rememberSaveable(compact, stats.allSettled, paused) { mutableStateOf(false) }
+    val expanded = if (compact) compactExpanded else expandedChoice
     val stepList = rememberLazyListState()
     val activeIndex = steps.indexOf(activeStep)
-    LaunchedEffect(activeIndex, expanded, steps.size) {
-        if (expanded && activeIndex >= 0 && stepList.layoutInfo.visibleItemsInfo.none { it.index == activeIndex }) {
-            stepList.animateScrollToItem(activeIndex)
+    val detailText = explanation?.takeIf { it.isNotBlank() }
+    LaunchedEffect(activeIndex, expanded, steps.size, detailText) {
+        val listIndex = activeIndex + if (detailText != null) 1 else 0
+        if (expanded && activeIndex >= 0 && stepList.layoutInfo.visibleItemsInfo.none { it.index == listIndex }) {
+            stepList.animateScrollToItem(listIndex)
         }
     }
-    val animatedProgress by animateFloatAsState(
-        targetValue = stats.progress,
-        animationSpec = tween(220),
-        label = "planProgress",
-    )
-    val barColor by animateColorAsState(
-        targetValue = when {
-            stats.failed > 0 -> G.danger
-            stats.allSettled -> G.success
-            else -> G.accent
-        },
-        animationSpec = tween(220),
-        label = "planBarColor",
-    )
-    val badgeText = when {
-        stats.failed > 0 -> "步骤 ${stats.settled}/${stats.total} · 失败 ${stats.failed}"
-        stats.allSettled && stats.skipped > 0 -> "完成 ${stats.completed} · 跳过 ${stats.skipped}"
-        stats.allSettled -> "完成 ${stats.completed}/${stats.total}"
-        else -> "步骤 ${stats.settled}/${stats.total}"
+    val currentStep = (activeIndex.takeIf { it >= 0 }
+        ?: steps.indexOfFirst { normalizePlanStepStatus(it.status) !in setOf("completed", "failed", "skipped") }
+            .takeIf { it >= 0 }
+        ?: steps.lastIndex) + 1
+    val headerText = when {
+        stats.failed > 0 -> "执行步骤 ${stats.settled}/${stats.total} · 失败 ${stats.failed}"
+        stats.allSettled && stats.skipped > 0 -> "已完成 ${stats.completed}/${stats.total} · 跳过 ${stats.skipped}"
+        stats.allSettled -> "已完成 ${stats.completed}/${stats.total}"
+        archived -> "已结束 · 完成 ${stats.completed}/${stats.total}"
+        awaitingApproval -> "等待确认 · 步骤 $currentStep/${stats.total}"
+        paused -> "待继续 · 步骤 $currentStep/${stats.total}"
+        else -> "执行步骤 $currentStep/${stats.total}"
     }
-    val headerText = activeStep?.activeForm?.takeIf { it.isNotBlank() }
-        ?: focusText?.takeIf { !stats.allSettled && it.isNotBlank() }
-        ?: activeStep?.step?.takeIf { !expanded && it.isNotBlank() }
-        ?: explanation?.takeIf { it.isNotBlank() }
-        ?: if (stats.allSettled) "全部步骤已结束" else "执行步骤"
 
     Surface(
         modifier = modifier,
         shape = D.cardShape,
-        color = G.surface,
-        border = BorderStroke(
-            1.dp,
-            when {
-                stats.failed > 0 -> G.danger.copy(alpha = 0.45f)
-                activeStep != null -> G.accent.copy(alpha = 0.42f)
-                stats.allSettled -> G.success.copy(alpha = 0.35f)
-                else -> G.border
-            },
-        ),
+        color = Color.Transparent,
     ) {
         Column {
             Row(
-                modifier = Modifier.clickable(enabled = !compact) { open = !open }.padding(horizontal = 13.dp, vertical = 9.dp),
+                modifier = Modifier
+                    .testTag("plan-toggle")
+                    .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+                    .clickable(interactionSource = null, indication = null, role = Role.Button,
+                        onClickLabel = if (expanded) "收起执行步骤" else "展开执行步骤") {
+                        if (compact) compactExpanded = !expanded else expandedChoice = !expanded
+                    }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (activeStep != null && executing) {
-                    StatusProgressArc(G.accent, size = 14.dp, strokeWidth = 1.9.dp)
+                if (activeStep != null && executing && !archived) {
+                    StatusProgressArc(G.inkMuted, size = 14.dp, strokeWidth = 1.5.dp)
                 } else {
                     Icon(
                         when {
@@ -1071,154 +1060,116 @@ fun PlanChecklistCard(
                         contentDescription = null,
                         tint = when {
                             stats.failed > 0 -> G.danger
-                            stats.allSettled -> G.success
-                            else -> G.accent
+                            else -> G.inkMuted
                         },
                         modifier = Modifier.size(15.dp),
                     )
                 }
-                TagPill(
-                    badgeText,
-                    fg = when {
-                        stats.failed > 0 -> G.danger
-                        stats.allSettled -> G.success
-                        else -> G.accent
-                    },
-                    bg = when {
-                        stats.failed > 0 -> G.dangerTint
-                        stats.allSettled -> G.successTint
-                        else -> G.accentContainer
-                    },
-                )
-                Row(
+                Text(
+                    headerText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (stats.failed > 0) G.danger else G.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Text(
-                        headerText,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (activeStep != null) G.ink else G.inkMuted,
-                        fontWeight = if (activeStep != null) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (!compact) AnimatedChevron(expanded = expanded)
-                }
-                if (stats.allSettled && onDismiss != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(GaliaisIcons.Close, contentDescription = "隐藏清单", tint = G.inkSubtle, modifier = Modifier.size(13.dp))
-                    }
-                }
-            }
-            // 细进度条：平滑反映整体执行进度（含 skipped 终态统计）
-            if (expanded) Box(Modifier.fillMaxWidth().height(2.dp).background(G.surfaceSubtle)) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(animatedProgress)
-                        .height(2.dp)
-                        .background(barColor),
                 )
+                AnimatedChevron(expanded = expanded, tint = G.inkSubtle, size = 14.dp)
             }
             AnimatedExpandable(expanded = expanded) {
-                LazyColumn(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 220.dp)
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    state = stepList,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Surface(
+                    modifier = Modifier.widthIn(max = 360.dp).padding(bottom = 4.dp),
+                    shape = D.shape(12.dp),
+                    color = G.surfaceSubtle,
+                    border = BorderStroke(0.75.dp, G.border),
                 ) {
-                    itemsIndexed(steps, key = { index, step -> "${step.id ?: step.step}:$index" }) { index, step ->
-                        val display = step.displayState(executing)
-                        val isActive = display == PlanStepDisplayState.RUNNING
-                        val isPaused = display == PlanStepDisplayState.PAUSED
-                        val isDone = display == PlanStepDisplayState.COMPLETED
-                        val isFailed = display == PlanStepDisplayState.FAILED
-                        val isSkipped = display == PlanStepDisplayState.SKIPPED
-                        val statusLabel = when (display) {
-                            PlanStepDisplayState.RUNNING -> "执行中"
-                            PlanStepDisplayState.PAUSED -> if (awaitingApproval) "等待确认" else "待继续"
-                            PlanStepDisplayState.COMPLETED -> "已完成"
-                            PlanStepDisplayState.FAILED -> "失败"
-                            PlanStepDisplayState.SKIPPED -> "已跳过"
-                            PlanStepDisplayState.PENDING -> "待执行"
+                    LazyColumn(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = if (compact) 120.dp else 220.dp),
+                        state = stepList,
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (detailText != null) item(key = "plan-explanation") {
+                            Text(detailText, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { stateDescription = statusLabel }
-                                .testTag("plan-step-$index")
-                                .clip(D.shape(8.dp))
-                                .background(
+                        itemsIndexed(steps, key = { index, step -> "${step.id ?: step.step}:$index" }) { index, step ->
+                            val display = step.displayState(executing && !archived)
+                            val isActive = display == PlanStepDisplayState.RUNNING
+                            val isPaused = display == PlanStepDisplayState.PAUSED
+                            val isDone = display == PlanStepDisplayState.COMPLETED
+                            val isFailed = display == PlanStepDisplayState.FAILED
+                            val isSkipped = display == PlanStepDisplayState.SKIPPED
+                            val statusLabel = when (display) {
+                                PlanStepDisplayState.RUNNING -> "执行中"
+                                PlanStepDisplayState.PAUSED -> when {
+                                    archived -> "未完成"
+                                    awaitingApproval -> "等待确认"
+                                    else -> "待继续"
+                                }
+                                PlanStepDisplayState.COMPLETED -> "已完成"
+                                PlanStepDisplayState.FAILED -> "失败"
+                                PlanStepDisplayState.SKIPPED -> "已跳过"
+                                PlanStepDisplayState.PENDING -> "待执行"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { stateDescription = statusLabel }
+                                    .testTag("plan-step-$index"),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
                                     when {
-                                        isActive -> G.accentContainer.copy(alpha = if (G.dark) 0.25f else 0.45f)
-                                        isFailed -> G.dangerTint.copy(alpha = 0.45f)
-                                        else -> Color.Transparent
-                                    },
-                                )
-                                .padding(horizontal = 6.dp, vertical = if (isActive || isFailed) 5.dp else 2.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.padding(top = 2.dp).size(15.dp), contentAlignment = Alignment.Center) {
-                                when {
-                                    isDone -> StatusGlyph(StatusVisual.SUCCESS, G.success, size = 14.5.dp)
-                                    isActive -> StatusGlyph(StatusVisual.RUNNING, G.accent, size = 14.5.dp)
-                                    isPaused -> StatusGlyph(StatusVisual.PENDING, G.warning, size = 14.5.dp)
-                                    isFailed -> StatusGlyph(StatusVisual.DANGER, G.danger, size = 14.5.dp)
-                                    isSkipped -> StatusGlyph(StatusVisual.SKIPPED, G.inkSubtle, size = 14.5.dp)
-                                    else -> StatusGlyph(StatusVisual.PENDING, G.borderStrong, size = 14.5.dp)
-                                }
-                            }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(
-                                    "${index + 1}. ${step.step}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                    textDecoration = if (isDone || isSkipped) TextDecoration.LineThrough else TextDecoration.None,
-                                    color = when {
-                                        isFailed -> G.danger
-                                        isDone || isSkipped -> G.inkMuted
-                                        else -> G.ink
-                                    },
-                                )
-                                if (isActive && !step.activeForm.isNullOrBlank() && step.activeForm != step.step) {
-                                    Text(
-                                        step.activeForm,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = G.accent,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (isPaused) {
-                                TagPill(statusLabel, fg = G.warning, bg = G.warningTint)
-                            } else if (isSkipped) {
-                                TagPill("已跳过", fg = G.inkSubtle, bg = G.surfaceSubtle, border = G.border)
-                            } else if (isFailed) {
-                                TagPill("失败", fg = G.danger, bg = G.dangerTint)
-                            } else {
-                                step.priority?.takeIf { it.isNotBlank() }?.let { prio ->
-                                    val prioLabel = when (prio.lowercase()) {
-                                        "high", "urgent" -> "高"
-                                        "medium", "normal" -> "中"
-                                        "low" -> "低"
-                                        else -> prio.take(10)
+                                        isDone -> StatusGlyph(StatusVisual.SUCCESS, G.inkMuted, size = 16.dp)
+                                        isActive -> StatusGlyph(StatusVisual.RUNNING, G.ink, size = 16.dp)
+                                        isPaused -> StatusGlyph(StatusVisual.PENDING, G.inkMuted, size = 16.dp)
+                                        isFailed -> StatusGlyph(StatusVisual.DANGER, G.danger, size = 16.dp)
+                                        isSkipped -> StatusGlyph(StatusVisual.SKIPPED, G.inkSubtle, size = 16.dp)
+                                        else -> StatusGlyph(StatusVisual.PENDING, G.inkSubtle, size = 16.dp)
                                     }
-                                    TagPill(
-                                        prioLabel,
-                                        fg = if (prio.equals("high", true)) G.warning else G.inkSubtle,
-                                        bg = if (prio.equals("high", true)) G.warningTint else G.surfaceSubtle,
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        step.step,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                                        color = when {
+                                            isFailed -> G.danger
+                                            isDone || isSkipped -> G.inkMuted
+                                            else -> G.ink
+                                        },
                                     )
+                                    val activeDetail = if (isActive) step.activeForm?.takeIf { it.isNotBlank() }
+                                        ?: focusText?.takeIf { it.isNotBlank() } else null
+                                    if (activeDetail != null && activeDetail != step.step) {
+                                        Text(
+                                            activeDetail,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = G.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (isPaused || isSkipped || isFailed) {
+                                    Text(statusLabel, style = MaterialTheme.typography.labelSmall,
+                                        color = if (isFailed) G.danger else G.inkMuted)
+                                } else {
+                                    step.priority?.takeIf { it.isNotBlank() }?.let { prio ->
+                                        val prioLabel = when (prio.lowercase()) {
+                                            "high", "urgent" -> "高"
+                                            "medium", "normal" -> "中"
+                                            "low" -> "低"
+                                            else -> prio.take(10)
+                                        }
+                                        Text(
+                                            prioLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = G.inkMuted,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1323,6 +1274,7 @@ fun InteractionReceiptCard(item: TimelineItem.InteractionReceipt) {
 @Composable
 private fun ThinkingHeaderText(
     streaming: Boolean,
+    awaitingApproval: Boolean,
     startedAtMs: Long?,
     previewTitle: String?,
     doneElapsed: String?,
@@ -1331,38 +1283,35 @@ private fun ThinkingHeaderText(
     var liveElapsedMs by remember(streaming, startedAtMs) {
         mutableStateOf(startedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L)
     }
-    LaunchedEffect(streaming, startedAtMs) {
-        if (!streaming || startedAtMs == null) return@LaunchedEffect
+    LaunchedEffect(streaming, awaitingApproval, startedAtMs) {
+        if (!streaming || awaitingApproval || startedAtMs == null) return@LaunchedEffect
         while (true) {
             liveElapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
             delay(1000)
         }
     }
     val label = if (streaming) {
-        val head = previewTitle?.take(26) ?: "正在思考"
+        val head = if (awaitingApproval) "等待确认" else previewTitle ?: "正在思考"
         val liveSec = liveElapsedMs.takeIf { it >= 1000L }?.let(::formatTurnDuration)
-        if (liveSec != null) "$head · $liveSec" else "$head…"
+        if (liveSec != null && !awaitingApproval) "$head · $liveSec" else head
     } else {
         val base = doneElapsed?.let { "已思考 $it" } ?: "推理过程"
         val titleHint = previewTitle?.take(22)
         if (!titleHint.isNullOrBlank()) "$base · $titleHint" else base
     }
-    Text(
+    ActivityStatusText(
         text = label,
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = if (streaming) FontWeight.SemiBold else FontWeight.Medium,
-        color = if (streaming) G.ink else G.inkMuted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        active = streaming && !awaitingApproval,
         modifier = modifier,
     )
 }
 
 @Composable
-internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean) {
+internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean, awaitingApproval: Boolean = false) {
     val summary = item.summaryText.trim()
     if (summary.isBlank() && !item.streaming) return
     val preview = remember(summary, item.streaming) { reasoningPreview(summary, item.streaming) }
+    val liveTitle = remember(summary, preview.title) { reasoningActivityLabel(summary, preview.title) }
     var expanded by rememberSaveable(item.id) { mutableStateOf(initiallyOpen) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -1391,17 +1340,16 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            if (item.streaming) {
-                TypingWaveDots(if (item.summaryParts != null) G.codex else G.accent, dotSize = 4.5.dp)
-            } else {
+            if (!item.streaming) {
                 Icon(GaliaisIcons.Lightbulb, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.dp))
             }
             ThinkingHeaderText(
                 streaming = item.streaming,
+                awaitingApproval = awaitingApproval,
                 startedAtMs = item.startedAtMs,
-                previewTitle = preview.title,
+                previewTitle = if (item.streaming) liveTitle else preview.title,
                 doneElapsed = doneElapsed,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f, fill = false).testTag("thinking-status-${item.id}"),
             )
             if (!item.streaming && hasBody) {
                 AnimatedChevron(expanded = expanded, tint = G.inkSubtle, size = 14.dp)
@@ -1409,7 +1357,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
         }
         AnimatedExpandable(expanded = showBody) {
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 1.dp),
                 shape = D.shape(11.dp),
                 color = G.surfaceSubtle.copy(alpha = if (G.dark) 0.52f else 0.62f),
                 border = BorderStroke(
@@ -1431,7 +1379,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean)
                                 else mod.heightIn(max = 320.dp).verticalScroll(scroll)
                             },
                     ) {
-                        Markdown(effectiveBody, compact = true, sourceItemId = item.id, streaming = item.streaming)
+                        Markdown(effectiveBody, compact = true, sourceItemId = item.id, streaming = item.streaming && !awaitingApproval)
                     }
                     if (!item.streaming && hasBody) {
                         Row(

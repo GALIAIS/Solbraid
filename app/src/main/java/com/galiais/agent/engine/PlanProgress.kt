@@ -51,6 +51,31 @@ fun List<PlanStep>.advancePlanFocus(name: String, activeForm: String?, priority:
 
 enum class PlanStepDisplayState { PENDING, RUNNING, PAUSED, COMPLETED, FAILED, SKIPPED }
 
+internal fun List<PlanStep>.hasEnded(): Boolean = isNotEmpty() && all {
+    normalizePlanStepStatus(it.status) in setOf("completed", "failed", "skipped")
+}
+
+internal val ConversationState.hasLiveExecutionPlan: Boolean
+    get() = running && plan.isNotEmpty() && !plan.hasEnded()
+
+/** Ended progress belongs to the turn, never to the next turn's composer. */
+internal fun ConversationState.finalizeExecutionPlan(previous: ConversationState, restoringHistory: Boolean = false): ConversationState {
+    if (!restoringHistory && running && !previous.running && plan === previous.plan) {
+        return copy(plan = emptyList(), planExplanation = null)
+    }
+    if (plan === previous.plan && running == previous.running) return this
+    val endedTurn = previous.running && !running
+    val steps = if (endedTurn && plan.isEmpty()) previous.plan else plan
+    if (steps.isEmpty() || (running && !steps.hasEnded())) return this
+    val index = items.indexOfLast { it is TimelineItem.UserMessage }
+    val user = items.getOrNull(index) as? TimelineItem.UserMessage ?: return this
+    // A history reload can contain an older provider-side task snapshot.
+    if ((restoringHistory || !previous.loaded) && !running && !previous.running && user.executionPlan != null) return this
+    val output = ExecutionPlanOutput(steps.toList(), if (endedTurn && plan.isEmpty()) previous.planExplanation else planExplanation)
+    if (user.executionPlan == output) return this
+    return copy(items = items.toMutableList().also { it[index] = user.copy(executionPlan = output) })
+}
+
 fun PlanStep.displayState(executing: Boolean): PlanStepDisplayState = when (normalizePlanStepStatus(status)) {
     "completed" -> PlanStepDisplayState.COMPLETED
     "in_progress" -> if (executing) PlanStepDisplayState.RUNNING else PlanStepDisplayState.PAUSED

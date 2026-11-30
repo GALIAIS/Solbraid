@@ -1,0 +1,194 @@
+package com.galiais.agent.acceptance
+
+import android.graphics.Bitmap
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.galiais.agent.GaliaisApplication
+import com.galiais.agent.engine.*
+import com.galiais.agent.ui.ChatScreen
+import com.galiais.agent.ui.GaliaisTheme
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TestWatcher
+import org.junit.runner.Description
+import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+
+/** Exercises activity transitions and the scroll control on the production chat screen. */
+@RunWith(AndroidJUnit4::class)
+class ActivityStatusAcceptanceTest {
+    @get:Rule(order = 1) val evidence = object : TestWatcher() {
+        override fun failed(error: Throwable, description: Description) {
+            runCatching { screenshot("${description.methodName}-failure") }
+            DeviceEvidence.write("${description.methodName}-failure.txt", error.stackTraceToString().toByteArray(), "text/plain")
+        }
+    }
+    @get:Rule(order = 0) val compose = createAndroidComposeRule<ChatAcceptanceActivity>()
+    private lateinit var app: GaliaisApplication
+    private lateinit var fixture: ProtocolFixture
+    private lateinit var key: ConversationKey
+    private val header = "trace-status-status-user"
+    private val thinking = "thinking-status-reason"
+
+    @After fun close() { if (::fixture.isInitialized) fixture.close() }
+    @Test fun codexActivityStatus() = verify(EngineKind.CODEX)
+    @Test fun claudeActivityStatus() = verify(EngineKind.CLAUDE)
+    @Test fun antigravityActivityStatus() = verify(EngineKind.of("antigravity"))
+
+    private fun start(kind: EngineKind, history: List<TimelineItem> = emptyList()) {
+        compose.mainClock.autoAdvance = false
+        app = compose.activity.application as GaliaisApplication
+        key = ConversationKey(kind, "activity-status-${kind.id}")
+        compose.runOnUiThread {
+            app.conversations.conversations.value.keys.toList().forEach(app.conversations::remove)
+            fixture = ProtocolFixture(app)
+            app.settings.trust(app.filesDir.path)
+            app.conversations.update(key) { it.copy(
+                summary = it.summary.copy(title = "${kind.label} activity status", cwd = app.filesDir.path),
+                loaded = true, running = true, activeTurnId = "status-turn", focusText = "执行既定计划",
+                items = history + listOf(TimelineItem.UserMessage("status-user", "检查当前任务的状态变化。"),
+                    TimelineItem.Reasoning("reason", "**分析执行流程**\n检查状态更新的位置。", streaming = true)),
+            ) }
+        }
+        compose.setContent {
+            GaliaisTheme(dark = false) { ChatScreen(app, key, SnackbarHostState(), onBack = {}, onOpenConversation = {}) }
+        }
+        settle()
+    }
+
+    private fun verify(kind: EngineKind) {
+        start(kind)
+        node(header).assertTextEquals("分析执行流程")
+        node(thinking).assertTextEquals("分析执行流程")
+        animation(header, moving = true)
+        animation(thinking, moving = true)
+        screenshot("${kind.id}-thinking-status")
+        update { it.copy(items = it.items.map { item ->
+            if (item is TimelineItem.Reasoning) item.copy(text = "定位状态同步边界") else item
+        }) }
+        node(header).assertTextEquals("定位状态同步边界")
+        node(thinking).assertTextEquals("定位状态同步边界")
+
+        requestApproval()
+        node(header).assertTextEquals("等待确认")
+        animation(header, moving = false)
+        animation(thinking, moving = false)
+        compose.onNodeWithText("允许本次").performClick()
+        settle()
+        node(header).assertTextEquals("定位状态同步边界")
+        animation(header, moving = true)
+
+        update { it.copy(items = it.items.map { item ->
+            if (item is TimelineItem.Reasoning) item.copy(streaming = false) else item
+        } + TimelineItem.CommandRun("command", "cat README.md", app.filesDir.path, "", null, ItemStatus.RUNNING)
+            + TimelineItem.ToolCall("trailing", "read_file", "{}", "Done", ItemStatus.COMPLETED)) }
+        node(header).assertTextEquals("正在读取文件")
+        animation(thinking, moving = false)
+        screenshot("${kind.id}-tool-status")
+        update { it.copy(items = it.items.map { item ->
+            if (item is TimelineItem.CommandRun) item.copy(status = ItemStatus.COMPLETED, exitCode = 0) else item
+        } + TimelineItem.AgentMessage("answer", "本轮已完成", streaming = true, phase = "final_answer")) }
+        node(header).assertTextEquals("正在回复")
+        update { it.copy(running = false, items = it.items.map { item -> item.finishStreaming(100L) }) }
+        node(header).assertTextEquals("执行过程")
+        animation(header, moving = false)
+        // An interrupted provider may leave an old streaming flag in its last item.
+        update { it.copy(items = it.items.filterNot { item -> item is TimelineItem.AgentMessage }.map { item ->
+            if (item is TimelineItem.Reasoning) item.copy(streaming = true) else item
+        }) }
+        animation(header, moving = false)
+        animation(thinking, moving = false)
+        DeviceEvidence.write("${kind.id}-activity-status-passed.json", JSONObject().put("engine", kind.id)
+            .put("summaryUpdates", true).put("toolUpdates", true).put("approvalPausesAnimation", true)
+            .put("completedReasoningStatic", true).put("completedAndInterruptedTurnStatic", true)
+            .toString(2).toByteArray(), "application/json")
+    }
+
+    @Test fun runningScrollControlUsesDotsAndStillScrollsToTheLatestMessage() {
+        val history = (0 until 20).flatMap { index -> listOf(
+            TimelineItem.UserMessage("old-user-$index", "历史任务 $index"),
+            TimelineItem.AgentMessage("old-answer-$index", "历史任务 $index 已完成。\n".repeat(5), phase = "final_answer"),
+        ) }
+        start(EngineKind.CODEX, history)
+        compose.onNodeWithTag("chat-timeline").performTouchInput {
+            swipeDown(startY = height * 0.25f, endY = height * 0.65f, durationMillis = 400)
+        }
+        settle()
+        node("scroll-running-dots").assertIsDisplayed()
+        node("scroll-idle-arrow").assertDoesNotExist()
+        animation("scroll-running-dots", moving = true)
+        screenshot("running-scroll-dots")
+        compose.onNodeWithTag("scroll-to-latest").performClick()
+        settle()
+        node(thinking).assertIsDisplayed()
+        compose.onNodeWithTag("scroll-to-latest").assertDoesNotExist()
+        compose.onNodeWithTag("chat-timeline").performTouchInput {
+            swipeDown(startY = height * 0.25f, endY = height * 0.65f, durationMillis = 400)
+        }
+        settle()
+        update { it.copy(running = false, items = it.items.map { item -> item.finishStreaming(100L) }
+            + TimelineItem.AgentMessage("answer", "本轮已完成", phase = "final_answer")) }
+        node("scroll-idle-arrow").assertIsDisplayed()
+        node("scroll-running-dots").assertDoesNotExist()
+        animation("scroll-idle-arrow", moving = false)
+        compose.onNodeWithTag("scroll-to-latest").performClick()
+        settle()
+        compose.onNodeWithText("本轮已完成").assertIsDisplayed()
+        compose.onNodeWithTag("scroll-to-latest").assertDoesNotExist()
+        DeviceEvidence.write("scroll-control-passed.json", JSONObject().put("runningDots", true)
+            .put("completedArrow", true).put("bothStatesScrollToLatest", true).toString(2).toByteArray(), "application/json")
+    }
+
+    private fun requestApproval() {
+        val params = JSONObject()
+        val method = when (key.engine.id) {
+            "codex" -> {
+                params.put("threadId", key.id).put("command", "pwd").put("cwd", app.filesDir.path)
+                "item/commandExecution/requestApproval"
+            }
+            "claude" -> {
+                params.put("sessionId", key.id).put("kind", "permission").put("toolName", "Bash")
+                    .put("input", JSONObject().put("command", "pwd"))
+                "galiais/userRequest"
+            }
+            else -> {
+                params.put("agentId", key.engine.id).put("sessionId", key.id)
+                    .put("toolCall", JSONObject().put("title", "Read workspace").put("kind", "read"))
+                    .put("options", JSONArray().put(JSONObject().put("optionId", "once").put("name", "允许本次").put("kind", "allow_once")))
+                "agent/requestPermission"
+            }
+        }
+        compose.runOnUiThread { fixture.emit(key.engine, JSONObject().put("id", "status-approval").put("method", method).put("params", params)) }
+        settle()
+    }
+
+    private fun update(change: (ConversationState) -> ConversationState) {
+        compose.runOnUiThread { app.conversations.update(key, block = change) }
+        settle()
+    }
+    private fun node(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
+    private fun settle() { compose.mainClock.advanceTimeBy(1200); compose.waitForIdle() }
+    private fun animation(tag: String, moving: Boolean) {
+        val first = node(tag).captureToImage().asAndroidBitmap()
+        var changed = false
+        repeat(5) {
+            compose.mainClock.advanceTimeBy(260)
+            compose.waitForIdle()
+            changed = changed || !first.sameAs(node(tag).captureToImage().asAndroidBitmap())
+        }
+        assertEquals("Unexpected animation state for $tag", moving, changed)
+    }
+    private fun screenshot(name: String) {
+        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: error("Screenshot unavailable")
+        val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        DeviceEvidence.write("$name.png", bytes, "image/png")
+    }
+}
