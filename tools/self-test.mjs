@@ -4383,6 +4383,7 @@ await testComputerUseEndToEnd();
 await testToolchainAndDepsHub();
 await testMermaidCycleAndShapes();
 await testExtensionSyncClaudeHooks();
+await import("./test-hook-command.mjs");
 await testAcpDriver();
 await testAntigravityResilienceAndWatchdog();
 await testAntigravityCustomSettings();
