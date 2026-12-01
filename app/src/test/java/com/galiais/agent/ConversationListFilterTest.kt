@@ -1,0 +1,480 @@
+package com.galiais.agent
+
+import com.galiais.agent.engine.ConversationKey
+import com.galiais.agent.engine.ConversationSummary
+import com.galiais.agent.engine.EngineKind
+import com.galiais.agent.ui.ConversationFilterChip
+import com.galiais.agent.ui.FILTER_ACTIVE
+import com.galiais.agent.ui.FILTER_ALL
+import com.galiais.agent.ui.buildConversationFilterChips
+import com.galiais.agent.ui.engineFilterKey
+import com.galiais.agent.ui.ensureSelectedFilterChip
+import com.galiais.agent.ui.filterConversations
+import com.galiais.agent.ui.groupConversationsByProject
+import com.galiais.agent.ui.shouldShowConversationFilterBar
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ConversationListFilterTest {
+    @Test
+    fun emptyWorkspaceAlwaysHasOnlyAllChip() {
+        assertEquals(
+            listOf(ConversationFilterChip(FILTER_ALL, "全部", 0)),
+            buildConversationFilterChips(emptyList(), setOf(ConversationKey(EngineKind.CODEX, "missing"))),
+        )
+    }
+
+    @Test
+    fun singleIdleEngineHidesRedundantEngineAndActiveChips() {
+        val sessions = listOf(summary("one"), summary("two"), summary("three"))
+
+        assertEquals(
+            listOf(ConversationFilterChip(FILTER_ALL, "全部", 3)),
+            buildConversationFilterChips(sessions, setOf(ConversationKey(EngineKind.CODEX, "missing"))),
+        )
+    }
+
+    @Test
+    fun allFilterShowsBarOnlyForAtLeastThreeSessionsWithOtherChips() {
+        val sessions = listOf(summary("codex-one"), summary("codex-two"), summary("claude", EngineKind.CLAUDE))
+        val chips = buildConversationFilterChips(sessions, emptySet())
+
+        assertTrue(shouldShowConversationFilterBar(3, chips, FILTER_ALL))
+        assertFalse(shouldShowConversationFilterBar(2, chips, FILTER_ALL))
+        assertFalse(shouldShowConversationFilterBar(3, chips.take(1), FILTER_ALL))
+        assertFalse(shouldShowConversationFilterBar(0, buildConversationFilterChips(emptyList(), emptySet()), FILTER_ALL))
+    }
+
+    @Test
+    fun selectedEngineKeepsBarAndAllResetWhenDeletionLeavesTwoSessions() {
+        val codex = summary("codex-one")
+        val deleted = summary("codex-two")
+        val claude = summary("claude", EngineKind.CLAUDE)
+        val sessions = listOf(codex, deleted, claude)
+        val selected = engineFilterKey("codex")
+        val before = buildConversationFilterChips(sessions, emptySet(), selected)
+
+        assertTrue(shouldShowConversationFilterBar(3, before, selected))
+        val remaining = sessions.filterNot { it.key == deleted.key }
+        val after = ensureSelectedFilterChip(buildConversationFilterChips(remaining, emptySet(), selected), selected)
+
+        assertTrue(shouldShowConversationFilterBar(2, after, selected))
+        assertEquals(ConversationFilterChip(FILTER_ALL, "全部", 2), after.first())
+        assertEquals(ConversationFilterChip(selected, "Codex", 1), after.single { it.key == selected })
+        assertEquals(listOf(codex), filterConversations(remaining, selected, "", emptySet()))
+        assertEquals(remaining, filterConversations(remaining, after.first().key, "", emptySet()))
+    }
+
+    @Test
+    fun deletedSelectedEngineKeepsZeroCountChipNextToAllReset() {
+        val codex = summary("codex-one")
+        val otherCodex = summary("codex-two")
+        val deleted = summary("claude", EngineKind.CLAUDE)
+        val sessions = listOf(codex, otherCodex, deleted)
+        val selected = engineFilterKey("claude")
+
+        assertEquals(1, buildConversationFilterChips(sessions, emptySet(), selected).single { it.key == selected }.count)
+        val remaining = sessions.filterNot { it.key == deleted.key }
+        val baseChips = buildConversationFilterChips(remaining, emptySet(), selected)
+        assertFalse(baseChips.any { it.key == selected })
+        val chips = ensureSelectedFilterChip(baseChips, selected)
+
+        assertEquals(
+            listOf(
+                ConversationFilterChip(FILTER_ALL, "全部", 2),
+                ConversationFilterChip(selected, "Claude Code", 0),
+            ),
+            chips,
+        )
+        assertTrue(shouldShowConversationFilterBar(2, chips, selected))
+        assertTrue(filterConversations(remaining, selected, "", emptySet()).isEmpty())
+        assertEquals(remaining, filterConversations(remaining, chips.first().key, "", emptySet()))
+        assertFalse(shouldShowConversationFilterBar(2, buildConversationFilterChips(remaining, emptySet()), FILTER_ALL))
+    }
+
+    @Test
+    fun selectedActiveChipRemainsAfterLastRunningTaskOrApprovalFinishes() {
+        val idle = summary("idle")
+        val running = summary("running", running = true)
+        val pending = summary("pending", EngineKind.CLAUDE)
+        val cases = listOf(
+            listOf(running, idle) to emptySet<ConversationKey>(),
+            listOf(pending, idle) to setOf(pending.key),
+        )
+
+        cases.forEach { (sessions, pendingKeys) ->
+            val before = buildConversationFilterChips(sessions, pendingKeys, FILTER_ACTIVE)
+            assertEquals(1, before.single { it.key == FILTER_ACTIVE }.count)
+            val finished = sessions.map { it.copy(running = false) }
+            val baseChips = buildConversationFilterChips(finished, emptySet(), FILTER_ACTIVE)
+            assertFalse(baseChips.any { it.key == FILTER_ACTIVE })
+            val chips = ensureSelectedFilterChip(baseChips, FILTER_ACTIVE)
+
+            assertEquals(ConversationFilterChip(FILTER_ALL, "全部", 2), chips.first())
+            assertEquals(ConversationFilterChip(FILTER_ACTIVE, "进行中", 0), chips[1])
+            assertTrue(shouldShowConversationFilterBar(2, chips, FILTER_ACTIVE))
+            assertTrue(filterConversations(finished, FILTER_ACTIVE, "", emptySet()).isEmpty())
+            assertEquals(finished, filterConversations(finished, chips.first().key, "", emptySet()))
+        }
+    }
+
+    @Test
+    fun selectedEngineKeepsItsCountWhenOnlyOneIdleEngineRemains() {
+        val sessions = listOf(summary("one"), summary("two"))
+        val selected = engineFilterKey("codex")
+        val chips = ensureSelectedFilterChip(buildConversationFilterChips(sessions, emptySet(), selected), selected)
+
+        assertEquals(
+            listOf(
+                ConversationFilterChip(FILTER_ALL, "全部", 2),
+                ConversationFilterChip(selected, "Codex", 2),
+            ),
+            chips,
+        )
+        assertTrue(shouldShowConversationFilterBar(2, chips, selected))
+    }
+
+    @Test
+    fun selectedFilterRetainsResetEvenWhenWorkspaceBecomesEmpty() {
+        val baseChips = buildConversationFilterChips(emptyList(), emptySet())
+
+        listOf(FILTER_ACTIVE, engineFilterKey("claude"), engineFilterKey("vendor:agent/preview")).forEach { selected ->
+            val chips = ensureSelectedFilterChip(baseChips, selected)
+
+            assertTrue(shouldShowConversationFilterBar(0, chips, selected))
+            assertEquals(ConversationFilterChip(FILTER_ALL, "全部", 0), chips.first())
+            assertEquals(listOf(FILTER_ALL, selected), chips.map { it.key })
+            assertEquals(0, chips[1].count)
+            assertFalse(chips[1].emphasizeWarning)
+        }
+    }
+
+    @Test
+    fun existingSelectedChipKeepsLabelCountAndWarningWithoutDuplicates() {
+        val custom = EngineKind("vendor:agent/preview", "Custom Agent")
+        val pending = summary("pending", custom)
+        val chips = buildConversationFilterChips(listOf(pending), setOf(pending.key))
+
+        listOf(FILTER_ALL, FILTER_ACTIVE, engineFilterKey(custom.id)).forEach { selected ->
+            assertSame(chips, ensureSelectedFilterChip(chips, selected))
+        }
+        assertTrue(chips.single { it.key == FILTER_ACTIVE }.emphasizeWarning)
+    }
+
+    @Test
+    fun singleRunningEngineShowsActiveAndEngineChipsWithoutWarning() {
+        val sessions = listOf(summary("running", running = true), summary("idle"))
+
+        assertEquals(
+            listOf(
+                ConversationFilterChip(FILTER_ALL, "全部", 2),
+                ConversationFilterChip(FILTER_ACTIVE, "进行中", 1),
+                ConversationFilterChip(engineFilterKey("codex"), "Codex", 2),
+            ),
+            buildConversationFilterChips(sessions, emptySet()),
+        )
+    }
+
+    @Test
+    fun pendingApprovalAloneMakesConversationActiveAndEmphasizesWarning() {
+        val pending = summary("pending", engine = EngineKind.CLAUDE)
+
+        assertEquals(
+            listOf(
+                ConversationFilterChip(FILTER_ALL, "全部", 1),
+                ConversationFilterChip(FILTER_ACTIVE, "进行中", 1, emphasizeWarning = true),
+                ConversationFilterChip(engineFilterKey("claude"), "Claude Code", 1),
+            ),
+            buildConversationFilterChips(listOf(pending, pending.copy(title = "Duplicate")), setOf(pending.key)),
+        )
+    }
+
+    @Test
+    fun activeCountIncludesRunningOrPendingWithoutDoubleCounting() {
+        val running = summary("running", running = true)
+        val pending = summary("pending", engine = EngineKind.CLAUDE)
+        val both = summary("both", running = true)
+        val sessions = listOf(running, pending, both, summary("idle"), both.copy(title = "Duplicate"))
+        val pendingKeys = setOf(pending.key, both.key, ConversationKey(EngineKind.CODEX, "missing"))
+
+        val chips = buildConversationFilterChips(sessions, pendingKeys)
+
+        assertEquals(ConversationFilterChip(FILTER_ALL, "全部", 4), chips.first())
+        assertEquals(ConversationFilterChip(FILTER_ACTIVE, "进行中", 3, emphasizeWarning = true), chips[1])
+        assertEquals(3, chips.single { it.key == engineFilterKey("codex") }.count)
+        assertEquals(listOf(running, pending, both), filterConversations(sessions, FILTER_ACTIVE, "", pendingKeys))
+    }
+
+    @Test
+    fun unrelatedPendingRequestsDoNotEmphasizeRunningChip() {
+        val running = summary("running", running = true)
+        val chips = buildConversationFilterChips(
+            listOf(running),
+            setOf(ConversationKey(EngineKind.CLAUDE, running.key.id)),
+        )
+
+        assertFalse(chips.single { it.key == FILTER_ACTIVE }.emphasizeWarning)
+    }
+
+    @Test
+    fun engineChipsPutBuiltinsFirstThenSortCustomLabelsIgnoringCase() {
+        val alpha = EngineKind("z-custom", "alpha Agent")
+        val beta = EngineKind("a-custom", "Beta Agent")
+        val zeta = EngineKind("m-custom", "zeta Agent")
+        val antigravity = EngineKind("antigravity", "Antigravity")
+        val sessions = listOf(
+            summary("zeta", engine = zeta),
+            summary("agy", engine = antigravity),
+            summary("claude", engine = EngineKind.CLAUDE),
+            summary("beta", engine = beta),
+            summary("codex-one"),
+            summary("alpha", engine = alpha),
+            summary("codex-two"),
+        )
+
+        assertEquals(
+            listOf(
+                ConversationFilterChip(FILTER_ALL, "全部", 7),
+                ConversationFilterChip(engineFilterKey("codex"), "Codex", 2),
+                ConversationFilterChip(engineFilterKey("claude"), "Claude Code", 1),
+                ConversationFilterChip(engineFilterKey("antigravity"), "Antigravity", 1),
+                ConversationFilterChip(engineFilterKey(alpha.id), alpha.label, 1),
+                ConversationFilterChip(engineFilterKey(beta.id), beta.label, 1),
+                ConversationFilterChip(engineFilterKey(zeta.id), zeta.label, 1),
+            ),
+            buildConversationFilterChips(sessions, emptySet()),
+        )
+    }
+
+    @Test
+    fun distinctEngineIdsWithSameLabelStaySeparateAndHaveStableOrder() {
+        val first = EngineKind("custom-a", "Shared label")
+        val second = EngineKind("custom-b", "Shared label")
+        val sessions = listOf(summary("same-id", second), summary("same-id", first))
+
+        assertEquals(
+            listOf(FILTER_ALL, engineFilterKey(first.id), engineFilterKey(second.id)),
+            buildConversationFilterChips(sessions, emptySet()).map { it.key },
+        )
+        assertEquals(listOf(sessions[1]), filterConversations(sessions, engineFilterKey(first.id), "", emptySet()))
+    }
+
+    @Test
+    fun duplicateRoutesKeepFirstSnapshotBeforeCountingFilteringOrSearching() {
+        val first = summary("same-id", title = "Original title")
+        val duplicate = first.copy(title = "Duplicate title", running = true, cwd = "/duplicate")
+        val otherEngine = summary("same-id", engine = EngineKind.CLAUDE)
+        val sessions = listOf(first, duplicate, otherEngine, otherEngine.copy(preview = "Duplicate"))
+
+        val chips = buildConversationFilterChips(sessions, emptySet())
+        assertEquals(listOf(2, 1, 1), chips.map { it.count })
+        assertFalse(chips.any { it.key == FILTER_ACTIVE })
+        val filtered = filterConversations(sessions, FILTER_ALL, "", emptySet())
+        assertEquals(listOf(first, otherEngine), filtered)
+        assertSame(first, filtered[0])
+        assertSame(otherEngine, filtered[1])
+        assertTrue(filterConversations(sessions, FILTER_ACTIVE, "", emptySet()).isEmpty())
+        assertTrue(filterConversations(sessions, FILTER_ALL, "duplicate", emptySet()).isEmpty())
+    }
+
+    @Test
+    fun duplicateRoutesDoNotCreateExtraEngineChipsWhenLabelsChange() {
+        val first = summary("same-id")
+        val renamedEngine = first.copy(key = ConversationKey(EngineKind("codex", "Renamed Codex"), first.key.id))
+
+        assertEquals(
+            listOf(ConversationFilterChip(FILTER_ALL, "全部", 1)),
+            buildConversationFilterChips(listOf(first, renamedEngine), emptySet()),
+        )
+    }
+
+    @Test
+    fun combinedEngineAndQueryMatchesEverySearchableFieldIgnoringCase() {
+        val engine = EngineKind("custom-search", "Search Agent")
+        val base = summary("target", engine = engine)
+        val cases = listOf(
+            "title" to base.copy(title = "Fix Needle handling"),
+            "preview" to base.copy(preview = "Found a NeEdLe in history"),
+            "cwd" to base.copy(cwd = "/workspace/NEEDLE/project"),
+            "tag" to base.copy(tag = "release-Needle"),
+            "gitBranch" to base.copy(gitBranch = "feature/needLE"),
+            "engine label" to base.copy(key = ConversationKey(engine.copy(label = "Needle Agent"), base.key.id)),
+        )
+        val wrongEngine = summary("other-engine", title = "Needle", running = true)
+        val noMatch = summary("no-match", engine = engine)
+
+        cases.forEach { (field, matching) ->
+            assertEquals(
+                "Combined filter must match $field and exclude other engines",
+                listOf(matching),
+                filterConversations(
+                    listOf(wrongEngine, noMatch, matching, matching.copy(title = "Duplicate")),
+                    engineFilterKey(engine.id),
+                    "  nEeDlE  ",
+                    emptySet(),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun activeFilterAndQueryMustBothMatch() {
+        val running = summary("running", title = "Release fix", running = true)
+        val pending = summary("pending", preview = "RELEASE notes")
+        val idle = summary("idle", title = "Release task")
+        val differentQuery = summary("other", title = "Other task", running = true)
+
+        assertEquals(
+            listOf(running, pending),
+            filterConversations(listOf(running, pending, idle, differentQuery), FILTER_ACTIVE, "release", setOf(pending.key)),
+        )
+    }
+
+    @Test
+    fun unknownFilterFallsBackToAllAndStillAppliesQueryAndDeduplication() {
+        val codex = summary("codex", title = "Match this")
+        val claude = summary("claude", engine = EngineKind.CLAUDE, preview = "MATCH this too")
+        val sessions = listOf(codex, summary("unrelated"), claude, codex.copy(title = "Duplicate"))
+
+        assertEquals(listOf(codex, claude), filterConversations(sessions, "removed-filter", "match", emptySet()))
+        assertEquals(
+            filterConversations(sessions, FILTER_ALL, "", emptySet()),
+            filterConversations(sessions, "removed-filter", "", emptySet()),
+        )
+    }
+
+    @Test
+    fun whitespaceQueryAndMissingOptionalMetadataAreHandled() {
+        val session = summary("empty-metadata", title = "", preview = "", cwd = null)
+
+        assertEquals(listOf(session), filterConversations(listOf(session), FILTER_ALL, " \n\t ", emptySet()))
+        assertTrue(filterConversations(listOf(session), FILTER_ALL, "absent", emptySet()).isEmpty())
+        assertTrue(filterConversations(listOf(session), FILTER_ACTIVE, "", emptySet()).isEmpty())
+        assertTrue(filterConversations(listOf(session), engineFilterKey("unknown-engine"), "", emptySet()).isEmpty())
+        assertTrue(filterConversations(emptyList(), FILTER_ALL, "anything", emptySet()).isEmpty())
+    }
+
+    @Test
+    fun engineFilterUsesFullEngineIdIncludingPunctuation() {
+        val engine = EngineKind("vendor:agent/preview", "Custom Agent")
+        val target = summary("same-id", engine)
+        val other = summary("same-id")
+
+        assertEquals("engine:vendor:agent/preview", engineFilterKey(engine.id))
+        assertEquals(listOf(target), filterConversations(listOf(other, target), engineFilterKey(engine.id), "", emptySet()))
+    }
+
+    @Test
+    fun projectGroupsKeepConfiguredOrderThenFirstDiscoveredOrder() {
+        val discoveredZ = summary("discovered-z", cwd = " /discovered/z/// ")
+        val configuredA = summary("configured-a", cwd = "/projects/a/")
+        val discoveredA = summary("discovered-a", cwd = "/discovered/a")
+        val configuredZ = summary("configured-z", cwd = "/projects/z")
+
+        val groups = groupConversationsByProject(
+            listOf(discoveredZ, configuredA, discoveredA, configuredZ),
+            listOf(" /projects/z// ", "/empty", "/projects/a", "/projects/z/"),
+            activeFilterOrSearch = false,
+            unassignedProjectKey = UNASSIGNED,
+        )
+
+        assertEquals(
+            listOf(
+                "/projects/z" to listOf(configuredZ),
+                "/empty" to emptyList(),
+                "/projects/a" to listOf(configuredA),
+                "/discovered/z" to listOf(discoveredZ),
+                "/discovered/a" to listOf(discoveredA),
+            ),
+            groups,
+        )
+    }
+
+    @Test
+    fun activeFilterOrSearchHidesEmptyProjectsWithoutChangingNonemptyOrder() {
+        val discovered = summary("discovered", cwd = "/discovered")
+        val second = summary("second", cwd = "/second")
+        val first = summary("first", cwd = "/first")
+
+        assertEquals(
+            listOf("/first" to listOf(first), "/second" to listOf(second), "/discovered" to listOf(discovered)),
+            groupConversationsByProject(
+                listOf(discovered, second, first),
+                listOf("/empty", "/first", "/other-empty", "/second"),
+                activeFilterOrSearch = true,
+                unassignedProjectKey = UNASSIGNED,
+            ),
+        )
+    }
+
+    @Test
+    fun noMatchesHaveNoGroupsWhenFilteringOrSearching() {
+        assertTrue(
+            groupConversationsByProject(emptyList(), listOf("/configured", UNASSIGNED), true, UNASSIGNED).isEmpty(),
+        )
+    }
+
+    @Test
+    fun emptyUnassignedGroupIsAlwaysHiddenWhileConfiguredEmptyProjectsRemain() {
+        assertEquals(
+            listOf("/second" to emptyList<ConversationSummary>(), "/first" to emptyList()),
+            groupConversationsByProject(emptyList(), listOf(UNASSIGNED, "/second", "/first"), false, UNASSIGNED),
+        )
+        assertTrue(groupConversationsByProject(emptyList(), emptyList(), false, UNASSIGNED).isEmpty())
+    }
+
+    @Test
+    fun unassignedConversationsRemainVisibleWithAndWithoutFiltering() {
+        val first = summary("unassigned-one", cwd = null)
+        val second = summary("unassigned-two", cwd = null)
+
+        listOf(false, true).forEach { activeFilterOrSearch ->
+            assertEquals(
+                listOf(UNASSIGNED to listOf(first, second)),
+                groupConversationsByProject(listOf(first, second), emptyList(), activeFilterOrSearch, UNASSIGNED),
+            )
+        }
+    }
+
+    @Test
+    fun projectNormalizationMergesEquivalentPathsAndPreservesSessionOrder() {
+        val first = summary("first", cwd = " /project/// ")
+        val root = summary("root", cwd = " /// ")
+        val second = summary("second", cwd = "/project")
+        val blank = summary("blank", cwd = "   ")
+        val unassigned = summary("unassigned", cwd = null)
+
+        assertEquals(
+            listOf("/" to listOf(root, blank), "/project" to listOf(first, second), UNASSIGNED to listOf(unassigned)),
+            groupConversationsByProject(
+                listOf(first, root, second, blank, unassigned),
+                listOf(" / ", " /project/ ", "/project//", ""),
+                activeFilterOrSearch = false,
+                unassignedProjectKey = UNASSIGNED,
+            ),
+        )
+    }
+
+    private fun summary(
+        id: String,
+        engine: EngineKind = EngineKind.CODEX,
+        title: String = "Conversation $id",
+        preview: String = "",
+        cwd: String? = "/workspace",
+        running: Boolean = false,
+    ) = ConversationSummary(
+        key = ConversationKey(engine, id),
+        title = title,
+        preview = preview,
+        cwd = cwd,
+        updatedAt = 1L,
+        running = running,
+    )
+
+    private companion object {
+        const val UNASSIGNED = "__test_unassigned__"
+    }
+}

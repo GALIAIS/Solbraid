@@ -1178,7 +1178,7 @@ fun SettingsNavRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = D.space(14.dp)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1284,16 +1284,16 @@ fun SearchBar(
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = G.ink),
                     cursorBrush = SolidColor(G.accent),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
                 )
             }
             if (value.isNotEmpty()) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .semantics { contentDescription = "清除搜索" }
-                        .clickable { onValueChange("") },
+                        .clickable(role = Role.Button) { onValueChange("") },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(

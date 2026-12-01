@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +112,17 @@ import com.galiais.agent.ui.files.UniversalFileViewerDialog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.util.regex.PatternSyntaxException
+
+internal fun validateFileSearchRegex(query: String, useRegex: Boolean): String? {
+    if (!useRegex || query.isBlank()) return null
+    return try {
+        Regex(query)
+        null
+    } catch (e: PatternSyntaxException) {
+        "正则表达式无效：${e.description ?: "请检查语法"}"
+    }
+}
 
 /** 全功能四域文件管理器主页面（Editorial Craft 轻盈分层架构 + 单手拇指 FAB + 全格式查看与专业代码编辑）。 */
 @Composable
@@ -173,6 +185,10 @@ fun FilesScreen(
     var searchRegex by remember { mutableStateOf(false) }
     var searchResults by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
     var searchBusy by remember { mutableStateOf(false) }
+    var searchGeneration by remember { mutableIntStateOf(0) }
+    var searchError by remember { mutableStateOf<String?>(null) }
+    var searchRetry by remember { mutableIntStateOf(0) }
+    val searchRegexError = remember(searchQuery, searchRegex) { validateFileSearchRegex(searchQuery, searchRegex) }
 
     // 编辑器与全格式查看器路由态
     var editorTarget by remember { mutableStateOf<Pair<FileRef, Int?>?>(null) }
@@ -340,13 +356,32 @@ fun FilesScreen(
     }
 
     // 双模搜索防抖
-    LaunchedEffect(searching, searchQuery, searchContentMode, searchRegex, activeScope, path) {
-        if (!searching || searchQuery.isBlank()) { searchResults = emptyList(); return@LaunchedEffect }
-        delay(220)
+    LaunchedEffect(searching, searchQuery, searchContentMode, searchRegex, activeScope, path, searchRetry) {
+        val gen = ++searchGeneration
         searchBusy = true
-        searchResults = runCatching { fm.search(activeScope, path, searchQuery, contentSearch = searchContentMode, useRegex = searchRegex) }
-            .getOrDefault(emptyList())
-        searchBusy = false
+        try {
+            if (searchGeneration == gen) {
+                searchError = null
+                searchResults = emptyList()
+            }
+            if (!searching || searchQuery.isBlank()) return@LaunchedEffect
+            if (searchRegexError != null) {
+                if (searchGeneration == gen) searchError = searchRegexError
+                return@LaunchedEffect
+            }
+            delay(220)
+            val results = fm.search(activeScope, path, searchQuery, contentSearch = searchContentMode, useRegex = searchRegex)
+            if (searchGeneration == gen) searchResults = results
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            if (searchGeneration == gen) {
+                searchError = e.message?.takeIf { it.isNotBlank() } ?: "搜索失败，请重试"
+                searchResults = emptyList()
+            }
+        } finally {
+            if (searchGeneration == gen) searchBusy = false
+        }
     }
 
     fun openNodeSmart(node: FileNode) {
@@ -411,7 +446,7 @@ fun FilesScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (selectionMode) {
-                    IconButton(onClick = { selectedPaths = emptySet() }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { selectedPaths = emptySet() }, modifier = Modifier.size(42.dp)) {
                         Icon(GaliaisIcons.Close, contentDescription = "退出多选", tint = G.ink, modifier = Modifier.size(18.dp))
                     }
                     Text("已选 ${selectedPaths.size} 项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
@@ -426,7 +461,7 @@ fun FilesScreen(
                     if (activeTab.backStack.isNotEmpty() || canGoParent) {
                         IconButton(
                             onClick = { if (activeTab.backStack.isNotEmpty()) fm.goBack() else if (canGoParent) fm.navigate(activeScope, parentPath) },
-                            modifier = Modifier.size(38.dp),
+                            modifier = Modifier.size(42.dp),
                         ) {
                             Icon(GaliaisIcons.ArrowBack, contentDescription = "返回上级", tint = G.ink, modifier = Modifier.size(19.dp))
                         }
@@ -438,15 +473,15 @@ fun FilesScreen(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }, modifier = Modifier.size(38.dp)) {
-                        Icon(if (searching) GaliaisIcons.Close else GaliaisIcons.Search, contentDescription = "搜索", tint = if (searching) G.accent else G.inkMuted, modifier = Modifier.size(19.dp))
+                    IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }, modifier = Modifier.size(42.dp)) {
+                        Icon(if (searching) GaliaisIcons.Close else GaliaisIcons.Search, contentDescription = if (searching) "关闭搜索" else "搜索文件", tint = if (searching) G.accent else G.inkMuted, modifier = Modifier.size(19.dp))
                     }
                     TabCounterButton(count = tabs.size, onClick = { showTabSheet = true })
-                    IconButton(onClick = { showBookmarksSheet = true }, modifier = Modifier.size(38.dp)) {
+                    IconButton(onClick = { showBookmarksSheet = true }, modifier = Modifier.size(42.dp)) {
                         Icon(GaliaisIcons.BookOpen, contentDescription = "书签与回收站", tint = G.inkMuted, modifier = Modifier.size(19.dp))
                     }
                     Box {
-                        IconButton(onClick = { showHeaderMore = true }, modifier = Modifier.size(38.dp)) {
+                        IconButton(onClick = { showHeaderMore = true }, modifier = Modifier.size(42.dp)) {
                             Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多工具", tint = G.inkMuted, modifier = Modifier.size(19.dp))
                         }
                         GaliaisDropdownMenu(expanded = showHeaderMore, onDismissRequest = { showHeaderMore = false }) {
@@ -500,7 +535,7 @@ fun FilesScreen(
                 ) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("收到 ${pendingSharedUris.size} 个分享文件，保存到此处？", style = MaterialTheme.typography.labelSmall, color = G.ink, modifier = Modifier.weight(1f))
-                        TagPill("保存", fg = G.onAccent, bg = G.success, onClick = {
+                        TagPill("保存", fg = G.onSuccess, bg = G.success, onClick = {
                             val uris = fm.consumeSharedUris()
                             scope.launch {
                                 runCatching { fm.importExternalUris(uris, activeScope, path) }
@@ -526,6 +561,40 @@ fun FilesScreen(
                         SelectableChip("全文 Grep", selected = searchContentMode, onClick = { searchContentMode = true })
                         SelectableChip("正则 .*", selected = searchRegex, onClick = { searchRegex = !searchRegex })
                     }
+                    searchError?.let { message ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = D.shape(10.dp),
+                            color = G.dangerTint,
+                            border = BorderStroke(0.75.dp, G.danger.copy(alpha = 0.45f)),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                                    if (searchRegexError != null) {
+                                        Text("请修改表达式，或关闭「正则 .*」后搜索。", style = MaterialTheme.typography.labelSmall, color = G.danger)
+                                    }
+                                }
+                                if (searchRegexError == null) {
+                                    TextButton(onClick = { searchRetry++ }) { Text("重试", color = G.danger) }
+                                }
+                            }
+                        }
+                    }
+                    if (searchQuery.isNotBlank() && !searchBusy && searchError == null) {
+                        Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
+                            Text(
+                                "找到 ${searchResults.size} 处匹配 · 范围：${path}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = G.inkMuted,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                 }
                 val floatingNavBottom = LocalFloatingNavBottomInset.current
                 LazyColumn(
@@ -533,9 +602,25 @@ fun FilesScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp + floatingNavBottom),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (searchResults.isEmpty() && searchQuery.isNotBlank() && !searchBusy) {
+                    if (searchResults.isEmpty() && searchQuery.isNotBlank() && !searchBusy && searchError == null) {
                         item {
-                            Text("未找到与「$searchQuery」匹配的结果。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(16.dp))
+                            Surface(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                shape = D.shape(12.dp),
+                                color = G.surface,
+                                border = BorderStroke(0.75.dp, G.border),
+                            ) {
+                                Column(
+                                    Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(28.dp))
+                                    Text("未找到与「$searchQuery」匹配的结果", style = MaterialTheme.typography.bodyMedium, color = G.ink, textAlign = TextAlign.Center)
+                                    Text("试试更短的关键词，或切换文件名 / 全文搜索。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, textAlign = TextAlign.Center)
+                                    TextButton(onClick = { searchQuery = "" }) { Text("清空搜索", color = G.accent) }
+                                }
+                            }
                         }
                     }
                     itemsIndexed(searchResults, key = { idx, h -> "${h.path}:${h.lineNumber}:$idx" }) { _, hit ->

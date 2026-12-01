@@ -82,6 +82,24 @@ internal fun findMatchRanges(
     return out
 }
 
+/** Select whole matches intersecting the inclusive window from sorted, non-overlapping hits. */
+internal fun visibleMatchRanges(matches: List<IntRange>, visibleStart: Int, visibleEnd: Int): List<IntRange> {
+    if (matches.isEmpty() || visibleStart > visibleEnd) return emptyList()
+    var low = 0
+    var high = matches.size
+    while (low < high) {
+        val mid = low + (high - low) / 2
+        if (matches[mid].last < visibleStart) low = mid + 1 else high = mid
+    }
+    val first = low
+    high = matches.size
+    while (low < high) {
+        val mid = low + (high - low) / 2
+        if (matches[mid].first <= visibleEnd) low = mid + 1 else high = mid
+    }
+    return matches.subList(first, low)
+}
+
 /** All-or-nothing replacement: a timed-out expression never returns a partially edited document. */
 internal fun replaceEditorMatches(text: String, query: String, replacement: String, useRegex: Boolean, caseSensitive: Boolean,
     checkCancelled: () -> Unit = {}, budgetNanos: Long = 1_000_000_000L): String {
@@ -89,14 +107,26 @@ internal fun replaceEditorMatches(text: String, query: String, replacement: Stri
     if (query.isEmpty()) return text
     if (!useRegex) return text.replace(query, replacement, ignoreCase = !caseSensitive)
     val deadline = System.nanoTime() + budgetNanos
+    fun checkBudget() {
+        checkCancelled()
+        if (System.nanoTime() >= deadline) throw SearchBudgetExceeded()
+    }
     var reads = 0
     val source = SearchText(text) {
-        if (++reads % 1024 == 0) {
-            checkCancelled()
-            if (System.nanoTime() >= deadline) throw SearchBudgetExceeded()
-        }
+        if (++reads % 1024 == 0) checkBudget()
     }
     return try {
-        Regex(query, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)).replace(source, replacement)
+        val matcher = Regex(query, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE))
+            .toPattern().matcher(source)
+        val result = StringBuffer(text.length)
+        while (matcher.find()) {
+            checkBudget()
+            // Equivalent to match.range.isEmpty() in Find: zero-width matches are not editable hits.
+            if (matcher.start() == matcher.end()) continue
+            // Keep Java/Kotlin replacement semantics, including numbered and named capture groups.
+            matcher.appendReplacement(result, replacement)
+        }
+        checkBudget()
+        matcher.appendTail(result).toString()
     } catch (_: StackOverflowError) { throw SearchBudgetExceeded() }
 }

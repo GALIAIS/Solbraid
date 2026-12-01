@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,7 +67,12 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,6 +106,7 @@ fun ConversationListScreen(
     val runtime by app.runtime.snapshot.collectAsState()
     val environment by app.runtime.environment.collectAsState()
     val summaries by app.conversations.summaries.collectAsState()
+    val hubStatuses by app.conversations.hub.statuses.collectAsState()
     val requests by app.conversations.requests.collectAsState()
     val tickets by app.superAgent.tickets.collectAsState()
     val loading by app.conversations.loading.collectAsState()
@@ -139,6 +147,8 @@ fun ConversationListScreen(
     var exportingDir by remember { mutableStateOf<String?>(null) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var selectedFilter by rememberSaveable { mutableStateOf(FILTER_ALL) }
+    val activeFilterOrSearch = query.isNotBlank() || selectedFilter != FILTER_ALL
     var expandedLists by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val duplicateProjectNames = remember(summaries, settings.projects) {
         (settings.projects.asSequence() + summaries.asSequence().mapNotNull { it.cwd })
@@ -148,15 +158,16 @@ fun ConversationListScreen(
     var codexSearchHits by remember { mutableStateOf<List<ConversationSummary>>(emptyList()) }
     var searchingCodex by remember { mutableStateOf(false) }
     var syncingAgy by remember { mutableStateOf(false) }
-    LaunchedEffect(query, runtime.ready) {
+    val allowsCodexSearch = !selectedFilter.startsWith("engine:") || selectedFilter == engineFilterKey(EngineKind.CODEX.id)
+    LaunchedEffect(query, runtime.ready, allowsCodexSearch) {
         val clean = query.trim()
-        if (!runtime.ready || clean.length < 2) {
-            codexSearchHits = emptyList()
+        codexSearchHits = emptyList()
+        if (!runtime.ready || clean.length < 2 || !allowsCodexSearch) {
             searchingCodex = false
             return@LaunchedEffect
         }
-        delay(260L)
         searchingCodex = true
+        delay(260L)
         codexSearchHits = runCatching { app.conversations.codex.searchThreads(clean, limit = 25) }.getOrDefault(emptyList())
         searchingCodex = false
     }
@@ -177,35 +188,34 @@ fun ConversationListScreen(
         }
     }
     val pendingKeys = remember(requests) { requests.mapNotNull { it.conversation }.toSet() }
-    val filtered by rememberRetainedBackgroundValue(emptyList<ConversationSummary>(), Unit, summaries, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) summaries
-        else summaries.filter { s ->
-            s.title.lowercase().contains(q) ||
-                s.preview.lowercase().contains(q) ||
-                (s.cwd?.lowercase()?.contains(q) == true) ||
-                (s.tag?.lowercase()?.contains(q) == true) ||
-                (s.gitBranch?.lowercase()?.contains(q) == true) ||
-                s.key.engine.label.lowercase().contains(q)
+    val filterChips = remember(summaries, pendingKeys, selectedFilter) {
+        ensureSelectedFilterChip(buildConversationFilterChips(summaries, pendingKeys, selectedFilter), selectedFilter)
+    }
+    val filtered by rememberRetainedBackgroundValue(
+        emptyList<ConversationSummary>(), Unit, summaries, selectedFilter, query, pendingKeys,
+    ) {
+        filterConversations(summaries, selectedFilter, query, pendingKeys)
+    }
+    val extraCodexSearchHits by rememberRetainedBackgroundValue(
+        emptyList<ConversationSummary>(), Unit, codexSearchHits, summaries, filtered, selectedFilter, pendingKeys, query,
+    ) {
+        if (query.trim().length < 2) emptyList()
+        else {
+            val localRoutes = filtered.map { it.key.route }.toSet()
+            val currentByRoute = summaries.distinctBy { it.key.route }.associateBy { it.key.route }
+            // Search responses omit running state; use the live list while keeping the history snippet.
+            val hits = codexSearchHits.map { hit ->
+                currentByRoute[hit.key.route]?.let { hit.copy(running = it.running) } ?: hit
+            }
+            // The server already matched message history; a metadata query would discard those hits.
+            filterConversations(hits, selectedFilter, query = "", pendingKeys = pendingKeys)
+                .filterNot { it.key.route in localRoutes }
         }
     }
-    val extraCodexSearchHits = remember(codexSearchHits, filtered) {
-        val localKeys = filtered.map { it.key }.toSet()
-        codexSearchHits.filter { it.key !in localKeys }
-    }
-    val projectGroups by rememberRetainedBackgroundValue(emptyList<Pair<String, List<ConversationSummary>>>(), Unit, filtered, settings.projects, query) {
-        fun norm(cwd: String?): String = cwd?.trim()?.trimEnd('/')?.ifEmpty { "/" } ?: UNASSIGNED_PROJECT
-        val byDir = filtered.groupBy { norm(it.cwd) }
-        val ordered = linkedSetOf<String>()
-        settings.projects.forEach { ordered += norm(it) }
-        byDir.keys.forEach { ordered += it }
-        val q = query.trim()
-        ordered.mapNotNull { dir ->
-            val list = byDir[dir].orEmpty()
-            if (q.isNotEmpty() && list.isEmpty()) null
-            else if (dir == UNASSIGNED_PROJECT && list.isEmpty()) null
-            else dir to list
-        }
+    val projectGroups by rememberRetainedBackgroundValue(
+        emptyList<Pair<String, List<ConversationSummary>>>(), Unit, filtered, settings.projects, activeFilterOrSearch,
+    ) {
+        groupConversationsByProject(filtered, settings.projects, activeFilterOrSearch, UNASSIGNED_PROJECT)
     }
 
     LaunchedEffect(pendingCreate) {
@@ -273,7 +283,7 @@ fun ConversationListScreen(
                     IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                         Icon(
                             if (searching) GaliaisIcons.Close else GaliaisIcons.Search,
-                            contentDescription = "搜索会话",
+                            contentDescription = if (searching) "关闭搜索" else "搜索会话",
                             tint = if (searching) G.accent else G.inkMuted,
                             modifier = Modifier.size(19.dp),
                         )
@@ -312,6 +322,27 @@ fun ConversationListScreen(
                     placeholder = "搜索标题、内容或目录…",
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
                 )
+            }
+            if (shouldShowConversationFilterBar(filterChips.first().count, filterChips, selectedFilter)) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().selectableGroup(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = D.space(6.dp)),
+                    horizontalArrangement = Arrangement.spacedBy(D.space(6.dp)),
+                ) {
+                    items(filterChips, key = { it.key }) { chip ->
+                        SelectableChip(
+                            text = "${chip.label} ${chip.count}",
+                            selected = selectedFilter == chip.key,
+                            onClick = { selectedFilter = chip.key },
+                            modifier = Modifier
+                                .then(if (chip.emphasizeWarning) Modifier.border(D.borderWidth, G.warning, D.chipShape) else Modifier)
+                                .semantics {
+                                    contentDescription = "${chip.label}，${chip.count} 个会话"
+                                    if (chip.emphasizeWarning) stateDescription = "有会话等待确认"
+                                },
+                        )
+                    }
+                }
             }
             HeaderProgressSlot(loading || (runtime.ready && !initialSyncDone))
 
@@ -391,7 +422,7 @@ fun ConversationListScreen(
                     RequestCard(request) { decision -> app.conversations.resolve(request, decision) }
                 }
 
-                if (query.isNotBlank() && (searchingCodex || extraCodexSearchHits.isNotEmpty())) {
+                if (allowsCodexSearch && query.isNotBlank() && (searchingCodex || extraCodexSearchHits.isNotEmpty())) {
                     item(key = "codex-fulltext-header") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
@@ -418,10 +449,43 @@ fun ConversationListScreen(
                     }
                 }
 
-                if (query.isNotBlank() && projectGroups.isEmpty() && extraCodexSearchHits.isEmpty() && !searchingCodex) {
-                    item {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                            Text("没有匹配「${query.trim()}」的项目或会话", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+                if (activeFilterOrSearch && projectGroups.isEmpty() && extraCodexSearchHits.isEmpty() && !searchingCodex) {
+                    item(key = "conversation-filter-empty") {
+                        CrispCard(padding = PaddingValues(D.space(20.dp))) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(D.space(12.dp)),
+                            ) {
+                                Icon(
+                                    if (query.isNotBlank()) GaliaisIcons.Search else GaliaisIcons.Comments,
+                                    contentDescription = null,
+                                    tint = G.inkMuted,
+                                    modifier = Modifier.size(28.dp),
+                                )
+                                Text(
+                                    when {
+                                        selectedFilter == FILTER_ACTIVE && query.isBlank() -> "当前没有运行中或等待确认的会话"
+                                        selectedFilter == FILTER_ACTIVE -> "没有匹配的进行中会话"
+                                        else -> "没有匹配的会话"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = G.ink,
+                                    textAlign = TextAlign.Center,
+                                )
+                                if (query.isNotBlank()) {
+                                    Text(
+                                        "尝试其他关键词，或清除筛选查看全部会话。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = G.inkMuted,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                                SecondaryPillButton(
+                                    text = if (query.isNotBlank()) "清除筛选" else "查看全部会话",
+                                    onClick = { query = ""; selectedFilter = FILTER_ALL },
+                                )
+                            }
                         }
                     }
                 } else if (
@@ -430,12 +494,12 @@ fun ConversationListScreen(
                     !loading &&
                     summaries.isEmpty() &&
                     query.isBlank() &&
+                    selectedFilter == FILTER_ALL &&
                     settings.projects.size <= 1 &&
                     settings.projects.all { it == DEFAULT_WORKSPACE }
                 ) {
                     item {
                         val agyManifest = AgentCatalog.find("antigravity")
-                        val hubStatuses by app.conversations.hub.statuses.collectAsState()
                         val hasAntigravity = agyManifest != null && (agyManifest.preinstalled || hubStatuses["antigravity"]?.installed == true)
                         EmptyWorkspaceWelcome(
                             showAntigravity = hasAntigravity,
@@ -448,7 +512,7 @@ fun ConversationListScreen(
 
                 // 将项目分组头与各会话行彻底拍平为兄弟 LazyColumn 项，避免单项目 50-200 条会话全部非懒加载引起切页掉帧
                 projectGroups.forEach { (dir, sessions) ->
-                    val expanded = query.isNotBlank() || dir !in settings.collapsedProjects
+                    val expanded = activeFilterOrSearch || dir !in settings.collapsedProjects
                     val canRemove = dir != UNASSIGNED_PROJECT && (settings.projects.size > 1 || dir != settings.defaultCwd) && sessions.isEmpty()
                     item(key = "project-hdr-$dir", contentType = "project_header") {
                         ProjectGroupHeader(
@@ -518,7 +582,7 @@ fun ConversationListScreen(
                             }
                         } else {
                             val hasMore = sessions.size > PROJECT_PREVIEW_COUNT
-                            val showAll = query.isNotBlank() || dir in expandedLists
+                            val showAll = activeFilterOrSearch || dir in expandedLists
                             val visibleCount = if (showAll) sessions.size else minOf(sessions.size, PROJECT_PREVIEW_COUNT)
                             items(
                                 count = visibleCount,
@@ -564,7 +628,7 @@ fun ConversationListScreen(
                                     )
                                 }
                             }
-                            if (hasMore && query.isBlank()) {
+                            if (hasMore && !activeFilterOrSearch) {
                                 item(key = "project-more-$dir", contentType = "project_more") {
                                     TextButton(onClick = {
                                         expandedLists = ArrayList(if (showAll) expandedLists - dir else expandedLists + dir)
@@ -910,16 +974,39 @@ private fun ConversationRow(
 
     CrispCard(
         modifier = modifier,
-        onClick = { open(summary.key) },
-        onLongClick = { menu = true },
-        padding = PaddingValues(start = D.space(14.dp), end = 4.dp),
+        padding = PaddingValues(0.dp),
         groupPosition = groupPosition,
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            AgentAppIcon(engine = summary.key.engine, size = 18.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    role = Role.Button,
+                    onClickLabel = "打开会话",
+                    onLongClickLabel = "会话操作",
+                    onClick = { open(summary.key) },
+                    onLongClick = { menu = true },
+                )
+                .semantics {
+                    if (summary.running || hasPendingRequest) {
+                        stateDescription = when {
+                            summary.running && hasPendingRequest -> "运行中，等待确认"
+                            hasPendingRequest -> "等待确认"
+                            else -> "运行中"
+                        }
+                    }
+                }
+                .padding(start = D.space(14.dp), end = D.space(4.dp)),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AgentAppIcon(
+                engine = summary.key.engine,
+                size = 18.dp,
+                modifier = Modifier.clearAndSetSemantics { contentDescription = summary.key.engine.label },
+            )
             Column(
-                modifier = Modifier.weight(1f).padding(start = 8.dp, top = 6.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.weight(1f).padding(start = D.space(8.dp), top = D.space(6.dp), bottom = D.space(6.dp)),
+                verticalArrangement = Arrangement.spacedBy(D.space(2.dp)),
             ) {
                 Text(
                     summary.title,
@@ -927,7 +1014,7 @@ private fun ConversationRow(
                     color = G.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(end = 6.dp),
+                    modifier = Modifier.padding(end = D.space(6.dp)),
                 )
                 val snippet = remember(summary.preview, searchQuery) {
                     val term = searchQuery.trim()
@@ -950,12 +1037,12 @@ private fun ConversationRow(
                             color = G.inkSubtle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(end = 6.dp),
+                            modifier = Modifier.padding(end = D.space(6.dp)),
                         )
                     }
                 }
                 if (summary.parent != null || !summary.tag.isNullOrBlank() || !summary.gitBranch.isNullOrBlank() || hasPendingRequest) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(D.space(6.dp)), verticalArrangement = Arrangement.spacedBy(D.space(2.dp))) {
                         if (summary.parent != null) {
                             TagPill("分支", fg = G.inkMuted, bg = G.surfaceSubtle)
                         }
@@ -973,10 +1060,10 @@ private fun ConversationRow(
             }
             if (summary.running) {
                 PulsingDot(G.warning, size = 7.dp)
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(D.space(4.dp)))
             }
             Text(relativeTime(summary.updatedAt), style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1)
-            ConversationOverflowMenu("会话操作", menu, { menu = it }) {
+            ConversationOverflowMenu("「${summary.title}」的会话操作", menu, { menu = it }) {
                 GaliaisMenuRow(title = "重命名", icon = GaliaisIcons.Edit, onClick = { menu = false; renaming = true })
                 if (summary.key.engine == EngineKind.CLAUDE) {
                     GaliaisMenuRow(

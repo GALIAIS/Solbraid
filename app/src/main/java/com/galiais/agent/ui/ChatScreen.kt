@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -82,6 +81,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -214,6 +214,9 @@ private data class PendingEditResend(
 )
 
 private var lastKnownChatDockHeightPx: Int = 0
+
+// Share viewport-derived padding without changing the isolated timeline's parameters.
+private val LocalChatReadingHorizontalPadding = compositionLocalOf { 14.dp }
 
 @Composable
 fun ChatScreen(
@@ -1479,46 +1482,13 @@ fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                EngineLabel(key.engine)
-                                cwd?.let {
-                                    Text(
-                                        projectDisplayName(it),
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
-                                        color = G.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                }
-                                when (topBarStatus) {
-                                    ChatTopBarStatus.PROVIDER_DELETED -> Text(
-                                        "服务商已删",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = G.danger,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                    ChatTopBarStatus.PROVIDER_DISABLED -> Text(
-                                        "已停用",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = G.warning,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                    ChatTopBarStatus.AWAITING_APPROVAL -> {
-                                        Box(Modifier.size(5.5.dp).background(G.warning, CircleShape))
-                                        Text("等待确认", style = MaterialTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
-                                    }
-                                    ChatTopBarStatus.RUNNING -> {
-                                        val fallbackTurnStart = remember(key, state?.running) { System.currentTimeMillis() }
-                                        PulsingDot(agentAccent(key.engine), size = 5.5.dp)
-                                        ElapsedTimerText(state?.turnStartedAt ?: fallbackTurnStart)
-                                    }
-                                    ChatTopBarStatus.IDLE -> Unit
-                                }
-                            }
+                            ChatTopBarStatusRow(
+                                key = key,
+                                cwd = cwd,
+                                status = topBarStatus,
+                                running = state?.running,
+                                turnStartedAt = state?.turnStartedAt,
+                            )
                         }
                         if (showResultShortcuts && conversationArtifacts.isNotEmpty()) {
                             Row(
@@ -1841,8 +1811,10 @@ fun ChatScreen(
             }
             val stablePickStarter: (String) -> Unit = remember { { hint -> replaceDraft(hint) } }
             // 单容器浮层架构：消息列表延伸至底部透明输入框后方，并通过 ChatTimelineViewport 隔离 draftValue，打字零重组消息列表。
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val readingSidePad = computeChatReadingHorizontalPaddingDp(maxWidth.value).dp
                 CompositionLocalProvider(
+                    LocalChatReadingHorizontalPadding provides readingSidePad,
                     LocalFileLinkHandler provides openFileLink,
                     LocalImageDirectory provides cwd.orEmpty().ifBlank { settings.defaultCwd },
                     LocalDiffActions provides diffActions,
@@ -1938,7 +1910,8 @@ fun ChatScreen(
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .padding(horizontal = (readingSidePad - 14.dp).coerceAtLeast(0.dp)),
                 ) {
                     val showInlinePopup = requests.isEmpty() && (inlineSlashMatches.isNotEmpty() || inlineFileMatches.isNotEmpty())
                     var renderedSlash by remember { mutableStateOf<List<SlashCommand>>(emptyList()) }
@@ -3761,66 +3734,6 @@ private fun PendingDocumentChip(document: PendingClaudeDocument, onRemove: () ->
     }
 }
 
-@Composable
-private fun ChatMessageSearchBar(
-    query: String,
-    matchCount: Int,
-    snippet: String?,
-    activeIndex: Int,
-    onQueryChange: (String) -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
-            .clip(D.shape(12.dp)).background(G.surfaceSubtle).padding(start = 10.dp, end = 3.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(15.dp))
-            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                if (query.isEmpty()) Text("搜索已加载消息", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1)
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = G.ink),
-                    cursorBrush = SolidColor(G.accent),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "搜索会话消息" },
-                )
-            }
-            IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(44.dp)) {
-                Icon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(14.dp))
-            }
-            IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(44.dp)) {
-                Icon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(14.dp))
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
-                Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(14.dp))
-            }
-        }
-        if (matchCount > 0 || query.isNotBlank()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 2.dp, end = 10.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    snippet.orEmpty(), modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = G.inkMuted,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (matchCount > 0) "${activeIndex + 1} / $matchCount" else "无匹配",
-                    style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
 /** 图 3 风格右下角紧凑上下文占用环形进度图标（点击弹出上下文用量悬浮窗）。 */
 @Composable
 private fun ContextUsageRing(
@@ -4312,7 +4225,6 @@ private fun HistoryPullIndicator(
 }
 
 /** 独立隔离的聊天消息列表视口：不依赖 draftValue，打字时零重组消息气泡与代码块；支持大会话尾部 25 轮分窗加载。 */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ChatTimelineViewport(
     conversationKey: ConversationKey,
@@ -4388,6 +4300,7 @@ private fun ChatTimelineViewport(
         }.first { it != null } ?: return@LaunchedEffect
         list.animateScrollToItem(index)
     }
+    val readingSidePad = LocalChatReadingHorizontalPadding.current
     LazyColumn(
         modifier = Modifier.testTag("chat-timeline").fillMaxSize().graphicsLayer {
             alpha = listRevealAlpha
@@ -4405,8 +4318,8 @@ private fun ChatTimelineViewport(
             },
         state = list,
         contentPadding = PaddingValues(
-            start = 14.dp,
-            end = 14.dp,
+            start = readingSidePad,
+            end = readingSidePad,
             top = D.space(12.dp),
             bottom = (composerBottomPadDp + D.space(8.dp)).coerceAtLeast(88.dp),
         ),
@@ -4429,28 +4342,12 @@ private fun ChatTimelineViewport(
         }
         if (isEmptyConversation) {
             item(key = "empty-welcome", contentType = "welcome") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AgentAppIcon(engine = engine, size = 48.dp)
-                    EngineLabel(engine)
-                    Text("向 ${engine.label} 描述你的任务", style = MaterialTheme.typography.titleMedium, color = G.ink)
-                    cwd?.let {
-                        Text(it, fontFamily = Mono, fontSize = 12.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        starterPrompts.forEach { hint ->
-                            TagPill(hint, fg = G.ink, bg = G.surface, border = G.border, onClick = { onPickStarter(hint) })
-                        }
-                    }
-                }
+                ChatEmptyConversationWelcome(
+                    engine = engine,
+                    cwd = cwd,
+                    starterPrompts = starterPrompts,
+                    onPickStarter = onPickStarter,
+                )
             }
         }
         turnBlocks.forEachIndexed { localIdx, block ->

@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -46,6 +48,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,6 +68,65 @@ import com.galiais.agent.engine.newProviderId
 import com.galiais.agent.engine.suggestProtocolForUrl
 import com.galiais.agent.engine.validateProviderBaseUrl
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+import org.json.JSONTokener
+
+internal data class ProviderFormValidation(
+    val nameError: String? = null,
+    val baseUrlError: String? = null,
+    val customProtocolError: String? = null,
+    val priceRateError: String? = null,
+    val extraBodyJsonError: String? = null,
+) {
+    val isValid: Boolean get() =
+        nameError == null && baseUrlError == null && customProtocolError == null &&
+            priceRateError == null && extraBodyJsonError == null
+}
+
+internal fun validateProviderForm(
+    name: String,
+    baseUrl: String,
+    protocol: ProviderProtocol,
+    customProtocolId: String,
+    billingKind: String,
+    priceRateText: String,
+    extraBodyJson: String,
+): ProviderFormValidation {
+    // This validator returns a normalized URL on success and throws on invalid input.
+    val baseUrlError = try {
+        validateProviderBaseUrl(baseUrl)
+        null
+    } catch (error: Exception) {
+        error.message ?: "请输入有效的服务商地址"
+    }
+    val translatorId = customProtocolId.trim()
+    // Custom translators currently use plugin:<id>; the enum only has built-in protocols.
+    val missingTranslator = (protocol.name == "CUSTOM" && translatorId.isEmpty()) ||
+        (customProtocolId.isNotEmpty() && translatorId.isEmpty()) ||
+        (translatorId.startsWith("plugin:") && translatorId.removePrefix("plugin:").isBlank())
+    val priceRate = priceRateText.trim().toDoubleOrNull()
+    val invalidPriceRate = billingKind !in setOf("plan", "free") &&
+        (priceRate == null || !priceRate.isFinite() || priceRate < 0.0)
+    val extraBody = extraBodyJson.trim()
+    val invalidExtraBody = extraBody.isNotEmpty() && runCatching {
+        val input = JSONTokener(extraBody)
+        JSONObject(input)
+        require(input.nextClean() == '\u0000') // Reject trailing data after the object, too.
+    }.isFailure
+    return ProviderFormValidation(
+        nameError = if (name.trim().isEmpty()) "请输入服务商名称" else null,
+        baseUrlError = baseUrlError,
+        customProtocolError = if (missingTranslator) "请选择自定义协议转换器" else null,
+        priceRateError = if (invalidPriceRate) "倍率须为大于等于 0 的数字" else null,
+        extraBodyJsonError = if (invalidExtraBody) "扩展请求体须为合法 JSON 对象（例如 {\"temperature\": 0.7}）" else null,
+    )
+}
+
+internal fun addUniqueModelId(existing: List<String>, rawInput: String): Pair<List<String>, Boolean> {
+    val modelId = rawInput.trim()
+    if (modelId.isEmpty() || existing.any { it.trim() == modelId }) return existing to false
+    return (existing + modelId) to true
+}
 
 private fun parseModelMap(text: String): Map<String, String> {
     val result = linkedMapOf<String, String>()
@@ -150,8 +213,13 @@ fun ProviderEditorDialog(
     var setCodexDefault by remember(initial) { mutableStateOf(initial != null && currentSettings.codexProviderId == initial.id) }
     var setClaudeDefault by remember(initial) { mutableStateOf(initial != null && currentSettings.claudeProviderId == initial.id) }
     var setAgyDefault by remember(initial) { mutableStateOf(initial != null && currentSettings.agentProviders["antigravity"] == initial.id) }
-    val models = remember(initial) { mutableStateListOf<String>().apply { initial?.models?.let(::addAll) } }
+    val models = remember(initial) {
+        mutableStateListOf<String>().apply {
+            addAll(initial?.models.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct())
+        }
+    }
     var newModel by remember { mutableStateOf("") }
+    var modelInputError by remember { mutableStateOf<String?>(null) }
     var modelMapText by remember(initial) { mutableStateOf(initial?.modelMap?.let { formatPairs(it, " -> ") } ?: "") }
     var headersText by remember(initial) { mutableStateOf(initial?.headers?.let { formatPairs(it, ": ") } ?: "") }
     var queryText by remember(initial) { mutableStateOf(initial?.queryParams?.let { formatPairs(it, "=") } ?: "") }
@@ -166,6 +234,24 @@ fun ProviderEditorDialog(
         if (customProtocolId.startsWith("plugin:") || autoDetectProtocol) null
         else suggestProtocolForUrl(baseUrl)?.takeIf { it != protocol }
     }
+    var saveAttempted by remember(initial) { mutableStateOf(false) }
+    var nameEdited by remember(initial) { mutableStateOf(false) }
+    var baseUrlEdited by remember(initial) { mutableStateOf(false) }
+    var customProtocolEdited by remember(initial) { mutableStateOf(false) }
+    var priceRateEdited by remember(initial) { mutableStateOf(false) }
+    var extraBodyJsonEdited by remember(initial) { mutableStateOf(false) }
+    val validation = remember(name, baseUrl, protocol, customProtocolId, billingKind, priceRateText, extraBodyJson) {
+        validateProviderForm(name, baseUrl, protocol, customProtocolId, billingKind, priceRateText, extraBodyJson)
+    }
+    val nameError = validation.nameError.takeIf { nameEdited || saveAttempted }
+    val baseUrlError = validation.baseUrlError.takeIf { baseUrlEdited || saveAttempted }
+    val customProtocolError = validation.customProtocolError.takeIf { customProtocolEdited || saveAttempted }
+    val priceRateError = validation.priceRateError.takeIf { priceRateEdited || saveAttempted }
+    val extraBodyJsonError = validation.extraBodyJsonError.takeIf { extraBodyJsonEdited || saveAttempted }
+    val validationSummary = if (saveAttempted && !validation.isValid) {
+        listOfNotNull(validation.nameError, validation.baseUrlError, validation.customProtocolError,
+            validation.priceRateError, validation.extraBodyJsonError).joinToString("\n")
+    } else null
 
     fun syncBillingDefaults(kind: String) {
         billingKind = kind
@@ -206,7 +292,7 @@ fun ProviderEditorDialog(
             protocol = protocol,
             baseUrl = validateProviderBaseUrl(baseUrl),
             authMode = authMode,
-            models = models.toList(),
+            models = models.distinct(),
             modelMap = parseModelMap(modelMapText),
             modelEfforts = initial?.modelEfforts.orEmpty(),
             headers = parsePairs(headersText, ':'),
@@ -222,7 +308,7 @@ fun ProviderEditorDialog(
             priceRate = effectiveRate,
             anthropicAuthFallback = true,
             enabled = initial?.enabled ?: true,
-            customProtocolId = customProtocolId,
+            customProtocolId = customProtocolId.trim(),
             autoDetectProtocol = autoDetectProtocol && customProtocolId.isBlank(),
         )
     }
@@ -287,8 +373,10 @@ fun ProviderEditorDialog(
             ) {
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it.take(80) },
+                    onValueChange = { name = it.take(80); nameEdited = true },
                     label = { Text("服务商名称") },
+                    isError = nameError != null,
+                    supportingText = if (nameError != null) { { Text(nameError, color = G.danger) } } else null,
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
@@ -305,6 +393,7 @@ fun ProviderEditorDialog(
                         label = "接口协议",
                         value = protoLabel,
                         onClick = { protocolMenu = true },
+                        modifier = Modifier.semantics { customProtocolError?.let { error(it) } },
                     )
                     GaliaisDropdownMenu(expanded = protocolMenu, onDismissRequest = { protocolMenu = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -313,6 +402,7 @@ fun ProviderEditorDialog(
                                 subtitle = "根据地址匹配，必要时在线检测",
                                 selected = autoDetectProtocol && customProtocolId.isBlank(),
                                 onClick = {
+                                    customProtocolEdited = true
                                     autoDetectProtocol = true
                                     customProtocolId = ""
                                     protocol = suggestProtocolForUrl(baseUrl) ?: ProviderProtocol.OPENAI_CHAT
@@ -325,6 +415,7 @@ fun ProviderEditorDialog(
                                     title = item.label,
                                     selected = !autoDetectProtocol && customProtocolId.isBlank() && protocol == item,
                                     onClick = {
+                                        customProtocolEdited = true
                                         protocol = item
                                         autoDetectProtocol = false
                                         customProtocolId = ""
@@ -342,6 +433,7 @@ fun ProviderEditorDialog(
                                         subtitle = tr.description.ifBlank { "由插件 ${tr.pluginId} 热注册" },
                                         selected = customProtocolId == wire,
                                         onClick = {
+                                            customProtocolEdited = true
                                             customProtocolId = wire
                                             autoDetectProtocol = false
                                             protocolMenu = false
@@ -351,6 +443,9 @@ fun ProviderEditorDialog(
                             }
                         }
                     }
+                }
+                customProtocolError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger)
                 }
                 val activePluginTranslator = remember(pluginTranslators, customProtocolId) {
                     pluginTranslators.firstOrNull { "plugin:${it.id}" == customProtocolId }
@@ -375,6 +470,7 @@ fun ProviderEditorDialog(
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { raw ->
+                        baseUrlEdited = true
                         val next = raw.trim()
                         if (next != baseUrl) {
                             baseUrl = next
@@ -392,7 +488,10 @@ fun ProviderEditorDialog(
                     },
                     label = { Text("服务商地址") },
                     placeholder = { Text("api.example.com") },
-                    supportingText = { Text("支持域名、基础地址或完整接口地址") },
+                    isError = baseUrlError != null,
+                    supportingText = {
+                        Text(baseUrlError ?: "支持域名、基础地址或完整接口地址", color = if (baseUrlError != null) G.danger else G.inkMuted)
+                    },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
@@ -481,7 +580,13 @@ fun ProviderEditorDialog(
                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             if (apiKey.isNotEmpty()) {
-                                TextButton(onClick = { showKey = !showKey }) {
+                                TextButton(
+                                    onClick = { showKey = !showKey },
+                                    modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).semantics {
+                                        role = Role.Button
+                                        contentDescription = if (showKey) "隐藏 API Key" else "显示 API Key"
+                                    },
+                                ) {
                                     Text(if (showKey) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall, color = G.accent)
                                 }
                             }
@@ -507,8 +612,10 @@ fun ProviderEditorDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = newModel,
-                        onValueChange = { newModel = it.trim() },
+                        onValueChange = { newModel = it; modelInputError = null },
                         label = { Text("添加模型 ID") },
+                        isError = modelInputError != null,
+                        supportingText = if (modelInputError != null) { { Text(modelInputError.orEmpty(), color = G.danger) } } else null,
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
@@ -517,14 +624,19 @@ fun ProviderEditorDialog(
                     )
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(if (newModel.isNotBlank()) G.accent else G.surfaceSubtle)
                             .semantics { contentDescription = "添加模型" }
                             .clickable(enabled = newModel.isNotBlank(), role = Role.Button) {
-                                val m = newModel.trim()
-                                if (m.isNotEmpty() && m !in models) models.add(m)
-                                newModel = ""
+                                val (updated, added) = addUniqueModelId(models, newModel)
+                                if (added) {
+                                    models.add(updated.last())
+                                    newModel = ""
+                                    modelInputError = null
+                                } else {
+                                    modelInputError = "模型 ID 已存在"
+                                }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -546,14 +658,24 @@ fun ProviderEditorDialog(
                                 border = BorderStroke(0.75.dp, G.border),
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                    modifier = Modifier
+                                        .widthIn(max = 320.dp)
+                                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text(m, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        m,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        fontFamily = Mono,
+                                        fontSize = 11.5.sp,
+                                        color = G.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .size(22.dp)
+                                            .size(44.dp)
                                             .clip(CircleShape)
                                             .clickable(role = Role.Button) { models.remove(m) },
                                         contentAlignment = Alignment.Center,
@@ -627,13 +749,14 @@ fun ProviderEditorDialog(
                 if (busy) {
                     GaliaisProgressBar(thin = true)
                 }
-                statusText?.let {
+                (validationSummary ?: statusText)?.let {
+                    val isError = validationSummary != null || statusError
                     Surface(
                         Modifier.fillMaxWidth(),
                         shape = D.shape(10.dp),
-                        color = if (statusError) G.dangerTint else G.successTint,
+                        color = if (isError) G.dangerTint else G.successTint,
                     ) {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = if (statusError) G.danger else G.success, modifier = Modifier.padding(10.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = if (isError) G.danger else G.success, modifier = Modifier.padding(10.dp))
                     }
                 }
 
@@ -717,19 +840,30 @@ fun ProviderEditorDialog(
                                                 border = BorderStroke(0.75.dp, G.border),
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                                    modifier = Modifier
+                                                        .widthIn(max = 320.dp)
+                                                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                                 ) {
-                                                    Text("#${idx + 2} ${maskApiKey(secret)}", fontFamily = Mono, fontSize = 11.5.sp, color = G.ink)
+                                                    Text(
+                                                        "#${idx + 2} ${maskApiKey(secret)}",
+                                                        modifier = Modifier.weight(1f, fill = false),
+                                                        fontFamily = Mono,
+                                                        fontSize = 11.5.sp,
+                                                        color = G.ink,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(22.dp)
+                                                            .size(44.dp)
                                                             .clip(CircleShape)
+                                                            .semantics { contentDescription = "移除备用密钥" }
                                                             .clickable(role = Role.Button) { backupKeys.removeAt(idx) },
                                                         contentAlignment = Alignment.Center,
                                                     ) {
-                                                        Icon(GaliaisIcons.Close, contentDescription = "移除备用密钥", tint = G.inkMuted, modifier = Modifier.size(12.dp))
+                                                        Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.dp))
                                                     }
                                                 }
                                             }
@@ -758,13 +892,15 @@ fun ProviderEditorDialog(
                             title = "计费类型（用于用量中心估算）",
                             options = listOf("" to "自动", "plan" to "订阅套餐", "payg" to "按量计费", "free" to "免费"),
                             selected = billingKind,
-                            onSelect = { syncBillingDefaults(it ?: "") },
+                            onSelect = { syncBillingDefaults(it ?: ""); priceRateEdited = true },
                         )
                         if (billingKind !in setOf("plan", "free")) {
                             OutlinedTextField(
                                 value = priceRateText,
-                                onValueChange = { priceRateText = it.trim() },
+                                onValueChange = { priceRateText = it.trim(); priceRateEdited = true },
                                 label = { Text("费用倍率（默认 1.0，中转折扣可填 0.5）") },
+                                isError = priceRateError != null,
+                                supportingText = if (priceRateError != null) { { Text(priceRateError, color = G.danger) } } else null,
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
@@ -775,9 +911,15 @@ fun ProviderEditorDialog(
                         Hairline()
                         OutlinedTextField(
                             value = extraBodyJson,
-                            onValueChange = { extraBodyJson = it },
+                            onValueChange = { extraBodyJson = it; extraBodyJsonEdited = true },
                             label = { Text("默认请求体 JSON（可选）") },
-                            supportingText = { Text("只补充 Agent 未提供的字段。需要覆盖参数时，请使用上方请求参数设置。") },
+                            isError = extraBodyJsonError != null,
+                            supportingText = {
+                                Text(
+                                    extraBodyJsonError ?: "只补充 Agent 未提供的字段。需要覆盖参数时，请使用上方请求参数设置。",
+                                    color = if (extraBodyJsonError != null) G.danger else G.inkMuted,
+                                )
+                            },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
@@ -820,8 +962,10 @@ fun ProviderEditorDialog(
                 PrimaryPillButton(
                     text = "保存",
                     modifier = Modifier.weight(1f),
-                    enabled = !busy && name.isNotBlank() && baseUrl.isNotBlank(),
-                    onClick = {
+                    enabled = !busy,
+                    onClick = save@{
+                        saveAttempted = true
+                        if (!validation.isValid) return@save
                         busy = true; statusText = null
                         scope.launch {
                             try {
@@ -849,7 +993,10 @@ fun ProviderEditorDialog(
 
     fetchedModels?.let { remote ->
         RemoteModelPickerDialog(remote, existing = models.toSet(), onDismiss = { fetchedModels = null }) { chosen ->
-            for (m in chosen) if (m !in models) models.add(m)
+            for (model in chosen) {
+                val (updated, added) = addUniqueModelId(models, model)
+                if (added) models.add(updated.last())
+            }
             fetchedModels = null
         }
     }
@@ -857,9 +1004,13 @@ fun ProviderEditorDialog(
 
 @Composable
 internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>, onDismiss: () -> Unit, onConfirm: (List<String>) -> Unit) {
-    val uniqueRemote = remember(remote) { remote.distinct() }
+    val uniqueRemote = remember(remote) { remote.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
     var query by remember { mutableStateOf("") }
-    val selected = remember(uniqueRemote) { mutableStateListOf<String>().apply { addAll(existing.filter { it in uniqueRemote }) } }
+    val selected = remember(uniqueRemote) {
+        mutableStateListOf<String>().apply {
+            addAll(existing.map { it.trim() }.filter { it in uniqueRemote }.distinct())
+        }
+    }
     val filtered = remember(uniqueRemote, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) uniqueRemote else uniqueRemote.filter { it.lowercase().contains(q) }

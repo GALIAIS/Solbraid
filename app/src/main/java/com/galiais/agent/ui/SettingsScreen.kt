@@ -1,6 +1,5 @@
 package com.galiais.agent.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +32,80 @@ import com.galiais.agent.BuildConfig
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.AgentCatalog
 import com.galiais.agent.engine.RUNTIME_MODE_PROOT
+
+internal data class SettingsSearchEntry(
+    val route: String,
+    val title: String,
+    val section: String,
+    val keywords: List<String>,
+)
+
+private val settingsSearchCatalog = listOf(
+    SettingsSearchEntry("settings/runtime", "本地运行环境", "运行环境", listOf(
+        "runtime", "Ubuntu", "Linux", "Root", "PRoot", "免 Root", "Agent Hub", "启动", "停止", "重启", "后台运行", "存储", "重置",
+    )),
+    SettingsSearchEntry("settings/general", "常规", "常规与个性化", listOf(
+        "general", "editor", "编辑器", "纯文本", "Markdown", "实时预览", "助手", "富文本", "渲染", "输入", "卡片",
+    )),
+    SettingsSearchEntry("settings/theme", "主题与外观", "常规与个性化", listOf(
+        "theme", "appearance", "dark", "light", "深色", "暗黑", "浅色", "字体", "字号", "圆角", "Material", "对比度", "配色", "颜色",
+    )),
+    SettingsSearchEntry("settings/agents", "Agent 管理", "模型与 Agent", listOf(
+        "agent", "智能体", "安装", "更新", "Codex", "Claude Code", "Gemini", "Antigravity", "模型", "默认",
+    )),
+    SettingsSearchEntry("settings/providers", "服务商", "模型与 Agent", listOf(
+        "provider", "API", "Key", "OpenAI", "Claude", "Anthropic", "Gemini", "路由", "代理", "接口", "密钥", "订阅", "账号", "模型", "计费",
+    )),
+    SettingsSearchEntry("settings/usage", "用量中心", "模型与 Agent", listOf(
+        "usage", "token", "cost", "用量", "费用", "估算", "请求", "统计", "会话", "账单",
+    )),
+    SettingsSearchEntry("settings/extensions", "资源库", "模型与 Agent", listOf(
+        "extension", "MCP", "技能", "Skill", "插件", "plugin", "Hook", "子代理", "subagent", "指令", "instruction", "工具",
+    )),
+    SettingsSearchEntry("settings/superagent", "Super-Agent 编排", "模型与 Agent", listOf(
+        "superagent", "orchestration", "worker", "多智能体", "并行", "任务", "委派", "协作", "编排",
+    )),
+    SettingsSearchEntry("settings/env", "环境中心", "协作与环境", listOf(
+        "environment", "env", "PATH", "变量", "别名", "alias", "Git", ".env", "工具链路径",
+    )),
+    SettingsSearchEntry("settings/toolchains", "工具链中心", "协作与环境", listOf(
+        "toolchain", "APT", "编译器", "compiler", "SDK", "依赖", "dependency", "Ubuntu", "交叉编译", "Java", "Kotlin", "Node", "Python", "Rust",
+    )),
+    SettingsSearchEntry("tab/ssh", "SSH 工作台", "协作与环境", listOf(
+        "SSH", "隧道", "tunnel", "SFTP", "密钥", "key", "终端", "terminal", "远程", "主机", "服务器", "文件传输",
+    )),
+    SettingsSearchEntry("settings/workspace", "工作区与会话", "协作与环境", listOf(
+        "workspace", "session", "cwd", "目录", "工作目录", "跨 Agent", "委派", "会话", "归档",
+    )),
+    SettingsSearchEntry("settings/mobileuse", "手机操控", "协作与环境", listOf(
+        "mobile", "phone", "Android", "Root", "Shizuku", "无障碍", "accessibility", "手机操控", "权限", "自动化", "急停",
+    )),
+    SettingsSearchEntry("settings/computeruse", "电脑操控", "协作与环境", listOf(
+        "computer", "desktop", "PC", "USB", "局域网", "SSH", "公网", "中继", "配对", "远程控制", "权限", "急停",
+    )),
+    SettingsSearchEntry("settings/selfbuild", "本机构建 APK", "协作与环境", listOf(
+        "APK", "build", "compile", "signing", "编译", "构建", "签名", "ARM64", "工具链", "自更新", "看门狗",
+    )),
+    SettingsSearchEntry("settings/about", "关于 Solbraid", "其他", listOf(
+        "about", "version", "版本", "Solbraid", "开源", "许可", "license",
+    )),
+)
+
+internal fun searchSettingsDestinations(query: String): List<SettingsSearchEntry> {
+    val term = query.trim()
+    if (term.isEmpty()) return emptyList()
+    return settingsSearchCatalog.filter { entry ->
+        entry.title.contains(term, ignoreCase = true) ||
+            entry.keywords.any { it.contains(term, ignoreCase = true) } ||
+            entry.section.contains(term, ignoreCase = true)
+    }.sortedBy { entry ->
+        when {
+            entry.title.equals(term, ignoreCase = true) -> 0
+            entry.title.contains(term, ignoreCase = true) -> 1
+            else -> 2
+        }
+    }.distinctBy { it.route }
+}
 
 /** 设置中心：按功能域分组的清晰分类导航页，点击各项进入独立子页面。 */
 @Composable
@@ -56,6 +131,12 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
     }
     var openingPluginSurface by remember { mutableStateOf<Pair<String, String>?>(null) }
     var openingPluginPanel by remember { mutableStateOf<Pair<String, com.galiais.agent.engine.ChatArtifact>?>(null) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val searchResults = remember(searchQuery) { searchSettingsDestinations(searchQuery) }
+    val showingSearchResults = searching && searchQuery.isNotBlank()
+    val settingsScrollState = rememberScrollState()
+    val searchScrollState = rememberScrollState()
 
     val installedAgents = AgentCatalog.all().filter { it.preinstalled || hubStatuses[it.id]?.installed == true }
     val agentsSummary = buildString {
@@ -89,290 +170,381 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
         else -> if (settings.autoStartRuntime) "$modeTag · 模式、后台运行、存储与重置" else "$modeTag · 未启动 · 自动启动已关闭"
     }
 
+    val generalSummary = buildString {
+        append(if (settings.plainTextEditor) "纯文本编辑器（不渲染输入）" else "自动渲染编辑器")
+        if (!settings.plainTextEditor && settings.editorAutoPreview) append(" · 实时预览")
+        if (!settings.assistantRichRender) append(" · 助手纯文本")
+        else if (!settings.inlineVisualArtifacts) append(" · 轻量卡片")
+    }
+
+    val readyToolchains = tcSnap.toolchains.filter { it.installed }
+    val tcSummary = if (readyToolchains.isEmpty()) {
+        "编译器 / SDK · 项目依赖 · Ubuntu APT · 交叉编译"
+    } else {
+        val names = readyToolchains.take(4).joinToString(" · ") { it.id.uppercase() }
+        val more = if (readyToolchains.size > 4) " 等" else ""
+        "已就绪 $names$more · 编译器 / SDK 与依赖"
+    }
+
+    val mu = settings.mobileUse
+    val mobileSummary = when {
+        mobileStatus.emergencyStopped -> "手机操控已暂停"
+        !mu.enabled -> "已关闭 · 支持 Root / Shizuku / 无障碍三级手机操控"
+        mobileStatus.activeBackend.id == "root" -> "已获得 Root 权限"
+        mobileStatus.activeBackend.id == "shizuku" -> "已连接 Shizuku"
+        mobileStatus.activeBackend.id == "accessibility" -> "已连接无障碍服务"
+        else -> "待授权 · 开启 Root、Shizuku 或无障碍服务即可启用"
+    }
+
+    val defaultPc = pcHosts.firstOrNull { it.isDefault } ?: pcHosts.firstOrNull()
+    val pcSummary = when {
+        pcEmergencyStop -> "所有电脑操控已暂停"
+        pcHosts.isEmpty() -> "未配对主机 · 支持 USB / 局域网 / SSH / 公网 / 中继操控电脑"
+        else -> buildString {
+            append("已配对 ${pcHosts.size} 台")
+            if (defaultPc != null) {
+                append(" · 默认 ${defaultPc.name}（${defaultPc.transportLabel} · ${defaultPc.permissionLabel}）")
+            }
+        }
+    }
+
+    val sb = settings.selfBuild
+    val selfBuildSummary = if (!sb.enabled) {
+        "已关闭（默认） · 手机端纯本地 ARM64 编译与看门狗自更新"
+    } else {
+        buildString {
+            append("已启用 · ${sb.targetAbis} · ${sb.variant}")
+            append(if (sb.allowAgentBuild) " · 允许 Agent 编译" else " · 仅手动触发")
+        }
+    }
+
+    val extensionsSummary = "指令 ${extRegistry.instructions.size} · MCP ${extRegistry.mcpServers.size} · 技能 ${extRegistry.skills.size} · 子代理 ${extRegistry.subagents.size} · 插件 ${extRegistry.plugins.size}"
+    val environmentSummary = "变量 ${envConfig.vars.count { it.enabled }} · PATH +${envConfig.extraPaths.size} · 别名 ${envConfig.aliases.size} · Git · .env"
+    val sshSummary = "已保存 ${sshHosts.size} 台主机" + if (activeTunnels.isNotEmpty()) " · ${activeTunnels.size} 条隧道运行中" else " · 终端 · 隧道 · SFTP · 多密钥"
+
     Column(modifier.fillMaxSize().galiaisCanvasBackground()) {
         Row(
             modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink)
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = {
+                    searching = !searching
+                    if (!searching) searchQuery = ""
+                },
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    if (searching) GaliaisIcons.Close else GaliaisIcons.Search,
+                    contentDescription = if (searching) "关闭设置搜索" else "搜索设置",
+                    tint = G.ink,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (searching) {
+            SearchBar(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "搜索设置项，如 主题、MCP、服务商、Root…",
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+            )
         }
         HeaderProgressSlot(runtime.busy)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(if (showingSearchResults) searchScrollState else settingsScrollState)
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
         ) {
-            // 顶部紧凑运行环境状态卡（快捷启停，点整张卡进入运行环境详情页，去除下方重复入口）
-            CrispCard(
-                onClick = { onNavigate("settings/runtime") },
-                padding = PaddingValues(D.space(14.dp)),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                "本地运行环境",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = G.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            RuntimeBadge(runtime)
-                        }
-                        Text(
-                            runtimeSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (runtime.state == "error") G.danger else G.inkMuted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (runtime.busy || runtime.ready) {
-                        if (hubDegraded) {
-                            PrimaryPillButton("重启", onClick = app.runtime::restart)
-                        } else {
-                            SecondaryPillButton("停止", onClick = app.runtime::stop, enabled = runtime.state != "stopping" && !runtime.maintenance)
+            if (showingSearchResults) {
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    if (searchResults.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text("未找到匹配「$searchQuery」的设置项", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+                            SecondaryPillButton("清除搜索", onClick = { searchQuery = "" })
                         }
                     } else {
-                        PrimaryPillButton(
-                            text = if (runtime.state == "error") "重试" else "启动",
-                            onClick = app.runtime::start,
-                            enabled = runtime.bound,
-                        )
-                    }
-                    Icon(GaliaisIcons.ChevronRight, contentDescription = "查看运行环境详情", tint = G.inkSubtle, modifier = Modifier.size(18.dp))
-                }
-                if (runtime.busy) {
-                    Spacer(Modifier.height(10.dp))
-                    GaliaisProgressBar(thin = false, progress = runtime.progress)
-                }
-            }
-
-            SectionLabel("常规与个性化")
-            CrispCard(padding = PaddingValues(0.dp)) {
-                val generalSummary = buildString {
-                    append(if (settings.plainTextEditor) "纯文本编辑器（不渲染输入）" else "自动渲染编辑器")
-                    if (!settings.plainTextEditor && settings.editorAutoPreview) append(" · 实时预览")
-                    if (!settings.assistantRichRender) append(" · 助手纯文本")
-                    else if (!settings.inlineVisualArtifacts) append(" · 轻量卡片")
-                }
-                SettingsNavRow(
-                    icon = GaliaisIcons.Gear,
-                    title = "常规",
-                    subtitle = generalSummary,
-                    iconTint = G.accent,
-                    iconBg = G.accentContainer,
-                    onClick = { onNavigate("settings/general") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                SettingsNavRow(
-                    icon = GaliaisIcons.Palette,
-                    title = "主题与外观",
-                    subtitle = themeSummary(settings.theme),
-                    iconTint = G.artifact,
-                    iconBg = G.artifactTint,
-                    onClick = { onNavigate("settings/theme") },
-                )
-            }
-
-            SectionLabel("模型与 Agent")
-            CrispCard(padding = PaddingValues(0.dp)) {
-                SettingsNavRow(
-                    icon = GaliaisIcons.Sparkles,
-                    title = "Agent 管理",
-                    subtitle = agentsSummary,
-                    badge = "${installedAgents.size}",
-                    iconTint = G.accent,
-                    iconBg = G.accentContainer,
-                    onClick = { onNavigate("settings/agents") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                SettingsNavRow(
-                    icon = GaliaisIcons.Server,
-                    title = "服务商",
-                    subtitle = providersSummary,
-                    badge = if (settings.providers.isNotEmpty()) "${settings.providers.size}" else null,
-                    iconTint = G.codex,
-                    iconBg = G.codexTint,
-                    onClick = { onNavigate("settings/providers") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                SettingsNavRow(
-                    icon = GaliaisIcons.Activity,
-                    title = "用量中心",
-                    subtitle = "请求用量、会话统计和估算费用",
-                    iconTint = G.success,
-                    iconBg = G.successTint,
-                    onClick = { onNavigate("settings/usage") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                val extCount = extRegistry.totalCount
-                SettingsNavRow(
-                    icon = GaliaisIcons.Code,
-                    title = "资源库",
-                    subtitle = "指令 ${extRegistry.instructions.size} · MCP ${extRegistry.mcpServers.size} · 技能 ${extRegistry.skills.size} · 子代理 ${extRegistry.subagents.size} · 插件 ${extRegistry.plugins.size}",
-                    badge = if (extCount > 0) "$extCount" else null,
-                    iconTint = G.artifact,
-                    iconBg = G.artifactTint,
-                    onClick = { onNavigate("settings/extensions") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                val activeTicketCount = tickets.count { it.active }
-                SettingsNavRow(
-                    icon = GaliaisIcons.GitBranch,
-                    title = "Super-Agent 编排",
-                    subtitle = "最多同时运行 ${settings.maxParallelWorkers} 个任务",
-                    badge = if (activeTicketCount > 0) "$activeTicketCount" else null,
-                    iconTint = G.inkMuted,
-                    iconBg = G.surfaceSubtle,
-                    onClick = { onNavigate("settings/superagent") },
-                )
-            }
-
-            SectionLabel("协作与环境")
-            CrispCard(padding = PaddingValues(0.dp)) {
-                val enabledEnvCount = envConfig.vars.count { it.enabled }
-                SettingsNavRow(
-                    icon = GaliaisIcons.Wrench,
-                    title = "环境中心",
-                    subtitle = "变量 $enabledEnvCount · PATH +${envConfig.extraPaths.size} · 别名 ${envConfig.aliases.size} · Git · .env",
-                    badge = if (enabledEnvCount > 0) "$enabledEnvCount" else null,
-                    iconTint = G.accent,
-                    iconBg = G.accentContainer,
-                    onClick = { onNavigate("settings/env") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                val readyToolchains = tcSnap.toolchains.filter { it.installed }
-                val tcSummary = if (readyToolchains.isEmpty()) {
-                    "编译器 / SDK · 项目依赖 · Ubuntu APT · 交叉编译"
-                } else {
-                    val names = readyToolchains.take(4).joinToString(" · ") { it.id.uppercase() }
-                    val more = if (readyToolchains.size > 4) " 等" else ""
-                    "已就绪 $names$more · 编译器 / SDK 与依赖"
-                }
-                SettingsNavRow(
-                    icon = GaliaisIcons.Cpu,
-                    title = "工具链中心",
-                    subtitle = tcSummary,
-                    badge = if (readyToolchains.isNotEmpty()) "${readyToolchains.size} 已装" else null,
-                    iconTint = G.artifact,
-                    iconBg = G.artifactTint,
-                    onClick = { onNavigate("settings/toolchains") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                SettingsNavRow(
-                    icon = GaliaisIcons.Terminal,
-                    title = "SSH 工作台",
-                    subtitle = "已保存 ${sshHosts.size} 台主机" + if (activeTunnels.isNotEmpty()) " · ${activeTunnels.size} 条隧道运行中" else " · 终端 · 隧道 · SFTP · 多密钥",
-                    badge = if (sshHosts.isNotEmpty()) "${sshHosts.size}" else null,
-                    iconTint = G.codex,
-                    iconBg = G.codexTint,
-                    onClick = { onNavigate("tab/ssh") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                SettingsNavRow(
-                    icon = GaliaisIcons.Layers,
-                    title = "工作区与会话",
-                    subtitle = workspaceSummary,
-                    iconTint = G.inkMuted,
-                    iconBg = G.surfaceSubtle,
-                    onClick = { onNavigate("settings/workspace") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                val mu = settings.mobileUse
-                val mobileSummary = when {
-                    mobileStatus.emergencyStopped -> "手机操控已暂停"
-                    !mu.enabled -> "已关闭 · 支持 Root / Shizuku / 无障碍三级手机操控"
-                    mobileStatus.activeBackend.id == "root" -> "已获得 Root 权限"
-                    mobileStatus.activeBackend.id == "shizuku" -> "已连接 Shizuku"
-                    mobileStatus.activeBackend.id == "accessibility" -> "已连接无障碍服务"
-                    else -> "待授权 · 开启 Root、Shizuku 或无障碍服务即可启用"
-                }
-                SettingsNavRow(
-                    icon = GaliaisIcons.Smartphone,
-                    title = "手机操控",
-                    subtitle = mobileSummary,
-                    badge = when {
-                        mobileStatus.emergencyStopped -> "急停"
-                        mu.enabled && mobileStatus.activeBackend.id != "none" -> when (mobileStatus.activeBackend.id) {
-                            "root" -> "Root"
-                            "shizuku" -> "Shizuku"
-                            else -> "无障碍"
-                        }
-                        else -> null
-                    },
-                    iconTint = if (mobileStatus.emergencyStopped) G.danger else if (mu.enabled) G.accent else G.inkMuted,
-                    iconBg = if (mobileStatus.emergencyStopped) G.dangerTint else if (mu.enabled) G.accentContainer else G.surfaceSubtle,
-                    onClick = { onNavigate("settings/mobileuse") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                val defaultPc = pcHosts.firstOrNull { it.isDefault } ?: pcHosts.firstOrNull()
-                val pcSummary = when {
-                    pcEmergencyStop -> "所有电脑操控已暂停"
-                    pcHosts.isEmpty() -> "未配对主机 · 支持 USB / 局域网 / SSH / 公网 / 中继操控电脑"
-                    else -> buildString {
-                        append("已配对 ${pcHosts.size} 台")
-                        if (defaultPc != null) {
-                            append(" · 默认 ${defaultPc.name}（${defaultPc.transportLabel} · ${defaultPc.permissionLabel}）")
+                        searchResults.forEachIndexed { index, entry ->
+                            val subtitle = when (entry.route) {
+                                "settings/runtime" -> runtimeSummary
+                                "settings/general" -> generalSummary
+                                "settings/theme" -> themeSummary(settings.theme)
+                                "settings/agents" -> agentsSummary
+                                "settings/providers" -> providersSummary
+                                "settings/usage" -> "请求用量、会话统计和估算费用"
+                                "settings/extensions" -> extensionsSummary
+                                "settings/superagent" -> "最多同时运行 ${settings.maxParallelWorkers} 个任务"
+                                "settings/env" -> environmentSummary
+                                "settings/toolchains" -> tcSummary
+                                "tab/ssh" -> sshSummary
+                                "settings/workspace" -> workspaceSummary
+                                "settings/mobileuse" -> mobileSummary
+                                "settings/computeruse" -> pcSummary
+                                "settings/selfbuild" -> selfBuildSummary
+                                else -> "版本 ${BuildConfig.VERSION_NAME}"
+                            }
+                            val icon = when (entry.route) {
+                                "settings/runtime", "settings/toolchains", "settings/selfbuild" -> GaliaisIcons.Cpu
+                                "settings/theme" -> GaliaisIcons.Palette
+                                "settings/agents" -> GaliaisIcons.Sparkles
+                                "settings/providers" -> GaliaisIcons.Server
+                                "settings/usage" -> GaliaisIcons.Activity
+                                "settings/extensions" -> GaliaisIcons.Code
+                                "settings/superagent" -> GaliaisIcons.GitBranch
+                                "settings/env" -> GaliaisIcons.Wrench
+                                "tab/ssh" -> GaliaisIcons.Terminal
+                                "settings/workspace" -> GaliaisIcons.Layers
+                                "settings/mobileuse" -> GaliaisIcons.Smartphone
+                                "settings/computeruse" -> GaliaisIcons.Monitor
+                                "settings/about" -> GaliaisIcons.Info
+                                else -> GaliaisIcons.Gear
+                            }
+                            SettingsNavRow(
+                                icon = icon,
+                                title = entry.title,
+                                subtitle = subtitle,
+                                badge = entry.section,
+                                onClick = { onNavigate(entry.route) },
+                            )
+                            if (index < searchResults.lastIndex) Hairline(Modifier.padding(start = 66.dp))
                         }
                     }
                 }
-                SettingsNavRow(
-                    icon = GaliaisIcons.Monitor,
-                    title = "电脑操控",
-                    subtitle = pcSummary,
-                    badge = when {
-                        pcEmergencyStop -> "急停"
-                        pcHosts.isNotEmpty() -> "${pcHosts.size} 台"
-                        else -> null
-                    },
-                    iconTint = if (pcEmergencyStop) G.danger else if (pcHosts.isNotEmpty()) G.accent else G.inkMuted,
-                    iconBg = if (pcEmergencyStop) G.dangerTint else if (pcHosts.isNotEmpty()) G.accentContainer else G.surfaceSubtle,
-                    onClick = { onNavigate("settings/computeruse") },
-                )
-                Hairline(Modifier.padding(start = 66.dp))
-                val sb = settings.selfBuild
-                val selfBuildSummary = if (!sb.enabled) {
-                    "已关闭（默认） · 手机端纯本地 ARM64 编译与看门狗自更新"
-                } else {
-                    buildString {
-                        append("已启用 · ${sb.targetAbis} · ${sb.variant}")
-                        append(if (sb.allowAgentBuild) " · 允许 Agent 编译" else " · 仅手动触发")
+            } else {
+                // 顶部紧凑运行环境状态卡（快捷启停，点整张卡进入运行环境详情页，去除下方重复入口）
+                CrispCard(
+                    onClick = { onNavigate("settings/runtime") },
+                    padding = PaddingValues(D.space(14.dp)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "本地运行环境",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = G.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                RuntimeBadge(runtime)
+                            }
+                            Text(
+                                runtimeSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (runtime.state == "error") G.danger else G.inkMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (runtime.busy || runtime.ready) {
+                            if (hubDegraded) {
+                                PrimaryPillButton("重启", onClick = app.runtime::restart)
+                            } else {
+                                SecondaryPillButton("停止", onClick = app.runtime::stop, enabled = runtime.state != "stopping" && !runtime.maintenance)
+                            }
+                        } else {
+                            PrimaryPillButton(
+                                text = if (runtime.state == "error") "重试" else "启动",
+                                onClick = app.runtime::start,
+                                enabled = runtime.bound,
+                            )
+                        }
+                        Icon(GaliaisIcons.ChevronRight, contentDescription = "查看运行环境详情", tint = G.inkSubtle, modifier = Modifier.size(18.dp))
+                    }
+                    if (runtime.busy) {
+                        Spacer(Modifier.height(10.dp))
+                        GaliaisProgressBar(thin = false, progress = runtime.progress)
                     }
                 }
-                SettingsNavRow(
-                    icon = GaliaisIcons.Cpu,
-                    title = "本机构建 APK",
-                    subtitle = selfBuildSummary,
-                    badge = if (sb.enabled) "已开" else null,
-                    iconTint = if (sb.enabled) G.accent else G.inkMuted,
-                    iconBg = if (sb.enabled) G.accentContainer else G.surfaceSubtle,
-                    onClick = { onNavigate("settings/selfbuild") },
-                )
-            }
 
-            PluginSlotBannerColumn(
-                app = app,
-                slotName = "settings.section",
-                cwd = settings.defaultCwd,
-                onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
-                onOpenPanel = { pid, art -> openingPluginPanel = pid to art },
-            )
+                SectionLabel("常规与个性化")
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Gear,
+                        title = "常规",
+                        subtitle = generalSummary,
+                        iconTint = G.accent,
+                        iconBg = G.accentContainer,
+                        onClick = { onNavigate("settings/general") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Palette,
+                        title = "主题与外观",
+                        subtitle = themeSummary(settings.theme),
+                        iconTint = G.artifact,
+                        iconBg = G.artifactTint,
+                        onClick = { onNavigate("settings/theme") },
+                    )
+                }
 
-            SectionLabel("其他")
-            CrispCard(padding = PaddingValues(0.dp)) {
-                SettingsNavRow(
-                    icon = GaliaisIcons.Info,
-                    title = "关于 Solbraid",
-                    subtitle = "版本 ${BuildConfig.VERSION_NAME}",
-                    iconTint = G.inkMuted,
-                    iconBg = G.surfaceSubtle,
-                    onClick = { onNavigate("settings/about") },
+                SectionLabel("模型与 Agent")
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Sparkles,
+                        title = "Agent 管理",
+                        subtitle = agentsSummary,
+                        badge = "${installedAgents.size}",
+                        iconTint = G.accent,
+                        iconBg = G.accentContainer,
+                        onClick = { onNavigate("settings/agents") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Server,
+                        title = "服务商",
+                        subtitle = providersSummary,
+                        badge = if (configuredProviders.isNotEmpty()) "${configuredProviders.size}" else null,
+                        iconTint = G.codex,
+                        iconBg = G.codexTint,
+                        onClick = { onNavigate("settings/providers") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Activity,
+                        title = "用量中心",
+                        subtitle = "请求用量、会话统计和估算费用",
+                        iconTint = G.success,
+                        iconBg = G.successTint,
+                        onClick = { onNavigate("settings/usage") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    val extCount = extRegistry.totalCount
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Code,
+                        title = "资源库",
+                        subtitle = extensionsSummary,
+                        badge = if (extCount > 0) "$extCount" else null,
+                        iconTint = G.artifact,
+                        iconBg = G.artifactTint,
+                        onClick = { onNavigate("settings/extensions") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    val activeTicketCount = tickets.count { it.active }
+                    SettingsNavRow(
+                        icon = GaliaisIcons.GitBranch,
+                        title = "Super-Agent 编排",
+                        subtitle = "最多同时运行 ${settings.maxParallelWorkers} 个任务",
+                        badge = if (activeTicketCount > 0) "$activeTicketCount" else null,
+                        iconTint = G.inkMuted,
+                        iconBg = G.surfaceSubtle,
+                        onClick = { onNavigate("settings/superagent") },
+                    )
+                }
+
+                SectionLabel("协作与环境")
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    val enabledEnvCount = envConfig.vars.count { it.enabled }
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Wrench,
+                        title = "环境中心",
+                        subtitle = environmentSummary,
+                        badge = if (enabledEnvCount > 0) "$enabledEnvCount" else null,
+                        iconTint = G.accent,
+                        iconBg = G.accentContainer,
+                        onClick = { onNavigate("settings/env") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Cpu,
+                        title = "工具链中心",
+                        subtitle = tcSummary,
+                        badge = if (readyToolchains.isNotEmpty()) "${readyToolchains.size} 已装" else null,
+                        iconTint = G.artifact,
+                        iconBg = G.artifactTint,
+                        onClick = { onNavigate("settings/toolchains") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Terminal,
+                        title = "SSH 工作台",
+                        subtitle = sshSummary,
+                        badge = if (sshHosts.isNotEmpty()) "${sshHosts.size}" else null,
+                        iconTint = G.codex,
+                        iconBg = G.codexTint,
+                        onClick = { onNavigate("tab/ssh") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Layers,
+                        title = "工作区与会话",
+                        subtitle = workspaceSummary,
+                        iconTint = G.inkMuted,
+                        iconBg = G.surfaceSubtle,
+                        onClick = { onNavigate("settings/workspace") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Smartphone,
+                        title = "手机操控",
+                        subtitle = mobileSummary,
+                        badge = when {
+                            mobileStatus.emergencyStopped -> "急停"
+                            mu.enabled && mobileStatus.activeBackend.id != "none" -> when (mobileStatus.activeBackend.id) {
+                                "root" -> "Root"
+                                "shizuku" -> "Shizuku"
+                                else -> "无障碍"
+                            }
+                            else -> null
+                        },
+                        iconTint = if (mobileStatus.emergencyStopped) G.danger else if (mu.enabled) G.accent else G.inkMuted,
+                        iconBg = if (mobileStatus.emergencyStopped) G.dangerTint else if (mu.enabled) G.accentContainer else G.surfaceSubtle,
+                        onClick = { onNavigate("settings/mobileuse") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Monitor,
+                        title = "电脑操控",
+                        subtitle = pcSummary,
+                        badge = when {
+                            pcEmergencyStop -> "急停"
+                            pcHosts.isNotEmpty() -> "${pcHosts.size} 台"
+                            else -> null
+                        },
+                        iconTint = if (pcEmergencyStop) G.danger else if (pcHosts.isNotEmpty()) G.accent else G.inkMuted,
+                        iconBg = if (pcEmergencyStop) G.dangerTint else if (pcHosts.isNotEmpty()) G.accentContainer else G.surfaceSubtle,
+                        onClick = { onNavigate("settings/computeruse") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Cpu,
+                        title = "本机构建 APK",
+                        subtitle = selfBuildSummary,
+                        badge = if (sb.enabled) "已开" else null,
+                        iconTint = if (sb.enabled) G.accent else G.inkMuted,
+                        iconBg = if (sb.enabled) G.accentContainer else G.surfaceSubtle,
+                        onClick = { onNavigate("settings/selfbuild") },
+                    )
+                }
+
+                PluginSlotBannerColumn(
+                    app = app,
+                    slotName = "settings.section",
+                    cwd = settings.defaultCwd,
+                    onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
+                    onOpenPanel = { pid, art -> openingPluginPanel = pid to art },
                 )
+
+                SectionLabel("其他")
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Info,
+                        title = "关于 Solbraid",
+                        subtitle = "版本 ${BuildConfig.VERSION_NAME}",
+                        iconTint = G.inkMuted,
+                        iconBg = G.surfaceSubtle,
+                        onClick = { onNavigate("settings/about") },
+                    )
+                }
             }
 
             Spacer(Modifier.height(20.dp + LocalFloatingNavBottomInset.current))

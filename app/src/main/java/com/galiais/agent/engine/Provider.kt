@@ -302,13 +302,21 @@ private fun isPrivateHost(host: String): Boolean {
 
 /** 校验并规范化服务商地址：远端必须为 HTTPS，本机/局域网允许 HTTP。 */
 fun validateProviderBaseUrl(raw: String): String {
-    var trimmed = raw.trim().trimEnd('/')
+    val rawTrimmed = raw.trim()
+    require(rawTrimmed.isNotEmpty()) { "请填写 API 地址" }
+    val hasScheme = rawTrimmed.contains("://")
+    var trimmed = if (hasScheme) {
+        val schemeEnd = rawTrimmed.indexOf("://") + 3
+        rawTrimmed.substring(0, schemeEnd) + rawTrimmed.substring(schemeEnd).trimEnd('/')
+    } else {
+        rawTrimmed.trimEnd('/')
+    }
     require(trimmed.isNotEmpty()) { "请填写 API 地址" }
-    if (!trimmed.contains("://")) {
+    if (!hasScheme) {
         val host = runCatching { URI("http://$trimmed").host }.getOrNull() ?: error("API 地址缺少主机名")
         trimmed = (if (isPrivateHost(host)) "http://" else "https://") + trimmed
     }
-    val uri = URI(trimmed)
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: error("API 地址格式无效")
     val host = uri.host ?: error("API 地址缺少主机名")
     val allowedScheme = uri.scheme == "https" || (uri.scheme == "http" && isPrivateHost(host))
     require(allowedScheme) { "远端服务商地址必须使用 https://（仅本机或局域网允许 http://）" }

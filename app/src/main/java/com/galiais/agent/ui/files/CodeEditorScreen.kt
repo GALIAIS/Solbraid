@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -48,6 +49,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,14 +112,20 @@ import com.galiais.agent.ui.SyntaxHighlight
 import com.galiais.agent.ui.TagPill
 import com.galiais.agent.ui.galiaisTextFieldColors
 import com.galiais.agent.ui.visualArtifactKindForFile
+import com.galiais.agent.ui.validateFileSearchRegex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.regex.PatternSyntaxException
 
 private const val MAX_INLINE_HIGHLIGHT_CHARS = 350_000
 private const val LARGE_FILE_THRESHOLD_BYTES = 1_500_000L
@@ -125,6 +133,76 @@ private const val LARGE_FILE_THRESHOLD_BYTES = 1_500_000L
 private val ACCESSORY_SYMBOLS = listOf(
     "{", "}", "(", ")", "[", "]", "<", ">", "=", ":", ";", "\"", "'", "/", "\\", "|", "&", "_", "-", "->", "=>", "$", "`",
 )
+
+internal data class EditorSearchResult(
+    val matches: List<IntRange>,
+    val truncated: Boolean = false,
+    val regexError: String? = null,
+)
+
+/** Keep regex backtracking bounded even when findAll cannot yield its first match. */
+private class EditorSearchText(private val text: CharSequence, private val check: () -> Unit) : CharSequence {
+    override val length: Int get() = text.length
+    override fun get(index: Int): Char { check(); return text[index] }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+        EditorSearchText(text.subSequence(startIndex, endIndex), check)
+    override fun toString(): String = text.toString()
+}
+
+internal fun findEditorMatches(
+    text: String,
+    query: String,
+    caseSensitive: Boolean,
+    useRegex: Boolean,
+    maxMatches: Int = 5_000,
+): EditorSearchResult {
+    if (query.isEmpty()) return EditorSearchResult(emptyList())
+    val limit = maxMatches.coerceAtLeast(0)
+    val matches = ArrayList<IntRange>(minOf(limit, 256))
+    fun checkCancelled() {
+        if (Thread.currentThread().isInterrupted) throw CancellationException("查找已取消")
+    }
+    if (!useRegex) {
+        var offset = 0
+        while (offset <= text.length) {
+            checkCancelled()
+            val start = text.indexOf(query, offset, ignoreCase = !caseSensitive)
+            if (start < 0) break
+            if (matches.size == limit) return EditorSearchResult(matches, truncated = true)
+            matches += start until start + query.length
+            // Non-overlapping ranges keep single and whole-document replacement consistent.
+            offset = start + query.length
+        }
+        return EditorSearchResult(matches)
+    }
+    val regex = try {
+        Regex(query, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE))
+    } catch (e: PatternSyntaxException) {
+        return EditorSearchResult(emptyList(), regexError = "正则表达式无效：${e.description ?: "请检查语法"}")
+    }
+    val deadline = System.nanoTime() + 250_000_000L
+    fun checkBudget() {
+        checkCancelled()
+        if (System.nanoTime() >= deadline) throw SearchBudgetExceeded()
+    }
+    var reads = 0
+    val source = EditorSearchText(text) { if (++reads % 1024 == 0) checkBudget() }
+    return try {
+        for (match in regex.findAll(source)) {
+            checkBudget()
+            val range = match.range
+            // Kotlin's iterator advances after empty matches; they must never be editable hits.
+            if (range.isEmpty()) continue
+            if (matches.size == limit) return EditorSearchResult(matches, truncated = true)
+            matches += range
+        }
+        EditorSearchResult(matches)
+    } catch (e: SearchBudgetExceeded) {
+        EditorSearchResult(emptyList(), regexError = e.message)
+    } catch (_: StackOverflowError) {
+        EditorSearchResult(emptyList(), regexError = "正则表达式过于复杂，请简化表达式")
+    }
+}
 
 /** 编辑态实时窗口化语法高亮（最高支持 350KB）+ 搜索命中着色转换器（严格 1:1 OffsetMapping.Identity，中文 IME 零错位）。 */
 private class CodeEditorVisualTransformation(
@@ -145,14 +223,16 @@ private class CodeEditorVisualTransformation(
         } else {
             AnnotatedString(raw, SpanStyle(color = palette.ink))
         }
-        if (matches.isEmpty()) return TransformedText(base, OffsetMapping.Identity)
+        val visibleMatches = visibleMatchRanges(matches, visibleStartChar, visibleEndChar)
+        if (visibleMatches.isEmpty()) return TransformedText(base, OffsetMapping.Identity)
+        val activeMatch = matches.getOrNull(activeMatchIdx)
         val combined = buildAnnotatedString {
             append(base)
-            matches.forEachIndexed { i, r ->
+            visibleMatches.forEach { r ->
                 val s = r.first.coerceIn(0, raw.length)
                 val e = (r.last + 1).coerceIn(s, raw.length)
                 if (s < e) {
-                    addStyle(SpanStyle(background = if (i == activeMatchIdx) activeMatchBg else matchBg), s, e)
+                    addStyle(SpanStyle(background = if (r == activeMatch) activeMatchBg else matchBg), s, e)
                 }
             }
         }
@@ -184,6 +264,18 @@ fun CodeEditorDialog(
     var loading by remember(fileRef) { mutableStateOf(true) }
     var saving by remember(fileRef) { mutableStateOf(false) }
     var error by remember(fileRef) { mutableStateOf<String?>(null) }
+    var documentLoadJob by remember(fileRef) { mutableStateOf<Job?>(null) }
+    var sparseIndexJob by remember(fileRef) { mutableStateOf<Job?>(null) }
+    var largePageNavJob by remember(fileRef) { mutableStateOf<Job?>(null) }
+    var largePageEditEpoch by remember(fileRef) { mutableIntStateOf(0) }
+
+    DisposableEffect(fileRef) {
+        onDispose {
+            documentLoadJob?.cancel()
+            sparseIndexJob?.cancel()
+            largePageNavJob?.cancel()
+        }
+    }
 
     // 普通可编辑文档态
     var field by remember(fileRef) { mutableStateOf(TextFieldValue("")) }
@@ -210,7 +302,9 @@ fun CodeEditorDialog(
     var largeSearchRegex by remember(fileRef) { mutableStateOf(false) }
     var largeSearchCase by remember(fileRef) { mutableStateOf(false) }
     var largeSearchBusy by remember(fileRef) { mutableStateOf(false) }
+    var largeSearchGeneration by remember(fileRef) { mutableIntStateOf(0) }
     var largeSearchHits by remember(fileRef) { mutableStateOf<List<LargeSearchHit>>(emptyList()) }
+    var largeSearchError by remember(fileRef) { mutableStateOf<String?>(null) }
 
     // Undo / Redo 历史栈
     val undoStack = remember(fileRef) { mutableStateListOf<TextFieldValue>() }
@@ -227,7 +321,8 @@ fun CodeEditorDialog(
     var showOutline by remember { mutableStateOf(false) }
     var showGoToLine by remember { mutableStateOf(false) }
     var showEncodingSheet by remember { mutableStateOf(false) }
-    var confirmDiscard by remember { mutableStateOf(false) }
+    var confirmDiscard by remember(fileRef) { mutableStateOf(false) }
+    var pendingDiscardAction by remember(fileRef) { mutableStateOf<(() -> Unit)?>(null) }
     var conflictDiskText by remember { mutableStateOf<String?>(null) }
     var previewArtifact by remember { mutableStateOf<ChatArtifact?>(null) }
     var fontScale by remember { mutableStateOf(1.0f) }
@@ -241,24 +336,29 @@ fun CodeEditorDialog(
     val editorLineHeightPx = with(density) { editorLineHeight.toPx() }
 
     val largePageDirty = largeFileMode && editingLargePage && largePageField.text != largePage?.content.orEmpty()
-    val dirty = (!largeFileMode && field.text != savedText) || largePageDirty
+    val isDirty = (!largeFileMode && field.text != savedText) || largePageDirty
+    val latestIsDirty by rememberUpdatedState(isDirty)
     var replacingAll by remember { mutableStateOf(false) }
-    val searchResult by rememberBackgroundValue(emptyList<IntRange>() to false, field.text, findQuery, findRegex, findCase, showFindBar) {
-        var limited = false
-        val context = kotlinx.coroutines.currentCoroutineContext()
-        val ranges = if (!showFindBar || findQuery.isEmpty()) emptyList() else
-            findMatchRanges(field.text, findQuery, findRegex, findCase, checkCancelled = { context.ensureActive() }, onLimit = { limited = true })
-        ranges to limited
+    val textToSearch = field.text
+    val queryToSearch = findQuery
+    val regexToSearch = findRegex
+    val caseToSearch = findCase
+    val findVisible = showFindBar && !largeFileMode
+    val searchResult by rememberBackgroundValue(EditorSearchResult(emptyList()), fileRef, textToSearch, queryToSearch, regexToSearch, caseToSearch, findVisible) {
+        if (!findVisible) EditorSearchResult(emptyList()) else runInterruptible {
+            findEditorMatches(textToSearch, queryToSearch, caseToSearch, regexToSearch, maxMatches = 5_000)
+        }
     }
-    val matches = searchResult.first
+    val matches = searchResult.matches
+    val activeIdx = activeMatchIdx.coerceIn(0, matches.lastIndex.coerceAtLeast(0))
     LaunchedEffect(matches.size) {
         if (matches.isEmpty()) activeMatchIdx = 0
         else activeMatchIdx = activeMatchIdx.coerceIn(0, matches.lastIndex)
     }
 
     // 1.5s 防抖自动保存本地草稿，防止系统杀后台或意外闪退丢失代码
-    LaunchedEffect(field.text, dirty, largeFileMode, encoding, lineEnding, saving) {
-        if (largeFileMode || !dirty || saving) return@LaunchedEffect
+    LaunchedEffect(field.text, isDirty, largeFileMode, encoding, lineEnding, saving) {
+        if (largeFileMode || !isDirty || saving) return@LaunchedEffect
         delay(1500)
         withContext(Dispatchers.IO) {
             EditorDraftStore.saveDraft(app, fileRef, diskRevision, field.text, encoding, lineEnding)
@@ -281,18 +381,34 @@ fun CodeEditorDialog(
 
     // 大文件流式关键词/正则搜索防抖
     LaunchedEffect(showLargeSearch, largeSearchQuery, largeSearchRegex, largeSearchCase, largeStagedFile, encoding) {
+        val gen = ++largeSearchGeneration
         val sf = largeStagedFile
-        if (!showLargeSearch || largeSearchQuery.isBlank() || sf == null) {
-            largeSearchHits = emptyList()
-            largeSearchBusy = false
-            return@LaunchedEffect
-        }
-        delay(260)
         largeSearchBusy = true
-        largeSearchHits = withContext(Dispatchers.IO) {
-            TextCodec.searchLargeFile(sf, largeSearchQuery, useRegex = largeSearchRegex, caseSensitive = largeSearchCase, encoding = encoding)
+        try {
+            if (largeSearchGeneration == gen) {
+                largeSearchError = null
+                largeSearchHits = emptyList()
+            }
+            if (!showLargeSearch || largeSearchQuery.isBlank() || sf == null) return@LaunchedEffect
+            val regexError = validateFileSearchRegex(largeSearchQuery, largeSearchRegex)
+            if (regexError != null) {
+                if (largeSearchGeneration == gen) largeSearchError = regexError
+                return@LaunchedEffect
+            }
+            delay(260)
+            val hits = withContext(Dispatchers.IO) {
+                TextCodec.searchLargeFile(sf, largeSearchQuery, useRegex = largeSearchRegex, caseSensitive = largeSearchCase, encoding = encoding)
+            }
+            if (largeSearchGeneration == gen) largeSearchHits = hits
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            if (largeSearchGeneration == gen) {
+                largeSearchError = e.message?.takeIf { it.isNotBlank() } ?: "搜索失败，请重试"
+            }
+        } finally {
+            if (largeSearchGeneration == gen) largeSearchBusy = false
         }
-        largeSearchBusy = false
     }
 
     fun applyEdit(nextRaw: TextFieldValue, forcePushUndo: Boolean = false, enableSmartIndent: Boolean = false) {
@@ -314,32 +430,51 @@ fun CodeEditorDialog(
         field = next
     }
 
-    fun openLargePage(pageIdx: Int) {
-        if (saving) return
+    fun requestDiscardingEdits(action: () -> Unit) {
+        if (latestIsDirty) {
+            pendingDiscardAction = action
+            confirmDiscard = true
+        } else {
+            action()
+        }
+    }
+
+    fun loadLargePage(resolvePageIndex: (File, SparseLineIndex?) -> Int) {
+        if (saving || loading) return
         val sf = largeStagedFile ?: return
-        scope.launch {
-            try {
-                val chunk = withContext(Dispatchers.IO) {
-                    TextCodec.readTextPage(sf, pageIdx, encoding = encoding, lineIndex = largeLineIndex)
+        requestDiscardingEdits {
+            val pageEncoding = encoding
+            val lineIndex = largeLineIndex
+            largePageNavJob?.cancel()
+            val startEpoch = largePageEditEpoch
+            // The current edits have been confirmed for discard (or the page is unchanged).
+            editingLargePage = false
+            largePageNavJob = scope.launch {
+                try {
+                    val chunk = withContext(Dispatchers.IO) {
+                        val pageIdx = resolvePageIndex(sf, lineIndex)
+                        TextCodec.readTextPage(sf, pageIdx, encoding = pageEncoding, lineIndex = lineIndex)
+                    }
+                    if (startEpoch != largePageEditEpoch || editingLargePage) return@launch
+                    if (largeStagedFile != sf || encoding != pageEncoding) return@launch
+                    largePageIdx = chunk.pageIndex
+                    largePage = chunk
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (failure: Exception) {
+                    error = "读取页面失败：${failure.message}"
                 }
-                editingLargePage = false
-                largePageIdx = chunk.pageIndex
-                largePage = chunk
-            } catch (cancel: kotlinx.coroutines.CancellationException) {
-                throw cancel
-            } catch (failure: Exception) {
-                error = "读取页面失败：${failure.message}"
             }
         }
     }
 
+    fun openLargePage(pageIdx: Int) = loadLargePage { _, _ -> pageIdx }
+
     fun jumpToLine(lineNo: Int) {
         if (largeFileMode) {
-            val sf = largeStagedFile ?: return
-            scope.launch {
-                val offset = withContext(Dispatchers.IO) { TextCodec.byteOffsetForLine(sf, lineNo.coerceAtLeast(1), largeLineIndex) }
-                val targetPage = (offset / (64 * 1024)).toInt()
-                openLargePage(targetPage)
+            loadLargePage { sf, lineIndex ->
+                val offset = TextCodec.byteOffsetForLine(sf, lineNo.coerceAtLeast(1), lineIndex)
+                (offset / (64 * 1024)).toInt()
             }
             return
         }
@@ -408,14 +543,30 @@ fun CodeEditorDialog(
 
     fun loadDocument(encodingOverride: TextEncoding? = null) {
         if (saving) return
-        scope.launch {
+        documentLoadJob?.cancel()
+        sparseIndexJob?.cancel()
+        largePageNavJob?.cancel()
+        largeLineIndex = null
+        documentLoadJob = scope.launch {
             loading = true; error = null
             try {
-                val node = runCatching { fm.stat(fileRef) }.getOrNull()
+                val node = try {
+                    fm.stat(fileRef)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    null
+                }
                 totalFileBytes = node?.size ?: 0L
                 if (totalFileBytes > LARGE_FILE_THRESHOLD_BYTES) {
                     val staged = largeStagedFile ?: fm.stageReadableFile(fileRef)
-                    val headSample = runCatching { fm.readHeaderBytes(fileRef, 65_536) }.getOrDefault(ByteArray(0))
+                    val headSample = try {
+                        fm.readHeaderBytes(fileRef, 65_536)
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        ByteArray(0)
+                    }
                     val detectedEnc = encodingOverride ?: if (headSample.isNotEmpty()) TextCodec.detectEncoding(headSample) else TextEncoding.UTF_8
                     encoding = detectedEnc
                     lineEnding = TextCodec.decodeBytes(headSample, encodingOverride = detectedEnc).lineEnding
@@ -427,16 +578,33 @@ fun CodeEditorDialog(
                     largePageIdx = targetPageIdx
                     largePage = withContext(Dispatchers.IO) { TextCodec.readTextPage(staged, targetPageIdx, encoding = detectedEnc) }
                     // 后台流式构建稀疏行号索引，支持真实行号显示与精准跳行
-                    scope.launch {
-                        val idx = withContext(Dispatchers.IO) { TextCodec.buildSparseLineIndex(staged, encoding = detectedEnc) }
-                        largeLineIndex = idx
-                        val cur = largePage
-                        if (cur != null && largeStagedFile == staged) {
-                            largePage = withContext(Dispatchers.IO) {
-                                TextCodec.readTextPage(staged, cur.pageIndex, encoding = encoding, lineIndex = idx)
+                    sparseIndexJob?.cancel()
+                    val startEpoch = largePageEditEpoch
+                    sparseIndexJob = scope.launch {
+                        try {
+                            val idx = withContext(Dispatchers.IO) { TextCodec.buildSparseLineIndex(staged, encoding = detectedEnc) }
+                            if (largeStagedFile != staged || encoding != detectedEnc) return@launch
+                            largeLineIndex = idx
+                            val cur = largePage
+                            if (cur != null && !editingLargePage) {
+                                val indexedPage = withContext(Dispatchers.IO) {
+                                    TextCodec.readTextPage(staged, cur.pageIndex, encoding = detectedEnc, lineIndex = idx)
+                                }
+                                if (largePage === cur && largeStagedFile == staged && encoding == detectedEnc &&
+                                    startEpoch == largePageEditEpoch && !editingLargePage && !latestIsDirty
+                                ) {
+                                    largePage = indexedPage
+                                }
                             }
+                            if (encodingOverride == null && initialLine != null && initialLine > 1 &&
+                                largePageIdx == targetPageIdx && startEpoch == largePageEditEpoch &&
+                                !editingLargePage && !latestIsDirty
+                            ) jumpToLine(initialLine)
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (e: Exception) {
+                            error = "构建行号索引失败：${e.message}"
                         }
-                        if (encodingOverride == null && initialLine != null && initialLine > 1) jumpToLine(initialLine)
                     }
                 } else {
                     largeFileMode = false
@@ -454,16 +622,18 @@ fun CodeEditorDialog(
                     pendingRecoveryDraft = if (draft != null && draft.draftText != doc.text) draft else null
                     if (initialLine != null && initialLine > 1) jumpToLine(initialLine)
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 error = "打开文件失败：${e.message}"
             } finally {
-                loading = false
+                if (isActive) loading = false
             }
         }
     }
 
     fun performSave(force: Boolean = false) {
-        if (saving) return
+        if (saving || loading) return
         val textToSave = field.text
         val encodingToSave = encoding
         val lineEndingToSave = lineEnding
@@ -500,6 +670,8 @@ fun CodeEditorDialog(
                 }
                 app.conversations.notify("已保存 ${fileRef.name}")
                 onSaved()
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 error = "保存失败：${e.message}"
             } finally {
@@ -509,6 +681,8 @@ fun CodeEditorDialog(
     }
 
     fun performSaveAsCopy() {
+        if (saving || loading) return
+        saving = true
         scope.launch {
             saving = true; error = null
             try {
@@ -527,6 +701,8 @@ fun CodeEditorDialog(
                 withContext(Dispatchers.IO) { EditorDraftStore.clearDraft(app, fileRef) }
                 app.conversations.notify("已另存为副本：${created.name}")
                 onSaved()
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 error = "另存为副本失败：${e.message}"
             } finally {
@@ -537,10 +713,12 @@ fun CodeEditorDialog(
 
     fun performSaveLargePage() {
         val chunk = largePage ?: return
-        if (saving) return
+        if (saving || loading) return
         val pageText = largePageField.text
         val pageEncoding = encoding
         val pageLineEnding = lineEnding
+        sparseIndexJob?.cancel()
+        largePageNavJob?.cancel()
         saving = true
         scope.launch {
             saving = true; error = null
@@ -569,6 +747,8 @@ fun CodeEditorDialog(
                 editingLargePage = false
                 app.conversations.notify("已局部保存第 ${chunk.pageIndex + 1} 页（${formatFileSize(updatedNode.size)}）")
                 onSaved()
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: Exception) {
                 error = "局部保存失败：${e.message}"
             } finally {
@@ -579,7 +759,7 @@ fun CodeEditorDialog(
 
     LaunchedEffect(fileRef) { loadDocument() }
 
-    val requestClose = { if (dirty) confirmDiscard = true else onDismiss() }
+    val requestClose = { requestDiscardingEdits(onDismiss) }
 
     Dialog(
         onDismissRequest = requestClose,
@@ -608,21 +788,26 @@ fun CodeEditorDialog(
                         Icon(GaliaisIcons.ArrowBack, contentDescription = "关闭编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(
-                                (if (dirty) "● " else "") + fileRef.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (dirty) G.accent else G.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
+                        Text(
+                            fileRef.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = G.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (isDirty) Text("未保存", fontSize = 9.sp, color = G.accent, maxLines = 1)
                             if (fileRef.scope.isRootElevated) {
-                                TagPill("ROOT", fg = G.warning, bg = G.warningTint)
+                                Text("ROOT", fontFamily = Mono, fontSize = 9.sp, color = G.warning, maxLines = 1)
                             }
+                            Text(fileRef.path, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
-                        Text(fileRef.path, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!largeFileMode) {
                         IconButton(
@@ -641,8 +826,8 @@ fun CodeEditorDialog(
                         }
                         CompactActionButton(
                             text = if (saving) "保存中" else "保存",
-                            primary = dirty && !saving,
-                            enabled = !saving && dirty,
+                            primary = isDirty && !saving,
+                            enabled = !saving && !loading && isDirty,
                             onClick = { performSave(force = false) },
                         )
                     } else {
@@ -653,7 +838,7 @@ fun CodeEditorDialog(
                             CompactActionButton(
                                 text = if (saving) "写入中" else "保存本页",
                                 primary = largePageDirty && !saving,
-                                enabled = largePageDirty && !saving,
+                                enabled = largePageDirty && !saving && !loading,
                                 onClick = { performSaveLargePage() },
                             )
                         } else {
@@ -662,6 +847,8 @@ fun CodeEditorDialog(
                                 primary = false,
                                 enabled = largePage != null && !loading,
                                 onClick = {
+                                    largePageEditEpoch++
+                                    largePageNavJob?.cancel()
                                     largePageField = TextFieldValue(largePage?.content.orEmpty())
                                     editingLargePage = true
                                 },
@@ -776,7 +963,7 @@ fun CodeEditorDialog(
                                     })
                                     GaliaisMenuRow("切换为完整编辑（谨慎）", icon = GaliaisIcons.AlertTriangle, tintOverride = G.warning, onClick = {
                                         showEditorMenu = false
-                                        loadDocument(encoding)
+                                        requestDiscardingEdits { loadDocument(encoding) }
                                     })
                                 }
                                 if (onSaveExternal != null) {
@@ -804,6 +991,7 @@ fun CodeEditorDialog(
                                     onValueChange = { findQuery = it },
                                     placeholder = { Text("查找内容…", fontSize = 12.sp) },
                                     singleLine = true,
+                                    isError = searchResult.regexError != null,
                                     shape = D.fieldShape,
                                     colors = galiaisTextFieldColors(),
                                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
@@ -812,7 +1000,7 @@ fun CodeEditorDialog(
                                 IconButton(
                                     enabled = matches.isNotEmpty(),
                                     onClick = {
-                                        activeMatchIdx = if (activeMatchIdx <= 0) matches.lastIndex else activeMatchIdx - 1
+                                        activeMatchIdx = if (activeIdx <= 0) matches.lastIndex else activeIdx - 1
                                         val r = matches[activeMatchIdx]
                                         val targetLine = field.text.substring(0, r.first).count { it == '\n' } + 1
                                         field = field.copy(selection = TextRange(r.first, r.last + 1))
@@ -825,7 +1013,7 @@ fun CodeEditorDialog(
                                 IconButton(
                                     enabled = matches.isNotEmpty(),
                                     onClick = {
-                                        activeMatchIdx = if (activeMatchIdx >= matches.lastIndex) 0 else activeMatchIdx + 1
+                                        activeMatchIdx = if (activeIdx >= matches.lastIndex) 0 else activeIdx + 1
                                         val r = matches[activeMatchIdx]
                                         val targetLine = field.text.substring(0, r.first).count { it == '\n' } + 1
                                         field = field.copy(selection = TextRange(r.first, r.last + 1))
@@ -837,6 +1025,11 @@ fun CodeEditorDialog(
                                 }
                                 IconButton(onClick = { showFindBar = false }, modifier = Modifier.size(32.dp)) {
                                     Icon(GaliaisIcons.Close, contentDescription = "关闭查找", tint = G.inkMuted, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            searchResult.regexError?.let { message ->
+                                Surface(Modifier.fillMaxWidth(), shape = D.shape(6.dp), color = G.dangerTint) {
+                                    Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(8.dp))
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -851,11 +1044,11 @@ fun CodeEditorDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 TagPill("替换", fg = G.accent, bg = G.accentContainer, onClick = if (matches.isNotEmpty()) ({
-                                    val r = matches[activeMatchIdx]
+                                    val r = matches[activeIdx]
                                     val next = field.text.substring(0, r.first) + replaceQuery + field.text.substring(r.last + 1)
                                     applyEdit(TextFieldValue(next, TextRange(r.first + replaceQuery.length)), forcePushUndo = true)
                                 }) else null)
-                                TagPill(if (replacingAll) "替换中…" else "全部", fg = G.onAccent, bg = G.accent, onClick = if (matches.isNotEmpty() && !replacingAll && !searchResult.second) ({
+                                TagPill(if (replacingAll) "替换中…" else "全部", fg = G.onAccent, bg = G.accent, onClick = if (matches.isNotEmpty() && !replacingAll && !searchResult.truncated && searchResult.regexError == null) ({
                                     val source = field.text
                                     val query = findQuery
                                     val replacement = replaceQuery
@@ -872,9 +1065,13 @@ fun CodeEditorDialog(
                                                 applyEdit(TextFieldValue(next, TextRange(0)), forcePushUndo = true)
                                                 app.conversations.notify("已替换全部匹配")
                                             } else app.conversations.notify("内容已变化，请重新执行替换")
-                                        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
-                                        catch (error: Exception) { app.conversations.notify(error.message ?: "替换失败") }
-                                        finally { replacingAll = false }
+                                        } catch (c: CancellationException) {
+                                            throw c
+                                        } catch (error: Exception) {
+                                            app.conversations.notify(error.message ?: "替换失败")
+                                        } finally {
+                                            replacingAll = false
+                                        }
                                     }
                                 }) else null)
                             }
@@ -883,11 +1080,14 @@ fun CodeEditorDialog(
                                 TagPill("Aa 区分大小写", fg = if (findCase) G.onAccent else G.inkMuted, bg = if (findCase) G.accent else G.surfaceSubtle, border = if (findCase) null else G.border, onClick = { findCase = !findCase })
                                 Spacer(Modifier.weight(1f))
                                 Text(
-                                    if (searchResult.second) "正则过于复杂，请简化" else if (matches.isEmpty()) "0 / 0 处匹配" else "第 ${activeMatchIdx + 1} / ${matches.size} 处",
+                                    if (matches.isEmpty()) "0/0 处匹配" else "${activeIdx + 1}/${matches.size}${if (searchResult.truncated) "+" else ""} 处匹配",
                                     fontFamily = Mono,
                                     fontSize = 11.sp,
                                     color = G.inkMuted,
                                 )
+                            }
+                            if (searchResult.truncated) {
+                                Text("仅显示前 5,000 处匹配；请缩小查找范围后全部替换。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                             }
                         }
                     }
@@ -959,7 +1159,9 @@ fun CodeEditorDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (editingLargePage) {
-                                    TagPill("退出编辑", fg = G.inkMuted, bg = G.surface, border = G.border, onClick = { editingLargePage = false })
+                                    TagPill("退出编辑", fg = G.inkMuted, bg = G.surface, border = G.border, onClick = {
+                                        if (!saving) requestDiscardingEdits { editingLargePage = false }
+                                    })
                                 } else {
                                     TagPill("上一页", fg = G.ink, bg = G.surface, onClick = if (largePageIdx > 0 && largeStagedFile != null) ({
                                         openLargePage(largePageIdx - 1)
@@ -981,6 +1183,7 @@ fun CodeEditorDialog(
                                             onValueChange = { largeSearchQuery = it },
                                             placeholder = { Text("流式搜索整份大文件（零 OOM）…", fontSize = 12.sp) },
                                             singleLine = true,
+                                            isError = largeSearchError != null,
                                             shape = D.fieldShape,
                                             colors = galiaisTextFieldColors(),
                                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
@@ -995,11 +1198,16 @@ fun CodeEditorDialog(
                                         TagPill("Aa", fg = if (largeSearchCase) G.onAccent else G.inkMuted, bg = if (largeSearchCase) G.accent else G.surfaceSubtle, border = if (largeSearchCase) null else G.border, onClick = { largeSearchCase = !largeSearchCase })
                                         Spacer(Modifier.weight(1f))
                                         Text(
-                                            if (largeSearchBusy) "流式扫描中…" else "命中 ${largeSearchHits.size} 处",
+                                            if (largeSearchBusy) "流式扫描中…" else if (largeSearchError != null) "搜索失败" else "命中 ${largeSearchHits.size} 处",
                                             fontFamily = Mono,
                                             fontSize = 11.sp,
                                             color = G.inkMuted,
                                         )
+                                    }
+                                    largeSearchError?.let { message ->
+                                        Surface(Modifier.fillMaxWidth(), shape = D.shape(6.dp), color = G.dangerTint) {
+                                            Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(8.dp))
+                                        }
                                     }
                                     if (largeSearchHits.isNotEmpty()) {
                                         Column(Modifier.fillMaxWidth().heightIn(max = 150.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1100,12 +1308,12 @@ fun CodeEditorDialog(
                             startChar to endChar
                         }
                     }
-                    val visualTransformation = remember(lang, palette, matches, activeMatchIdx, matchBg, activeMatchBg, visibleCharWindow) {
+                    val visualTransformation = remember(lang, palette, matches, activeIdx, matchBg, activeMatchBg, visibleCharWindow) {
                         CodeEditorVisualTransformation(
                             lang = lang,
                             palette = palette,
                             matches = matches,
-                            activeMatchIdx = activeMatchIdx,
+                            activeMatchIdx = activeIdx,
                             matchBg = matchBg,
                             activeMatchBg = activeMatchBg,
                             visibleStartChar = visibleCharWindow.first,
@@ -1122,7 +1330,7 @@ fun CodeEditorDialog(
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
                         shape = D.codeShape,
                         color = G.codeBg,
-                        border = BorderStroke(0.75.dp, if (dirty) G.accent.copy(alpha = 0.55f) else G.codeBorder),
+                        border = BorderStroke(0.75.dp, if (isDirty) G.accent.copy(alpha = 0.55f) else G.codeBorder),
                     ) {
                         Row(Modifier.fillMaxSize().verticalScroll(vScroll)) {
                             // 仅在不自动换行时显示固定行号栏 + 实时 Gutter 修改色条（绿=增、蓝=改、红=删）
@@ -1262,23 +1470,26 @@ fun CodeEditorDialog(
 
     if (confirmDiscard) {
         GaliaisAlertDialog(
-            onDismissRequest = { confirmDiscard = false },
+            onDismissRequest = { confirmDiscard = false; pendingDiscardAction = null },
             title = "放弃未保存的修改？",
             text = { Text("${fileRef.name} 有未保存的更改。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
+                        val action = pendingDiscardAction ?: onDismiss
+                        pendingDiscardAction = null
                         confirmDiscard = false
                         scope.launch(Dispatchers.IO) { EditorDraftStore.clearDraft(app, fileRef) }
-                        onDismiss()
+                        action()
                     }) { Text("不保存退出", color = G.danger) }
                     TextButton(onClick = {
                         confirmDiscard = false
+                        pendingDiscardAction = null
                         if (largeFileMode && editingLargePage) performSaveLargePage() else performSave(force = false)
                     }) { Text("立即保存", color = G.accent, fontWeight = FontWeight.SemiBold) }
                 }
             },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("继续编辑", color = G.inkMuted) } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false; pendingDiscardAction = null }) { Text("继续编辑", color = G.inkMuted) } },
         )
     }
 
@@ -1387,7 +1598,10 @@ fun CodeEditorDialog(
                 Text("可切换编码重新解码查看，或直接按新编码保存。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 TextEncoding.entries.forEach { enc ->
                     Surface(
-                        onClick = { showEncodingSheet = false; encoding = enc; loadDocument(encodingOverride = enc) },
+                        onClick = {
+                            showEncodingSheet = false
+                            if (!saving) requestDiscardingEdits { encoding = enc; loadDocument(encodingOverride = enc) }
+                        },
                         shape = D.shape(10.dp),
                         color = if (enc == encoding) G.accentContainer else G.surfaceSubtle,
                         modifier = Modifier.fillMaxWidth(),
