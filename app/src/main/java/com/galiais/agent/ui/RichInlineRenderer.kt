@@ -2,8 +2,6 @@ package com.galiais.agent.ui
 
 import android.annotation.SuppressLint
 import android.content.ClipData
-import android.graphics.BitmapFactory
-import android.util.Base64
 import android.view.MotionEvent
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -12,7 +10,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -47,10 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -573,92 +567,9 @@ fun InlineCsvTableCard(
     }
 }
 
-private val inlineBitmapCache = object : LinkedHashMap<String, androidx.compose.ui.graphics.ImageBitmap>(16, 0.75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, androidx.compose.ui.graphics.ImageBitmap>?): Boolean = size > 24
-}
-
-/** Markdown 内联图片卡片：后台线程异步解码 + LRU 缓存渲染 Base64 Data URI 图片，并对远程图片链接提供一键打开。 */
+/** Markdown and attachments share loading, file resolution and the native image preview. */
 @Composable
-fun InlineImageCard(
-    destination: String,
-    alt: String,
-    modifier: Modifier = Modifier,
-) {
-    val uriHandler = LocalUriHandler.current
-    val decoded by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, key1 = destination) {
-        if (!destination.startsWith("data:image/", ignoreCase = true)) {
-            value = null
-            return@produceState
-        }
-        val cacheKey = "${destination.length}:${destination.hashCode()}"
-        val cached = synchronized(inlineBitmapCache) { inlineBitmapCache[cacheKey] }
-        if (cached != null) {
-            value = cached
-            return@produceState
-        }
-        val img = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching {
-                val b64 = destination.substringAfter("base64,", "")
-                if (b64.isBlank() || b64.length > 6_000_000) null
-                else {
-                    val bytes = Base64.decode(b64, Base64.DEFAULT)
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    var sample = 1
-                    while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
-                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-                }
-            }.getOrNull()
-        }
-        if (img != null) {
-            synchronized(inlineBitmapCache) { inlineBitmapCache[cacheKey] = img }
-        }
-        value = img
-    }
-    val img = decoded
-    if (img != null) {
-        Surface(
-            modifier = modifier.fillMaxWidth(),
-            shape = D.shape(12.dp),
-            color = G.surface,
-            border = BorderStroke(0.75.dp, G.border),
-        ) {
-            Column {
-                Image(
-                    bitmap = img,
-                    contentDescription = alt.ifBlank { "图片" },
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 300.dp).background(G.surfaceSubtle),
-                )
-                if (alt.isNotBlank()) {
-                    Text(alt, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                }
-            }
-        }
-    } else {
-        val isHttp = destination.startsWith("https://") || destination.startsWith("http://")
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .clip(D.shape(10.dp))
-                .clickable(enabled = isHttp) { runCatching { uriHandler.openUri(destination) } },
-            shape = D.shape(10.dp),
-            color = G.surfaceSubtle,
-            border = BorderStroke(0.75.dp, G.border),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(GaliaisIcons.Image, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(alt.ifBlank { "图片资源" }, style = MaterialTheme.typography.labelMedium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(destination, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (isHttp) TagPill("查看", fg = G.accent, bg = G.accentContainer)
-            }
-        }
-    }
+fun InlineImageCard(destination: String, alt: String, modifier: Modifier = Modifier) {
+    val image = remember(destination, alt) { com.galiais.agent.engine.MessageImage(destination, name = alt) }
+    MessageImageCard(image, modifier.fillMaxWidth(), showCaption = true)
 }

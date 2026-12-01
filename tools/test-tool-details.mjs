@@ -1,0 +1,68 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import vm from "node:vm";
+import {fileURLToPath} from "node:url";
+import {agyFailureMessage, agyToolDetails, toolInputObject, toolOutputText} from "../runtime/tool-details.mjs";
+import {normalizeAcpMetaToolName, isAcpMetaToolName, computeUnifiedDiff} from "../runtime/acp-driver.mjs";
+import {normalizePlanStepStatus, parsePlanSteps, parsePlanChecklist, advancePlanFocus} from "../runtime/plan-progress.mjs";
+
+export async function testToolDetails() {
+  const source = await fs.readFile(new URL("../runtime/agent-hub.mjs", import.meta.url), "utf8");
+  const start = source.indexOf("function upsertTurnPlan(");
+  const end = source.indexOf("\nfunction buildContextBridgedPrompt(", start);
+  const record = vm.runInNewContext(source.slice(start, end) + "\nrecordTurnToolUpdate", {
+    path, toolInputObject, toolOutputText, normalizeAcpMetaToolName, isAcpMetaToolName, computeUnifiedDiff,
+    normalizePlanStepStatus, parsePlanSteps, parsePlanChecklist, advancePlanFocus, extractHubPlanTitle: () => "Plan",
+  });
+  const turn = {toolMap: new Map(), timelineOrder: []};
+  // Native agy 1.5.18 event shapes, captured against an isolated local model.
+  const steps = [
+    {step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: {name: "read_file", parameters: {Path: "/workspace/sample.txt", StartLine: 1, EndLine: 2}}},
+    {step_type: "tool", state: "DONE", tool_name: "read_file", tool_info: {name: "read_file", parameters: {Path: "/workspace/sample.txt", StartLine: 1, EndLine: 2}, output: "2 lines, 37 bytes"}},
+  ];
+  for (const [i, step] of steps.entries()) record(turn, "read", agyToolDetails(step), i + 1);
+  record(turn, "read", {status: "completed"}, 3);
+  const read = JSON.parse(JSON.stringify(turn.toolMap.get("read")));
+  assert.equal(read.name, "read_file");
+  assert.equal(JSON.parse(read.input).Path, "/workspace/sample.txt");
+  assert.equal(read.result, "2 lines, 37 bytes");
+  assert.equal(read.status, "completed");
+
+  record(turn, "command", {title: "run_command", status: "in_progress"}, 4);
+  record(turn, "command", agyToolDetails({step_type: "tool", state: "DONE", tool_info: {
+    name: "run_command", parameters: {CommandLine: "printf TOOL_STDOUT"}, output: "Command output:\nTOOL_STDOUT\n",
+  }}), 5);
+  record(turn, "command", {status: "completed"}, 6);
+  const command = JSON.parse(JSON.stringify(turn.toolMap.get("command")));
+  assert.equal(command.command, "printf TOOL_STDOUT");
+  assert.match(command.result, /TOOL_STDOUT/);
+
+  record(turn, "string-input", {title: "Read", status: "in_progress", rawInput: '{"path":"sample.txt"}'}, 7);
+  record(turn, "string-input", {rawOutput: {stdout: "OUT", stderr: "ERR"}, status: "completed"}, 8);
+  record(turn, "string-input", {rawInput: {}}, 9);
+  assert.equal(turn.toolMap.get("string-input").input, '{"path":"sample.txt"}');
+  assert.equal(turn.toolMap.get("string-input").status, "completed");
+  assert.match(turn.toolMap.get("string-input").result, /OUT[\s\S]*ERR/);
+  assert.match(toolOutputText({stdout: "", stderr: "", error: "Access denied"}), /Access denied/);
+
+  const failure = agyToolDetails({step_type: "tool", state: "ERROR", tool_info: {name: "read_file", error: {type: "TOOL_ERROR", message: "Missing Path"}}});
+  record(turn, "error", failure, 10);
+  assert.equal(turn.toolMap.get("error").status, "failed");
+  assert.match(turn.toolMap.get("error").result, /Missing Path/);
+  assert.equal(agyToolDetails({step_type: "system_message", state: "DONE"}), null);
+  assert.equal(agyToolDetails({step_type: "send_message", state: "DONE"}), null);
+  assert.equal(agyToolDetails({step_type: "error_message", state: "DONE"}), null);
+  assert.equal(agyFailureMessage("Actual error", 'AGY_ERROR: {"short_error":"Fallback"}', 3), "Actual error");
+  assert.equal(agyFailureMessage(null, 'AGY_ERROR: {"short_error":"Fallback"}', 3), "Fallback");
+  assert.deepEqual(agyToolDetails({step_type: "tool", tool_name: "legacy", state: "DONE", tool_input: {path: "old"}, tool_output: "old result"}), {
+    title: "legacy", status: "completed", rawInput: {path: "old"}, rawOutput: "old result",
+  });
+  assert.equal(toolOutputText(null, [{type: "content", content: {type: "resource", resource: {uri: "file:///sample", text: "EMBEDDED_CONTENT"}}}]), "EMBEDDED_CONTENT");
+  assert.equal(toolOutputText("same", [{type: "text", text: "same"}]), "same");
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await testToolDetails();
+  console.log("TOOL_DETAILS_TESTS_PASSED");
+}

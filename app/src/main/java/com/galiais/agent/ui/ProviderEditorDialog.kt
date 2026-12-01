@@ -57,6 +57,8 @@ import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.CustomProvider
 import com.galiais.agent.engine.ProviderAuthMode
 import com.galiais.agent.engine.ProviderProtocol
+import com.galiais.agent.engine.normalizedEndpoints
+import com.galiais.agent.engine.suggestedProviderAuth
 import com.galiais.agent.engine.maskApiKey
 import com.galiais.agent.engine.newProviderId
 import com.galiais.agent.engine.suggestProtocolForUrl
@@ -114,6 +116,8 @@ fun ProviderEditorDialog(
     val id = remember(initial) { initial?.id ?: newProviderId() }
     var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
     var protocol by remember(initial) { mutableStateOf(initial?.protocol ?: ProviderProtocol.OPENAI_CHAT) }
+    var autoDetectProtocol by remember(initial) { mutableStateOf(initial?.autoDetectProtocol ?: true) }
+    var authManuallySelected by remember(initial) { mutableStateOf(initial != null && !initial.autoDetectProtocol) }
     var customProtocolId by remember(initial) { mutableStateOf(initial?.customProtocolId ?: "") }
     var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl.orEmpty()) }
     var authMode by remember(initial) { mutableStateOf(initial?.authMode ?: ProviderAuthMode.BEARER) }
@@ -140,6 +144,7 @@ fun ProviderEditorDialog(
             },
         )
     }
+    val requestOptions = remember(initial) { ProviderRequestOptionsDraft(initial?.requestOptions ?: com.galiais.agent.engine.ProviderRequestOptions()) }
     var extraBodyJson by remember(initial) { mutableStateOf(initial?.extraBodyJson ?: "") }
     val currentSettings by app.settings.state.collectAsState()
     var setCodexDefault by remember(initial) { mutableStateOf(initial != null && currentSettings.codexProviderId == initial.id) }
@@ -156,8 +161,9 @@ fun ProviderEditorDialog(
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>?>(null) }
-    val suggestedProtocol = remember(baseUrl, protocol, customProtocolId) {
-        if (customProtocolId.startsWith("plugin:")) null
+    var detectedSetup by remember(initial) { mutableStateOf<Triple<String, CustomProvider, org.json.JSONObject>?>(null) }
+    val suggestedProtocol = remember(baseUrl, protocol, customProtocolId, autoDetectProtocol) {
+        if (customProtocolId.startsWith("plugin:") || autoDetectProtocol) null
         else suggestProtocolForUrl(baseUrl)?.takeIf { it != protocol }
     }
 
@@ -211,12 +217,45 @@ fun ProviderEditorDialog(
             anthropicUrl = if (protocol == ProviderProtocol.ANTHROPIC_MESSAGES) "" else anthropicUrl.trim(),
             geminiUrl = if (protocol == ProviderProtocol.GOOGLE_GEMINI) "" else geminiUrl.trim(),
             extraBodyJson = cleanExtra,
+            requestOptions = requestOptions.build(),
             billingKind = billingKind,
             priceRate = effectiveRate,
             anthropicAuthFallback = true,
             enabled = initial?.enabled ?: true,
             customProtocolId = customProtocolId,
+            autoDetectProtocol = autoDetectProtocol && customProtocolId.isBlank(),
         )
+    }
+
+    fun setupSignature(): String = org.json.JSONObject()
+        .put("baseUrl", validateProviderBaseUrl(baseUrl)).put("protocol", protocol.id)
+        .put("autoDetect", autoDetectProtocol).put("customProtocol", customProtocolId).put("authMode", authMode.id)
+        .put("headers", org.json.JSONObject(parsePairs(headersText, ':'))).put("query", org.json.JSONObject(parsePairs(queryText, '=')))
+        .put("apiKey", apiKey).put("clearKey", clearKey).put("pool", org.json.JSONArray(resolvedPool().orEmpty()))
+        .toString()
+
+    suspend fun preparedProvider(): CustomProvider {
+        val draft = draftProvider()
+        if (!autoDetectProtocol || customProtocolId.isNotBlank() || suggestProtocolForUrl(baseUrl) != null ||
+            (initial != null && initial.baseUrl == draft.baseUrl && initial.protocol == draft.protocol)) return draft.normalizedEndpoints(previous = initial)
+        val signature = setupSignature()
+        detectedSetup?.takeIf { it.first == signature }?.second?.let {
+            return draft.copy(protocol = it.protocol, baseUrl = it.baseUrl, authMode = it.authMode).normalizedEndpoints(previous = initial)
+        }
+        check(runtime.ready) { "启动运行环境后可自动识别此地址，或手动选择接口协议" }
+        statusError = false
+        statusText = "正在识别接口协议与地址…"
+        val result = app.conversations.detectProvider(draft, apiKey.ifBlank { null }, resolvedPool())
+        check(setupSignature() == signature) { "配置已更改，请重新检测" }
+        val resolved = draft.copy(
+            protocol = ProviderProtocol.of(result.getString("protocol")),
+            baseUrl = result.getString("baseUrl"),
+            authMode = ProviderAuthMode.of(result.getString("authMode")),
+        ).normalizedEndpoints(previous = initial)
+        protocol = resolved.protocol
+        authMode = resolved.authMode
+        detectedSetup = Triple(setupSignature(), resolved, result)
+        return resolved
     }
 
     GaliaisSheet(onDismissRequest = { if (!busy) onDismiss() }) {
@@ -261,7 +300,7 @@ fun ProviderEditorDialog(
                     val activeTranslator = pluginTranslators.firstOrNull { "plugin:${it.id}" == customProtocolId }
                     val protoLabel = if (customProtocolId.startsWith("plugin:")) {
                         "插件协议：${activeTranslator?.name ?: customProtocolId.removePrefix("plugin:")}"
-                    } else protocol.label
+                    } else if (autoDetectProtocol) "自动识别" else protocol.label
                     PickerField(
                         label = "接口协议",
                         value = protoLabel,
@@ -269,12 +308,25 @@ fun ProviderEditorDialog(
                     )
                     GaliaisDropdownMenu(expanded = protocolMenu, onDismissRequest = { protocolMenu = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            GaliaisMenuRow(
+                                title = "自动识别",
+                                subtitle = "根据地址匹配，必要时在线检测",
+                                selected = autoDetectProtocol && customProtocolId.isBlank(),
+                                onClick = {
+                                    autoDetectProtocol = true
+                                    customProtocolId = ""
+                                    protocol = suggestProtocolForUrl(baseUrl) ?: ProviderProtocol.OPENAI_CHAT
+                                    if (!authManuallySelected) authMode = suggestedProviderAuth(baseUrl, protocol)
+                                    protocolMenu = false
+                                },
+                            )
                             ProviderProtocol.entries.forEach { item ->
                                 GaliaisMenuRow(
                                     title = item.label,
-                                    selected = customProtocolId.isBlank() && protocol == item,
+                                    selected = !autoDetectProtocol && customProtocolId.isBlank() && protocol == item,
                                     onClick = {
                                         protocol = item
+                                        autoDetectProtocol = false
                                         customProtocolId = ""
                                         authMode = item.defaultAuth
                                         protocolMenu = false
@@ -291,6 +343,7 @@ fun ProviderEditorDialog(
                                         selected = customProtocolId == wire,
                                         onClick = {
                                             customProtocolId = wire
+                                            autoDetectProtocol = false
                                             protocolMenu = false
                                         },
                                     )
@@ -303,7 +356,8 @@ fun ProviderEditorDialog(
                     pluginTranslators.firstOrNull { "plugin:${it.id}" == customProtocolId }
                 }
                 Text(
-                    if (customProtocolId.startsWith("plugin:")) "通过本地插件控制通道实时翻译 Codex / Claude / 兼容接口协议（$customProtocolId）" else protocol.hint,
+                    if (customProtocolId.startsWith("plugin:")) "通过本地插件控制通道实时翻译 Codex / Claude / 兼容接口协议（$customProtocolId）"
+                    else if (autoDetectProtocol) "填写服务商地址和 API Key，保存或检测时自动配置接口。" else protocol.hint,
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkSubtle,
                 )
@@ -320,15 +374,41 @@ fun ProviderEditorDialog(
 
                 OutlinedTextField(
                     value = baseUrl,
-                    onValueChange = { baseUrl = it.trim() },
-                    label = { Text("API 地址（Base URL）") },
+                    onValueChange = { raw ->
+                        val next = raw.trim()
+                        if (next != baseUrl) {
+                            baseUrl = next
+                            detectedSetup = null
+                            if (autoDetectProtocol) {
+                                protocol = suggestProtocolForUrl(next) ?: ProviderProtocol.OPENAI_CHAT
+                                if (!authManuallySelected) authMode = suggestedProviderAuth(next, protocol)
+                            }
+                            // 修改主 Base URL 时清空预设自带的多协议覆盖端点，防止旧厂商地址静默劫持请求。
+                            responsesUrl = ""
+                            chatUrl = ""
+                            anthropicUrl = ""
+                            geminiUrl = ""
+                        }
+                    },
+                    label = { Text("服务商地址") },
+                    placeholder = { Text("api.example.com") },
+                    supportingText = { Text("支持域名、基础地址或完整接口地址") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                val endpointPreview = if (customProtocolId.startsWith("plugin:")) "" else protocol.resolvedEndpointPreview(baseUrl)
+                val detected = detectedSetup?.takeIf { runCatching { it.first == setupSignature() }.getOrDefault(false) }?.second
+                val endpointPreview = when {
+                    customProtocolId.startsWith("plugin:") -> ""
+                    detected != null -> detected.protocol.resolvedEndpointPreview(detected.baseUrl)
+                    autoDetectProtocol && suggestProtocolForUrl(baseUrl) == null -> ""
+                    else -> protocol.resolvedEndpointPreview(baseUrl,
+                        preserveBase = initial?.baseUrl?.trim()?.trimEnd('/') == baseUrl.trim().trimEnd('/'))
+                }.let { preview ->
+                    if (requestOptions.streamMode == "non_stream") preview.replace(":streamGenerateContent", ":generateContent") else preview
+                }
                 if (endpointPreview.isNotEmpty()) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                         Text(
@@ -383,7 +463,7 @@ fun ProviderEditorDialog(
                                 GaliaisMenuRow(
                                     title = item.label,
                                     selected = authMode == item,
-                                    onClick = { authMode = item; authMenu = false },
+                                    onClick = { authMode = item; authManuallySelected = true; authMenu = false },
                                 )
                             }
                         }
@@ -494,7 +574,9 @@ fun ProviderEditorDialog(
                             busy = true; statusText = null
                             scope.launch {
                                 try {
-                                    val res = app.conversations.testProvider(draftProvider(), apiKey.ifBlank { null }, resolvedPool())
+                                    val prepared = preparedProvider()
+                                    val res = detectedSetup?.takeIf { it.first == setupSignature() }?.third
+                                        ?: app.conversations.testProvider(prepared, apiKey.ifBlank { null }, resolvedPool())
                                     val ms = res.optInt("latencyMs")
                                     val remoteArr = res.optJSONArray("models")
                                     val list = buildList {
@@ -506,11 +588,11 @@ fun ProviderEditorDialog(
                                         }
                                     }
                                     if (list.isEmpty()) {
-                                        statusText = "连接正常（${ms}ms），但该接口未返回模型列表，可手动填写模型 ID"
+                                        statusText = "连接正常（${ms}ms），未获取到模型列表，可手动填写模型 ID"
                                         statusError = false
                                     } else {
                                         fetchedModels = list
-                                        statusText = "连接正常 · 已获取 ${list.size} 个模型 · ${ms}ms"
+                                        statusText = "${prepared.protocol.shortLabel} · 已获取 ${list.size} 个模型 · ${ms}ms"
                                         statusError = false
                                     }
                                 } catch (error: Exception) { statusText = "连接失败：${error.message}"; statusError = true }
@@ -525,7 +607,7 @@ fun ProviderEditorDialog(
                             busy = true; statusText = null
                             scope.launch {
                                 try {
-                                    val res = app.conversations.pingProvider(draftProvider(), apiKey.ifBlank { null }, models.firstOrNull(), resolvedPool())
+                                    val res = app.conversations.pingProvider(preparedProvider(), apiKey.ifBlank { null }, models.firstOrNull(), resolvedPool())
                                     val m = res.optString("mappedModel").ifBlank { res.optString("model") }
                                     val ttft = res.optInt("ttftMs")
                                     val ms = res.optInt("latencyMs")
@@ -613,6 +695,10 @@ fun ProviderEditorDialog(
                     }
                 }
 
+                if (!customProtocolId.startsWith("plugin:")) {
+                    ProviderRequestOptionsEditor(requestOptions, initial?.requestOptions?.configured == true, !busy)
+                }
+
                 val hasAdvancedCustom = backupKeys.isNotEmpty() || headersText.isNotBlank() || queryText.isNotBlank() || extraBodyJson.isNotBlank() || billingKind.isNotBlank()
                 Collapsible(
                     title = "多 Key 池 · 计费与请求定制",
@@ -690,7 +776,8 @@ fun ProviderEditorDialog(
                         OutlinedTextField(
                             value = extraBodyJson,
                             onValueChange = { extraBodyJson = it },
-                            label = { Text("附加请求体 JSON（可选，如 {\"enable_thinking\":true}）") },
+                            label = { Text("默认请求体 JSON（可选）") },
+                            supportingText = { Text("只补充 Agent 未提供的字段。需要覆盖参数时，请使用上方请求参数设置。") },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
@@ -735,19 +822,24 @@ fun ProviderEditorDialog(
                     modifier = Modifier.weight(1f),
                     enabled = !busy && name.isNotBlank() && baseUrl.isNotBlank(),
                     onClick = {
-                        try {
-                            val saved = draftProvider()
-                            app.conversations.saveProvider(saved, apiKey.ifBlank { null }, clearKey, resolvedPool())
-                            if (setCodexDefault) app.settings.setCodexProvider(saved.id)
-                            else if (currentSettings.codexProviderId == saved.id) app.settings.setCodexProvider(null)
-                            if (setClaudeDefault) app.settings.setClaudeProvider(saved.id)
-                            else if (currentSettings.claudeProviderId == saved.id) app.settings.setClaudeProvider(null)
-                            if (setAgyDefault) app.settings.setAgentProvider("antigravity", saved.id)
-                            else if (currentSettings.agentProviders["antigravity"] == saved.id) app.settings.setAgentProvider("antigravity", null)
-                            onSaved(saved)
-                        } catch (error: Exception) {
-                            statusText = error.message
-                            statusError = true
+                        busy = true; statusText = null
+                        scope.launch {
+                            try {
+                                val saved = preparedProvider()
+                                app.conversations.saveProvider(saved, apiKey.ifBlank { null }, clearKey, resolvedPool())
+                                if (setCodexDefault) app.settings.setCodexProvider(saved.id)
+                                else if (currentSettings.codexProviderId == saved.id) app.settings.setCodexProvider(null)
+                                if (setClaudeDefault) app.settings.setClaudeProvider(saved.id)
+                                else if (currentSettings.claudeProviderId == saved.id) app.settings.setClaudeProvider(null)
+                                if (setAgyDefault) app.settings.setAgentProvider("antigravity", saved.id)
+                                else if (currentSettings.agentProviders["antigravity"] == saved.id) app.settings.setAgentProvider("antigravity", null)
+                                onSaved(saved)
+                            } catch (error: Exception) {
+                                statusText = error.message
+                                statusError = true
+                            } finally {
+                                busy = false
+                            }
                         }
                     },
                 )

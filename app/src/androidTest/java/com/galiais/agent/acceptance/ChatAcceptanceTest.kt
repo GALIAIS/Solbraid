@@ -143,6 +143,20 @@ class ChatAcceptanceTest {
             }
         }
         updatePlan(listOf("in_progress", "pending", "pending"))
+        assertPlanAboveComposer()
+        compose.onNodeWithTag("plan-toggle").assert(state("已折叠"))
+        compose.onNodeWithTag("plan-step-0").assertDoesNotExist()
+        screenshot("${kind.id}-compact-progress")
+        compose.onNodeWithTag("plan-toggle").performClick()
+        settleUi()
+        compose.onNodeWithTag("plan-toggle").assert(state("已展开")).performClick()
+        settleUi()
+        compose.onNodeWithTag("plan-toggle").assert(state("已折叠"))
+        compose.onNodeWithTag("plan-step-0").assertDoesNotExist()
+        updatePlan(listOf("in_progress", "pending", "pending"))
+        compose.onNodeWithTag("plan-toggle").assert(state("已折叠"))
+        compose.onNodeWithTag("plan-toggle").performClick()
+        settleUi()
         compose.onNodeWithTag("plan-step-0").assert(state("执行中"))
         compose.onNodeWithTag("plan-step-1").assert(state("待执行"))
         assertAnimation("plan-step-0", moving = true)
@@ -166,6 +180,12 @@ class ChatAcceptanceTest {
             visible
         }
         assertApprovalAboveComposer()
+        assertPlanAboveComposer()
+        compose.onNodeWithTag("plan-toggle").assert(state("已折叠")).performClick()
+        settleUi()
+        compose.onNodeWithTag("plan-toggle").assert(state("已展开")).performClick()
+        settleUi()
+        compose.onNodeWithTag("plan-toggle").assert(state("已折叠"))
         compose.onNode(hasSetTextAction()).assertTextContains("while waiting", substring = true)
         assertAnimation("chat-plan", moving = false)
         screenshot("${kind.id}-approval-keyboard")
@@ -217,23 +237,89 @@ class ChatAcceptanceTest {
 
         compose.runOnUiThread { app.conversations.update(key) { it.copy(running = false) } }
         settleUi()
-        compose.onNodeWithTag("plan-step-1").assert(state("待继续"))
+        assertPlanInHistory()
+        compose.onNodeWithTag("plan-toggle").assert(state("已折叠")).performClick()
+        settleUi()
+        compose.onNodeWithTag("plan-step-1").assert(state("未完成"))
         assertAnimation("plan-step-1", moving = false)
         screenshot("${kind.id}-paused")
         compose.runOnUiThread { app.conversations.update(key) { it.copy(running = true) } }
         updatePlan(listOf("completed", "completed", "completed"))
+        settleUi()
+        assertPlanInHistory()
+        // This turn was already opened after a stop; updating it must not add a second output.
+        assertEquals(1, compose.onAllNodesWithTag("plan-output-user").fetchSemanticsNodes().size)
+        if (compose.onAllNodesWithTag("plan-step-0").fetchSemanticsNodes().isEmpty()) {
+            compose.onNodeWithTag("plan-toggle").performClick()
+        }
+        settleUi()
         repeat(3) { compose.onNodeWithTag("plan-step-$it").assert(state("已完成")) }
         assertAnimation("plan-step-2", moving = false)
         screenshot("${kind.id}-complete")
+        compose.runOnUiThread { app.conversations.update(key) { it.copy(running = false) } }
+        settleUi()
+        compose.onNodeWithTag("plan-toggle").assert(state("已展开"))
+        compose.onNodeWithTag("plan-toggle").performClick()
+        settleUi()
+        compose.onNodeWithTag("chat-plan").assertDoesNotExist()
+        screenshot("${kind.id}-complete-in-history")
+        val expectedOutput = (app.conversations.state(key)!!.items.first() as TimelineItem.UserMessage).executionPlan
+        compose.runOnUiThread {
+            app.conversations.mutateItem(key, "user", { null }) {
+                (it as TimelineItem.UserMessage).copy(id = "confirmed-user")
+            }
+        }
+        val historyUser = TimelineItem.UserMessage("confirmed-user", "Check approvals and plan progress on this device.")
+        var restored: TimelineItem.UserMessage? = null
+        compose.waitUntil(5000) {
+            restored = app.conversations.restoreMessageMetadata(key, historyUser) as TimelineItem.UserMessage
+            restored.executionPlan == expectedOutput
+        }
+        compose.runOnUiThread {
+            // Simulate a fresh provider history page, which contains no local progress metadata.
+            app.conversations.update(key, restoringHistory = true) { it.copy(items = listOf(restored!!),
+                plan = listOf(PlanStep("Old provider snapshot", "pending")), planExplanation = null) }
+        }
+        settleUi()
+        assertPlanInHistory("confirmed-user")
+        compose.runOnUiThread {
+            app.conversations.upsertItem(key, TimelineItem.UserMessage("next-user", "Continue with another task."))
+            app.conversations.update(key) { it.copy(running = true) }
+        }
+        settleUi()
+        compose.onNodeWithTag("chat-plan").assertDoesNotExist()
+        assertEquals(listOf("completed", "completed", "completed"),
+            (app.conversations.state(key)!!.items.first() as TimelineItem.UserMessage).executionPlan!!.steps.map { it.status })
+        updatePlan(listOf("in_progress", "pending", "pending"))
+        assertPlanAboveComposer()
         updatePlan(emptyList())
         compose.onNodeWithTag("chat-plan").assertDoesNotExist()
         DeviceEvidence.write("${kind.id}-passed.json", JSONObject().put("engine", kind.id)
             .put("approvalAboveComposer", true).put("keyboard", true).put("draftRetained", true)
             .put("approvalResponses", true).put("queue", true).put("animatedActiveStep", true)
-            .put("completedAndPausedStatic", true).put("clearPlan", true).toString(2).toByteArray(), "application/json")
+            .put("completedAndPausedStatic", true).put("clearPlan", true)
+            .put("planAboveComposer", true).put("finishedPlanInHistory", true)
+            .put("nextTurnDoesNotInheritPlan", true).put("historyRestoredAfterMessageIdChange", true)
+            .toString(2).toByteArray(), "application/json")
     }
 
     private fun state(label: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, label)
+
+    private fun assertPlanInHistory(userId: String = "user") {
+        compose.onNodeWithTag("chat-plan").assertDoesNotExist()
+        compose.waitUntil(5000) {
+            settleUi()
+            runCatching { compose.onNodeWithTag("chat-timeline").performScrollToNode(hasTestTag("plan-output-$userId")) }.isSuccess
+        }
+        compose.onNodeWithTag("plan-output-$userId").assertIsDisplayed()
+            .assert(hasAnyAncestor(hasTestTag("chat-timeline")))
+    }
+
+    private fun assertPlanAboveComposer() {
+        val plan = compose.onNodeWithTag("chat-plan").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val composer = compose.onNodeWithTag("chat-composer").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue("Plan must sit immediately above the composer: $plan / $composer", kotlin.math.abs(plan.bottom - composer.top) <= 2f)
+    }
 
     private fun assertApprovalAboveComposer() {
         settleUi()
@@ -321,7 +407,7 @@ class ChatAcceptanceTest {
 }
 
 /** Records outbound JSON-RPC bytes while leaving production dispatch and serialization intact. */
-private class ProtocolFixture(private val app: GaliaisApplication) : AutoCloseable {
+internal class ProtocolFixture(private val app: GaliaisApplication, private val ready: Boolean = false) : AutoCloseable {
     private val service = VmRuntimeService()
     private val output = ByteArrayOutputStream()
     private val connections = listOf("engine", "claude", "agentHub").map { field ->
@@ -338,6 +424,12 @@ private class ProtocolFixture(private val app: GaliaisApplication) : AutoCloseab
         }
     }
     init {
+        if (ready) {
+            android.content.ContextWrapper::class.java.getDeclaredField("mBase").apply { isAccessible = true }.set(service, app)
+            android.app.Service::class.java.getDeclaredField("mApplication").apply { isAccessible = true }.set(service, app)
+            service.onCreate()
+            setField(service, "state", "ready")
+        }
         setField(app.runtime, "service", service)
         @Suppress("UNCHECKED_CAST")
         (getField(app.runtime, "snapshotFlow") as MutableStateFlow<RuntimeSnapshot>).value = RuntimeSnapshot("ready", "Device acceptance")
@@ -353,11 +445,24 @@ private class ProtocolFixture(private val app: GaliaisApplication) : AutoCloseab
     }
     fun reply(id: String): JSONObject? = output.toString(Charsets.UTF_8.name()).lineSequence().filter { it.isNotBlank() }
         .mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.firstOrNull { it.optString("id") == id }
+    fun sent(method: String): List<JSONObject> = output.toString(Charsets.UTF_8.name()).lineSequence()
+        .mapNotNull { runCatching { JSONObject(it) }.getOrNull() }.filter { it.optString("method") == method }.toList()
+    fun complete(request: JSONObject, result: JSONObject = JSONObject(), error: String? = null) {
+        val packet = JSONObject().put("id", request.get("id"))
+        if (error == null) packet.put("result", result)
+        else packet.put("error", JSONObject().put("code", -32000).put("message", error))
+        CliRpcConnection::class.java.getDeclaredMethod("receive", JSONObject::class.java).apply { isAccessible = true }
+            .invoke(connections.first(), packet)
+    }
     override fun close() {
         connections.forEach { it.close() }
         setField(app.runtime, "service", null)
+        if (ready) {
+            setField(service, "state", "stopped")
+            service.onDestroy()
+        }
     }
 }
 
-private fun getField(target: Any, name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
-private fun setField(target: Any, name: String, value: Any?) = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)
+internal fun getField(target: Any, name: String): Any? = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(target)
+internal fun setField(target: Any, name: String, value: Any?) = target.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(target, value)

@@ -71,14 +71,16 @@ interface EngineAdapter {
  */
 class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettings) {
     internal val messageImages = MessageImageStore(java.io.File(runtime.app.filesDir, "conversation-images"))
+    private val executionPlans = ExecutionPlanStore(java.io.File(runtime.app.filesDir, "execution-plans"))
+    private val executionPlanWrites = kotlinx.coroutines.sync.Mutex()
 
     internal suspend fun retainSentImages(key: ConversationKey, id: String, text: String, attachments: List<ImageAttachment>): TimelineItem.UserMessage =
         withContext(Dispatchers.IO) {
             messageImages.retain(key, TimelineItem.UserMessage(id, text, attachments.size, images = attachments.map { it.messageImage() }))
         }
 
-    internal fun restoreMessageImages(key: ConversationKey, item: TimelineItem): TimelineItem =
-        if (item is TimelineItem.UserMessage) messageImages.retain(key, item) else item
+    internal fun restoreMessageMetadata(key: ConversationKey, item: TimelineItem): TimelineItem =
+        if (item is TimelineItem.UserMessage) executionPlans.restore(key, messageImages.retain(key, item)) else item
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val conversationsFlow = MutableStateFlow<Map<ConversationKey, ConversationState>>(emptyMap())
@@ -521,7 +523,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         state(key)?.let { settings.saveConversationOptions(key, ConversationOptions.from(it)) }
     }
 
-    fun update(key: ConversationKey, block: (ConversationState) -> ConversationState) {
+    fun update(key: ConversationKey, restoringHistory: Boolean = false, block: (ConversationState) -> ConversationState) {
         flushStreamingDeltas(key)
         val current = conversationsFlow.value
         val existing = current[key] ?: initialState(ConversationSummary(key, "新会话", "", null, System.currentTimeMillis()))
@@ -530,6 +532,22 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             val endedAt = System.currentTimeMillis()
             next = next.copy(items = next.items.map { it.finishStreaming(endedAt) })
         }
+        val finalized = next.finalizeExecutionPlan(existing, restoringHistory)
+        if (finalized.items !== existing.items) {
+            val message = finalized.items.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage
+            val previousMessage = if (message?.executionPlan != null)
+                existing.items.lastOrNull { it is TimelineItem.UserMessage } as? TimelineItem.UserMessage else null
+            // A provider may acknowledge the final message ID after the turn has ended.
+            if (message?.executionPlan != null &&
+                (message.id != previousMessage?.id || message.executionPlan != previousMessage.executionPlan)) scope.launch {
+                executionPlanWrites.withLock {
+                    try { withContext(Dispatchers.IO) { executionPlans.save(key, message) } }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (error: Exception) { Log.w("GALIAIS", "Unable to retain execution progress", error) }
+                }
+            }
+        }
+        next = finalized
         if (next === existing) return
         val summaryChanged = existing.summary != next.summary || existing.running != next.running || !current.containsKey(key)
         publishConversations(current + (key to next), syncSummaryList = summaryChanged)
@@ -932,9 +950,34 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             hub.adapterFor(key.engine).setConfigOption(key, configId, value)
             notify("已更新设置：$value")
         }
-    fun steer(key: ConversationKey, expectedTurnId: String, text: String, attachments: List<ImageAttachment>) = launchOperation("插话失败") {
+    fun steer(key: ConversationKey, expectedTurnId: String, text: String, attachments: List<ImageAttachment>) = launchOperation("引导失败") {
         sendRecoverably(key, text, attachments, followUp = true) { codex.steer(key, expectedTurnId, text, attachments) }
     }
+
+    fun answerAsyncQuestion(key: ConversationKey, itemId: String, answers: Map<String, List<String>>) =
+        launchOperation("提交回答失败") {
+            val question = findItem(key, itemId) as? TimelineItem.AgentMessage ?: error("提问已不存在")
+            if (question.questionAnswers != null || question.questionSubmitting) return@launchOperation
+            check(question.questions.isNotEmpty() && key.engine == EngineKind.CODEX) { "当前提问不支持提交回答" }
+            val text = if (answers.isEmpty()) null else formatAsyncQuestionAnswer(question.questions, answers)
+            mutateItem(key, itemId, { null }) { if (it is TimelineItem.AgentMessage) it.copy(questionSubmitting = true) else it }
+            try {
+                if (text != null) withSend(key, waitForPrevious = true) {
+                    // Read the current turn after queued sends settle; never reply to an obsolete RPC.
+                    val current = state(key) ?: error("会话已关闭")
+                    if (current.running) {
+                        val turnId = current.activeTurnId ?: error("当前轮次尚未就绪，请重试")
+                        codex.steer(key, turnId, text, emptyList())
+                    } else codex.send(key, text, emptyList())
+                }
+                settings.saveAsyncQuestionAnswers(key, itemId, answers)
+                mutateItem(key, itemId, { null }) {
+                    if (it is TimelineItem.AgentMessage) it.copy(questionAnswers = answers, questionSubmitting = false) else it
+                }
+            } finally {
+                mutateItem(key, itemId, { null }) { if (it is TimelineItem.AgentMessage) it.copy(questionSubmitting = false) else it }
+            }
+        }
 
     fun enqueue(key: ConversationKey, text: String) = launchOperation("加入队列失败") {
         sendRecoverably(key, text, emptyList(), followUp = true) { codex.enqueueMessage(key, text) }
@@ -960,7 +1003,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             val turnStart = current.items.indexOfFirst { it.id == userMessageId }
             val message = current.items.getOrNull(turnStart) as? TimelineItem.UserMessage
                 ?: error("此轮消息已变更，请重新选择")
-            require(isEditableUserMessage(message)) { "运行中插话不支持单独编辑重发，请编辑该轮主消息" }
+            require(isEditableUserMessage(message)) { "运行中引导不支持单独编辑重发，请编辑该轮主消息" }
             val userTurnIndex = current.items.take(turnStart).count { it is TimelineItem.UserMessage && isEditableUserMessage(it) }
             val retained = current.items.take(turnStart)
             val retainedIds = retained.flatMap { item ->
@@ -1401,15 +1444,24 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         return result.arr("models").strings()
     }
 
+    suspend fun detectProvider(provider: CustomProvider, apiKeyOverride: String?, apiKeysPoolOverride: List<String>? = null): JSONObject {
+        val pool = apiKeysPoolOverride ?: if (apiKeyOverride?.isNotBlank() == true) listOf(apiKeyOverride.trim()) else settings.providerApiKeys(provider.id)
+        val key = if (apiKeysPoolOverride?.isEmpty() == true) null
+            else apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pool.firstOrNull() ?: settings.providerApiKey(provider.id)
+        return runtime.gatewayRequest("providers/detect", jsonOf("provider" to provider.toGatewayJson(key, pool)))
+    }
+
     suspend fun testProvider(provider: CustomProvider, apiKeyOverride: String?, apiKeysPoolOverride: List<String>? = null): JSONObject {
         val pool = apiKeysPoolOverride ?: if (apiKeyOverride?.isNotBlank() == true) listOf(apiKeyOverride.trim()) else settings.providerApiKeys(provider.id)
-        val key = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pool.firstOrNull() ?: settings.providerApiKey(provider.id)
+        val key = if (apiKeysPoolOverride?.isEmpty() == true) null
+            else apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pool.firstOrNull() ?: settings.providerApiKey(provider.id)
         return runtime.gatewayRequest("providers/test", jsonOf("provider" to provider.toGatewayJson(key, pool)))
     }
 
     suspend fun pingProvider(provider: CustomProvider, apiKeyOverride: String?, modelOverride: String? = null, apiKeysPoolOverride: List<String>? = null): JSONObject {
         val pool = apiKeysPoolOverride ?: if (apiKeyOverride?.isNotBlank() == true) listOf(apiKeyOverride.trim()) else settings.providerApiKeys(provider.id)
-        val key = apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pool.firstOrNull() ?: settings.providerApiKey(provider.id)
+        val key = if (apiKeysPoolOverride?.isEmpty() == true) null
+            else apiKeyOverride?.trim()?.takeIf { it.isNotEmpty() } ?: pool.firstOrNull() ?: settings.providerApiKey(provider.id)
         return runtime.gatewayRequest(
             "providers/ping",
             jsonOf(
@@ -1532,6 +1584,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     }
     fun delete(key: ConversationKey) = launchOperation("删除失败") {
         adapter(key.engine).delete(key)
+        executionPlanWrites.withLock { withContext(Dispatchers.IO) { executionPlans.delete(key) } }
         settings.removeConversationOptions(key)
         arenaGroupsFlow.value = arenaGroupsFlow.value
             .mapValues { (_, list) -> list.filterNot { it == key } }

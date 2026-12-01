@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -46,14 +47,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.ConversationKey
@@ -87,13 +93,25 @@ data class TurnBlock(
     val editedFiles: List<FileChangeSummary>,
     val durationMs: Long?,
     val inProgress: Boolean,
+    val questionMessages: List<TimelineItem.AgentMessage> = emptyList(),
 )
+
+internal val ChatTimelineItemSpacing = 6.dp
 
 private val VISUAL_TOOL_NAMES = setOf("show_widget", "visualize", "render_artifact", "create_artifact")
 
 private fun isVisualToolCallWithArtifact(item: TimelineItem): Boolean =
     item is TimelineItem.ToolCall && item.status != ItemStatus.FAILED && item.name in VISUAL_TOOL_NAMES &&
         extractArtifactsFromItems(listOf(item)).isNotEmpty()
+
+internal fun TimelineItem.isFailedExecution(): Boolean = when (this) {
+    is TimelineItem.CommandRun -> status == ItemStatus.FAILED ||
+        (status == ItemStatus.COMPLETED && exitCode != null && exitCode != 0)
+    is TimelineItem.FileEdit -> status == ItemStatus.FAILED
+    is TimelineItem.ToolCall -> status == ItemStatus.FAILED
+    is TimelineItem.Delegation -> status == ItemStatus.FAILED
+    else -> false
+}
 
 /** 供 LazyColumn 使用的稳定回调聚合体，避免在非 Composable 的 LazyListScope 中反复分配闭包触发整屏重组。 */
 @Stable
@@ -186,7 +204,7 @@ private fun buildSingleTurnBlock(
     val cleaned = body.filterNot { it is TimelineItem.Reasoning && it.summaryText.isBlank() && !it.streaming }
 
     val finalCandidate: TimelineItem.AgentMessage? = run {
-        val msgs = cleaned.filterIsInstance<TimelineItem.AgentMessage>()
+        val msgs = cleaned.filterIsInstance<TimelineItem.AgentMessage>().filter { it.questions.isEmpty() }
         val explicitFinal = msgs.lastOrNull { it.phase == "final_answer" && (it.text.isNotBlank() || it.streaming) }
         if (explicitFinal != null) explicitFinal
         else {
@@ -208,7 +226,9 @@ private fun buildSingleTurnBlock(
     val planItems = cleaned.filterIsInstance<TimelineItem.Plan>().filter { it.text.isNotBlank() || it.streaming }
     val receipts = cleaned.filterIsInstance<TimelineItem.InteractionReceipt>()
     val visualTools = cleaned.filter(::isVisualToolCallWithArtifact).filterIsInstance<TimelineItem.ToolCall>()
+    val questionMessages = cleaned.filterIsInstance<TimelineItem.AgentMessage>().filter { it.questions.isNotEmpty() }
     val excludedIds = buildSet {
+        questionMessages.forEach { add(it.id) }
         finalCandidate?.id?.let(::add)
         trailingNotices.forEach { add(it.id) }
         planItems.forEach { add(it.id) }
@@ -244,6 +264,7 @@ private fun buildSingleTurnBlock(
         receipts = receipts,
         visualToolCalls = visualTools,
         finalMessage = finalCandidate,
+        questionMessages = questionMessages,
         trailingNotices = trailingNotices,
         editedFiles = editedFiles,
         durationMs = durMs,
@@ -340,7 +361,11 @@ fun LazyListScope.turnBlockItems(
     cwd: String? = null,
     focusText: String? = null,
     editingUserMessageId: String? = null,
+    awaitingApproval: Boolean = false,
     enablePlanActions: Boolean = false,
+    showExecutionPlanOutput: Boolean = true,
+    traceExpanded: Boolean,
+    onTraceExpansionChange: (String, Boolean) -> Unit,
     actions: ChatTimelineActions,
 ) {
     val editableUser = block.userMessage?.takeIf { !it.id.startsWith("steer-") }
@@ -369,17 +394,36 @@ fun LazyListScope.turnBlockItems(
 
     if (block.traceItems.isNotEmpty() || block.inProgress) {
         item(key = "t-${block.id}", contentType = "turn_trace") {
-            CodexTurnTrace(
+            CodexTurnTraceHeader(
                 block = block,
                 activeTurnStartedAt = activeTurnStartedAt,
-                expandByDefault = expandByDefault,
-                cwd = cwd,
                 focusText = if (block.inProgress) focusText else null,
-                onOpenConversation = actions.onOpenConversation,
-                onCancelDelegation = actions.onCancelDelegation,
-                onOpenArtifact = actions.onOpenArtifact,
-                onInspectSubagent = actions.onInspectSubagent,
+                open = traceExpanded,
+                awaitingApproval = awaitingApproval,
+                onToggle = { onTraceExpansionChange(block.id, !traceExpanded) },
             )
+        }
+        if (traceExpanded) {
+            // Tools are independent lazy items: long executions must not compose every row at once.
+            items(block.traceItems, key = { "trace-${block.id}-${it.id}" }, contentType = { "trace-${it.javaClass.simpleName}" }) { traceItem ->
+                TraceItemRow(
+                    item = traceItem,
+                    cwd = cwd,
+                    expandThinking = expandByDefault,
+                    onOpenConversation = actions.onOpenConversation,
+                    onCancelDelegation = actions.onCancelDelegation,
+                    onOpenArtifact = actions.onOpenArtifact,
+                    onInspectSubagent = actions.onInspectSubagent,
+                    turnRunning = block.inProgress,
+                    awaitingApproval = awaitingApproval,
+                )
+            }
+        }
+    }
+
+    if (showExecutionPlanOutput) block.userMessage?.takeIf { it.executionPlan != null }?.let { user ->
+        item(key = "execution-plan-${block.id}", contentType = "execution_plan_output") {
+            ExecutionPlanOutputView(user)
         }
     }
 
@@ -414,6 +458,12 @@ fun LazyListScope.turnBlockItems(
             if (widget != null) {
                 InlineVisualArtifactCard(artifact = widget, onOpenStudio = actions.onOpenArtifact)
             }
+        }
+    }
+
+    block.questionMessages.forEach { question ->
+        item(key = "q-${question.id}", contentType = "async_question") {
+            AsyncQuestionCard(question)
         }
     }
 
@@ -568,7 +618,7 @@ fun TurnBlockView(
     onRevisePlan: ((TimelineItem.Plan, String) -> Unit)? = null,
 ) {
     val editableUser = block.userMessage?.takeIf { !it.id.startsWith("steer-") }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(ChatTimelineItemSpacing)) {
         block.userMessage?.let { user ->
             val canEdit = editableUser != null
             UserMessageBubble(
@@ -591,6 +641,8 @@ fun TurnBlockView(
                 onOpenArtifact = onOpenArtifact,
             )
         }
+
+        block.userMessage?.takeIf { it.executionPlan != null }?.let { ExecutionPlanOutputView(it) }
 
         block.receipts.forEach { receipt ->
             InteractionReceiptCard(receipt)
@@ -656,53 +708,22 @@ fun TurnBlockView(
     }
 }
 
-internal fun TimelineItem.isFailedExecution(): Boolean = when (this) {
-    is TimelineItem.CommandRun -> status == ItemStatus.FAILED ||
-        (status == ItemStatus.COMPLETED && exitCode != null && exitCode != 0)
-    is TimelineItem.FileEdit -> status == ItemStatus.FAILED
-    is TimelineItem.ToolCall -> status == ItemStatus.FAILED
-    is TimelineItem.Delegation -> status == ItemStatus.FAILED
-    else -> false
-}
-
-private sealed interface TraceSegment {
-    data class Single(val item: TimelineItem) : TraceSegment
-    data class ActivityCluster(val id: String, val items: List<TimelineItem>) : TraceSegment
-}
-
-private fun buildTraceSegments(items: List<TimelineItem>): List<TraceSegment> {
-    val out = mutableListOf<TraceSegment>()
-    var buffer = mutableListOf<TimelineItem>()
-    fun flush() {
-        if (buffer.isEmpty()) return
-        out += TraceSegment.ActivityCluster("cluster-${buffer.first().id}", buffer.toList())
-        buffer = mutableListOf()
-    }
-    for (it in items) {
-        when {
-            it.isFailedExecution() && (it is TimelineItem.CommandRun || it is TimelineItem.FileEdit || it is TimelineItem.ToolCall) -> {
-                flush()
-                out += TraceSegment.ActivityCluster("cluster-${it.id}", listOf(it))
-            }
-            it is TimelineItem.ToolCall && it.name in VISUAL_TOOL_NAMES -> {
-                flush()
-                out += TraceSegment.Single(it)
-            }
-            it is TimelineItem.CommandRun || it is TimelineItem.FileEdit || it is TimelineItem.ToolCall -> buffer += it
-            else -> {
-                flush()
-                out += TraceSegment.Single(it)
-            }
-        }
-    }
-    flush()
-    return out
+@Composable
+private fun ExecutionPlanOutputView(user: TimelineItem.UserMessage) {
+    val output = user.executionPlan ?: return
+    PlanChecklistCard(
+        steps = output.steps,
+        explanation = output.explanation,
+        archived = true,
+        modifier = Modifier.testTag("plan-output-${user.id}"),
+    )
 }
 
 /** 独立叶节点计时标题，避免每秒计时刷新触发整个执行轨迹与子项重组。 */
 @Composable
 private fun LiveTraceHeaderText(
     inProgress: Boolean,
+    awaitingApproval: Boolean,
     activeTurnStartedAt: Long?,
     liveAction: String?,
     staticLabel: String,
@@ -711,26 +732,27 @@ private fun LiveTraceHeaderText(
     var liveElapsedMs by remember(inProgress, activeTurnStartedAt) {
         mutableLongStateOf(activeTurnStartedAt?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L)
     }
-    LaunchedEffect(inProgress, activeTurnStartedAt) {
-        if (!inProgress || activeTurnStartedAt == null) return@LaunchedEffect
+    LaunchedEffect(inProgress, awaitingApproval, activeTurnStartedAt) {
+        if (!inProgress || awaitingApproval || activeTurnStartedAt == null) return@LaunchedEffect
         while (true) {
             liveElapsedMs = (System.currentTimeMillis() - activeTurnStartedAt).coerceAtLeast(0L)
             delay(1000)
         }
     }
-    val text = if (inProgress) "${liveAction ?: "正在执行"} · ${formatTurnDuration(liveElapsedMs)}" else staticLabel
-    Text(
+    val text = when {
+        !inProgress -> staticLabel
+        awaitingApproval -> "等待确认"
+        activeTurnStartedAt == null -> liveAction ?: "正在处理"
+        else -> "${liveAction ?: "正在处理"} · ${formatTurnDuration(liveElapsedMs)}"
+    }
+    ActivityStatusText(
         text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = G.inkMuted,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        active = inProgress && !awaitingApproval,
         modifier = modifier,
     )
 }
 
-/** 手动选择的折叠状态优先于轮次的运行状态。 */
+/** Codex 风格可折叠执行轨迹：完成后默认折叠为「用时 X分Y秒 >」，尊重用户手动展开/折叠意图且每秒计时零父级重组。 */
 @Composable
 private fun CodexTurnTrace(
     block: TurnBlock,
@@ -743,291 +765,110 @@ private fun CodexTurnTrace(
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
     onInspectSubagent: ((String?) -> Unit)? = null,
 ) {
-    val autoKeepOpen = block.finalMessage == null && !block.inProgress
     var userOverride by rememberSaveable(block.id) { mutableStateOf<Boolean?>(null) }
-    val defaultOpen = block.inProgress || expandByDefault || autoKeepOpen
-    val open = userOverride ?: defaultOpen
-
-    val liveAction = remember(block.traceItems, block.inProgress, focusText) {
-        if (!block.inProgress) null
-        else {
-            val cleanFocus = focusText?.trim()?.takeIf { it.isNotEmpty() }?.take(34)
-            when (val latest = block.traceItems.lastOrNull()) {
-                is TimelineItem.CommandRun -> if (latest.status == ItemStatus.RUNNING) {
-                    cleanFocus ?: when (classifyCommandRun(latest)) {
-                        ToolCallKind.READ_FILE -> "正在读取文件"
-                        ToolCallKind.LIST_DIR -> "正在浏览目录"
-                        ToolCallKind.SEARCH_CODE -> "正在搜索代码"
-                        ToolCallKind.FIND_FILES -> "正在查找文件"
-                        else -> "正在运行命令"
+    val open = userOverride ?: block.traceExpandedByDefault(expandByDefault)
+    Column(Modifier.fillMaxWidth()) {
+        CodexTurnTraceHeader(block, activeTurnStartedAt, focusText, open) { userOverride = !open }
+        AnimatedExpandable(expanded = open && block.traceItems.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(ChatTimelineItemSpacing)) {
+                block.traceItems.forEach { item ->
+                    key(item.id) {
+                        TraceItemRow(item, cwd, expandByDefault, onOpenConversation, onCancelDelegation, onOpenArtifact, onInspectSubagent,
+                            turnRunning = block.inProgress)
                     }
-                } else cleanFocus ?: "正在执行"
-                is TimelineItem.FileEdit -> if (latest.status == ItemStatus.RUNNING) cleanFocus ?: "正在编辑文件" else cleanFocus ?: "正在执行"
-                is TimelineItem.ToolCall -> if (latest.status == ItemStatus.RUNNING) {
-                    cleanFocus ?: "正在${describeToolCall(latest.name, latest.input, latest.kind).badge}"
-                } else cleanFocus ?: "正在执行"
-                is TimelineItem.Reasoning -> if (latest.streaming) {
-                    if (cleanFocus != null) cleanFocus
-                    else {
-                        val hint = reasoningPreview(latest.summaryText, true).title?.take(16)
-                        if (!hint.isNullOrBlank()) "正在思考 · $hint" else "正在思考"
-                    }
-                } else cleanFocus ?: "正在执行"
-                else -> cleanFocus ?: "正在执行"
+                }
             }
         }
+    }
+}
+
+internal fun TurnBlock.traceExpandedByDefault(expandByDefault: Boolean): Boolean =
+    inProgress || expandByDefault || finalMessage == null
+
+@Composable
+private fun CodexTurnTraceHeader(
+    block: TurnBlock,
+    activeTurnStartedAt: Long?,
+    focusText: String?,
+    open: Boolean,
+    awaitingApproval: Boolean = false,
+    onToggle: () -> Unit,
+) {
+    val liveAction = remember(block, focusText, awaitingApproval) {
+        turnActivityLabel(block, focusText, awaitingApproval)
     }
     val durationMs = block.durationMs
     val hasDurationHeader = !block.inProgress && durationMs != null && durationMs >= 1000L
     val staticHeaderLabel = listOfNotNull("执行记录", durationMs?.takeIf { it >= 1000L }?.let(::formatTurnDuration)).joinToString(" · ")
-
-    val segments = remember(block.traceItems) { buildTraceSegments(block.traceItems) }
-
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .clip(D.shape(8.dp))
-                .clickable(enabled = block.traceItems.isNotEmpty()) { userOverride = !open }
-                .padding(vertical = 4.dp, horizontal = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            if (block.inProgress) {
-                TypingWaveDots(G.accent, dotSize = 4.5.dp)
-            } else {
-                Icon(
-                    if (hasDurationHeader) GaliaisIcons.Clock else GaliaisIcons.Sparkles,
-                    contentDescription = null,
-                    tint = G.inkSubtle,
-                    modifier = Modifier.size(13.5.dp),
-                )
-            }
-            LiveTraceHeaderText(
-                inProgress = block.inProgress,
-                activeTurnStartedAt = activeTurnStartedAt,
-                liveAction = liveAction,
-                staticLabel = staticHeaderLabel,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (block.traceItems.isNotEmpty()) {
-                AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 14.dp)
-            }
-        }
-
-        AnimatedExpandable(expanded = open && segments.isNotEmpty()) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                segments.forEach { seg ->
-                    key(when (seg) {
-                        is TraceSegment.Single -> seg.item.id
-                        is TraceSegment.ActivityCluster -> seg.id
-                    }) {
-                        when (seg) {
-                            is TraceSegment.Single -> when (val item = seg.item) {
-                                is TimelineItem.AgentMessage -> if (item.text.isNotBlank()) {
-                                    Markdown(item.text, sourceItemId = item.id, streaming = item.streaming, onOpenArtifact = onOpenArtifact)
-                                }
-                                is TimelineItem.Reasoning -> ThinkingBlock(item, initiallyOpen = expandByDefault)
-                                else -> TimelineItemView(
-                                    item = item,
-                                    onOpenConversation = onOpenConversation,
-                                    onCancelDelegation = onCancelDelegation,
-                                    expandThinking = expandByDefault,
-                                    onOpenArtifact = onOpenArtifact,
-                                    onInspectSubagent = onInspectSubagent,
-                                )
-                            }
-                            is TraceSegment.ActivityCluster -> FramelessActivityCluster(
-                                cluster = seg,
-                                cwd = cwd,
-                                onOpenArtifact = onOpenArtifact,
-                                onInspectSubagent = onInspectSubagent,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun compactClusterItemHint(item: TimelineItem, cwd: String?): String = when (item) {
-    is TimelineItem.FileEdit -> item.changes.firstOrNull()?.path?.let { stripCwdPrefix(it, cwd).substringAfterLast('/') }
-        ?.takeIf { it.isNotBlank() } ?: "文件"
-    is TimelineItem.CommandRun -> item.actionSummary?.takeIf { it.isNotBlank() }
-        ?: item.command.replace(Regex("\\s+"), " ").trim().take(36)
-    is TimelineItem.ToolCall -> stripCwdPrefix(describeToolCall(item.name, item.input, item.kind).summary, cwd).take(36)
-    else -> ""
-}
-
-/** 轻量无框活动聚合行（如 `[📄] 读取了 3 个文件 ⌄` / `[>_] 运行了命令 ⌄`）：默认始终折叠，点击后展开逐项明细。 */
-@Composable
-private fun FramelessActivityCluster(
-    cluster: TraceSegment.ActivityCluster,
-    cwd: String?,
-    onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
-    onInspectSubagent: ((String?) -> Unit)? = null,
-) {
-    val failed = cluster.items.singleOrNull()?.takeIf { it.isFailedExecution() }
-    if (failed != null) {
-        CompactActivityRow(failed, cwd, onOpenArtifact, onInspectSubagent)
-        return
-    }
-    var open by rememberSaveable(cluster.id) { mutableStateOf(false) }
-    val kinds = remember(cluster.items) {
-        cluster.items.map { item ->
-            when (item) {
-                is TimelineItem.FileEdit -> ToolCallKind.EDIT_FILE
-                is TimelineItem.CommandRun -> classifyCommandRun(item)
-                is TimelineItem.ToolCall -> describeToolCall(item.name, item.input, item.kind).kind
-                else -> ToolCallKind.GENERIC
-            }
-        }.distinct()
-    }
-    val runningItem = cluster.items.lastOrNull {
-        (it as? TimelineItem.CommandRun)?.status == ItemStatus.RUNNING ||
-            (it as? TimelineItem.FileEdit)?.status == ItemStatus.RUNNING ||
-            (it as? TimelineItem.ToolCall)?.status == ItemStatus.RUNNING
-    }
-    val anyRunning = runningItem != null
-    val count = cluster.items.size
-    val summaryText = remember(cluster.items, kinds, runningItem, cwd) {
-        if (runningItem != null) {
-            val activeLabel = when (runningItem) {
-                is TimelineItem.FileEdit -> "正在编辑"
-                is TimelineItem.CommandRun -> when (classifyCommandRun(runningItem)) {
-                    ToolCallKind.READ_FILE -> "正在读取"
-                    ToolCallKind.LIST_DIR -> "正在浏览目录"
-                    ToolCallKind.SEARCH_CODE -> "正在搜索"
-                    ToolCallKind.FIND_FILES -> "正在查找文件"
-                    else -> "正在运行命令"
-                }
-                is TimelineItem.ToolCall -> "正在${describeToolCall(runningItem.name, runningItem.input, runningItem.kind).badge}"
-                else -> "正在执行"
-            }
-            val hint = compactClusterItemHint(runningItem, cwd)
-            val base = if (hint.isNotBlank() && !activeLabel.contains(hint)) "$activeLabel · $hint" else activeLabel
-            if (count > 1) "$base（共 $count 项）" else base
-        } else if (count == 1) {
-            val only = cluster.items.first()
-            val action = when (kinds.firstOrNull()) {
-                ToolCallKind.EDIT_FILE -> "编辑了文件"
-                ToolCallKind.DELETE_FILE -> "删除了文件"
-                ToolCallKind.TERMINAL -> "运行了命令"
-                ToolCallKind.READ_FILE -> "读取了文件"
-                ToolCallKind.LIST_DIR -> "浏览了目录"
-                ToolCallKind.SEARCH_CODE -> "搜索了代码"
-                ToolCallKind.FIND_FILES -> "查找了文件"
-                ToolCallKind.WEB_SEARCH, ToolCallKind.WEB_FETCH -> "检索了网页"
-                ToolCallKind.MCP -> "调用了 MCP"
-                ToolCallKind.SUBAGENT -> "派发了子代理"
-                ToolCallKind.SKILL -> "调用了技能"
-                ToolCallKind.PLAN_TODO -> "更新了任务清单"
-                ToolCallKind.IMAGE -> "查看了图片"
-                else -> "调用了工具"
-            }
-            val hint = compactClusterItemHint(only, cwd)
-            if (hint.isNotBlank() && hint != action) "$action · $hint" else action
-        } else {
-            val base = buildList {
-                if (ToolCallKind.EDIT_FILE in kinds || ToolCallKind.DELETE_FILE in kinds) add("编辑了文件")
-                if (ToolCallKind.TERMINAL in kinds) add("运行了命令")
-                if (ToolCallKind.READ_FILE in kinds) add("读取了文件")
-                if (ToolCallKind.LIST_DIR in kinds) add("浏览了目录")
-                if (ToolCallKind.SEARCH_CODE in kinds || ToolCallKind.FIND_FILES in kinds) add("搜索了代码")
-                if (ToolCallKind.WEB_SEARCH in kinds || ToolCallKind.WEB_FETCH in kinds) add("检索了网页")
-                if (ToolCallKind.MCP in kinds) add("调用了 MCP")
-                if (ToolCallKind.SUBAGENT in kinds) add("派发了子代理")
-                if (ToolCallKind.SKILL in kinds) add("调用了技能")
-                if (ToolCallKind.PLAN_TODO in kinds) add("更新了任务清单")
-                if (ToolCallKind.IMAGE in kinds) add("查看了图片")
-                if (isEmpty() && ToolCallKind.GENERIC in kinds) add("调用了工具")
-            }.take(2).joinToString(" · ").ifBlank { "执行了操作" }
-            "$base（$count 项）"
-        }
-    }
-
-    val primaryKind = when {
-        ToolCallKind.EDIT_FILE in kinds && ToolCallKind.TERMINAL !in kinds -> ToolCallKind.EDIT_FILE
-        ToolCallKind.TERMINAL in kinds -> ToolCallKind.TERMINAL
-        else -> kinds.firstOrNull() ?: ToolCallKind.GENERIC
-    }
-    val icon = toolKindIcon(primaryKind)
-
-    val clusterBg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (open) G.surfaceSubtle.copy(alpha = 0.55f) else Color.Transparent,
-        animationSpec = androidx.compose.animation.core.tween(180),
-        label = "clusterBg",
-    )
-    val clusterBorder by androidx.compose.animation.animateColorAsState(
-        targetValue = if (open) G.border.copy(alpha = 0.8f) else Color.Transparent,
-        animationSpec = androidx.compose.animation.core.tween(180),
-        label = "clusterBorder",
-    )
-    Surface(
-        modifier = Modifier,
-        shape = D.shape(11.dp),
-        color = clusterBg,
-        border = BorderStroke(0.75.dp, clusterBorder),
+    Row(
+        modifier = Modifier
+            .testTag("trace-toggle-${block.id}")
+            .semantics { stateDescription = if (open) "已展开" else "已折叠" }
+            .clip(D.shape(8.dp))
+            .clickable(enabled = block.traceItems.isNotEmpty(), role = Role.Button, onClick = onToggle)
+            .heightIn(min = 36.dp)
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .clip(D.shape(10.dp))
-                    .clickable { open = !open }
-                    .padding(vertical = 6.dp, horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (anyRunning) {
-                    PulsingDot(G.warning, size = 6.dp)
-                }
-                Icon(icon, contentDescription = null, tint = if (anyRunning) G.warning else G.inkMuted, modifier = Modifier.size(14.dp))
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (open) G.ink else G.inkMuted,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 13.5.dp)
-            }
-
-            AnimatedExpandable(expanded = open) {
-                Column(Modifier.fillMaxWidth()) {
-                    Hairline()
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        cluster.items.forEach { item ->
-                            key(item.id) {
-                                CompactActivityRow(item, cwd, onOpenArtifact, onInspectSubagent)
-                            }
-                        }
-                    }
-                }
-            }
+        if (!block.inProgress) {
+            Icon(
+                if (hasDurationHeader) GaliaisIcons.Clock else GaliaisIcons.Sparkles,
+                contentDescription = null,
+                tint = G.inkSubtle,
+                modifier = Modifier.size(13.5.dp),
+            )
+        }
+        LiveTraceHeaderText(
+            inProgress = block.inProgress,
+            awaitingApproval = awaitingApproval,
+            activeTurnStartedAt = activeTurnStartedAt,
+            liveAction = liveAction,
+            staticLabel = staticHeaderLabel,
+            modifier = Modifier.weight(1f, fill = false).testTag("trace-status-${block.id}"),
+        )
+        if (block.traceItems.isNotEmpty()) {
+            AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 14.dp)
         }
     }
+
 }
 
 @Composable
-private fun CompactActivityRow(
+private fun TraceItemRow(
     item: TimelineItem,
     cwd: String?,
+    expandThinking: Boolean,
+    onOpenConversation: (ConversationKey) -> Unit,
+    onCancelDelegation: () -> Unit,
     onOpenArtifact: ((ChatArtifact) -> Unit)?,
     onInspectSubagent: ((String?) -> Unit)?,
+    turnRunning: Boolean,
+    awaitingApproval: Boolean = false,
 ) {
-    when (item) {
-        is TimelineItem.CommandRun -> CompactCommandRow(item, cwd)
-        is TimelineItem.FileEdit -> CompactFileEditRow(item, cwd)
-        is TimelineItem.ToolCall -> CompactToolRow(item, cwd, onOpenArtifact, onInspectSubagent)
-        else -> Unit
+    val guideColor = G.border
+    Box(Modifier.testTag("trace-item-${item.id}").fillMaxWidth().drawBehind {
+        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 8.dp.toPx() else 8.dp.toPx()
+        val halfGap = ChatTimelineItemSpacing.toPx() / 2
+        drawLine(guideColor, Offset(x, -halfGap), Offset(x, size.height + halfGap), strokeWidth = 1.dp.toPx())
+    }.padding(start = 24.dp)) {
+        when (item) {
+            is TimelineItem.CommandRun -> CompactCommandRow(item, cwd)
+            is TimelineItem.FileEdit -> CompactFileEditRow(item, cwd)
+            is TimelineItem.ToolCall -> if (item.name in VISUAL_TOOL_NAMES && !item.isFailedExecution()) {
+                TimelineItemView(item, onOpenConversation, onCancelDelegation, onOpenArtifact = onOpenArtifact, onInspectSubagent = onInspectSubagent)
+            } else CompactToolRow(item, cwd, onOpenArtifact, onInspectSubagent)
+            is TimelineItem.AgentMessage -> if (item.text.isNotBlank()) {
+                Markdown(item.text, sourceItemId = item.id, streaming = item.streaming, onOpenArtifact = onOpenArtifact)
+            }
+            is TimelineItem.Reasoning -> ThinkingBlock(
+                if (turnRunning) item else item.copy(streaming = false),
+                initiallyOpen = expandThinking,
+                awaitingApproval = awaitingApproval,
+            )
+            else -> TimelineItemView(item, onOpenConversation, onCancelDelegation, expandThinking = expandThinking,
+                onOpenArtifact = onOpenArtifact, onInspectSubagent = onInspectSubagent)
+        }
     }
 }
 
@@ -1053,6 +894,8 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             modifier = Modifier
                 .clip(D.shape(7.dp))
                 .background(if (showOutput) G.surface.copy(alpha = 0.8f) else Color.Transparent)
+                .testTag("activity-toggle-${item.id}")
+                .semantics { stateDescription = if (showOutput) "已展开" else "已折叠" }
                 .clickable { showOutput = !showOutput }
                 .padding(vertical = 5.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1082,7 +925,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
         }
         AnimatedExpandable(expanded = showOutput) {
             Surface(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp),
+                modifier = Modifier.testTag("activity-details-${item.id}").fillMaxWidth().padding(top = 3.dp, bottom = 1.dp),
                 shape = D.codeShape,
                 color = G.codeBg,
                 border = BorderStroke(0.75.dp, G.codeBorder),
@@ -1214,6 +1057,8 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
             modifier = Modifier
                 .clip(D.shape(7.dp))
                 .background(if (open) G.surface.copy(alpha = 0.85f) else Color.Transparent)
+                .testTag("activity-toggle-${item.id}")
+                .semantics { stateDescription = if (open) "已展开" else "已折叠" }
                 .clickable { open = !open }
                 .padding(vertical = 5.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1238,7 +1083,7 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
             }
         }
         AnimatedExpandable(expanded = open) {
-            Column(Modifier.padding(top = 4.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.testTag("activity-details-${item.id}").padding(top = 3.dp, bottom = 1.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 InlineDiffList(item.changes)
             }
         }
@@ -1261,6 +1106,8 @@ private fun CompactToolRow(
             modifier = Modifier
                 .clip(D.shape(7.dp))
                 .background(if (open) G.surface.copy(alpha = 0.85f) else Color.Transparent)
+                .testTag("activity-toggle-${item.id}")
+                .semantics { stateDescription = if (open) "已展开" else "已折叠" }
                 .clickable { open = !open }
                 .padding(vertical = 5.dp, horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1296,17 +1143,8 @@ private fun CompactToolRow(
             }
         }
         AnimatedExpandable(expanded = open) {
-            Column(Modifier.padding(top = 4.dp, bottom = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (item.input.isNotBlank()) {
-                    Box(Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState())) {
-                        CodeBlock(item.input.take(4000), "json")
-                    }
-                }
-                item.result?.takeIf { it.isNotBlank() }?.let {
-                    Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                        CodeBlock(it.take(4000), "txt")
-                    }
-                }
+            Column(Modifier.testTag("activity-details-${item.id}").padding(top = 3.dp, bottom = 1.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                ToolCallDetails(item)
             }
         }
     }

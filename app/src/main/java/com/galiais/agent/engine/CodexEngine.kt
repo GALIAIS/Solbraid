@@ -279,7 +279,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         val providerId = binding?.providerId ?: CustomProvider.fromCodexProviderId(wire)
             ?: missingRoute.takeIf { wire == gatewayWire }
         if (providerId != null) threadProviderIds[key.id] = providerId else threadProviderIds.remove(key.id)
-        repo.update(key) { state ->
+        repo.update(key, restoringHistory = true) { state ->
             val turnChanged = state.activeTurnId != before?.activeTurnId || state.running != (before?.running == true)
             val loadedSummary = summary(thread, state.summary.parent)
             state.copy(summary = if (before?.summary?.title == state.summary.title) loadedSummary else loadedSummary.copy(title = state.summary.title),
@@ -357,7 +357,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 val turnItems = turn.arr("items").objects()
                 turnItems.forEachIndexed { index, raw ->
                     val liveOutput = codexHistoryItemIsStreaming(turn.optString("status"), raw, index == turnItems.lastIndex)
-                    val mapped = mapItem(raw, live = liveOutput)?.let { repo.restoreMessageImages(key, it) } ?: return@forEachIndexed
+                    val mapped = mapItem(key, raw, live = liveOutput)?.let { repo.restoreMessageMetadata(key, it) } ?: return@forEachIndexed
                     if (mapped is TimelineItem.UserMessage && tid != null) {
                         val withDur = if (!attachedDur && durMs != null) {
                             attachedDur = true
@@ -1086,15 +1086,15 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     }
 
     suspend fun modelsForProvider(providerId: String?): List<ModelOption> {
-        if (providerId != null) {
-            val provider = settings.provider(providerId)?.takeIf { it.enabled } ?: return emptyList()
+        val provider = providerId?.let { settings.provider(it)?.takeIf { p -> p.enabled } ?: return emptyList() }
+        if (provider != null && (provider.catalogOptions.isNotEmpty() || provider.isRoutingGroup || MANAGED_PROVIDER_ID.matches(provider.id))) {
             return provider.configuredModels()
         }
         val result = linkedMapOf<String, ModelOption>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
         do {
-            val page = call("model/list", jsonOf("modelProvider" to "openai",
+            val page = call("model/list", jsonOf("modelProvider" to (provider?.codexProviderId ?: "openai"),
                 "limit" to 100, "cursor" to cursor, "includeHidden" to false))
             page.arr("data").objects().filterNot { it.optBoolean("hidden") }.forEach {
                 val id = it.str("model") ?: it.getString("id")
@@ -1108,6 +1108,10 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             cursor = page.str("nextCursor")?.takeIf { it.isNotBlank() }
             check(cursor == null || cursors.add(cursor)) { "模型列表返回重复分页标识，已停止加载" }
         } while (cursor != null)
+        if (provider != null) {
+            val catalog = result.values.toList()
+            return provider.configuredModels(catalog)
+        }
         return result.values.toList()
     }
 
@@ -1286,16 +1290,13 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         return labels.take(2).joinToString(" · ").takeIf { it.isNotBlank() }
     }
 
-    private fun mapItem(item: JSONObject, live: Boolean): TimelineItem? {
+    private fun mapItem(key: ConversationKey, item: JSONObject, live: Boolean): TimelineItem? {
         val id = item.optString("id")
         return when (item.optString("type")) {
             "userMessage" -> codexUserMessage(item)
-            "agentMessage" -> TimelineItem.AgentMessage(
-                id = id,
-                text = item.optString("text"),
-                streaming = live,
-                phase = item.str("phase"),
-            )
+            "agentMessage" -> codexAgentMessage(item, live).let { message ->
+                if (message.questions.isEmpty()) message else message.copy(questionAnswers = repo.settings.asyncQuestionAnswers(key, id))
+            }
             "reasoning" -> {
                 val parts = item.arr("summary").strings().withIndex().associate { it.index to it.value }
                 TimelineItem.Reasoning(id, "", streaming = live, summaryParts = parts,
@@ -1326,7 +1327,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 FileDiff(it.optString("path"), it.obj("kind")?.optString("type") ?: "update", it.optString("diff"))
             }, status(item.str("status")))
             "mcpToolCall" -> TimelineItem.ToolCall(id, item.optString("server") + "." + item.optString("tool"), item.opt("arguments").pretty(),
-                item.opt("result")?.takeUnless { it == JSONObject.NULL }?.pretty() ?: item.opt("error")?.takeUnless { it == JSONObject.NULL }?.pretty(),
+                toolOutputText(item.opt("result")) ?: toolOutputText(item.opt("error")),
                 status(item.str("status")))
             "dynamicToolCall" -> if (item.optString("tool") in setOf(DELEGATE_TO_CLAUDE, DELEGATE_TO_AGENT)) {
                 val targetId = item.obj("arguments")?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "claude"
@@ -1335,10 +1336,13 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                     item.optJSONArray("contentItems")?.objects()?.joinToString("\n") { it.optString("text") },
                     if (item.has("success") && !item.isNull("success")) if (item.optBoolean("success")) ItemStatus.COMPLETED else ItemStatus.FAILED else status(item.str("status")))
             } else TimelineItem.ToolCall(id, item.optString("tool"),
-                item.opt("arguments").pretty(), item.optJSONArray("contentItems")?.objects()?.joinToString("\n") { it.optString("text") }, status(item.str("status")))
+                item.opt("arguments").pretty(), toolOutputText(item.optJSONArray("contentItems")), status(item.str("status")))
             "webSearch" -> TimelineItem.ToolCall(id, "网页搜索", item.optString("query"), null, ItemStatus.COMPLETED)
             "collabAgentToolCall" -> TimelineItem.ToolCall(id, "子代理 " + item.optString("tool"), item.optString("prompt"), null, status(item.str("status")))
-            "imageView" -> TimelineItem.Notice(id, "查看图片 " + item.optString("path"))
+            "imageView" -> TimelineItem.ToolCall(
+                id, "view_image", jsonOf("path" to item.optString("path")).toString(), null,
+                if (live) ItemStatus.RUNNING else ItemStatus.COMPLETED,
+            )
             "imageGeneration" -> {
                 val prompt = item.str("revisedPrompt") ?: item.str("prompt") ?: "图像生成"
                 val outPath = item.str("path") ?: item.str("outputPath") ?: item.str("result")
@@ -1713,13 +1717,17 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 val item = params.obj("item") ?: return
                 if (event.method == "item/started") finishTextItems(key, item.getString("id"),
                     item.optLong("startedAtMs", 0L).takeIf { it > 0L } ?: System.currentTimeMillis())
-                val mapped = mapItem(item, live = event.method == "item/started") ?: return
+                val mapped = mapItem(key, item, live = event.method == "item/started") ?: return
                 // 完成事件可能不含流式期间累积的命令输出；UserMessage 则需保留所属 turnId 以支持 thread/revert。
                 val previous = repo.findItem(key, mapped.id)
                 val merged = when {
                     mapped is TimelineItem.AgentMessage -> mapped.copy(
                         text = if (!item.has("text") && previous is TimelineItem.AgentMessage) previous.text else mapped.text,
                         streaming = mapped.streaming && (previous as? TimelineItem.AgentMessage)?.streaming != false,
+                        questions = if (!item.has("questions") && previous is TimelineItem.AgentMessage) previous.questions else mapped.questions,
+                        delivery = mapped.delivery ?: (previous as? TimelineItem.AgentMessage)?.delivery,
+                        questionAnswers = mapped.questionAnswers ?: (previous as? TimelineItem.AgentMessage)?.questionAnswers,
+                        questionSubmitting = (previous as? TimelineItem.AgentMessage)?.questionSubmitting == true,
                     )
                     mapped is TimelineItem.Reasoning -> {
                         val prior = previous as? TimelineItem.Reasoning
@@ -1748,6 +1756,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                             artifactType = "implementation_plan",
                         )
                     }
+                    mapped is TimelineItem.ToolCall -> mapped.preserveToolDetails(previous)
                     mapped is TimelineItem.CommandRun && previous is TimelineItem.CommandRun && mapped.output.length < previous.output.length ->
                         mapped.copy(output = previous.output)
                     mapped is TimelineItem.UserMessage -> {

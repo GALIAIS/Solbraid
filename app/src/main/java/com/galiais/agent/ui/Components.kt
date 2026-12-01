@@ -107,10 +107,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
@@ -505,7 +507,7 @@ fun TagPill(
 
 /** 可选中的筛选胶囊：固定宽度不跳动，切换干脆无双项残影或误触涟漪。 */
 @Composable
-fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val g = G
     val fg = when {
         D.material && selected -> g.onAccentContainer
@@ -529,10 +531,11 @@ fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifie
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(shape)
             .background(bg)
             .border(if (D.material) 1.dp else 0.75.dp, borderColor, shape)
-            .selectable(selected = selected, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
             .padding(horizontal = if (D.material) 12.dp else 10.dp, vertical = if (D.material) 6.dp else 5.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1287,7 +1290,7 @@ fun SearchBar(
     }
 }
 
-/** 回到底部悬浮按钮（长对话向上翻阅时居中悬浮于输入框上方；运行中带轻量脉冲提示）。 */
+/** Scroll to the latest message; running turns show animated dots in place of the arrow. */
 @Composable
 fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, running: Boolean = false) {
     Surface(
@@ -1295,7 +1298,11 @@ fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, runnin
         modifier = modifier
             .height(34.dp)
             .widthIn(min = 34.dp)
-            .semantics { contentDescription = "回到底部" },
+            .testTag("scroll-to-latest")
+            .semantics {
+                contentDescription = "回到底部"
+                stateDescription = if (running) "任务运行中" else "回到底部"
+            },
         shape = CircleShape,
         color = if (D.material) MaterialTheme.colorScheme.secondaryContainer else G.surface,
         contentColor = if (D.material) MaterialTheme.colorScheme.onSecondaryContainer else G.ink,
@@ -1307,8 +1314,11 @@ fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, runnin
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         ) {
-            if (running) PulsingDot(G.accent, size = 6.dp)
-            Icon(GaliaisIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(17.dp))
+            if (running) {
+                TypingWaveDots(G.inkMuted, dotSize = 4.dp, modifier = Modifier.testTag("scroll-running-dots"))
+            } else {
+                Icon(GaliaisIcons.ArrowDown, contentDescription = null, modifier = Modifier.size(17.dp).testTag("scroll-idle-arrow"))
+            }
         }
     }
 }

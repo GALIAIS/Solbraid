@@ -1,3 +1,4 @@
+import {startProviderStream} from "./provider-connection.mjs";
 import {randomUUID} from "node:crypto";
 
 // 协议转换工具：支持 OpenAI Responses、OpenAI Chat Completions、Anthropic Messages、Google Gemini 四种协议双向互通。
@@ -627,7 +628,7 @@ export class ResponsesSseWriter {
     if (this.started) return;
     this.started = true;
     if (!this.stream) return;
-    this.res.writeHead(200, {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", "Connection": "keep-alive"});
+    startProviderStream(this.res);
     writeSse(this.res, "response.created", {type: "response.created", response: {id: this.responseId, object: "response", status: "in_progress", model: this.model, output: []}});
   }
   reasoningDelta(delta) {
@@ -813,7 +814,7 @@ export class AnthropicSseWriter {
       this.setUsage(inputTokens > 0 ? inputTokens : null, null, details);
     }
     if (!this.stream) return;
-    this.res.writeHead(200, {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", "Connection": "keep-alive"});
+    startProviderStream(this.res);
     writeSse(this.res, "message_start", {type: "message_start", message: {id: this.messageId, type: "message", role: "assistant", content: [], model: this.model, stop_reason: null, stop_sequence: null, usage: this.buildUsage(true)}});
   }
   closeCurrent() {
@@ -1324,7 +1325,7 @@ export class CompatibleResponseWriter {
   emit(data) {
     if (!this.stream) return;
     if (!this.started) {
-      this.res.writeHead(200, {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache"});
+      startProviderStream(this.res);
       this.started = true;
     }
     this.res.write("data: " + JSON.stringify(data) + "\n\n");

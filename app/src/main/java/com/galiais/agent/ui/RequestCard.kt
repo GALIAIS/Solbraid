@@ -38,8 +38,14 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -50,7 +56,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -613,11 +618,23 @@ private fun DecisionButtonsRow(
     }
 }
 
+private val questionSelectionsSaver = Saver<SnapshotStateMap<String, List<String>>, String>(
+    save = { values -> JSONObject().apply { values.forEach { (key, value) -> put(key, JSONArray(value)) } }.toString() },
+    restore = { raw -> mutableStateMapOf<String, List<String>>().apply {
+        val obj = JSONObject(raw)
+        obj.keys().forEach { key -> val values = obj.getJSONArray(key); put(key, (0 until values.length()).map { values.getString(it) }) }
+    } },
+)
+private val questionTextSaver = Saver<SnapshotStateMap<String, String>, String>(
+    save = { JSONObject(it.toMap()).toString() },
+    restore = { raw -> mutableStateMapOf<String, String>().apply { val obj = JSONObject(raw); obj.keys().forEach { put(it, obj.getString(it)) } } },
+)
+
 @Composable
-private fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decision) -> Unit) {
-    val selectedMulti = remember(request.requestId) { mutableStateMapOf<String, List<String>>() }
-    val customText = remember(request.requestId) { mutableStateMapOf<String, String>() }
-    var activeStep by remember(request.requestId) { mutableIntStateOf(0) }
+internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decision) -> Unit, enabled: Boolean = true) {
+    val selectedMulti = rememberSaveable(request.requestId.toString(), request.questions, saver = questionSelectionsSaver) { mutableStateMapOf<String, List<String>>() }
+    val customText = rememberSaveable(request.requestId.toString(), request.questions, saver = questionTextSaver) { mutableStateMapOf<String, String>() }
+    var activeStep by rememberSaveable(request.requestId.toString(), request.questions) { mutableIntStateOf(0) }
     val multiStep = request.questions.size > 1
     val safeStep = activeStep.coerceIn(0, (request.questions.size - 1).coerceAtLeast(0))
 
@@ -695,7 +712,8 @@ private fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisio
                                 .clip(rowShape)
                                 .background(if (isPicked) G.accentContainer.copy(alpha = 0.55f) else G.surfaceSubtle)
                                 .border(1.dp, if (isPicked) G.accent else G.border, rowShape)
-                                .clickable {
+                                .semantics { selected = isPicked }
+                                .clickable(enabled = enabled, role = if (question.multiSelect) Role.Checkbox else Role.RadioButton) {
                                     selectedMulti[question.id] = if (question.multiSelect) {
                                         if (isPicked) picked - option else picked + option
                                     } else {
@@ -747,6 +765,7 @@ private fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisio
             if (question.options.isEmpty() || question.allowOther) {
                 OutlinedTextField(
                     value = customText[question.id] ?: "",
+                    enabled = enabled,
                     onValueChange = { v ->
                         customText[question.id] = v
                         if (!question.multiSelect && v.isNotBlank()) selectedMulti[question.id] = emptyList()
@@ -764,24 +783,24 @@ private fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisio
     val allAnswered = request.questions.all { !current[it.id].isNullOrEmpty() }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (multiStep && safeStep > 0) {
-            SecondaryPillButton("上一题", onClick = { activeStep = safeStep - 1 })
+            SecondaryPillButton("上一题", enabled = enabled, onClick = { activeStep = safeStep - 1 })
         }
         if (multiStep && safeStep < request.questions.lastIndex) {
             val curAnswered = !current[request.questions[safeStep].id].isNullOrEmpty()
             if (allAnswered) {
-                PrimaryPillButton("提交全部（${request.questions.size}）", onClick = { onDecision(Decision.Answers(current)) })
-                SecondaryPillButton("下一题", onClick = { activeStep = safeStep + 1 })
+                PrimaryPillButton("提交全部（${request.questions.size}）", enabled = enabled, onClick = { onDecision(Decision.Answers(current)) })
+                SecondaryPillButton("下一题", enabled = enabled, onClick = { activeStep = safeStep + 1 })
             } else {
-                PrimaryPillButton("下一题", enabled = curAnswered, onClick = { activeStep = safeStep + 1 })
+                PrimaryPillButton("下一题", enabled = enabled && curAnswered, onClick = { activeStep = safeStep + 1 })
             }
         } else {
             PrimaryPillButton(
-                text = if (multiStep) "提交全部（${request.questions.size}）" else "提交",
-                enabled = allAnswered,
+                text = if (!enabled) "正在提交…" else if (multiStep) "提交全部（${request.questions.size}）" else "提交",
+                enabled = enabled && allAnswered,
                 onClick = { onDecision(Decision.Answers(current)) },
             )
         }
-        SecondaryPillButton("跳过", onClick = {
+        SecondaryPillButton("跳过", enabled = enabled, onClick = {
             if (request.isClaudeAskUserQuestion) onDecision(Decision.Deny("用户跳过选择", interrupt = false))
             else onDecision(Decision.Answers(emptyMap()))
         })

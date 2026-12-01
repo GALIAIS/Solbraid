@@ -578,6 +578,14 @@ export async function testHookCommand({event = "PostToolUse", matcher = "*", com
       finish(124, `钩子执行超时 (${Math.round(timeoutMs / 1000)}s)`);
     }, timeoutMs);
     child.on("error", err => finish(-1, err.message));
+    // Hooks may exit without reading stdin (for example, an unconditional
+    // approval or block). The asynchronous EPIPE must not crash the runtime;
+    // the child's exit status remains authoritative for these hooks.
+    child.stdin.on("error", err => {
+      if (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED") return;
+      try { child.kill("SIGKILL"); } catch {}
+      finish(-1, err.message);
+    });
     child.stdout.on("data", d => { if (stdout.length < 4096) stdout += d.toString("utf8"); });
     child.stderr.on("data", d => { if (stderr.length < 4096) stderr += d.toString("utf8"); });
     child.on("close", code => finish(typeof code === "number" ? code : -1));

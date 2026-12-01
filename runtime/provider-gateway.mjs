@@ -18,6 +18,11 @@ import {readDownloadNetwork} from "./download-network.mjs";
 import {applyGatewayEffort} from "./agent-model-options.mjs";
 import {expandSessionImageReferences} from "./session-images.mjs";
 import {providerService, providerCatalog, managedProviderId, managedRoute, closeProviderService} from "./provider-core.mjs";
+import {providerApiRoot, normalizeProviderEndpoint, detectProviderEndpoint} from "./provider-endpoints.mjs";
+import {prepareProviderRequest, validateRequestOptions} from "./provider-request-options.mjs";
+import {keepProviderConnectionAlive, canRetryProviderResponse, startProviderStream, providerErrorMessage} from "./provider-connection.mjs";
+import {matchResponseTransport} from "./provider-response-format.mjs";
+import {restoreGeminiRequestSignatures, protectGeminiResponse} from "./gemini-signatures.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
 
@@ -84,7 +89,7 @@ async function runPluginProtocolUpstream(provider, target, ingressBody, route, s
   }
   const url = translated?.url
     ? validateUrl(translated.url, true)
-    : joinUrl(target.baseUrl, translated?.path || "/chat/completions", provider.queryParams);
+    : joinUrl(target.baseUrl, translated?.path || "/chat/completions", provider.queryParams, false);
   const reqBody = translated?.body !== undefined ? translated.body : translated;
   const extraHeaders = translated?.headers && typeof translated.headers === "object" ? translated.headers : {};
   const upstream = await fetchWithKeyPool(provider, url, reqBody, extraHeaders, signal);
@@ -174,7 +179,7 @@ function writeSynthesizedResponsesSse(res, model, translated) {
   const parsed = extractTranslatedPayload(translated);
   const respId = `resp_plug_${randomBytes(6).toString("hex")}`;
   const sendEv = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  res.writeHead(200, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"});
+  startProviderStream(res);
   sendEv("response.created", {type: "response.created", response: {id: respId, status: "in_progress", model, output: []}});
   const finalOutput = [];
   let outIdx = 0;
@@ -220,7 +225,7 @@ function writeSynthesizedAnthropicSse(res, model, translated) {
   const parsed = extractTranslatedPayload(translated);
   const msgId = `msg_plug_${randomBytes(6).toString("hex")}`;
   const sendEv = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  res.writeHead(200, {"Content-Type": "text/event-stream", "Cache-Control": "no-cache"});
+  startProviderStream(res);
   sendEv("message_start", {
     type: "message_start",
     message: {id: msgId, type: "message", role: "assistant", model, content: [], stop_reason: null, usage: {input_tokens: parsed.usage.inputTokens, output_tokens: 0}},
@@ -684,7 +689,11 @@ function normalizeProvider(raw) {
     throw new Error("Unsupported protocol: " + raw.protocol);
   }
   const authMode = AUTH_MODES.has(raw.authMode) ? raw.authMode : "bearer";
-  const baseUrl = validateUrl(raw.baseUrl, true);
+  const endpoint = (address, protocol, required = false) => {
+    const validated = validateUrl(address, required);
+    return validated && raw.autoDetectProtocol ? normalizeProviderEndpoint(validated, protocol) : validated;
+  };
+  const baseUrl = endpoint(raw.baseUrl, raw.protocol, true);
   const headers = {};
   if (raw.headers && typeof raw.headers === "object") {
     for (const [k, v] of Object.entries(raw.headers)) {
@@ -725,10 +734,10 @@ function normalizeProvider(raw) {
     name: String(raw.name ?? id),
     protocol: raw.protocol,
     baseUrl,
-    chatUrl: validateUrl(raw.chatUrl, false),
-    responsesUrl: validateUrl(raw.responsesUrl, false),
-    anthropicUrl: validateUrl(raw.anthropicUrl, false),
-    geminiUrl: validateUrl(raw.geminiUrl, false),
+    chatUrl: endpoint(raw.chatUrl, "openai_chat"),
+    responsesUrl: endpoint(raw.responsesUrl, "openai_responses"),
+    anthropicUrl: endpoint(raw.anthropicUrl, "anthropic_messages"),
+    geminiUrl: endpoint(raw.geminiUrl, "google_gemini"),
     authMode,
     apiKey: apiKeys[0] || "",
     apiKeys,
@@ -737,6 +746,7 @@ function normalizeProvider(raw) {
     headers,
     queryParams,
     extraBody,
+    requestOptions: validateRequestOptions(raw.requestOptions),
     billingKind: String(raw.billingKind || ""),
     priceRate: Number.isFinite(Number(raw.priceRate)) && Number(raw.priceRate) >= 0 ? Number(raw.priceRate) : 1.0,
     anthropicAuthFallback: raw.anthropicAuthFallback !== false,
@@ -819,9 +829,10 @@ function markKeyCooldown(provider, idx, status) {
   if (provider.apiKeys.length > 1) keyCursors.set(provider.id, (idx + 1) % provider.apiKeys.length);
 }
 
-function joinUrl(base, subPath, extraQuery = {}) {
-  let cleanBase = base.replace(/\/+$/, "");
+function joinUrl(base, subPath, extraQuery = {}, resolveEndpoint = true) {
+  let cleanBase = resolveEndpoint ? providerApiRoot(base) : base.replace(/\/+$/, "");
   let cleanSub = subPath.startsWith("/") ? subPath : "/" + subPath;
+  if (resolveEndpoint && /\/messages\/?$/.test(base) && cleanSub.startsWith("/v1/")) cleanSub = cleanSub.slice(3);
   if (cleanBase.endsWith("/v1") && cleanSub.startsWith("/v1/")) cleanSub = cleanSub.slice(3);
   const u = new URL(cleanBase + cleanSub);
   for (const [k, v] of Object.entries(extraQuery)) {
@@ -841,11 +852,6 @@ function buildHeaders(provider, extra = {}, keyOverride = null, authModeOverride
     else if (mode === "api-key") headers["api-key"] = key;
   }
   return headers;
-}
-
-function applyExtraBody(body, provider) {
-  if (!provider.extraBody || !body || typeof body !== "object") return body;
-  return {...provider.extraBody, ...body};
 }
 
 function tokenValid(req) {
@@ -885,14 +891,17 @@ function anthropicErrorType(status) {
 }
 
 function sendError(res, ingress, status, message) {
+  const payload = ingress === "anthropic"
+    ? {type: "error", error: {type: anthropicErrorType(status), message}}
+    : ingress === "gemini"
+      ? {error: {code: status, message, status: ({400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED", 504: "DEADLINE_EXCEEDED"})[status] || "UNAVAILABLE"}}
+      : {type: "error", code: String(status), message, error: {message, type: "upstream_error", code: String(status)}};
   if (res.headersSent) {
-    res.write("event: error\ndata: " + JSON.stringify({type: "error", error: {message, type: "api_error"}}) + "\n\n");
+    startProviderStream(res);
+    res.write((ingress === "gemini" ? "" : "event: error\n") + "data: " + JSON.stringify(payload) + "\n\n");
     res.end();
     return;
   }
-  const payload = ingress === "anthropic"
-    ? {type: "error", error: {type: anthropicErrorType(status), message}}
-    : {error: {message, type: "upstream_error", code: String(status)}};
   const headers = {"Content-Type": "application/json; charset=utf-8"};
   if (status >= 400 && status < 500 && status !== 429) headers["x-should-retry"] = "false";
   res.writeHead(status, headers);
@@ -931,12 +940,19 @@ function stripCacheControlFields(payload) {
 }
 
 /** 带多密钥池自动故障转移与 Anthropic 双认证头自适应重放的上游请求。 */
-async function fetchWithKeyPool(provider, url, payloadObj, extraHeaders, signal, {isAnthropic = false, stripStreamOptions = false, stripCacheControl = false, method = "POST"} = {}) {
+async function fetchWithKeyPool(provider, url, payloadObj, extraHeaders, signal, options = {}) {
+  if (payloadObj == null || options.method === "GET" || options.method === "DELETE") return fetchWithKeyPoolRaw(provider, url, payloadObj, extraHeaders, signal, options);
+  const prepared = prepareProviderRequest(provider, url, payloadObj, extraHeaders);
+  const upstream = await fetchWithKeyPoolRaw(provider, prepared.url, prepared.body, prepared.headers, signal, options);
+  return matchResponseTransport(upstream, prepared.protocol, prepared.requestedStream);
+}
+
+async function fetchWithKeyPoolRaw(provider, url, payloadObj, extraHeaders, signal, {isAnthropic = false, stripStreamOptions = false, stripCacheControl = false, method = "POST"} = {}) {
   const entries = orderedKeyEntries(provider);
   let lastResp = null;
   let lastErr = null;
   const hasBody = payloadObj != null && method !== "GET" && method !== "DELETE";
-  const bodyJson = hasBody ? JSON.stringify(applyExtraBody(payloadObj, provider)) : undefined;
+  const bodyJson = hasBody ? JSON.stringify(payloadObj) : undefined;
   const makeHeaders = (key, authMode) => {
     const h = buildHeaders(provider, extraHeaders, key, authMode);
     if (!hasBody) delete h["Content-Type"];
@@ -962,7 +978,7 @@ async function fetchWithKeyPool(provider, url, payloadObj, extraHeaders, signal,
       }
       if (hasBody && stripStreamOptions && resp.status === 400 && payloadObj?.stream_options) {
         resp.body?.cancel?.().catch(() => {});
-        const clone = applyExtraBody({...payloadObj}, provider);
+        const clone = {...payloadObj};
         delete clone.stream_options;
         resp = await safeFetch(url, {method, headers: makeHeaders(key, activeAuth), body: JSON.stringify(clone), signal});
       }
@@ -970,7 +986,7 @@ async function fetchWithKeyPool(provider, url, payloadObj, extraHeaders, signal,
         const errPreview = await resp.clone().text().catch(() => "");
         if (/cache_control|ephemeral/i.test(errPreview)) {
           resp.body?.cancel?.().catch(() => {});
-          const stripped = applyExtraBody(stripCacheControlFields(payloadObj), provider);
+          const stripped = stripCacheControlFields(payloadObj);
           resp = await safeFetch(url, {method, headers: makeHeaders(key, activeAuth), body: JSON.stringify(stripped), signal});
         }
       }
@@ -1120,7 +1136,7 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
       }
     } catch {}
     const finalized = finalizeUsageAccumulator(usage, meta.startedAt);
-    if (errText && allowFailover && !res.headersSent) {
+    if (errText && allowFailover && canRetryProviderResponse(res)) {
       void recordUsageEvent({...meta, ...finalized, ms: Date.now() - meta.startedAt, status, err: errText});
       throw new FailoverError(status, errText, meta.providerName);
     }
@@ -1129,8 +1145,8 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
     void recordUsageEvent({...meta, ...finalized, ms: Date.now() - meta.startedAt, status, err: errText});
     return;
   }
-  usage.streamed = true;
-  res.writeHead(upstream.status, buildPassthroughResponseHeaders(upstream, ct));
+  usage.streamed = upstream.providerStreamed !== false;
+  startProviderStream(res, upstream.status, buildPassthroughResponseHeaders(upstream, ct));
   if (!upstream.body) {
     res.end();
     void recordUsageEvent({...meta, ...finalizeUsageAccumulator(usage, meta.startedAt), ms: Date.now() - meta.startedAt, status: upstream.status});
@@ -1143,7 +1159,7 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
     if (!trimmed || trimmed === "[DONE]" || !trimmed.startsWith("{")) return;
     try {
       const parsed = JSON.parse(trimmed);
-      if (isContentDeltaObject(parsed)) {
+      if (usage.streamed && isContentDeltaObject(parsed)) {
         const now = Date.now();
         if (!usage._firstTokAt) usage._firstTokAt = now;
         usage._lastTokAt = now;
@@ -1172,7 +1188,7 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
   } finally {
     const aborted = Boolean(res.destroyed || streamErr?.name === "AbortError");
     const status = streamErr ? (aborted ? 499 : 502) : (res.destroyed && !res.writableEnded ? 499 : upstream.status);
-    const errText = streamErr ? (aborted ? "用户中断或连接取消" : String(streamErr.message || streamErr)) : (status === 499 ? "客户端断开连接" : "");
+    const errText = streamErr ? (aborted ? "用户中断或连接取消" : providerErrorMessage(streamErr)) : (status === 499 ? "客户端断开连接" : "");
     void recordUsageEvent({...meta, ...finalizeUsageAccumulator(usage, meta.startedAt), ms: Date.now() - meta.startedAt, status, err: errText});
     if (streamErr && typeof streamErr === "object") streamErr._usageRecorded = true;
   }
@@ -1189,7 +1205,7 @@ async function runPipeWithUsage(meta, usage, startedAt, res, signal, pipeFn) {
   } finally {
     const aborted = Boolean(signal?.aborted || res.destroyed || pipeErr?.name === "AbortError");
     const status = pipeErr ? (aborted ? 499 : 502) : (aborted && !res.writableEnded ? 499 : 200);
-    const errText = pipeErr ? (aborted ? "用户中断或连接取消" : String(pipeErr.message || pipeErr)) : (status === 499 ? "客户端断开连接" : "");
+    const errText = pipeErr ? (aborted ? "用户中断或连接取消" : providerErrorMessage(pipeErr)) : (status === 499 ? "客户端断开连接" : "");
     void recordUsageEvent({...meta, ...finalizeUsageAccumulator(usage, startedAt), ms: Date.now() - startedAt, status, err: errText});
     if (pipeErr && typeof pipeErr === "object") pipeErr._usageRecorded = true;
   }
@@ -1199,7 +1215,7 @@ async function runPipeWithUsage(meta, usage, startedAt, res, signal, pipeFn) {
 function wrapUpstreamForUsage(upstream, startedAt) {
   const usage = createUsageAccumulator();
   const ct = upstream?.headers?.get?.("content-type") || "";
-  usage.streamed = !ct.includes("application/json");
+  usage.streamed = upstream.providerStreamed !== false && !ct.includes("application/json");
   if (!upstream?.body) return {wrapped: upstream, usage};
   let tail = "";
   const dec = new TextDecoder("utf-8");
@@ -1336,7 +1352,7 @@ const FAILOVER_STATUSES = new Set([401, 403, 408, 429, 500, 502, 503, 504, 529])
 
 function failOrSend(res, protocol, status, errText, meta, startedAt, allowFailover) {
   void recordUsageEvent({...meta, ms: Date.now() - startedAt, status, err: errText});
-  if (allowFailover && !res.headersSent && FAILOVER_STATUSES.has(status)) {
+  if (allowFailover && canRetryProviderResponse(res) && FAILOVER_STATUSES.has(status)) {
     throw new FailoverError(status, errText, meta.providerName);
   }
   sendError(res, protocol, status, errText);
@@ -1361,7 +1377,7 @@ async function handleCompatibleIngress(provider, route, subPath, body, req, res,
     }
     const extraHeaders = {};
     if (req.headers["x-goog-api-client"]) extraHeaders["x-goog-api-client"] = String(req.headers["x-goog-api-client"]);
-    let cachePayload = (req.method === "POST" || req.method === "PATCH") ? {...body} : null;
+    let cachePayload = (req.method === "POST" || req.method === "PATCH") ? restoreGeminiRequestSignatures({...body}) : null;
     if (cachePayload && typeof cachePayload.model === "string" && cachePayload.model.trim()) {
       const rawM = cachePayload.model.replace(/^models\//, "");
       const mappedM = resolveMappedModel(provider, rawM, "google_gemini");
@@ -1400,6 +1416,7 @@ async function handleCompatibleIngress(provider, route, subPath, body, req, res,
   const startedAt = Date.now();
   const meta = {startedAt, agent: agentLabel, providerId: provider.id, providerName: provider.name, model, requestedModel: effectiveRequested, sessionId: reqMetaExtra.sessionId || "", source: "gateway", billingKind: provider.billingKind, priceRate: provider.priceRate};
   const desired = route === "gemini" ? "google_gemini" : "openai_chat";
+  provider = {...provider, defaultStream: stream};
   const target = resolveNativeTarget(provider, desired);
 
   if (PLUGIN_PROTOCOL_RE.test(String(target.protocol || ""))) {
@@ -1446,10 +1463,12 @@ async function handleCompatibleIngress(provider, route, subPath, body, req, res,
     }
     const extraHeaders = {};
     if (req.headers["x-goog-api-client"]) extraHeaders["x-goog-api-client"] = String(req.headers["x-goog-api-client"]);
-    const geminiPayload = applyGatewayEffort({...body}, target.protocol, action === "countTokens" ? null : reqMetaExtra.reasoningEffort, model);
+    const geminiPayload = applyGatewayEffort(restoreGeminiRequestSignatures({...body}), target.protocol, action === "countTokens" ? null : reqMetaExtra.reasoningEffort, model);
     delete geminiPayload.model;
     upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, `/models/${encodeURIComponent(model)}:${action}`, query), geminiPayload, extraHeaders, signal);
     if (!upstream.ok) { const err = await readErrorText(upstream); failOrSend(res, route, upstream.status, err, meta, startedAt, allowFailover); return; }
+    // Native only: preserve relay routing suffixes in a bytes-compatible envelope.
+    upstream = await protectGeminiResponse(upstream);
     await passthroughWithUsage(upstream, res, meta, allowFailover);
     return;
   }
@@ -1594,6 +1613,7 @@ async function handleCodexIngress(provider, subPath, body, req, res, signal, req
   const allowFailover = Boolean(reqMetaExtra.allowFailover);
   const startedAt = Date.now();
   const meta = {startedAt, agent: "codex", providerId: provider.id, providerName: provider.name, model: body.model || "", requestedModel: reqMetaExtra.requestedModel || "", sessionId: reqMetaExtra.sessionId || "", source: "gateway", billingKind: provider.billingKind, priceRate: provider.priceRate};
+  provider = {...provider, defaultStream: subPath === "/responses/compact" ? false : body.stream !== false};
   const target = resolveNativeTarget(provider, "openai_responses");
   if (subPath === "/responses/compact") {
     if (target.protocol === "openai_responses") {
@@ -1656,7 +1676,7 @@ async function handleCodexIngress(provider, subPath, body, req, res, signal, req
     ]) {
       if (req.headers[h]) extra[h] = String(req.headers[h]);
     }
-    const upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/responses", provider.queryParams), body, extra, signal);
+    const upstream = await fetchWithKeyPool(provider, joinUrl(target.baseUrl, "/responses", provider.queryParams), {...body, stream: wantStream}, extra, signal);
     if (!upstream.ok) { const err = await readErrorText(upstream); failOrSend(res, "openai", upstream.status, err, meta, startedAt, allowFailover); return; }
     await passthroughWithUsage(upstream, res, meta, allowFailover);
     return;
@@ -1689,6 +1709,7 @@ async function handleClaudeIngress(provider, subPath, query, body, req, res, sig
   const allowFailover = Boolean(reqMetaExtra.allowFailover);
   const startedAt = Date.now();
   const meta = {startedAt, agent: "claude", providerId: provider.id, providerName: provider.name, model: body.model || "", requestedModel: reqMetaExtra.requestedModel || "", sessionId: reqMetaExtra.sessionId || "", source: "gateway", billingKind: provider.billingKind, priceRate: provider.priceRate};
+  provider = {...provider, defaultStream: body.stream === true};
   const target = resolveNativeTarget(provider, "anthropic_messages");
   if (subPath === "/v1/messages/count_tokens" || subPath === "/messages/count_tokens") {
     if (target.protocol === "anthropic_messages") {
@@ -1877,6 +1898,11 @@ async function handleHttp(req, res) {
         ...((picked.fromGroup || route === "gemini") && mappedModel ? {targetModel: mappedModel} : {}),
         ...(initialRequestedModel && mappedModel && initialRequestedModel !== mappedModel ? {requestedModel: initialRequestedModel} : {}),
       };
+      // The provider setting controls upstream transport; the CLI still consumes SSE.
+      const wantsStream = route === "gemini"
+        ? /:streamGenerateContent$/.test(subPath)
+        : (route === "openai-responses" ? body.stream !== false : body.stream === true) && !/\/(?:compact|count_tokens)$/.test(subPath);
+      if (wantsStream && picked.provider.requestOptions?.streamMode === "non_stream") keepProviderConnectionAlive(res);
       const attemptStarted = Date.now();
       try {
         if (route === "openai-responses") await handleCodexIngress(picked.provider, subPath, effectiveBody, req, res, controller.signal, reqMetaExtra);
@@ -1903,11 +1929,11 @@ async function handleHttp(req, res) {
             priceRate: picked.provider.priceRate,
             ms: Date.now() - attemptStarted,
             status: aborted ? 499 : 502,
-            err: aborted ? "用户中断或连接取消" : (err?.message || String(err)),
+            err: aborted ? "客户端断开连接或请求已取消" : providerErrorMessage(err),
           });
           if (err && typeof err === "object") err._usageRecorded = true;
         }
-        if (allowFailover && !res.headersSent && !controller.signal.aborted) {
+        if (allowFailover && canRetryProviderResponse(res) && !controller.signal.aborted) {
           continue;
         }
         throw err;
@@ -1916,8 +1942,8 @@ async function handleHttp(req, res) {
   } catch (error) {
     if (!res.destroyed && !res.writableEnded) {
       const status = error?.isFailover && error.status ? error.status : 502;
-      const msg = error?.isFailover ? error.message : `服务商 ${candidates[candidates.length - 1].provider.name} 请求失败：${error.message}`;
-      sendError(res, ingress, status, msg);
+      const msg = error?.isFailover ? error.message : `服务商 ${candidates[candidates.length - 1].provider.name} 请求失败：${providerErrorMessage(error)}`;
+      sendError(res, route, status, msg);
     }
   } finally {
     clearTimeout(timer);
@@ -1955,7 +1981,7 @@ async function fetchModels(provider) {
     } else if (proto === "google_gemini") {
       url = joinUrl(base, "/models", {pageSize: "200", ...provider.queryParams});
     } else {
-      url = joinUrl(base, "/models", provider.queryParams);
+      url = joinUrl(base, "/models", provider.queryParams, !PLUGIN_PROTOCOL_RE.test(String(proto)));
     }
     const entries = orderedKeyEntries(provider);
     let resp = null;
@@ -2202,6 +2228,14 @@ async function dispatch(method, params) {
       groupCount: routingGroups.size,
       providers: statuses,
     };
+  }
+  if (method === "providers/detect") {
+    const p = normalizeProvider(params.provider);
+    p.baseUrl = validateUrl(params.provider.baseUrl, true);
+    return await detectProviderEndpoint(p, (candidate, url, init) => safeFetch(url, {
+      ...init,
+      headers: buildHeaders(candidate, candidate.protocol === "anthropic_messages" ? {"anthropic-version": "2023-06-01"} : {}),
+    }));
   }
   if (method === "providers/listModels") {
     const p = params.provider ? normalizeProvider(params.provider) : providers.get(String(params.providerId ?? ""));

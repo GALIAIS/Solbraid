@@ -129,7 +129,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
             claudeTasks[key.id] = history.taskTracker
             if (history.planFile != null) latestPlanFile[key.id] = history.planFile else latestPlanFile.remove(key.id)
         }
-        repo.update(key) { base ->
+        repo.update(key, restoringHistory = true) { base ->
             val updated = base.copy(
                 items = base.mergeHistoryItems(before, history.page.items),
                 historyCursor = history.page.nextCursor,
@@ -162,7 +162,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
             fun upsertLocal(item: TimelineItem) {
                 if (!showItem) return
                 val prevIdx = idToIdx[item.id]
-                if (prevIdx != null) items[prevIdx] = item
+                if (prevIdx != null) items[prevIdx] = item.preserveToolDetails(items[prevIdx], preserveStatus = true)
                 else {
                     idToIdx[item.id] = items.size
                     items.add(item)
@@ -305,7 +305,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     "user" -> {
                         val body = message.optJSONObject("message") ?: continue
                         val content = body.opt("content")
-                        claudeUserMessage(message)?.let { upsertLocal(repo.restoreMessageImages(key, it)) }
+                        claudeUserMessage(message)?.let { upsertLocal(repo.restoreMessageMetadata(key, it)) }
                         val blocks = (content as? JSONArray)?.objects() ?: continue
                         for (result in blocks.filter { it.optString("type") == "tool_result" }) {
                             val output = blockText(result.opt("content"))
@@ -1215,9 +1215,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         if (provider != null) {
             if (provider.catalogOptions.isNotEmpty()) return provider.configuredModels()
             val cached = modelCatalogs[customId].orEmpty()
-            return provider.models.map { id ->
-                (cached.selectedModel(id)?.copy(id = id) ?: ModelOption(id, id, provider.name)).copy(efforts = provider.reasoningEffortsFor(id))
-            }
+            return provider.models.map { provider.modelOption(it, cached) }
         }
         val session = key?.id?.takeIf { it in connected }
             ?: connected.firstOrNull { repo.state(key(it))?.providerId == null }
@@ -1316,13 +1314,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         repo.update(key) { it.copy(fastMode = enabled) }
     }
 
-    private fun blockText(content: Any?): String = when (content) {
-        is String -> content
-        is JSONArray -> content.objects().joinToString("\n") { block ->
-            when (block.optString("type")) { "text" -> block.optString("text"); "image" -> "[图片]"; else -> "" }
-        }
-        else -> ""
-    }
+    private fun blockText(content: Any?): String = toolValueText(content)
 
     private fun toolItem(block: JSONObject, live: Boolean): TimelineItem {
         val id = block.optString("id")
@@ -1538,7 +1530,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                                 if (!live) repo.upsertItem(key, TimelineItem.Delegation(toolUseId, EngineKind.of(targetId),
                                     tInput?.optString("task") ?: "", null, null, ItemStatus.COMPLETED))
                             } else if (tName !in CLAUDE_PLAN_TOOLS) {
-                                repo.upsertItem(key, toolItem(block, live))
+                                repo.upsertItem(key, toolItem(block, live).preserveToolDetails(repo.findItem(key, toolUseId), preserveStatus = true))
                             }
                         }
                     }

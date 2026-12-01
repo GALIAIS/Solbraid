@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -146,6 +147,7 @@ import com.galiais.agent.engine.ModelOption
 import com.galiais.agent.engine.RewindPreviewResult
 import com.galiais.agent.engine.SlashCommand
 import com.galiais.agent.engine.TimelineItem
+import com.galiais.agent.engine.hasLiveExecutionPlan
 import com.galiais.agent.engine.TokenUsage
 import com.galiais.agent.engine.WorkspaceFiles
 import com.galiais.agent.engine.effectiveCodexCollaborationMode
@@ -457,7 +459,7 @@ fun ChatScreen(
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
             if (showModelPopover || showModelSheet) app.conversations.notify("读取模型选项失败：${error.message}")
-            emptyList()
+            models
         }
     }
     LaunchedEffect(key, runtime.ready, state?.loaded) {
@@ -1385,23 +1387,7 @@ fun ChatScreen(
                     }
                 }
             }
-            var dismissedPlanSig by remember(key) { mutableStateOf<String?>(null) }
-            val currentPlanSig = remember(state?.plan) {
-                state?.plan?.joinToString("|") { "${it.step}:${it.status}" }
-            }
-            if (state != null && state.plan.isNotEmpty() && currentPlanSig != dismissedPlanSig) {
-                PlanChecklistCard(
-                    steps = state.plan,
-                    explanation = state.planExplanation,
-                    focusText = state.focusText,
-                    executing = state.running && requests.isEmpty(),
-                    awaitingApproval = requests.isNotEmpty(),
-                    compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
-                    onDismiss = { dismissedPlanSig = currentPlanSig },
-                    modifier = Modifier.testTag("chat-plan").padding(horizontal = 14.dp, vertical = 6.dp),
-                )
-            }
-
+            val showLivePlan = state?.hasLiveExecutionPlan == true
             val openFileLink: (String, String?) -> Unit = remember(cwd, settings.defaultCwd, onRevealFile) {
                 { rawPath, lineSpec ->
                     onRevealFile(resolveChatFileLink(rawPath, lineSpec, cwd.orEmpty().ifBlank { settings.defaultCwd }))
@@ -1554,14 +1540,17 @@ fun ChatScreen(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 CompositionLocalProvider(
                     LocalFileLinkHandler provides openFileLink,
+                    LocalImageDirectory provides cwd.orEmpty().ifBlank { settings.defaultCwd },
                     LocalDiffActions provides diffActions,
                     LocalPluginMessageFooter provides rememberedPluginFooter,
+                    LocalAsyncQuestionAnswer provides { itemId, answers -> app.conversations.answerAsyncQuestion(key, itemId, answers); Unit },
                 ) {
                 if (!runtime.ready || state == null || state.loaded) {
                     val showAllLoadedCap = state?.loaded == true && !hasMoreHistory &&
                         (loadedEarlierOnce || turnBlocks.size >= com.galiais.agent.engine.INITIAL_HISTORY_TURNS)
                     val triggerLoadAction = remember(loadEarlier) { { loadEarlier(false) } }
                     ChatTimelineViewport(
+                        conversationKey = key,
                         list = list,
                         listRevealAlpha = listRevealAlpha,
                         pullOffsetProvider = { pullOffset.value },
@@ -1574,12 +1563,14 @@ fun ChatScreen(
                         starterPrompts = starterPrompts,
                         onPickStarter = stablePickStarter,
                         turnBlocks = turnBlocks,
+                        showLivePlan = showLivePlan,
                         onLoadEarlierTurns = triggerLoadAction.takeIf {
                             hasMoreHistory && !isLoadingEarlier && state?.reverting != true
                         },
                         activeTurnStartedAt = state?.turnStartedAt,
                         expandByDefault = settings.expandThinking,
                         focusText = state?.focusText,
+                        awaitingApproval = requests.isNotEmpty(),
                         editingUserMessageId = editingTarget?.id,
                         inPlanMode = inPlanMode,
                         actions = timelineActions,
@@ -1752,13 +1743,15 @@ fun ChatScreen(
                         )
                     }
 
-                    // 停靠审批面板 + 透明背景悬浮输入框（测量其总高度作为列表底部留白，使最新消息刚好停在输入框上方）
+                    // Measure approvals, plan and composer together so messages remain above the dock.
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .onSizeChanged {
                                 dockHeightPx = it.height
-                                if (it.height > 0 && requests.isEmpty()) lastKnownChatDockHeightPx = it.height
+                                if (it.height > 0 && requests.isEmpty() && !showLivePlan) {
+                                    lastKnownChatDockHeightPx = it.height
+                                }
                             },
                     ) {
                         AnimatedVisibility(
@@ -1773,6 +1766,20 @@ fun ChatScreen(
                                 onDecision = { req, dec -> app.conversations.resolve(req, dec) },
                                 onOpenArtifact = { art -> studioArtifact = art },
                             )
+                        }
+
+                        if (state != null && showLivePlan) {
+                            androidx.compose.runtime.key(key) {
+                                PlanChecklistCard(
+                                    steps = state.plan,
+                                    explanation = state.planExplanation,
+                                    focusText = state.focusText,
+                                    executing = state.running && requests.isEmpty(),
+                                    awaitingApproval = requests.isNotEmpty(),
+                                    compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                                    modifier = Modifier.testTag("chat-plan").padding(horizontal = 14.dp, vertical = 4.dp),
+                                )
+                            }
                         }
 
                         // 浮层输入框（透明外框容器，四周圆角与底部导航安全区透出画布与滚动消息）
@@ -2712,7 +2719,7 @@ fun ChatScreen(
                                                 activeProvider = activeProvider,
                                             models = effectiveModels,
                                             currentModel = state?.model,
-                                            optionsContent = { ConversationModelOptions(app, key, state, currentModelOption) },
+                                            optionsContent = { ConversationModelOptions(app, key, state, currentModelOption, compact = true) },
                                             onSelectModel = { m ->
                                                 app.conversations.setModel(key, m)
                                                 showModelPopover = false
@@ -2744,7 +2751,7 @@ fun ChatScreen(
                                     )
                                 }
                                 TagPill(
-                                    text = "插话",
+                                    text = "引导",
                                     fg = G.onAccent,
                                     bg = G.codex,
                                     onClick = { submitSteer() },
@@ -3429,6 +3436,8 @@ private fun ComposerModelTrigger(
     }
     Row(
         modifier = Modifier
+            .testTag("composer-model")
+            .semantics { contentDescription = "模型：$modelLabel${effortLabel?.let { "，推理强度：$it" }.orEmpty()}" }
             .clip(shape)
             .background(bg)
             .let {
@@ -3621,7 +3630,7 @@ private fun ModelSwitcherPopoverContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                "选择模型",
+                "模型与推理",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = G.inkMuted,
@@ -3641,30 +3650,45 @@ private fun ModelSwitcherPopoverContent(
             )
         }
 
-        Column(
+        optionsContent()
+        Hairline()
+        Text("切换模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 8.dp))
+        val selectedIndex = models.indexOfFirst { it.id == currentModel }.coerceAtLeast(0)
+        val modelList = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex + if (activeProvider == null && currentModel != null) 1 else 0)
+        LaunchedEffect(currentModel, models, activeProvider?.id) {
+            if (models.any { it.id == currentModel }) {
+                modelList.scrollToItem(selectedIndex + if (activeProvider == null) 1 else 0)
+            }
+        }
+        LazyColumn(
+            state = modelList,
             modifier = Modifier
+                .testTag("model-switcher-list")
                 .fillMaxWidth()
-                .heightIn(max = 196.dp)
-                .verticalScroll(rememberScrollState()),
+                .heightIn(max = 164.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (activeProvider == null) {
-                GaliaisMenuRow(
-                    title = "引擎默认",
-                    subtitle = "遵循 ${engine.label} 默认配置",
-                    selected = currentModel == null,
-                    onClick = { onSelectModel(null) },
-                )
+                item(key = "engine-default") {
+                    GaliaisMenuRow(
+                        title = "引擎默认",
+                        subtitle = "遵循 ${engine.label} 默认配置",
+                        selected = currentModel == null,
+                        onClick = { onSelectModel(null) },
+                    )
+                }
             }
             if (currentModel != null && models.none { it.id == currentModel }) {
-                GaliaisMenuRow(
-                    title = currentModel,
-                    subtitle = "自定义模型 ID",
-                    selected = true,
-                    onClick = { onSelectModel(currentModel) },
-                )
+                item(key = "current-custom-model") {
+                    GaliaisMenuRow(
+                        title = currentModel,
+                        subtitle = "自定义模型 ID",
+                        selected = true,
+                        onClick = { onSelectModel(currentModel) },
+                    )
+                }
             }
-            models.take(12).forEach { opt ->
+            items(models, key = { "model-${it.id}" }) { opt ->
                 GaliaisMenuRow(
                     title = opt.label,
                     subtitle = opt.id.takeIf { it != opt.label },
@@ -3673,16 +3697,16 @@ private fun ModelSwitcherPopoverContent(
                 )
             }
             if (models.isEmpty() && activeProvider != null) {
-                Text(
-                    "该服务商尚未配置模型。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = G.inkMuted,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                item(key = "empty-models") {
+                    Text(
+                        "该服务商尚未配置模型。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = G.inkMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
-
-        optionsContent()
 
         Hairline()
         GaliaisMenuRow(
@@ -3842,6 +3866,7 @@ private fun HistoryPullIndicator(
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ChatTimelineViewport(
+    conversationKey: ConversationKey,
     list: androidx.compose.foundation.lazy.LazyListState,
     listRevealAlpha: Float,
     pullOffsetProvider: () -> Float,
@@ -3854,16 +3879,22 @@ private fun ChatTimelineViewport(
     starterPrompts: List<String>,
     onPickStarter: (String) -> Unit,
     turnBlocks: List<TurnBlock>,
+    showLivePlan: Boolean,
     onLoadEarlierTurns: (() -> Boolean)?,
     activeTurnStartedAt: Long?,
     expandByDefault: Boolean,
     focusText: String?,
+    awaitingApproval: Boolean,
     editingUserMessageId: String?,
     inPlanMode: Boolean,
     actions: ChatTimelineActions,
 ) {
+    var traceChoices by rememberSaveable(conversationKey) { mutableStateOf(emptyMap<String, Boolean>()) }
+    val onTraceExpansionChange: (String, Boolean) -> Unit = remember(conversationKey) {
+        { id, expanded -> traceChoices = traceChoices + (id to expanded) }
+    }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().graphicsLayer {
+        modifier = Modifier.testTag("chat-timeline").fillMaxSize().graphicsLayer {
             alpha = listRevealAlpha
             translationY = pullOffsetProvider()
         }
@@ -3884,7 +3915,7 @@ private fun ChatTimelineViewport(
             top = D.space(12.dp),
             bottom = (composerBottomPadDp + D.space(8.dp)).coerceAtLeast(88.dp),
         ),
-        verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
+        verticalArrangement = Arrangement.spacedBy(ChatTimelineItemSpacing),
     ) {
         if (showAllLoadedCap && !isEmptyConversation) {
             item(key = "history-reached-top", contentType = "history_cap") {
@@ -3935,8 +3966,12 @@ private fun ChatTimelineViewport(
                 expandByDefault = expandByDefault,
                 cwd = cwd,
                 focusText = focusText,
+                awaitingApproval = awaitingApproval && block.inProgress,
                 editingUserMessageId = editingUserMessageId,
                 enablePlanActions = enablePlanActions,
+                showExecutionPlanOutput = !isLastTurn || !showLivePlan,
+                traceExpanded = traceChoices[block.id] ?: block.traceExpandedByDefault(expandByDefault),
+                onTraceExpansionChange = onTraceExpansionChange,
                 actions = actions,
             )
         }

@@ -155,6 +155,7 @@
     }
   ],
   "runtimeFiles": [
+    "tool-details.mjs",
     "claude-turn-lifecycle.mjs",
     "prepare-vm-runtime.sh",
     "prepare-proot-runtime.sh",
@@ -178,6 +179,11 @@
     "delegate-mcp.mjs",
     "provider-gateway.mjs",
     "provider-core.mjs",
+    "provider-endpoints.mjs",
+    "provider-request-options.mjs",
+    "provider-response-format.mjs",
+    "provider-connection.mjs",
+    "gemini-signatures.mjs",
     "provider-translators.mjs",
     "usage-ledger.mjs",
     "session-history.mjs",
