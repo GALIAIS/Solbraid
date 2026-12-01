@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.Decision
+import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.ElicitationField
 import com.galiais.agent.engine.PendingRequest
 import com.galiais.agent.engine.extractPlanTitle
@@ -505,11 +506,29 @@ fun RequestCard(
                     }
                 }
                 is PendingRequest.Delegation -> {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        TagPill(request.target.label, fg = agentAccent(request.target), bg = agentTint(request.target))
+                        if (!request.resumeSessionId.isNullOrBlank()) {
+                            TagPill("续跑子代理", fg = G.accent, bg = G.accentContainer)
+                        }
+                        request.model?.takeIf { it.isNotBlank() }?.let { model ->
+                            TagPill(model, fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
+                        }
+                        request.effort?.takeIf { it.isNotBlank() }?.let { effort ->
+                            TagPill(effortLabel(effort), fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
+                        }
+                    }
                     Text("工作目录：${request.cwd ?: "默认工作区"}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                    request.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                        Text(desc, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    }
                     Markdown(request.task)
                     Text(
-                        "由 ${request.target.label} 创建子会话执行任务，结果返回 ${request.engine.label}。" +
-                            if (request.target.label == "Claude Code") "允许即信任该工作目录，项目配置和钩子可能执行命令。" else "",
+                        "由 ${request.target.label} 在独立子会话中执行（不限制总时长），结果回传给 ${request.engine.label}。" +
+                            if (request.target == EngineKind.CLAUDE) "允许即信任该工作目录，项目配置和钩子可能执行命令。" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
@@ -628,6 +647,7 @@ private fun DecisionButtonsRow(
             }
             is PendingRequest.Delegation -> {
                 PrimaryPillButton("允许委派", onClick = { onDecision(Decision.Allow) })
+                SecondaryPillButton("本会话允许", onClick = { onDecision(Decision.AllowForSession) })
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.UserInput -> Unit

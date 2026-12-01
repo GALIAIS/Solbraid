@@ -562,6 +562,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         lastFlushAtMs.remove(key)
         loadingJobs.remove(key)?.cancel()
         loadedOrder.remove(key)
+        delegation.clearSession(key)
         publishConversations(conversationsFlow.value - key)
         requestsFlow.value = requestsFlow.value.filter { it.conversation != key }
         arenaGroupsFlow.value = arenaGroupsFlow.value.mapValues { it.value - key }.filterValues { it.size > 1 }
@@ -1403,7 +1404,8 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         delegation.cancel(key)
         adapter(key.engine).interrupt(key)
     }
-    fun cancelDelegation(parent: ConversationKey) = launchOperation("取消委派失败") { delegation.cancel(parent) }
+    fun cancelDelegation(parent: ConversationKey, itemId: String? = null) =
+        launchOperation("取消委派失败") { delegation.cancel(parent, itemId) }
     /** 将自定义服务商的凭据与路由组同步到本地网关。 */
     suspend fun syncProvidersNow(force: Boolean = false) = providerSyncMutex.withLock {
         if (!runtime.snapshot.value.ready) return@withLock
@@ -1681,7 +1683,16 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                     sb.appendLine()
                 }
                 is TimelineItem.Delegation -> {
-                    sb.appendLine("### 跨 Agent 委派 → ${item.target.label}")
+                    val heading = item.description?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    sb.appendLine("### 跨 Agent 委派 → ${item.target.label}$heading")
+                    val meta = buildList {
+                        item.model?.takeIf { it.isNotBlank() }?.let { add("模型：$it") }
+                        item.effort?.takeIf { it.isNotBlank() }?.let { add("强度：$it") }
+                        item.durationMs?.let { add("耗时：${formatDelegationDuration(it)}") }
+                        if (item.toolCount > 0) add("工具：${item.toolCount}")
+                        if (item.fileEditCount > 0) add("文件：${item.fileEditCount}")
+                    }
+                    if (meta.isNotEmpty()) sb.appendLine("_${meta.joinToString(" · ")}_")
                     sb.appendLine(item.task)
                     item.result?.let { sb.appendLine().appendLine(it) }
                     sb.appendLine()

@@ -1257,7 +1257,18 @@ class AgentHubController(val repo: ConversationRepository) {
             val fromKind = EngineKind.of(params.optString("agentId"))
             val sessionKey = params.str("sessionId")?.let { ConversationKey(fromKind, it) }
             val targetKind = EngineKind.of(params.str("targetAgent")?.takeIf { it.isNotBlank() } ?: "codex")
-            repo.delegation.requested(fromKind, reqId, sessionKey, targetKind, params.optString("task"), params.str("cwd"))
+            repo.delegation.requested(
+                from = fromKind,
+                requestId = reqId,
+                parent = sessionKey,
+                target = targetKind,
+                task = params.optString("task"),
+                cwd = params.str("cwd"),
+                description = params.str("description"),
+                model = params.str("model"),
+                effort = params.str("effort"),
+                resumeSessionId = params.str("resumeSessionId"),
+            )
             return
         }
         if (packet.has("id") && method == "agent/requestPermission") {

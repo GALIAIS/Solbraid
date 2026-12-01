@@ -1773,7 +1773,7 @@ fun ChatScreen(
             val timelineActions = remember(key, allowUndo, allowFork, approvePlanAction, revisePlanAction, onOpenConversation) {
                 ChatTimelineActions(
                     onOpenConversation = onOpenConversation,
-                    onCancelDelegation = { app.conversations.cancelDelegation(latestKey) },
+                    onCancelDelegation = { itemId -> app.conversations.cancelDelegation(latestKey, itemId) },
                     onQuote = stableQuoteAction,
                     onEditResend = if (allowUndo) ({ user -> beginEditMessage(user) }) else null,
                     onRegenerate = if (allowUndo) ({ user -> triggerRegenerate(user) }) else null,

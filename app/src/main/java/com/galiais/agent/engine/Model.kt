@@ -472,8 +472,24 @@ sealed interface TimelineItem {
         val kind: String? = null,
     ) : TimelineItem
     @androidx.compose.runtime.Immutable
-    data class Delegation(override val id: String, val target: EngineKind, val task: String, val child: ConversationKey?,
-        val result: String?, val status: ItemStatus) : TimelineItem
+    data class Delegation(
+        override val id: String,
+        val target: EngineKind,
+        val task: String,
+        val child: ConversationKey?,
+        val result: String?,
+        val status: ItemStatus,
+        val description: String? = null,
+        val model: String? = null,
+        val effort: String? = null,
+        val resumed: Boolean = false,
+        val startedAtMs: Long? = null,
+        val durationMs: Long? = null,
+        val toolCount: Int = 0,
+        val fileEditCount: Int = 0,
+        val liveActivity: String? = null,
+        val awaitingApproval: Boolean = false,
+    ) : TimelineItem
     /** 用户提交结构化提问、Elicitation 表单或方案审批后的时间线回执卡。 */
     @androidx.compose.runtime.Immutable
     data class InteractionReceipt(
@@ -719,7 +735,15 @@ sealed interface PendingRequest {
         val target: EngineKind,
         val task: String,
         val cwd: String?,
-    ) : PendingRequest { override val title = "委派给 ${target.label}" }
+        val description: String? = null,
+        val model: String? = null,
+        val effort: String? = null,
+        val resumeSessionId: String? = null,
+    ) : PendingRequest {
+        override val title: String
+            get() = description?.takeIf { it.isNotBlank() }?.let { "委派给 ${target.label} · $it" }
+                ?: if (resumeSessionId != null) "续跑 ${target.label} 子代理" else "委派给 ${target.label}"
+    }
 }
 
 /** Codex v2 与 Claude SDK 的审批决策映射。 */

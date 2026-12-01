@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -91,6 +92,7 @@ import com.galiais.agent.engine.normalizePlanStepStatus
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.computeStats
 import com.galiais.agent.engine.extractArtifactsFromItems
+import com.galiais.agent.engine.formatDelegationDuration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -102,7 +104,7 @@ val LocalPluginMessageFooter = compositionLocalOf<Pair<List<HostPluginUiSlot>, (
 fun TimelineItemView(
     item: TimelineItem,
     onOpenConversation: (ConversationKey) -> Unit,
-    onCancelDelegation: () -> Unit = {},
+    onCancelDelegation: (String) -> Unit = {},
     onQuote: ((String) -> Unit)? = null,
     onEditResend: (() -> Unit)? = null,
     onRevert: ((String) -> Unit)? = null,
@@ -1700,28 +1702,142 @@ private fun FileEditCard(item: TimelineItem.FileEdit) {
 }
 
 @Composable
-private fun DelegationCard(item: TimelineItem.Delegation, onOpenConversation: (ConversationKey) -> Unit, onCancelDelegation: () -> Unit) {
+private fun DelegationCard(
+    item: TimelineItem.Delegation,
+    onOpenConversation: (ConversationKey) -> Unit,
+    onCancelDelegation: (String) -> Unit,
+) {
     val accent = agentAccent(item.target)
     val tint = agentTint(item.target)
+    val liveDurationMs by produceState<Long?>(
+        initialValue = item.durationMs ?: item.startedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) },
+        key1 = item.id,
+        key2 = item.status,
+        key3 = item.startedAtMs to item.durationMs,
+    ) {
+        if (item.status == ItemStatus.RUNNING && item.startedAtMs != null) {
+            while (true) {
+                value = (System.currentTimeMillis() - item.startedAtMs).coerceAtLeast(0L)
+                delay(1000L)
+            }
+        } else {
+            value = item.durationMs
+        }
+    }
+    val heading = item.description?.takeIf { it.isNotBlank() } ?: "子代理 · ${item.target.label}"
+    val borderColor = if (item.awaitingApproval && item.status == ItemStatus.RUNNING) {
+        G.warning.copy(alpha = 0.7f)
+    } else {
+        accent.copy(alpha = 0.4f)
+    }
     Surface(
         Modifier.fillMaxWidth(),
         shape = D.cardShape,
         color = G.surface,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+        border = BorderStroke(1.dp, borderColor),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AgentAppIcon(engine = item.target, size = 20.dp)
-                TagPill("委派 → ${item.target.label}", fg = accent, bg = tint)
-                Spacer(Modifier.weight(1f))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        heading,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = G.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        TagPill("委派 → ${item.target.label}", fg = accent, bg = tint)
+                        if (item.resumed) {
+                            TagPill("续跑", fg = G.accent, bg = G.accentContainer)
+                        }
+                        item.model?.takeIf { it.isNotBlank() }?.let { model ->
+                            TagPill(model, fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
+                        }
+                        item.effort?.takeIf { it.isNotBlank() }?.let { effort ->
+                            TagPill(effortLabel(effort), fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
+                        }
+                    }
+                }
+                liveDurationMs?.let { dur ->
+                    Text(
+                        formatDelegationDuration(dur),
+                        fontFamily = Mono,
+                        fontSize = 11.sp,
+                        color = G.inkMuted,
+                    )
+                }
                 StatusMark(item.status)
             }
-            Text(item.task, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = G.ink)
-            item.result?.let { Collapsible("查看结果", initiallyOpen = item.status == ItemStatus.FAILED) { Markdown(it) } }
+
+            if (item.awaitingApproval && item.status == ItemStatus.RUNNING) {
+                Surface(
+                    shape = D.shape(8.dp),
+                    color = G.warningTint,
+                    border = BorderStroke(0.75.dp, G.warning.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(item.child?.let { child -> Modifier.clickable(role = Role.Button) { onOpenConversation(child) } } ?: Modifier),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "子代理等待审批确认",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = G.warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (item.child != null) {
+                            Text("点击处理 →", style = MaterialTheme.typography.labelSmall, color = G.warning)
+                        }
+                    }
+                }
+            } else if (item.status == ItemStatus.RUNNING && !item.liveActivity.isNullOrBlank()) {
+                Text(
+                    "↳ ${item.liveActivity}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = G.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (item.toolCount > 0 || item.fileEditCount > 0) {
+                val statsText = buildList {
+                    if (item.toolCount > 0) add("工具调用 ${item.toolCount} 次")
+                    if (item.fileEditCount > 0) add("编辑文件 ${item.fileEditCount} 个")
+                }.joinToString(" · ")
+                Text(statsText, fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+            }
+
+            if (!item.description.isNullOrBlank() && item.task.length > 140) {
+                Collapsible("查看任务指令", initiallyOpen = false) {
+                    Text(item.task, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                }
+            } else {
+                Text(item.task, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = G.ink)
+            }
+
+            item.result?.let { Collapsible("查看子代理结果", initiallyOpen = item.status == ItemStatus.FAILED) { Markdown(it) } }
             if (item.child != null || item.status == ItemStatus.RUNNING) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item.child?.let { child -> TagPill("查看子会话", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { onOpenConversation(child) }) }
-                    if (item.status == ItemStatus.RUNNING) TagPill("取消委派", fg = G.danger, bg = G.dangerTint, onClick = onCancelDelegation)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item.child?.let { child ->
+                        if (item.awaitingApproval && item.status == ItemStatus.RUNNING) {
+                            TagPill("进入处理审批", fg = G.warning, bg = G.warningTint, onClick = { onOpenConversation(child) })
+                        } else {
+                            TagPill("查看子会话", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { onOpenConversation(child) })
+                        }
+                    }
+                    if (item.status == ItemStatus.RUNNING) {
+                        TagPill("取消委派", fg = G.danger, bg = G.dangerTint, onClick = { onCancelDelegation(item.id) })
+                    }
                 }
             }
         }

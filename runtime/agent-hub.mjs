@@ -153,7 +153,8 @@ function notify(method, params) {
 function defaultClientTimeoutMs(method) {
   const m = String(method || "");
   if (m === "toolchains/aptExec" || m === "selfBuild/installApk") return 10 * 60 * 1000;
-  if (m === "agent/delegate" || m.includes("delegate")) return (2 * 60 + 5) * 60 * 1000;
+  // 跨 Agent 委派子任务不设固定墙钟上限（0），生命周期由子任务完成、父会话取消/删除或连接关闭自然控制。
+  if (m === "agent/delegate" || m.includes("delegate")) return 0;
   if (m.includes("permission") || m.includes("approve") || m.includes("elicitation") || m.includes("dialog")) {
     return 15 * 60 * 1000;
   }
@@ -166,11 +167,13 @@ function askClient(method, params, timeoutMs = defaultClientTimeoutMs(method)) {
   return new Promise((resolve, reject) => {
     const finish = (error, result) => {
       if (!pendingClientReqs.delete(id)) return;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       try { notify("galiais/requestResolved", {id}); } catch (transportError) { error ??= transportError; }
       if (error) reject(error); else resolve(result);
     };
-    const timer = setTimeout(() => finish(new Error(`宿主请求等待超时 (${method})`)), timeoutMs);
+    const timer = Number(timeoutMs) > 0
+      ? setTimeout(() => finish(new Error(`宿主请求等待超时 (${method})`)), Number(timeoutMs))
+      : null;
     pendingClientReqs.set(id, {resolve: result => finish(null, result), reject: error => finish(error), params});
     try { output({id, method, params}); } catch (error) { finish(error); }
   });
@@ -1495,7 +1498,7 @@ async function startHubDelegateServer() {
     conn.on("error", () => {});
     conn.on("data", chunk => {
       buf += chunk;
-      if (buf.length > 65536) { conn.destroy(); return; }
+      if (Buffer.byteLength(buf, "utf8") > 256 * 1024) { conn.destroy(); return; }
       const nl = buf.indexOf("\n");
       if (nl < 0) return;
       let req;
@@ -1503,17 +1506,35 @@ async function startHubDelegateServer() {
       buf = "";
       const ctx = hubDelegateTokenMap.get(req.token);
       const reply = v => { if (!conn.destroyed) conn.end(JSON.stringify(v) + "\n"); };
-      if (!ctx || typeof req.task !== "string" || !req.task.trim()) {
+      if (!ctx || typeof req.task !== "string" || !req.task.trim() || req.task.length > 100_000) {
         reply({ok: false, text: "Invalid delegation request"});
         return;
       }
-      Promise.resolve().then(() => askClient("agent/delegate", {
+      const targetAgent = typeof req.targetAgent === "string" && /^[a-z0-9_-]{1,48}$/.test(req.targetAgent.trim().toLowerCase())
+        ? req.targetAgent.trim().toLowerCase()
+        : "codex";
+      const delegateParams = {
         agentId: ctx.agentId,
         sessionId: ctx.sessionId,
-        targetAgent: req.targetAgent || "codex",
+        targetAgent,
         task: req.task,
         cwd: ctx.cwd,
-      })).then(res => reply(res), err => reply({ok: false, text: err.message}));
+        ...(typeof req.description === "string" && req.description.trim() ? {description: req.description.trim().slice(0, 120)} : {}),
+        ...(typeof req.model === "string" && req.model.trim() ? {model: req.model.trim().slice(0, 120)} : {}),
+        ...(typeof req.effort === "string" && req.effort.trim() ? {effort: req.effort.trim().toLowerCase().slice(0, 16)} : {}),
+        ...(typeof req.resumeSessionId === "string" && req.resumeSessionId.trim() ? {resumeSessionId: req.resumeSessionId.trim().slice(0, 128)} : {}),
+      };
+      const sessKey = `${ctx.agentId}:${ctx.sessionId}`;
+      const activeDrv = drivers.get(sessKey);
+      if (activeDrv && typeof activeDrv.activeClientRequests === "number") activeDrv.activeClientRequests++;
+      Promise.resolve().then(() => askClient("agent/delegate", delegateParams, 0))
+        .then(res => reply(res), err => reply({ok: false, text: err.message}))
+        .finally(() => {
+          if (activeDrv && typeof activeDrv.activeClientRequests === "number") {
+            activeDrv.activeClientRequests = Math.max(0, activeDrv.activeClientRequests - 1);
+            activeDrv.touchPromptWatchers?.("");
+          }
+        });
     });
   });
   await new Promise((resolve, reject) => { srv.once("error", reject); srv.listen(hubDelegateSockPath, resolve); });

@@ -294,7 +294,18 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                                     }
                                     if (tName == "mcp__galiais__$DELEGATE_TO_CODEX" || tName == "mcp__galiais__delegate_to_agent") {
                                         val targetId = tInput?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "codex"
-                                        upsertLocal(TimelineItem.Delegation(toolUseId, EngineKind.of(targetId), tInput?.optString("task") ?: "", null, null, ItemStatus.COMPLETED))
+                                        upsertLocal(TimelineItem.Delegation(
+                                            id = toolUseId,
+                                            target = EngineKind.of(targetId),
+                                            task = tInput?.optString("task") ?: "",
+                                            child = null,
+                                            result = null,
+                                            status = ItemStatus.COMPLETED,
+                                            description = tInput?.str("description"),
+                                            model = tInput?.str("model"),
+                                            effort = tInput?.str("effort"),
+                                            resumed = !tInput?.str("resume_session_id").isNullOrBlank(),
+                                        ))
                                     } else if (tName !in CLAUDE_PLAN_TOOLS) {
                                         upsertLocal(toolItem(block, live = false))
                                     }
@@ -1527,8 +1538,18 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                             }
                             if (tName == "mcp__galiais__$DELEGATE_TO_CODEX" || tName == "mcp__galiais__delegate_to_agent") {
                                 val targetId = tInput?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "codex"
-                                if (!live) repo.upsertItem(key, TimelineItem.Delegation(toolUseId, EngineKind.of(targetId),
-                                    tInput?.optString("task") ?: "", null, null, ItemStatus.COMPLETED))
+                                if (!live) repo.upsertItem(key, TimelineItem.Delegation(
+                                    id = toolUseId,
+                                    target = EngineKind.of(targetId),
+                                    task = tInput?.optString("task") ?: "",
+                                    child = null,
+                                    result = null,
+                                    status = ItemStatus.COMPLETED,
+                                    description = tInput?.str("description"),
+                                    model = tInput?.str("model"),
+                                    effort = tInput?.str("effort"),
+                                    resumed = !tInput?.str("resume_session_id").isNullOrBlank(),
+                                ))
                             } else if (tName !in CLAUDE_PLAN_TOOLS) {
                                 repo.upsertItem(key, toolItem(block, live).preserveToolDetails(repo.findItem(key, toolUseId), preserveStatus = true))
                             }
@@ -1967,7 +1988,18 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     if (sessionKey == null) {
                         runtime.reject(kind, id, -32602, "委派请求缺少来源会话")
                     } else {
-                        repo.delegation.requested(kind, id, sessionKey, EngineKind.of(targetId), params.optString("task"), repo.state(sessionKey)?.summary?.cwd)
+                        repo.delegation.requested(
+                            from = kind,
+                            requestId = id,
+                            parent = sessionKey,
+                            target = EngineKind.of(targetId),
+                            task = params.optString("task"),
+                            cwd = repo.state(sessionKey)?.summary?.cwd,
+                            description = params.str("description"),
+                            model = params.str("model"),
+                            effort = params.str("effort"),
+                            resumeSessionId = params.str("resumeSessionId"),
+                        )
                     }
                     null
                 }

@@ -436,23 +436,37 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         return key
     }
 
+    private fun delegationOptionProperties() = jsonOf(
+        "description" to jsonOf("type" to "string", "description" to "简短的任务标题（3-12 个字），用于时间线卡片与子会话命名（可选）"),
+        "model" to jsonOf("type" to "string", "description" to "可选：为本次子代理指定模型 ID（留空则沿用目标 Agent 默认模型）"),
+        "effort" to jsonOf("type" to "string", "enum" to JSONArray().put("low").put("medium").put("high").put("xhigh").put("max"), "description" to "可选：为本次子代理指定推理强度"),
+        "resume_session_id" to jsonOf("type" to "string", "description" to "可选：传入此前由本会话派生的子代理 session_id，以复用完整上下文继续追问"),
+    )
+
     private fun delegateTool() = jsonOf(
         "type" to "function", "name" to DELEGATE_TO_CLAUDE,
-        "description" to "把一个独立、边界清晰的子任务交给 Claude Code 在同一工作区完成，并返回它的最终回答。需要用户确认后才会执行；不要用于简单问题。",
-        "inputSchema" to jsonOf("type" to "object", "additionalProperties" to false, "required" to JSONArray().put("task"),
-            "properties" to jsonOf("task" to jsonOf("type" to "string", "description" to "完整、可独立执行的任务描述，包括目标、约束和验收方式"))))
+        "description" to "把一个独立、边界清晰的子任务交给 Claude Code 在同一工作区完成，并返回最终回答（支持多子代理并行、无总时长限制，可指定模型/推理强度或续跑已有子代理）。不要用于简单问题。",
+        "inputSchema" to jsonOf(
+            "type" to "object",
+            "additionalProperties" to false,
+            "required" to JSONArray().put("task"),
+            "properties" to delegationOptionProperties().put(
+                "task",
+                jsonOf("type" to "string", "description" to "完整、可独立执行的任务描述，包括目标、约束和验收方式"),
+            ),
+        ),
+    )
 
     private fun delegateToAgentTool() = jsonOf(
         "type" to "function", "name" to DELEGATE_TO_AGENT,
-        "description" to "把一个独立、边界清晰的子任务交给指定的本地 Agent（如 claude、antigravity）在同一工作区完成并返回结果。需要用户确认后执行。",
+        "description" to "把一个独立、边界清晰的子任务交给指定的本地 Agent（如 codex、claude、antigravity；支持同引擎隔离派生、多子代理并行、无总时长限制，可指定模型/推理强度或续跑已有子代理）。",
         "inputSchema" to jsonOf(
             "type" to "object",
             "additionalProperties" to false,
             "required" to JSONArray().put("agent_id").put("task"),
-            "properties" to jsonOf(
-                "agent_id" to jsonOf("type" to "string", "description" to "目标 Agent 标识（如 claude、antigravity）"),
-                "task" to jsonOf("type" to "string", "description" to "完整、可独立执行的任务描述，包括目标、约束和验收方式"),
-            ),
+            "properties" to delegationOptionProperties()
+                .put("agent_id", jsonOf("type" to "string", "description" to "目标 Agent 标识（如 codex、claude、antigravity）"))
+                .put("task", jsonOf("type" to "string", "description" to "完整、可独立执行的任务描述，包括目标、约束和验收方式")),
         ),
     )
 
@@ -1330,11 +1344,20 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 toolOutputText(item.opt("result")) ?: toolOutputText(item.opt("error")),
                 status(item.str("status")))
             "dynamicToolCall" -> if (item.optString("tool") in setOf(DELEGATE_TO_CLAUDE, DELEGATE_TO_AGENT)) {
-                val targetId = item.obj("arguments")?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "claude"
-                if (live) null else TimelineItem.Delegation(id, EngineKind.of(targetId),
-                    item.obj("arguments")?.str("task") ?: item.opt("arguments").pretty(1000), null,
-                    item.optJSONArray("contentItems")?.objects()?.joinToString("\n") { it.optString("text") },
-                    if (item.has("success") && !item.isNull("success")) if (item.optBoolean("success")) ItemStatus.COMPLETED else ItemStatus.FAILED else status(item.str("status")))
+                val args = item.obj("arguments")
+                val targetId = args?.str("agent_id")?.takeIf { it.isNotBlank() } ?: "claude"
+                if (live) null else TimelineItem.Delegation(
+                    id = id,
+                    target = EngineKind.of(targetId),
+                    task = args?.str("task") ?: item.opt("arguments").pretty(1000),
+                    child = null,
+                    result = item.optJSONArray("contentItems")?.objects()?.joinToString("\n") { it.optString("text") },
+                    status = if (item.has("success") && !item.isNull("success")) if (item.optBoolean("success")) ItemStatus.COMPLETED else ItemStatus.FAILED else status(item.str("status")),
+                    description = args?.str("description"),
+                    model = args?.str("model"),
+                    effort = args?.str("effort"),
+                    resumed = !args?.str("resume_session_id").isNullOrBlank(),
+                )
             } else TimelineItem.ToolCall(id, item.optString("tool"),
                 item.opt("arguments").pretty(), toolOutputText(item.optJSONArray("contentItems")), status(item.str("status")))
             "webSearch" -> TimelineItem.ToolCall(id, "网页搜索", item.optString("query"), null, ItemStatus.COMPLETED)
@@ -1915,10 +1938,32 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 val arguments = params.obj("arguments")
                 val toolName = params.optString("tool")
                 if (toolName == DELEGATE_TO_CLAUDE && arguments?.str("task") != null) {
-                    repo.delegation.requested(kind, id, conversation, EngineKind.CLAUDE, arguments.getString("task"), null)
+                    repo.delegation.requested(
+                        from = kind,
+                        requestId = id,
+                        parent = conversation,
+                        target = EngineKind.CLAUDE,
+                        task = arguments.getString("task"),
+                        cwd = null,
+                        description = arguments.str("description"),
+                        model = arguments.str("model"),
+                        effort = arguments.str("effort"),
+                        resumeSessionId = arguments.str("resume_session_id"),
+                    )
                 } else if (toolName == DELEGATE_TO_AGENT && arguments?.str("task") != null && arguments.str("agent_id") != null) {
                     val target = EngineKind.of(arguments.getString("agent_id").trim().lowercase())
-                    repo.delegation.requested(kind, id, conversation, target, arguments.getString("task"), null)
+                    repo.delegation.requested(
+                        from = kind,
+                        requestId = id,
+                        parent = conversation,
+                        target = target,
+                        task = arguments.getString("task"),
+                        cwd = null,
+                        description = arguments.str("description"),
+                        model = arguments.str("model"),
+                        effort = arguments.str("effort"),
+                        resumeSessionId = arguments.str("resume_session_id"),
+                    )
                 } else respondToolCall(id, "Solbraid 没有提供工具 $toolName", false)
                 null
             }

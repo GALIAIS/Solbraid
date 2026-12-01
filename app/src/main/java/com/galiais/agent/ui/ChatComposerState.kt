@@ -156,6 +156,7 @@ fun findTurnSearchMatches(blocks: List<TurnBlock>, query: String): List<ChatSear
                         item.filePath?.let { yield(item.id to it) }
                     }
                     is TimelineItem.Delegation -> {
+                        item.description?.let { yield(item.id to it) }
                         yield(item.id to item.task)
                         item.result?.let { yield(item.id to it) }
                     }

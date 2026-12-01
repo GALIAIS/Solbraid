@@ -721,16 +721,29 @@ async function testDevToolsAndDelegateMcp() {
   dev.closeAll();
   srv.close();
 
-  // 2. 测试通用多边委派 MCP 服务器（delegate_to_agent + delegate_to_codex）
+  // 2. 测试通用多边委派 MCP 服务器（delegate_to_agent + delegate_to_codex：并行、无默认超时、可选参数与续跑）
   const pipePath = process.platform === "win32"
     ? `\\\\.\\pipe\\galiais-del-test-${process.pid}`
     : path.join(os.tmpdir(), `galiais-del-test-${process.pid}.sock`);
-  let captured = null;
+  const capturedCalls = [];
+  let pendingConns = [];
   const delSrv = net.createServer(conn => {
     conn.setEncoding("utf8");
     conn.on("data", raw => {
-      captured = JSON.parse(raw.trim());
-      conn.end(JSON.stringify({ok: true, text: `DONE_BY_${captured.targetAgent}`}) + "\n");
+      const req = JSON.parse(raw.trim());
+      capturedCalls.push(req);
+      if (req.task === "PARALLEL_HOLD") {
+        pendingConns.push({conn, req});
+        if (pendingConns.length === 2) {
+          // 反向释放两个并发连接，验证 delegate-mcp 真正并行无串行阻塞
+          for (const item of pendingConns.reverse()) {
+            item.conn.end(JSON.stringify({ok: true, text: `PAR_${item.req.targetAgent}_${item.req.description || ""}`}) + "\n");
+          }
+          pendingConns = [];
+        }
+        return;
+      }
+      conn.end(JSON.stringify({ok: true, text: `DONE_BY_${req.targetAgent}`}) + "\n");
     });
   });
   await new Promise(r => delSrv.listen(pipePath, r));
@@ -740,19 +753,86 @@ async function testDevToolsAndDelegateMcp() {
     stdio: ["pipe", "pipe", "pipe"],
   });
   const mcpRl = createInterface({input: mcp.stdout, crlfDelay: Infinity});
-  const nextLine = () => new Promise(res => mcpRl.once("line", l => res(JSON.parse(l))));
+  const mcpResponses = new Map();
+  const mcpWaiters = new Map();
+  mcpRl.on("line", line => {
+    const parsed = JSON.parse(line);
+    const waiter = mcpWaiters.get(parsed.id);
+    if (waiter) { mcpWaiters.delete(parsed.id); waiter(parsed); }
+    else mcpResponses.set(parsed.id, parsed);
+  });
+  const waitMcp = id => mcpResponses.has(id)
+    ? Promise.resolve((() => { const v = mcpResponses.get(id); mcpResponses.delete(id); return v; })())
+    : new Promise(res => mcpWaiters.set(id, res));
 
   mcp.stdin.write(JSON.stringify({jsonrpc: "2.0", id: 1, method: "tools/list"}) + "\n");
-  const listRes = await nextLine();
+  const listRes = await waitMcp(1);
   assert.equal(listRes.result.tools.length, 2);
+  for (const tool of listRes.result.tools) {
+    for (const field of ["description", "model", "effort", "resume_session_id"]) {
+      assert.ok(tool.inputSchema.properties[field], `delegate-mcp tool ${tool.name} must expose ${field}`);
+    }
+  }
 
   mcp.stdin.write(JSON.stringify({
     jsonrpc: "2.0", id: 2, method: "tools/call",
-    params: {name: "delegate_to_agent", arguments: {agent_id: "antigravity", task: "Audit UI"}},
+    params: {
+      name: "delegate_to_agent",
+      arguments: {
+        agent_id: "antigravity",
+        task: "Audit UI",
+        description: "界面审计",
+        model: "gemini-4-neon",
+        effort: "max",
+        resume_session_id: "sub-01",
+      },
+    },
   }) + "\n");
-  const callRes = await nextLine();
-  assert.equal(captured.targetAgent, "antigravity");
+  const callRes = await waitMcp(2);
+  const firstCall = capturedCalls[0];
+  assert.equal(firstCall.targetAgent, "antigravity");
+  assert.equal(firstCall.description, "界面审计");
+  assert.equal(firstCall.model, "gemini-4-neon");
+  assert.equal(firstCall.effort, "max");
+  assert.equal(firstCall.resumeSessionId, "sub-01");
   assert.equal(callRes.result.content[0].text, "DONE_BY_antigravity");
+
+  // 并发触发 2 个子代理调用，验证 delegate-mcp 并行处理不死锁
+  mcp.stdin.write(JSON.stringify({
+    jsonrpc: "2.0", id: 3, method: "tools/call",
+    params: {name: "delegate_to_agent", arguments: {agent_id: "codex", task: "PARALLEL_HOLD", description: "A"}},
+  }) + "\n");
+  mcp.stdin.write(JSON.stringify({
+    jsonrpc: "2.0", id: 4, method: "tools/call",
+    params: {name: "delegate_to_agent", arguments: {agent_id: "claude", task: "PARALLEL_HOLD", description: "B"}},
+  }) + "\n");
+  const [parA, parB] = await Promise.all([waitMcp(3), waitMcp(4)]);
+  assert.equal(parA.result.content[0].text, "PAR_codex_A");
+  assert.equal(parB.result.content[0].text, "PAR_claude_B");
+
+  // 非法 effort 与非法 resume_session_id 必须明确拒绝
+  mcp.stdin.write(JSON.stringify({
+    jsonrpc: "2.0", id: 5, method: "tools/call",
+    params: {name: "delegate_to_codex", arguments: {task: "Check", effort: "turbo"}},
+  }) + "\n");
+  const badEffort = await waitMcp(5);
+  assert.ok(badEffort.error && /Invalid effort/.test(badEffort.error.message));
+
+  mcp.stdin.write(JSON.stringify({
+    jsonrpc: "2.0", id: 6, method: "tools/call",
+    params: {name: "delegate_to_codex", arguments: {task: "Check", resume_session_id: "../bad"}},
+  }) + "\n");
+  const badResume = await waitMcp(6);
+  assert.ok(badResume.error && /Invalid resume_session_id/.test(badResume.error.message));
+
+  // 验证无默认委派超时源码契约（delegate-mcp / agent-hub / DelegationCoordinator）
+  const delMcpSrc = fs.readFileSync(path.join(rootDir, "runtime", "delegate-mcp.mjs"), "utf8");
+  assert.ok(delMcpSrc.includes(": 0;"), "delegate-mcp must default to no fixed timeout (0)");
+  const hubDelSrc = fs.readFileSync(path.join(rootDir, "runtime", "agent-hub.mjs"), "utf8");
+  assert.ok(hubDelSrc.includes('if (m === "agent/delegate" || m.includes("delegate")) return 0;'), "agent-hub must not impose fixed wall-clock timeout on agent/delegate");
+  const coordSrc = fs.readFileSync(path.join(rootDir, "app", "src", "main", "java", "com", "galiais", "agent", "engine", "DelegationCoordinator.kt"), "utf8");
+  assert.ok(!coordSrc.includes("withTimeout("), "DelegationCoordinator must not impose a fixed wall-clock timeout");
+
   mcp.kill("SIGTERM");
   delSrv.close();
 }

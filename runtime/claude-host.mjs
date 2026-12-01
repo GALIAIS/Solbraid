@@ -182,16 +182,25 @@ async function delegationBridge(session) {
     connection.on("error",()=>{});
     connection.on("data",chunk=>{
       buffer += chunk;
-      if (buffer.length > 64 * 1024) {connection.destroy();return;}
+      if (Buffer.byteLength(buffer, "utf8") > 256 * 1024) {connection.destroy();return;}
       const end = buffer.indexOf("\n");
       if (end < 0) return;
       let request;
       try {request = JSON.parse(buffer.slice(0,end));} catch {connection.destroy();return;}
       buffer = "";
       const reply = value=>{if (!connection.destroyed) connection.end(JSON.stringify(value)+"\n");};
-      if (request.token !== token || typeof request.task !== "string" || !request.task.trim() || request.task.length > 20000) {reply({ok:false,text:"Invalid delegation request"});return;}
-      const targetAgent = typeof request.targetAgent === "string" && /^[a-z0-9_-]{1,48}$/.test(request.targetAgent) ? request.targetAgent : "codex";
-      ask(session,"delegate",{targetAgent,task:request.task,cwd:session.cwd},session.controller.signal)
+      if (request.token !== token || typeof request.task !== "string" || !request.task.trim() || request.task.length > 100000) {reply({ok:false,text:"Invalid delegation request"});return;}
+      const targetAgent = typeof request.targetAgent === "string" && /^[a-z0-9_-]{1,48}$/.test(request.targetAgent.trim().toLowerCase()) ? request.targetAgent.trim().toLowerCase() : "codex";
+      const details = {
+        targetAgent,
+        task:request.task,
+        cwd:session.cwd,
+        ...(typeof request.description === "string" && request.description.trim() ? {description:request.description.trim().slice(0,120)} : {}),
+        ...(typeof request.model === "string" && request.model.trim() ? {model:request.model.trim().slice(0,120)} : {}),
+        ...(typeof request.effort === "string" && request.effort.trim() ? {effort:request.effort.trim().toLowerCase().slice(0,16)} : {}),
+        ...(typeof request.resumeSessionId === "string" && request.resumeSessionId.trim() ? {resumeSessionId:request.resumeSessionId.trim().slice(0,128)} : {}),
+      };
+      ask(session,"delegate",details,session.controller.signal)
         .then(result=>reply(result),error=>reply({ok:false,text:error.message}));
     });
   });

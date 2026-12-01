@@ -147,7 +147,7 @@ internal fun TimelineItem.isFailedExecution(): Boolean = when (this) {
 @Stable
 class ChatTimelineActions(
     val onOpenConversation: (ConversationKey) -> Unit,
-    val onCancelDelegation: () -> Unit,
+    val onCancelDelegation: (String) -> Unit,
     val onQuote: ((String) -> Unit)?,
     val onEditResend: ((TimelineItem.UserMessage) -> Unit)? = null,
     val onRegenerate: ((TimelineItem.UserMessage) -> Unit)? = null,
@@ -635,7 +635,7 @@ fun TurnBlockView(
     cwd: String? = null,
     editingUserMessageId: String? = null,
     onOpenConversation: (ConversationKey) -> Unit,
-    onCancelDelegation: () -> Unit,
+    onCancelDelegation: (String) -> Unit,
     onQuote: ((String) -> Unit)?,
     onEditResend: ((TimelineItem.UserMessage) -> Unit)? = null,
     onRegenerate: ((TimelineItem.UserMessage) -> Unit)? = null,
@@ -791,7 +791,7 @@ private fun CodexTurnTrace(
     cwd: String?,
     focusText: String? = null,
     onOpenConversation: (ConversationKey) -> Unit,
-    onCancelDelegation: () -> Unit,
+    onCancelDelegation: (String) -> Unit,
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
     onInspectSubagent: ((String?) -> Unit)? = null,
 ) {
@@ -870,7 +870,7 @@ private fun TraceItemRow(
     cwd: String?,
     expandThinking: Boolean,
     onOpenConversation: (ConversationKey) -> Unit,
-    onCancelDelegation: () -> Unit,
+    onCancelDelegation: (String) -> Unit,
     onOpenArtifact: ((ChatArtifact) -> Unit)?,
     onInspectSubagent: ((String?) -> Unit)?,
     turnRunning: Boolean,

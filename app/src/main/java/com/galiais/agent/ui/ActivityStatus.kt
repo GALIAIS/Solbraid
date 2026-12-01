@@ -48,7 +48,18 @@ internal fun turnActivityLabel(block: TurnBlock, focusText: String?, awaitingApp
             val meta = describeToolCall(item.name, item.input, item.kind)
             activityVerb(meta.kind) ?: "正在调用工具 · ${meta.summary}"
         }
-        is TimelineItem.Delegation -> "正在等待 ${item.target.label}"
+        is TimelineItem.Delegation -> {
+            val runningDelegations = block.traceItems
+                .filterIsInstance<TimelineItem.Delegation>()
+                .filter { it.status == ItemStatus.RUNNING }
+            val waitingApproval = runningDelegations.firstOrNull { it.awaitingApproval }
+            when {
+                waitingApproval != null -> "子代理等待审批 · ${waitingApproval.target.label}"
+                runningDelegations.size > 1 -> "${runningDelegations.size} 个子代理并行执行中"
+                !item.liveActivity.isNullOrBlank() -> "子代理 ${item.target.label} · ${item.liveActivity}"
+                else -> "正在等待 ${item.target.label}"
+            }
+        }
         is TimelineItem.Reasoning -> reasoningActivityLabel(item.summaryText) ?: "正在思考"
         is TimelineItem.AgentMessage -> "正在回复"
         else -> focusText?.let(::compactActivityText) ?: "正在处理"
