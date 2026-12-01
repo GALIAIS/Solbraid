@@ -1169,9 +1169,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         val provider = customId?.let { settings.state.value.provider(it) ?: error("所选服务商不存在") }
         if (provider != null) {
             val cached = modelCatalogs[customId].orEmpty()
-            return provider.models.map { id ->
-                (cached.selectedModel(id)?.copy(id = id) ?: ModelOption(id, id, provider.name)).copy(efforts = provider.reasoningEffortsFor(id))
-            }
+            return provider.models.map { provider.modelOption(it, cached) }
         }
         val session = key?.id?.takeIf { it in connected }
             ?: connected.firstOrNull { repo.state(key(it))?.providerId == null }

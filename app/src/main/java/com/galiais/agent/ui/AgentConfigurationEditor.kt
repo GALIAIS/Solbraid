@@ -25,15 +25,25 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     val provider = settings.provider(settings.defaultProviderIdFor(kind)) ?: return
     if (provider.isRoutingGroup) return
     val model = settings.defaultModelFor(kind) ?: provider.models.firstOrNull() ?: return
+    val runtime by app.runtime.snapshot.collectAsState()
     var selected by remember(provider, model) { mutableStateOf(provider.reasoningEffortsFor(model)) }
+    var edited by remember(provider, model) { mutableStateOf(false) }
+    LaunchedEffect(provider, model, runtime.ready) {
+        if (!runtime.ready) return@LaunchedEffect
+        val reported = try { app.conversations.adapter(kind).models(null).selectedModel(model) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { null }
+        if (!edited && reported != null) selected = reported.reasoningEfforts()
+    }
     CrispCard {
         Text("服务商模型能力 · ${provider.name}", style = MaterialTheme.typography.titleSmall, color = G.ink)
         Text(model, style = MaterialTheme.typography.bodyMedium, color = G.ink)
-        Text("选择此服务商实际接受的推理档位，三个 Agent 共用。未手动设置时显示协议建议；模型列表接口通常不提供这些能力，具体支持以服务商为准。全部取消可隐藏推理选项。",
+        Text("自动使用模型报告的推理档位；无法获取时使用协议建议。这里保存的设置会覆盖自动结果，三个 Agent 共用。全部取消可隐藏推理选项。",
             style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("low", "medium", "high", "xhigh", "max").forEach { value ->
+            REASONING_EFFORT_VALUES.filterNot { it == "none" || it == "minimal" }.forEach { value ->
                 SelectableChip(effortLabel(value), selected = value in selected, onClick = {
+                    edited = true
                     selected = if (value in selected) selected - value else selected + value
                 })
             }
@@ -44,7 +54,7 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
                     .onSuccess { app.conversations.notify("已保存 ${provider.name} / $model 的推理档位") }
                     .onFailure { app.conversations.notify("保存失败：${it.message}") }
             })
-            SecondaryPillButton("恢复协议建议", onClick = {
+            SecondaryPillButton("恢复自动识别", onClick = {
                 runCatching { app.settings.saveProvider(provider.copy(modelEfforts = provider.modelEfforts - model)) }
                     .onFailure { app.conversations.notify("保存失败：${it.message}") }
             })

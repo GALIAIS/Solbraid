@@ -10,6 +10,8 @@ Activity acceptance tests check that commands, file reads, searches, edits and i
 
 Activity status tests check changing reasoning summaries, current tool labels, text animation, approval pauses, and static completed or interrupted turns for all three Agents. The scroll control is checked for animated dots during a running turn, an arrow after completion, and working navigation in both states. Animation checks compare rendered frames with a controlled Compose clock.
 
+Reasoning effort tests use the Codex model catalog through a recording transport to check custom-provider capabilities, selection and persistence of `max` and `ultra`, preserved drafts, and the effort sent in a turn request. Model picker cases cover a long catalog, the visible current model, expandable advanced parameters, and a failed catalog refresh that preserves previously loaded capabilities.
+
 ## Build and install
 
 Use an isolated application ID to keep the installed application and its data intact:
@@ -31,7 +33,7 @@ Keep the device unlocked and let the tests control its foreground application. T
 node tools/device-acceptance-receiver.mjs
 adb reverse tcp:40461 tcp:40461
 adb shell am instrument -w \
-  -e class com.galiais.agent.acceptance.ChatAcceptanceTest,com.galiais.agent.acceptance.ChatImageAcceptanceTest,com.galiais.agent.acceptance.ActivityRowsAcceptanceTest,com.galiais.agent.acceptance.ActivityStatusAcceptanceTest \
+  -e class com.galiais.agent.acceptance.ChatAcceptanceTest,com.galiais.agent.acceptance.ChatImageAcceptanceTest,com.galiais.agent.acceptance.ActivityRowsAcceptanceTest,com.galiais.agent.acceptance.ActivityStatusAcceptanceTest,com.galiais.agent.acceptance.ReasoningEffortAcceptanceTest \
   -e reportUrl http://127.0.0.1:40461 \
   com.galiais.agent.acceptance.test/com.galiais.agent.acceptance.DeviceAcceptanceRunner
 ```

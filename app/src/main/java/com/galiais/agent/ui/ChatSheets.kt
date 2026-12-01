@@ -405,19 +405,23 @@ fun reasoningSummaryOptions(engine: EngineKind): List<Pair<String, String>> = wh
 }
 
 @Composable
-fun AgentOptionChips(title: String, options: List<Pair<String?, String>>, selected: String?, onSelect: (String?) -> Unit) {
+fun AgentOptionChips(title: String, options: List<Pair<String?, String>>, selected: String?, onSelect: (String?) -> Unit) =
+    AgentOptionChips(title, options, selected, enabled = true, onSelect = onSelect)
+
+@Composable
+fun AgentOptionChips(title: String, options: List<Pair<String?, String>>, selected: String?, enabled: Boolean, onSelect: (String?) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             options.forEach { (value, label) ->
-                SelectableChip(label, selected = value == selected, onClick = { onSelect(value) })
+                SelectableChip(label, selected = value == selected, enabled = enabled, onClick = { onSelect(value) })
             }
         }
     }
 }
 
 @Composable
-fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, state: ConversationState?, model: ModelOption?) {
+fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, state: ConversationState?, model: ModelOption?, compact: Boolean = false) {
     val settings = app.settings.state.value
     val repo = app.conversations
     val builtin = key.engine == EngineKind.CODEX || key.engine == EngineKind.CLAUDE
@@ -426,20 +430,43 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
     val acpConfigs = if (!builtin) repo.hub.configOptionsOf(key) else emptyList()
     val thoughtOpt = acpConfigs.firstOrNull { it.id == "thought_level" || it.category == "thought_level" }
     val efforts = when {
-        customProvider != null -> customProvider.reasoningEffortsFor(state?.model.orEmpty())
+        customProvider != null -> customProvider.modelOption(
+            state?.model ?: model?.id ?: customProvider.models.firstOrNull().orEmpty(), listOfNotNull(model),
+        ).reasoningEfforts()
         builtin -> model?.reasoningEfforts().orEmpty()
         isAgy -> model?.efforts.orEmpty().ifEmpty { thoughtOpt?.options?.map { it.value }.orEmpty() }
         else -> emptyList()
     }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    var expandedOptions by remember(key) { mutableStateOf(false) }
+    var applyingEffort by remember(key) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
         if (efforts.isNotEmpty() || (customProvider != null && state?.effort != null)) {
             val effortOptions = if (isAgy && customProvider == null) efforts.map { it to effortLabel(it) }
             else listOf(null to "默认") + efforts.map { it to effortLabel(it) }
-            AgentOptionChips("推理强度", effortOptions, if (customProvider != null) state?.effort else state?.effort ?: thoughtOpt?.currentValue) {
-                if (isAgy && (it != null || customProvider != null)) repo.setEffort(key, it)
-                else if (!isAgy) repo.setEffort(key, it)
+            AgentOptionChips(
+                if (applyingEffort) "推理强度 · 正在应用" else "推理强度", effortOptions,
+                if (customProvider != null) state?.effort else state?.effort ?: thoughtOpt?.currentValue,
+                enabled = !applyingEffort,
+            ) { effort ->
+                if (!isAgy || effort != null || customProvider != null) scope.launch {
+                    applyingEffort = true
+                    try { repo.setEffort(key, effort).join() }
+                    finally { applyingEffort = false }
+                }
             }
         }
+        if (compact && (builtin || acpConfigs.any { it.id !in setOf("model", "mode", "thought_level") })) {
+            Row(
+                Modifier.clip(D.shape(6.dp)).clickable { expandedOptions = !expandedOptions }.padding(vertical = 5.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text("更多参数", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                AnimatedChevron(expandedOptions, size = 13.dp)
+            }
+        }
+        if (compact && !expandedOptions) return@Column
         if (builtin) {
             AgentOptionChips("推理摘要", reasoningSummaryOptions(key.engine),
                 state?.reasoningSummary ?: settings.defaultReasoningSummaryFor(key.engine)) {

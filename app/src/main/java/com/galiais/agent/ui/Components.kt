@@ -507,7 +507,7 @@ fun TagPill(
 
 /** 可选中的筛选胶囊：固定宽度不跳动，切换干脆无双项残影或误触涟漪。 */
 @Composable
-fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val g = G
     val fg = when {
         D.material && selected -> g.onAccentContainer
@@ -531,10 +531,11 @@ fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifie
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(shape)
             .background(bg)
             .border(if (D.material) 1.dp else 0.75.dp, borderColor, shape)
-            .selectable(selected = selected, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
+            .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
             .padding(horizontal = if (D.material) 12.dp else 10.dp, vertical = if (D.material) 6.dp else 5.dp),
         contentAlignment = Alignment.Center,
     ) {

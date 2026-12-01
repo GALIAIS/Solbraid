@@ -23,7 +23,7 @@ val providerParameterFields = listOf(
     ProviderParameterField("presencePenalty", "存在惩罚", "Chat 兼容、Gemini：−2–2", -2.0, 2.0),
     ProviderParameterField("seed", "随机种子", "Chat 兼容、Gemini；可复现性由模型决定", Int.MIN_VALUE.toDouble(), Int.MAX_VALUE.toDouble(), true),
     ProviderParameterField("stop", "停止序列 JSON", "字符串数组，如 [\"END\", \"\\nUser:\"]；Responses 不支持"),
-    ProviderParameterField("reasoningEffort", "推理强度", "可用值取决于模型；显式设置覆盖 Agent 选择", choices = listOf("none" to "关闭", "minimal" to "最低", "low" to "低", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最大")),
+    ProviderParameterField("reasoningEffort", "推理强度", "可用值取决于模型；显式设置覆盖 Agent 选择", choices = listOf("none" to "关闭", "minimal" to "最低", "low" to "低", "medium" to "中", "high" to "高", "xhigh" to "极高", "max" to "最高", "ultra" to "超高")),
     ProviderParameterField("thinkingBudget", "思考 Token 预算", "Anthropic：0 或 ≥1024，且小于输出上限；Gemini：−1 为自动、0 为关闭；覆盖推理强度", -1.0, Int.MAX_VALUE.toDouble(), true),
     ProviderParameterField("includeThoughts", "返回思考摘要", "Gemini", choices = listOf("true" to "开启", "false" to "关闭")),
     ProviderParameterField("verbosity", "回答详细程度", "OpenAI Responses；需模型支持", choices = listOf("low" to "简洁", "medium" to "适中", "high" to "详细")),

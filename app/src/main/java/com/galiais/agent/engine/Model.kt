@@ -834,6 +834,8 @@ data class ModelOption(
 
 data class ServiceTierOption(val id: String, val name: String, val description: String = "")
 
+val REASONING_EFFORT_VALUES = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
 fun List<ModelOption>.selectedModel(id: String?): ModelOption? =
     if (id == null) firstOrNull { it.isDefault } else firstOrNull { it.id == id || it.resolvedModel == id }
 

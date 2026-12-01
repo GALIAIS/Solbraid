@@ -25,7 +25,7 @@ export function validateRequestOptions(options = {}) {
     const v = parameters[key];
     if (v != null && (typeof v !== "number" || !Number.isFinite(v) || v < range[0] || v > range[1] || (integer.has(key) && !Number.isInteger(v)))) throw new Error(`参数 ${key} 超出允许范围`);
   }
-  const enums = {reasoningEffort: ["none", "minimal", "low", "medium", "high", "xhigh", "max"], verbosity: ["low", "medium", "high"], responseFormat: ["text", "json"], toolChoice: ["auto", "none", "required"], serviceTier: ["auto", "default", "flex", "priority"]};
+  const enums = {reasoningEffort: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"], verbosity: ["low", "medium", "high"], responseFormat: ["text", "json"], toolChoice: ["auto", "none", "required"], serviceTier: ["auto", "default", "flex", "priority"]};
   for (const [key, values] of Object.entries(enums)) if (parameters[key] != null && !values.includes(parameters[key])) throw new Error(`无效的 ${key}`);
   for (const key of ["parallelToolCalls", "store", "includeThoughts"]) if (parameters[key] != null && typeof parameters[key] !== "boolean") throw new Error(`参数 ${key} 必须为布尔值`);
   if (parameters.stop != null && (!Array.isArray(parameters.stop) || parameters.stop.some(s => typeof s !== "string" || !s.length))) throw new Error("停止序列必须为非空字符串数组");

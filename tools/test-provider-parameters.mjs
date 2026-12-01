@@ -89,6 +89,21 @@ lines.on("line", line => { const p = JSON.parse(line), request = pending.get(p.i
 const rpc = (method, params) => new Promise((resolve, reject) => { const id = ++next; const timer = setTimeout(() => reject(new Error(`${method} timeout: ${stderr}`)), 10000); pending.set(id, {resolve, reject, timer}); child.stdin.write(JSON.stringify({id, method, params}) + "\n"); });
 try {
   const init = await rpc("initialize", {});
+  for (const protocol of ["openai_responses", "openai_chat"]) for (const effort of ["max", "ultra"]) {
+    for (const override of [false, true]) {
+      const requestOptions = override ? {parameters: {reasoningEffort: effort}} : {};
+      await rpc("providers/sync", {providers: [{id: "effort", name: "Reasoning test", protocol,
+        baseUrl: `http://127.0.0.1:${server.address().port}/${protocol}/v1`, authMode: "none", requestOptions}], routingGroups: []});
+      const response = await fetch(`http://127.0.0.1:${init.port}/openai-responses/effort/responses`, {
+        method: "POST", headers: {authorization: `Bearer ${init.token}`, "content-type": "application/json"},
+        body: JSON.stringify({model: "gpt-6.1-sol", input: "Hi", stream: false, reasoning: {effort: override ? "high" : effort}}),
+      });
+      const raw = await response.text();
+      assert.equal(response.status, 200, raw);
+      const upstream = seen.at(-1).body;
+      assert.equal(protocol === "openai_responses" ? upstream.reasoning?.effort : upstream.reasoning_effort, effort);
+    }
+  }
   let count = 0;
   for (const protocol of protocols) for (const streamMode of ["auto", "stream", "non_stream"]) {
     const overrides = {[protocol]: protocol === "google_gemini" ? {generationConfig: {topP: 0.7}} : {top_p: 0.7}};

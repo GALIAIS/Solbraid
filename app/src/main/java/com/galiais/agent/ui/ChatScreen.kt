@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -453,7 +454,7 @@ fun ChatScreen(
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
             if (showModelPopover || showModelSheet) app.conversations.notify("读取模型选项失败：${error.message}")
-            emptyList()
+            models
         }
     }
     LaunchedEffect(key, runtime.ready, state?.loaded) {
@@ -472,7 +473,7 @@ fun ChatScreen(
 
     val effectiveModels = when {
         models.isNotEmpty() -> models
-        activeProvider != null -> activeProvider.models.map { ModelOption(it, it) }
+        activeProvider != null -> activeProvider.models.map { activeProvider.modelOption(it) }
         key.engine == EngineKind.CLAUDE -> claudeFallbackModels
         else -> emptyList()
     }
@@ -2714,7 +2715,7 @@ fun ChatScreen(
                                                 activeProvider = activeProvider,
                                             models = effectiveModels,
                                             currentModel = state?.model,
-                                            optionsContent = { ConversationModelOptions(app, key, state, currentModelOption) },
+                                            optionsContent = { ConversationModelOptions(app, key, state, currentModelOption, compact = true) },
                                             onSelectModel = { m ->
                                                 app.conversations.setModel(key, m)
                                                 showModelPopover = false
@@ -3426,6 +3427,8 @@ private fun ComposerModelTrigger(
     }
     Row(
         modifier = Modifier
+            .testTag("composer-model")
+            .semantics { contentDescription = "模型：$modelLabel${effortLabel?.let { "，推理强度：$it" }.orEmpty()}" }
             .clip(shape)
             .background(bg)
             .let {
@@ -3618,7 +3621,7 @@ private fun ModelSwitcherPopoverContent(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                "选择模型",
+                "模型与推理",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = G.inkMuted,
@@ -3638,30 +3641,45 @@ private fun ModelSwitcherPopoverContent(
             )
         }
 
-        Column(
+        optionsContent()
+        Hairline()
+        Text("切换模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 8.dp))
+        val selectedIndex = models.indexOfFirst { it.id == currentModel }.coerceAtLeast(0)
+        val modelList = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex + if (activeProvider == null && currentModel != null) 1 else 0)
+        LaunchedEffect(currentModel, models, activeProvider?.id) {
+            if (models.any { it.id == currentModel }) {
+                modelList.scrollToItem(selectedIndex + if (activeProvider == null) 1 else 0)
+            }
+        }
+        LazyColumn(
+            state = modelList,
             modifier = Modifier
+                .testTag("model-switcher-list")
                 .fillMaxWidth()
-                .heightIn(max = 196.dp)
-                .verticalScroll(rememberScrollState()),
+                .heightIn(max = 164.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (activeProvider == null) {
-                GaliaisMenuRow(
-                    title = "引擎默认",
-                    subtitle = "遵循 ${engine.label} 默认配置",
-                    selected = currentModel == null,
-                    onClick = { onSelectModel(null) },
-                )
+                item(key = "engine-default") {
+                    GaliaisMenuRow(
+                        title = "引擎默认",
+                        subtitle = "遵循 ${engine.label} 默认配置",
+                        selected = currentModel == null,
+                        onClick = { onSelectModel(null) },
+                    )
+                }
             }
             if (currentModel != null && models.none { it.id == currentModel }) {
-                GaliaisMenuRow(
-                    title = currentModel,
-                    subtitle = "自定义模型 ID",
-                    selected = true,
-                    onClick = { onSelectModel(currentModel) },
-                )
+                item(key = "current-custom-model") {
+                    GaliaisMenuRow(
+                        title = currentModel,
+                        subtitle = "自定义模型 ID",
+                        selected = true,
+                        onClick = { onSelectModel(currentModel) },
+                    )
+                }
             }
-            models.forEach { opt ->
+            items(models, key = { "model-${it.id}" }) { opt ->
                 GaliaisMenuRow(
                     title = opt.label,
                     subtitle = opt.id.takeIf { it != opt.label },
@@ -3670,16 +3688,16 @@ private fun ModelSwitcherPopoverContent(
                 )
             }
             if (models.isEmpty() && activeProvider != null) {
-                Text(
-                    "该服务商尚未预设模型，可点击下方指定。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = G.inkMuted,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                item(key = "empty-models") {
+                    Text(
+                        "该服务商尚未预设模型，可点击下方指定。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = G.inkMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
         }
-
-        optionsContent()
 
         Hairline()
         GaliaisMenuRow(

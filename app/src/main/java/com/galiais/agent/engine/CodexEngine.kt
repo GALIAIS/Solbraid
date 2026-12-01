@@ -1011,10 +1011,9 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
             cursor = page.str("nextCursor")?.takeIf { it.isNotBlank() }
             check(cursor == null || cursors.add(cursor)) { "模型列表返回重复分页标识，已停止加载" }
         } while (cursor != null)
-        if (provider != null) return provider.models.map { id ->
-            val native = result[id] ?: ModelOption(id, id, provider.name)
-            val efforts = provider.reasoningEffortsFor(id)
-            native.copy(efforts = efforts, defaultEffort = native.defaultEffort?.takeIf { it in efforts })
+        if (provider != null) {
+            val catalog = result.values.toList()
+            return provider.models.map { provider.modelOption(it, catalog) }
         }
         return result.values.toList()
     }

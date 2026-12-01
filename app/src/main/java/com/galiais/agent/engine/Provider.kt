@@ -82,11 +82,24 @@ data class CustomProvider(
     val autoDetectProtocol: Boolean = false,
     val requestOptions: ProviderRequestOptions = ProviderRequestOptions(),
 ) {
-    /** 可由用户按服务商声明实际模型能力；未知模型使用协议建议，最终由上游校验。 */
-    fun reasoningEffortsFor(model: String): List<String> = modelEfforts[model] ?: when (protocol) {
+    /** Explicit overrides take precedence, followed by reported model capabilities and protocol suggestions. */
+    fun reasoningEffortsFor(model: String, reported: List<String>? = null): List<String> =
+        modelEfforts[model] ?: modelMap[model]?.let { modelEfforts[it] } ?: reported ?: when (protocol) {
         ProviderProtocol.OPENAI_RESPONSES, ProviderProtocol.OPENAI_CHAT -> listOf("low", "medium", "high", "xhigh")
         ProviderProtocol.ANTHROPIC_MESSAGES -> listOf("low", "medium", "high", "max")
         ProviderProtocol.GOOGLE_GEMINI -> listOf("low", "medium", "high")
+    }
+
+    fun modelOption(model: String, catalog: List<ModelOption> = emptyList()): ModelOption {
+        val target = modelMap[model] ?: model
+        val native = catalog.selectedModel(model) ?: catalog.selectedModel(target)
+        val efforts = reasoningEffortsFor(model, native?.reasoningEfforts())
+        return (native ?: ModelOption(model, model, name)).copy(
+            id = model,
+            resolvedModel = if (target != model) target else native?.resolvedModel,
+            efforts = efforts,
+            defaultEffort = native?.defaultEffort?.takeIf { it in efforts },
+        )
     }
     /** 实际下发至 provider-gateway 的协议标识（优先插件自定义协议 `plugin:<id>`）。 */
     val wireProtocolId: String
@@ -184,7 +197,7 @@ data class CustomProvider(
                 models = obj.arr("models").strings().filter { it.isNotBlank() }.distinct(),
                 modelMap = modelMap,
                 modelEfforts = obj.optJSONObject("modelEfforts")?.let { entries ->
-                    entries.keys().asSequence().associateWith { key -> entries.arr(key).strings().filter { it in setOf("low", "medium", "high", "xhigh", "max") } }
+                    entries.keys().asSequence().associateWith { key -> entries.arr(key).strings().filter { it in REASONING_EFFORT_VALUES }.distinct() }
                 }.orEmpty(),
                 headers = headers,
                 queryParams = queryParams,
