@@ -31,6 +31,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal class TurnFailedAfterDeliveryException(message: String, cause: Throwable? = null) :
+    IllegalStateException(message, cause)
+
 data class CreateOptions(
     /** null 表示使用该引擎在设置中配置的默认服务商；传 "" 表示强制使用官方内置服务商；其他值指向 CustomProvider.id。 */
     val providerId: String? = null,
@@ -895,6 +898,10 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                 submit()
             }
         } catch (cancel: CancellationException) { throw cancel }
+        catch (error: TurnFailedAfterDeliveryException) {
+            // 消息已由服务端受理并进入历史，绝不能误判为未发送而回填到输入框草稿
+            throw error
+        }
         catch (error: Exception) {
             update(key) { state ->
                 val pending = state.unsentMessage

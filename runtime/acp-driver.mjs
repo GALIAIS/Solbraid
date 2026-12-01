@@ -532,10 +532,15 @@ export class AcpDriver {
       if (update && typeof update === "object") {
         const su = update.sessionUpdate;
         if (su === "tool_call" && update.toolCallId && !isAcpMetaToolName(update.title)) {
-          watcher.activeTools.add(String(update.toolCallId));
+          const st = String(update.status || "").toLowerCase();
+          if (["completed", "failed", "cancelled", "canceled", "declined"].includes(st)) {
+            watcher.activeTools.delete(String(update.toolCallId));
+          } else {
+            watcher.activeTools.add(String(update.toolCallId));
+          }
         } else if (su === "tool_call_update") {
           const st = String(update.status || "").toLowerCase();
-          if (st === "completed" || st === "failed" || st === "cancelled" || st === "canceled") {
+          if (["completed", "failed", "cancelled", "canceled", "declined"].includes(st)) {
             if (update.toolCallId) watcher.activeTools.delete(String(update.toolCallId));
             else watcher.activeTools.clear();
           }
@@ -544,10 +549,14 @@ export class AcpDriver {
     }
   }
 
+  hasRunningTerminal() {
+    return [...this.terminals.values()].some(t => !t.exited);
+  }
+
   failAll(err) {
     for (const id of [...this.promptWatchers.keys()]) this.clearPromptWatcher(id);
     for (const entry of this.pending.values()) {
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       entry.reject(err);
     }
     this.pending.clear();
@@ -559,7 +568,7 @@ export class AcpDriver {
       const entry = this.pending.get(msg.id);
       if (!entry) return;
       this.pending.delete(msg.id);
-      clearTimeout(entry.timer);
+      if (entry.timer) clearTimeout(entry.timer);
       this.clearPromptWatcher(msg.id);
       if (msg.error) entry.reject(new Error(msg.error.message || `ACP error ${msg.error.code}`));
       else entry.resolve(msg.result);
@@ -578,6 +587,7 @@ export class AcpDriver {
 
   async handleAgentRequest(msg) {
     const {id, method, params = {}} = msg;
+    this.touchPromptWatchers(params.sessionId || "");
     if (method === "session/request_permission") {
       this.activeClientRequests++;
       try {
@@ -628,6 +638,7 @@ export class AcpDriver {
         line: params.line,
         limit: params.limit,
       });
+      this.touchPromptWatchers(params.sessionId || "");
       this.respond(id, {content: res.content});
       return;
     }
@@ -642,11 +653,13 @@ export class AcpDriver {
         sessionId: params.sessionId || this._sessionId || "default",
         checkpointRoot: this.checkpointRoot,
       });
+      this.touchPromptWatchers(params.sessionId || "");
       this.respond(id, {});
       return;
     }
     if (method === "terminal/create") {
       const term = await this.createTerminal(params);
+      this.touchPromptWatchers(params.sessionId || "");
       this.respond(id, {terminalId: term.id});
       return;
     }
@@ -664,6 +677,7 @@ export class AcpDriver {
       const term = this.terminals.get(String(params.terminalId || ""));
       if (!term) throw new Error("Terminal not found");
       await term.exitPromise;
+      this.touchPromptWatchers(params.sessionId || "");
       this.respond(id, {exitCode: term.exitCode, signal: term.signal});
       return;
     }
@@ -849,17 +863,17 @@ export class AcpDriver {
 
   async prompt(sessionId, promptBlocks, options = {}) {
     await this.start();
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 1_500_000;
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 0;
     const stallTimeoutMs = options.stallTimeoutMs === 0
       ? 0
       : (Number(options.stallTimeoutMs) > 0 ? Number(options.stallTimeoutMs) : 120_000);
     const id = ++this.seq;
     return await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeoutMs > 0 ? setTimeout(() => {
         this.clearPromptWatcher(id);
         this.pending.delete(id);
         reject(new Error("ACP 请求超时：session/prompt"));
-      }, timeoutMs);
+      }, timeoutMs) : null;
       this.pending.set(id, {resolve, reject, timer});
       if (stallTimeoutMs > 0) {
         const watcher = {
@@ -875,7 +889,7 @@ export class AcpDriver {
             return;
           }
           // 等待用户审批/提问或正在执行工具（如编译/命令）时不判定为模型流卡死
-          if (this.activeClientRequests > 0 || watcher.activeTools.size > 0) {
+          if (this.activeClientRequests > 0 || watcher.activeTools.size > 0 || this.hasRunningTerminal()) {
             watcher.lastProgressAt = Date.now();
             return;
           }
@@ -884,7 +898,7 @@ export class AcpDriver {
             const entry = this.pending.get(id);
             if (!entry) return;
             this.pending.delete(id);
-            clearTimeout(entry.timer);
+            if (entry.timer) clearTimeout(entry.timer);
             try { this.notify("session/cancel", {sessionId}); } catch {}
             entry.reject(new AcpStreamStallError(stallTimeoutMs));
           }
@@ -895,7 +909,7 @@ export class AcpDriver {
       try {
         this.write({jsonrpc: "2.0", id, method: "session/prompt", params: {sessionId, prompt: promptBlocks}});
       } catch (err) {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         this.clearPromptWatcher(id);
         this.pending.delete(id);
         reject(err);

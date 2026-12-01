@@ -77,9 +77,24 @@ export class CliBridgeDriver {
     let capturedRemoteId = opts.remoteSessionId || null;
     let protocolError = null;
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; void this.cancel(sessionId); }, 24 * 60 * 1000);
+    const idleTimeoutMs = opts.idleTimeoutMs === 0 ? 0 : (Number(opts.idleTimeoutMs) > 0 ? Number(opts.idleTimeoutMs) : 24 * 60 * 1000);
+    const hardTimeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 0;
+    const onTimeout = () => { timedOut = true; void this.cancel(sessionId); };
+    let idleTimer = null;
+    const hardTimer = hardTimeoutMs > 0 ? setTimeout(onTimeout, hardTimeoutMs) : null;
+    const touchIdleTimer = () => {
+      this.lastActivity = Date.now();
+      if (idleTimer) clearTimeout(idleTimer);
+      if (idleTimeoutMs > 0 && !timedOut) idleTimer = setTimeout(onTimeout, idleTimeoutMs);
+    };
+    const clearTimers = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      if (hardTimer) clearTimeout(hardTimer);
+    };
+    touchIdleTimer();
     let outputBytes = 0;
     child.stdout.on("data", chunk => {
+      touchIdleTimer();
       outputBytes += Buffer.byteLength(chunk);
       if (outputBytes > 16 * 1024 * 1024 && !protocolError) {
         protocolError = new Error("Agent 输出超过 16 MB，已停止任务");
@@ -196,6 +211,7 @@ export class CliBridgeDriver {
 
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", chunk => {
+      touchIdleTimer();
       stderrBuf = (stderrBuf + stripAnsi(chunk)).slice(-8192);
     });
     child.stdin.on("error", error => {
@@ -209,12 +225,12 @@ export class CliBridgeDriver {
 
     return await new Promise((resolve, reject) => {
       child.once("error", err => {
-        clearTimeout(timer);
+        clearTimers();
         this.activeProcs.delete(sessionId);
         reject(new Error(`启动 ${this.manifest.name || this.agentId} 失败：${err.message}`));
       });
       child.once("close", (code, signal) => {
-        clearTimeout(timer);
+        clearTimers();
         this.activeProcs.delete(sessionId);
         this.lastActivity = Date.now();
         if (timedOut || protocolError) { reject(protocolError || new Error("Agent 执行超时，已停止任务")); return; }

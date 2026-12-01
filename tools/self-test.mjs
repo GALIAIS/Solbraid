@@ -4424,4 +4424,6 @@ await test14AuditIssuesRegression();
 await testClaudeFixesAndSelfBuildDefaultOff();
 await testEditAndResendRuntimeContracts();
 await testThreeAgentProtocolParity();
+const {testLongTurnLifecycle} = await import("./test-long-turn-lifecycle.mjs");
+await testLongTurnLifecycle();
 console.log("ALL_SELF_TESTS_PASSED");

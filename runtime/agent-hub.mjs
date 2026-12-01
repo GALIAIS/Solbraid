@@ -111,7 +111,7 @@ async function hotReloadAntigravityCli() {
   for (const [key, drv] of [...drivers.entries()]) {
     if (drv.agentId !== "antigravity") continue;
     const busy = drv.activeProcs ? drv.activeProcs.size > 0 : (drv.pending && drv.pending.size > 0);
-    if (!busy && !busySessions.has(key)) stopSessionDriver(key);
+    if (!busy && !busySessions.has(key) && !activeTurns.has(key)) stopSessionDriver(key);
   }
   return await cliUpdater.markApplied("antigravity");
 }
@@ -126,7 +126,7 @@ const initialUserEnvReady = envSsh.loadEffectiveUserEnv().then(
 const manifests = new Map();       // agentId -> manifest JSON
 const drivers = new Map();         // 会话标识 -> 独立驱动，避免切换服务商或目录中断其他会话
 const sessions = new Map();        // `${agentId}:${sessionId}` -> session state
-const busySessions = new Set();
+const busySessions = new Map();
 const activeTurns = new Map();
 const pluginDriverAborts = new Map(); // `${agentId}:${sessionId}` -> AbortController
 let packageOperation = null;
@@ -153,7 +153,8 @@ function notify(method, params) {
 function defaultClientTimeoutMs(method) {
   const m = String(method || "");
   if (m === "toolchains/aptExec" || m === "selfBuild/installApk") return 10 * 60 * 1000;
-  if (m.includes("permission") || m.includes("approve") || m.includes("elicitation") || m.includes("dialog") || m.includes("delegate")) {
+  if (m === "agent/delegate" || m.includes("delegate")) return (2 * 60 + 5) * 60 * 1000;
+  if (m.includes("permission") || m.includes("approve") || m.includes("elicitation") || m.includes("dialog")) {
     return 15 * 60 * 1000;
   }
   return 90 * 1000;
@@ -1366,7 +1367,7 @@ setInterval(() => {
   for (const [key, drv] of drivers.entries()) {
     const busy = drv.activeProcs ? drv.activeProcs.size > 0 : (drv.pending && drv.pending.size > 0);
     const resumable = !drv.agentCapabilities || drv.agentCapabilities.loadSession === true;
-    if (!busy && resumable && !busySessions.has(key) && now - (drv.lastActivity || 0) > IDLE_HIBERNATE_MS) {
+    if (!busy && resumable && !busySessions.has(key) && !activeTurns.has(key) && now - (drv.lastActivity || 0) > IDLE_HIBERNATE_MS) {
       stopSessionDriver(key);
       notify("agents/hibernated", {agentId: drv.agentId, sessionId: drv._sessionId});
     }
@@ -1925,7 +1926,7 @@ class AgyStreamJsonDriver {
     this.lastActivity = Date.now();
   }
 
-  async prompt(sessionId, text, {cwd, model, effort, mode, remoteSessionId, availableModels, allowDelegation = false} = {}) {
+  async prompt(sessionId, text, {cwd, model, effort, mode, remoteSessionId, availableModels, allowDelegation = false, timeoutMs = 0} = {}) {
     const generation = this.cancelGeneration;
     this.lastActivity = Date.now();
     const {args: sessionArgs, effectiveModel} = agyConversationArgs(
@@ -1972,6 +1973,7 @@ class AgyStreamJsonDriver {
       const activeTools = new Set();
       let lastProgressAt = Date.now();
       let stalledError = null;
+      let timedOutError = null;
       const stallTimeoutMs = 120_000;
       const killChild = () => {
         try {
@@ -1979,7 +1981,10 @@ class AgyStreamJsonDriver {
           else child.kill("SIGTERM");
         } catch {}
       };
-      const timeoutTimer = setTimeout(killChild, 20 * 60 * 1000);
+      const timeoutTimer = Number(timeoutMs) > 0 ? setTimeout(() => {
+        timedOutError = new Error("Antigravity 执行超时");
+        killChild();
+      }, Number(timeoutMs)) : null;
       const stallTimer = setInterval(() => {
         if (settled) return;
         if (activeTools.size > 0) { lastProgressAt = Date.now(); return; }
@@ -2091,7 +2096,7 @@ class AgyStreamJsonDriver {
       child.once("error", err => {
         if (settled) return;
         settled = true;
-        clearTimeout(timeoutTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         clearInterval(stallTimer);
         this.activeProcs.delete(child);
         reject(err);
@@ -2103,9 +2108,14 @@ class AgyStreamJsonDriver {
       const maybeFinish = () => {
         if (settled || !rlClosed || !procClosed) return;
         settled = true;
-        clearTimeout(timeoutTimer);
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         clearInterval(stallTimer);
         this.activeProcs.delete(child);
+        if (timedOutError) {
+          timedOutError.promptStarted = receivedStep;
+          reject(timedOutError);
+          return;
+        }
         if (stalledError) {
           stalledError.promptStarted = receivedStep;
           reject(stalledError);
@@ -2792,10 +2802,14 @@ async function handleRequest(method, params = {}) {
   validateAgentId(params.agentId);
   sessionFile(params.agentId, params.sessionId);
   const key = `${params.agentId}:${params.sessionId}`;
-  if (method !== "sessions/delete" && busySessions.has(key)) throw new Error("该会话正在处理请求，请先等待完成或中断");
-  busySessions.add(key);
+  if (method !== "sessions/delete" && (busySessions.has(key) || activeTurns.has(key))) throw new Error("该会话正在处理请求，请先等待完成或中断");
+  busySessions.set(key, (busySessions.get(key) || 0) + 1);
   try { return await dispatchRequest(method, params); }
-  finally { busySessions.delete(key); }
+  finally {
+    const remaining = (busySessions.get(key) || 1) - 1;
+    if (remaining <= 0) busySessions.delete(key);
+    else busySessions.set(key, remaining);
+  }
 }
 
 async function dispatchRequest(method, params = {}) {
@@ -2847,7 +2861,7 @@ async function dispatchRequest(method, params = {}) {
       }
     }
     initialized = true;
-    return {version: "guap-1.0", protocols: ["acp", "ndjson", "exec-stream"], pluginGeneration: pluginKernel.generationId};
+    return {version: "guap-1.0", protocols: ["acp", "ndjson", "exec-stream"], capabilities: {asyncPrompt: true}, pluginGeneration: pluginKernel.generationId};
   }
   if (!initialized) throw new Error("Agent Hub 尚未初始化");
 
@@ -3281,7 +3295,11 @@ async function dispatchRequest(method, params = {}) {
       const brainBaseline = m.id === "antigravity" && record.remoteSessionId
         ? await snapshotBrainArtifacts(record.remoteSessionId).catch(() => new Map())
         : null;
+      const isAsync = params.async === true;
+      const turnId = `turn-${randomUUID()}`;
       const turn = {
+        turnId,
+        userMsgId,
         text: "",
         thoughts: [],
         currentThought: null,
@@ -3359,638 +3377,677 @@ async function dispatchRequest(method, params = {}) {
           finally { turn._scanningBrain = false; }
         };
       }
+      if (deletedSessions.has(key)) throw new Error("会话已删除");
       activeTurns.set(key, turn);
-      notify("sessions/started", {agentId: m.id, sessionId: record.id});
+      notify("sessions/started", {agentId: m.id, sessionId: record.id, turnId, messageId: userMsgId});
       pluginKernel.emitObserve("session.started", {agentId: m.id, sessionId: record.id, cwd: record.cwd});
-      let replyText = "";
-      let stopReason = "end_turn";
-      let replySaved = false;
-      let exactUsage = null;
-      let driverContextUsage = null;
-      let bridgedDuringTurn = false;
-      const turnStartMs = Date.now();
-      try {
-        let promptTextForDriver = text;
-        const consumedContextBridge = Boolean(record.pendingContextBridge);
-        bridgedDuringTurn = consumedContextBridge;
-        if (consumedContextBridge) {
-          promptTextForDriver = buildContextBridgedPrompt(record, text, userMsgId);
-          record.pendingContextBridge = false;
-        }
-        const beforeHook = await pluginKernel.runBeforePromptHooks({
-          agentId: m.id,
-          sessionId: record.id,
-          cwd: record.cwd,
-          text: promptTextForDriver,
-        });
-        promptTextForDriver = beforeHook.text;
-        for (const notice of beforeHook.notices) {
-          notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `[插件:${notice.pluginId}] ${notice.message}`, error: false});
-        }
-        if (m.protocol === "plugin-driver") {
-          const driverId = m.driverId || m.id;
-          const driverAbort = new AbortController();
-          pluginDriverAborts.set(key, driverAbort);
-          let res;
-          try {
-            res = await pluginKernel.invokePluginDriver({
-              driverId,
+      async function executeTurnBody() {
+        let replyText = "";
+        let stopReason = "end_turn";
+        let replySaved = false;
+        let exactUsage = null;
+        let driverContextUsage = null;
+        let bridgedDuringTurn = false;
+        const turnStartMs = Date.now();
+        try {
+          if (turn.cancelled) {
+            stopReason = "cancelled";
+          } else {
+            let promptTextForDriver = text;
+            const consumedContextBridge = Boolean(record.pendingContextBridge);
+            bridgedDuringTurn = consumedContextBridge;
+            if (consumedContextBridge) {
+              promptTextForDriver = buildContextBridgedPrompt(record, text, userMsgId);
+              record.pendingContextBridge = false;
+            }
+            const beforeHook = await pluginKernel.runBeforePromptHooks({
+              agentId: m.id,
               sessionId: record.id,
-              prompt: promptTextForDriver,
               cwd: record.cwd,
-              model: record.model,
-              history: (record.messages || []).slice(-16),
-              signal: driverAbort.signal,
-              onEvent: ev => {
-                if (driverAbort.signal.aborted) return;
-                if (ev?.kind === "chunk" && ev.text) {
-                  turn.text += ev.text;
-                  if (!turn.firstTokenAt) turn.firstTokenAt = Date.now();
-                  turn.lastTokenAt = Date.now();
-                  notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: ev.text}}});
-                } else if (ev?.kind === "thought" && ev.text) {
-                  if (!turn.currentThought) {
-                    turn.currentThought = {text: "", startedAtMs: Date.now(), completedAtMs: 0};
-                    turn.thoughts.push(turn.currentThought);
-                    turn.timelineOrder.push({type: "thought", ref: turn.currentThought});
-                  }
-                  turn.currentThought.text += ev.text;
-                  notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "agent_thought_chunk", content: {type: "text", text: ev.text}}});
-                } else if (ev?.kind === "tool" && ev.tool) {
-                  const tid = String(ev.tool.toolCallId || ev.tool.id || `tool-${Date.now()}`);
-                  const rec = {
-                    id: tid,
-                    name: String(ev.tool.title || ev.tool.name || "插件工具"),
-                    kind: String(ev.tool.kind || "other"),
-                    command: ev.tool.command ? String(ev.tool.command) : undefined,
-                    cwd: record.cwd,
-                    input: typeof ev.tool.rawInput === "string" ? ev.tool.rawInput : JSON.stringify(ev.tool.rawInput ?? ""),
-                    result: typeof ev.tool.rawOutput === "string" ? ev.tool.rawOutput : "",
-                    status: String(ev.tool.status || "completed"),
-                    ts: Date.now(),
-                  };
-                  turn.toolMap.set(tid, rec);
-                  turn.timelineOrder.push({type: "tool", ref: rec});
-                  notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "tool_call", ...ev.tool}});
-                } else if (ev?.kind === "plan" && ev.plan) {
-                  if (typeof ev.plan.markdown === "string" || typeof ev.plan.text === "string") {
-                    upsertTurnPlan(turn, {
-                      id: String(ev.plan.id || `plan-${Date.now()}`),
-                      title: String(ev.plan.title || "执行计划"),
-                      text: String(ev.plan.markdown || ev.plan.text || ""),
-                      status: String(ev.plan.status || "completed"),
-                      requestFeedback: Boolean(ev.plan.requestFeedback),
-                    });
-                  }
-                  notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "plan", ...ev.plan}});
-                }
-              },
+              text: promptTextForDriver,
             });
-          } finally {
-            if (pluginDriverAborts.get(key) === driverAbort) pluginDriverAborts.delete(key);
-          }
-          replyText = res.text || turn.text || "";
-          stopReason = res.stopReason || "end_turn";
-          exactUsage = res.usage || null;
-        } else if (isAgyStreamJson || m.protocol === "acp") {
-          const maxRetries = 5;
-          let activePromptText = promptTextForDriver;
-          let includeImages = true;
-          let lastAttemptRemoteId = record.remoteSessionId;
-          let lastAttemptHadAccepted = false;
-          for (let attempt = 0; attempt <= maxRetries; attempt++) {
-            let internalCircuitError = null;
-            let rejectInternalCircuit = null;
-            const circuitPromise = new Promise((_, reject) => { rejectInternalCircuit = reject; });
-            circuitPromise.catch(() => {});
-            let logMonitor = {stop() {}};
-            try {
-              if (!drv || drv.closed) {
-                drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
-                isAgyStreamJson = drv instanceof AgyStreamJsonDriver;
+            if (turn.cancelled) {
+              stopReason = "cancelled";
+            } else {
+              promptTextForDriver = beforeHook.text;
+              for (const notice of beforeHook.notices) {
+                notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `[插件:${notice.pluginId}] ${notice.message}`, error: false});
               }
-              if (m.protocol === "acp" && !isAgyStreamJson && drv) {
-                const prevRemoteId = record.remoteSessionId;
-                await attachAcpSession(drv, record, {requireModelCatalog: m.id === "antigravity" && !params.provider?.id});
-                if (m.id === "antigravity" && record.remoteSessionId && (!turn.brainBaseline || record.remoteSessionId !== prevRemoteId)) {
-                  turn.brainBaseline = await snapshotBrainArtifacts(record.remoteSessionId).catch(() => new Map());
-                }
-                if (record.remoteSessionId && record.remoteSessionId !== prevRemoteId) {
-                  await saveSession(record).catch(() => {});
-                }
-              }
-              if (attempt > 0) {
-                notify("agent/event", {
-                  agentId: m.id,
-                  sessionId: record.id,
-                  kind: "acp-update",
-                  update: {sessionUpdate: "focus_update", focus: `连接已重建，正在继续生成（第 ${attempt}/${maxRetries} 次重试）…`},
-                });
-                if (!isAgyStreamJson && record.remoteSessionId && record.remoteSessionId === lastAttemptRemoteId && lastAttemptHadAccepted) {
-                  activePromptText = "上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求，无需重复已完成步骤。";
-                  includeImages = false;
-                } else if (record.pendingContextBridge) {
-                  bridgedDuringTurn = true;
-                  activePromptText = buildContextBridgedPrompt(record, text, userMsgId);
-                  record.pendingContextBridge = false;
-                  includeImages = true;
-                } else {
-                  activePromptText = promptTextForDriver;
-                  includeImages = true;
-                }
-              } else if (record.pendingContextBridge) {
-                bridgedDuringTurn = true;
-                activePromptText = buildContextBridgedPrompt(record, text, userMsgId);
-                record.pendingContextBridge = false;
-                includeImages = true;
-              }
-              lastAttemptRemoteId = record.remoteSessionId;
-              if (turn.cancelled) { stopReason = "cancelled"; break; }
-              turn.serverAccepted = false;
-              logMonitor = (!isAgyStreamJson && m.id === "antigravity" && drv?._agyLogFile)
-                ? startAgyLogMonitor(drv._agyLogFile, info => {
-                  if (turn.cancelled) return;
-                  const reasonLabel = formatAcpNetworkReason(info.reason);
-                  const focusMsg = `网络波动（${reasonLabel}），Antigravity 正在重试（第 ${info.attempt} 次）…`;
-                  if (turn.currentThought && !turn.currentThought.completedAtMs) {
-                    turn.currentThought.completedAtMs = Date.now();
-                    turn.currentThought = null;
-                  }
-                  notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "thought-reset", focus: focusMsg});
-                  // 若底层连续失败 3 次（或后台网络受限 EPERM 连续 2 次），熔断挂起重试并转入网络恢复等待，
-                  // 避免锁屏期间死等 10+ 分钟，或离线冷启导致 0 模型目录触发 unknown model key 崩溃
-                  if (!internalCircuitError && (info.attempt >= 3 || (info.isSocketPermissionError && info.attempt >= 2))) {
-                    internalCircuitError = new Error(info.reason || "网络连续重试失败");
-                    internalCircuitError.code = "ACP_INTERNAL_RETRY_LOOP";
-                    internalCircuitError.retryable = true;
-                    internalCircuitError.needsNetworkWait = Boolean(info.isSocketPermissionError);
-                    drv?.cancel?.(record.remoteSessionId).catch(() => {});
-                    rejectInternalCircuit?.(internalCircuitError);
-                  }
-                })
-                : {stop() {}};
-              if (isAgyStreamJson) {
-                const args = {cwd: record.cwd, model: record.model, effort: record.effort, mode: record.mode,
-                  remoteSessionId: record.remoteSessionId, availableModels: record.availableModels, allowDelegation:record.allowDelegation === true};
-                const sessionImages = includeImages ? savedImages : [];
+              if (m.protocol === "plugin-driver") {
+                const driverId = m.driverId || m.id;
+                const driverAbort = new AbortController();
+                pluginDriverAborts.set(key, driverAbort);
                 let res;
                 try {
-                  res = await drv.prompt(record.id, promptWithSessionImages(activePromptText, sessionImages), args);
-                } catch (error) {
-                  if (error.code !== "AGY_CONVERSATION_NOT_FOUND" || turn.cancelled || turn.serverAccepted) throw error;
-                  // 原生会话已不可恢复（例如切换了服务商）：改用带上下文的新会话重试本轮。
-                  const bridged = buildContextBridgedPrompt(record, activePromptText, userMsgId);
-                  res = await drv.prompt(record.id, promptWithSessionImages(bridged, sessionImages), {...args, remoteSessionId: null});
+                  res = await pluginKernel.invokePluginDriver({
+                    driverId,
+                    sessionId: record.id,
+                    prompt: promptTextForDriver,
+                    cwd: record.cwd,
+                    model: record.model,
+                    history: (record.messages || []).slice(-16),
+                    signal: driverAbort.signal,
+                    onEvent: ev => {
+                      if (driverAbort.signal.aborted) return;
+                      if (ev?.kind === "chunk" && ev.text) {
+                        turn.text += ev.text;
+                        if (!turn.firstTokenAt) turn.firstTokenAt = Date.now();
+                        turn.lastTokenAt = Date.now();
+                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "agent_message_chunk", content: {type: "text", text: ev.text}}});
+                      } else if (ev?.kind === "thought" && ev.text) {
+                        if (!turn.currentThought) {
+                          turn.currentThought = {text: "", startedAtMs: Date.now(), completedAtMs: 0};
+                          turn.thoughts.push(turn.currentThought);
+                          turn.timelineOrder.push({type: "thought", ref: turn.currentThought});
+                        }
+                        turn.currentThought.text += ev.text;
+                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "agent_thought_chunk", content: {type: "text", text: ev.text}}});
+                      } else if (ev?.kind === "tool" && ev.tool) {
+                        const tid = String(ev.tool.toolCallId || ev.tool.id || `tool-${Date.now()}`);
+                        const rec = {
+                          id: tid,
+                          name: String(ev.tool.title || ev.tool.name || "插件工具"),
+                          kind: String(ev.tool.kind || "other"),
+                          command: ev.tool.command ? String(ev.tool.command) : undefined,
+                          cwd: record.cwd,
+                          input: typeof ev.tool.rawInput === "string" ? ev.tool.rawInput : JSON.stringify(ev.tool.rawInput ?? ""),
+                          result: typeof ev.tool.rawOutput === "string" ? ev.tool.rawOutput : "",
+                          status: String(ev.tool.status || "completed"),
+                          ts: Date.now(),
+                        };
+                        turn.toolMap.set(tid, rec);
+                        turn.timelineOrder.push({type: "tool", ref: rec});
+                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "tool_call", ...ev.tool}});
+                      } else if (ev?.kind === "plan" && ev.plan) {
+                        if (typeof ev.plan.markdown === "string" || typeof ev.plan.text === "string") {
+                          upsertTurnPlan(turn, {
+                            id: String(ev.plan.id || `plan-${Date.now()}`),
+                            title: String(ev.plan.title || "执行计划"),
+                            text: String(ev.plan.markdown || ev.plan.text || ""),
+                            status: String(ev.plan.status || "completed"),
+                            requestFeedback: Boolean(ev.plan.requestFeedback),
+                          });
+                        }
+                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "acp-update", update: {sessionUpdate: "plan", ...ev.plan}});
+                      }
+                    },
+                  });
+                } finally {
+                  if (pluginDriverAborts.get(key) === driverAbort) pluginDriverAborts.delete(key);
                 }
                 replyText = res.text || turn.text || "";
                 stopReason = res.stopReason || "end_turn";
-                if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
                 exactUsage = res.usage || null;
-                driverContextUsage = res.contextUsage || null;
-              } else {
-                const blocks = [];
-                if (activePromptText) blocks.push({type: "text", text: activePromptText});
-                if (activePromptText && drv.agentCapabilities?.promptCapabilities?.embeddedContext === true) {
-                  const embedded = await buildAcpEmbeddedContextBlocks(activePromptText, record.cwd, {allowedRoot: HOME}).catch(() => []);
-                  if (embedded.length) blocks.push(...embedded);
-                }
-                if (includeImages) {
-                  for (const img of images) {
-                    if (img?.base64) blocks.push({type: "image", mimeType: img.mimeType || "image/jpeg", data: img.base64});
+              } else if (isAgyStreamJson || m.protocol === "acp") {
+                const maxRetries = 5;
+                let activePromptText = promptTextForDriver;
+                let includeImages = true;
+                let lastAttemptRemoteId = record.remoteSessionId;
+                let lastAttemptHadAccepted = false;
+                for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                  let internalCircuitError = null;
+                  let rejectInternalCircuit = null;
+                  const circuitPromise = new Promise((_, reject) => { rejectInternalCircuit = reject; });
+                  circuitPromise.catch(() => {});
+                  let logMonitor = {stop() {}};
+                  try {
+                    if (!drv || drv.closed) {
+                      drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
+                      isAgyStreamJson = drv instanceof AgyStreamJsonDriver;
+                    }
+                    if (m.protocol === "acp" && !isAgyStreamJson && drv) {
+                      const prevRemoteId = record.remoteSessionId;
+                      await attachAcpSession(drv, record, {requireModelCatalog: m.id === "antigravity" && !params.provider?.id});
+                      if (m.id === "antigravity" && record.remoteSessionId && (!turn.brainBaseline || record.remoteSessionId !== prevRemoteId)) {
+                        turn.brainBaseline = await snapshotBrainArtifacts(record.remoteSessionId).catch(() => new Map());
+                      }
+                      if (record.remoteSessionId && record.remoteSessionId !== prevRemoteId) {
+                        await saveSession(record).catch(() => {});
+                      }
+                    }
+                    if (attempt > 0) {
+                      notify("agent/event", {
+                        agentId: m.id,
+                        sessionId: record.id,
+                        kind: "acp-update",
+                        update: {sessionUpdate: "focus_update", focus: `连接已重建，正在继续生成（第 ${attempt}/${maxRetries} 次重试）…`},
+                      });
+                      if (!isAgyStreamJson && record.remoteSessionId && record.remoteSessionId === lastAttemptRemoteId && lastAttemptHadAccepted) {
+                        activePromptText = "上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求，无需重复已完成步骤。";
+                        includeImages = false;
+                      } else if (record.pendingContextBridge) {
+                        bridgedDuringTurn = true;
+                        activePromptText = buildContextBridgedPrompt(record, text, userMsgId);
+                        record.pendingContextBridge = false;
+                        includeImages = true;
+                      } else {
+                        activePromptText = promptTextForDriver;
+                        includeImages = true;
+                      }
+                    } else if (record.pendingContextBridge) {
+                      bridgedDuringTurn = true;
+                      activePromptText = buildContextBridgedPrompt(record, text, userMsgId);
+                      record.pendingContextBridge = false;
+                      includeImages = true;
+                    }
+                    lastAttemptRemoteId = record.remoteSessionId;
+                    if (turn.cancelled) { stopReason = "cancelled"; break; }
+                    turn.serverAccepted = false;
+                    logMonitor = (!isAgyStreamJson && m.id === "antigravity" && drv?._agyLogFile)
+                      ? startAgyLogMonitor(drv._agyLogFile, info => {
+                        if (turn.cancelled) return;
+                        const reasonLabel = formatAcpNetworkReason(info.reason);
+                        const focusMsg = `网络波动（${reasonLabel}），Antigravity 正在重试（第 ${info.attempt} 次）…`;
+                        if (turn.currentThought && !turn.currentThought.completedAtMs) {
+                          turn.currentThought.completedAtMs = Date.now();
+                          turn.currentThought = null;
+                        }
+                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "thought-reset", focus: focusMsg});
+                        // 若底层连续失败 3 次（或后台网络受限 EPERM 连续 2 次），熔断挂起重试并转入网络恢复等待，
+                        // 避免锁屏期间死等 10+ 分钟，或离线冷启导致 0 模型目录触发 unknown model key 崩溃
+                        if (!internalCircuitError && (info.attempt >= 3 || (info.isSocketPermissionError && info.attempt >= 2))) {
+                          internalCircuitError = new Error(info.reason || "网络连续重试失败");
+                          internalCircuitError.code = "ACP_INTERNAL_RETRY_LOOP";
+                          internalCircuitError.retryable = true;
+                          internalCircuitError.needsNetworkWait = Boolean(info.isSocketPermissionError);
+                          drv?.cancel?.(record.remoteSessionId).catch(() => {});
+                          rejectInternalCircuit?.(internalCircuitError);
+                        }
+                      })
+                      : {stop() {}};
+                    if (isAgyStreamJson) {
+                      const args = {cwd: record.cwd, model: record.model, effort: record.effort, mode: record.mode,
+                        remoteSessionId: record.remoteSessionId, availableModels: record.availableModels, allowDelegation:record.allowDelegation === true};
+                      const sessionImages = includeImages ? savedImages : [];
+                      let res;
+                      try {
+                        res = await drv.prompt(record.id, promptWithSessionImages(activePromptText, sessionImages), args);
+                      } catch (error) {
+                        if (error.code !== "AGY_CONVERSATION_NOT_FOUND" || turn.cancelled || turn.serverAccepted) throw error;
+                        // 原生会话已不可恢复（例如切换了服务商）：改用带上下文的新会话重试本轮。
+                        const bridged = buildContextBridgedPrompt(record, activePromptText, userMsgId);
+                        res = await drv.prompt(record.id, promptWithSessionImages(bridged, sessionImages), {...args, remoteSessionId: null});
+                      }
+                      replyText = res.text || turn.text || "";
+                      stopReason = res.stopReason || "end_turn";
+                      if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
+                      exactUsage = res.usage || null;
+                      driverContextUsage = res.contextUsage || null;
+                    } else {
+                      const blocks = [];
+                      if (activePromptText) blocks.push({type: "text", text: activePromptText});
+                      if (activePromptText && drv.agentCapabilities?.promptCapabilities?.embeddedContext === true) {
+                        const embedded = await buildAcpEmbeddedContextBlocks(activePromptText, record.cwd, {allowedRoot: HOME}).catch(() => []);
+                        if (embedded.length) blocks.push(...embedded);
+                      }
+                      if (includeImages) {
+                        for (const img of images) {
+                          if (img?.base64) blocks.push({type: "image", mimeType: img.mimeType || "image/jpeg", data: img.base64});
+                        }
+                      }
+                      const res = await Promise.race([
+                        drv.prompt(record.remoteSessionId, blocks, {stallTimeoutMs: 120_000}),
+                        circuitPromise,
+                      ]);
+                      stopReason = res?.stopReason || "end_turn";
+                      replyText = turn.text;
+                      exactUsage = res?.usage || null;
+                    }
+                    logMonitor.stop();
+                    if (turn.cancelled || stopReason === "cancelled") {
+                      stopReason = "cancelled";
+                      break;
+                    }
+                    const softErr = isSoftNetworkReply(replyText);
+                    const silentEmpty = stopReason === "end_turn" && !replyText.trim() && turn.toolMap.size === 0 && turn.planMap.size === 0;
+                    if (softErr || silentEmpty) {
+                      const err = new Error(softErr ? replyText.trim() : "服务端未返回任何内容，连接可能已中断");
+                      err.retryable = true;
+                      err.isSoftNetwork = true;
+                      if (isAgyModelCatalogError(err.message)) {
+                        err.code = "ACP_MODEL_CATALOG_UNAVAILABLE";
+                        err.needsNetworkWait = true;
+                      }
+                      throw err;
+                    }
+                    break;
+                  } catch (attemptErr) {
+                    logMonitor.stop();
+                    if (turn.cancelled || stopReason === "cancelled") {
+                      stopReason = "cancelled";
+                      replyText = isSoftNetworkReply(turn.text) ? "" : turn.text;
+                      break;
+                    }
+                    const streamStarted = isAgyStreamJson && (turn.serverAccepted || attemptErr.promptStarted);
+                    const canRetry = attempt < maxRetries && !streamStarted && isRetryableAcpError(attemptErr);
+                    if (!canRetry) {
+                      if (attemptErr?.isSoftNetwork || attemptErr?.code === "ACP_INTERNAL_RETRY_LOOP" || attemptErr?.code === "ACP_MODEL_CATALOG_UNAVAILABLE" || isAgyModelCatalogError(attemptErr?.message)) {
+                        const reasonLabel = formatAcpNetworkReason(attemptErr.message);
+                        throw new Error(`网络连接异常（${reasonLabel}），已自动重试 ${attempt} 次仍失败，请检查网络或代理后重试`);
+                      }
+                      throw attemptErr;
+                    }
+                    // 记录自动重试前失败的那次直连请求，避免用量中心漏掉重试消耗
+                    if (!params.provider?.id) {
+                      const retryFailMs = Math.max(1, Date.now() - (turn.stepStartedAt || turnStartMs));
+                      void usageLedger.recordUsageEvent({
+                        agent: m.id,
+                        providerId: `official_${m.id}`,
+                        providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
+                        model: record.model || m.id,
+                        ms: retryFailMs,
+                        status: 502,
+                        err: `自动重试前失败：${attemptErr.message || "网络异常"}`.slice(0, 300),
+                        billingKind: "plan",
+                        sessionId: record.id,
+                        source: "direct",
+                      });
+                    }
+                    turn.stepStartedAt = Date.now();
+                    turn.stepFirstTokenAt = 0;
+                    turn.stepLastTokenAt = 0;
+                    turn.stepToolElapsedMs = 0;
+                    turn.stepOutChars = 0;
+                    turn.stepThoughtChars = 0;
+                    turn.awaitingNextStepStart = false;
+                    lastAttemptHadAccepted = Boolean(turn.serverAccepted);
+                    const hadTools = turn.toolMap.size > 0;
+                    if (turn.currentThought && !turn.currentThought.completedAtMs) {
+                      turn.currentThought.completedAtMs = Date.now();
+                      turn.currentThought = null;
+                    }
+                    turn.text = "";
+                    if (!hadTools) {
+                      turn.thoughts = [];
+                      turn.timelineOrder = turn.timelineOrder.filter(entry => entry.type !== "thought");
+                    }
+                    const needsNetworkWait = m.id === "antigravity" && !params.provider?.id && isSocketPermissionOrNetworkBlocked(attemptErr);
+                    const delayMs = computeRetryDelayMs(attempt);
+                    const reasonLabel = formatAcpNetworkReason(attemptErr.message);
+                    const delaySec = Math.max(1, Math.round(delayMs / 1000));
+                    const retryFocus = needsNetworkWait
+                      ? `${reasonLabel}，等待锁屏解除或网络恢复后自动重连（第 ${attempt + 1}/${maxRetries} 次）…`
+                      : `${reasonLabel}，${delaySec}秒后重建连接并重试（第 ${attempt + 1}/${maxRetries} 次）…`;
+                    notify("agent/event", {
+                      agentId: m.id,
+                      sessionId: record.id,
+                      kind: "turn-retry",
+                      attempt: attempt + 1,
+                      maxAttempts: maxRetries,
+                      delayMs: needsNetworkWait ? 0 : delayMs,
+                      reason: reasonLabel,
+                      focus: retryFocus,
+                      clearPartialThought: !hadTools,
+                      discardSoftReply: true,
+                    });
+                    // 主动停止失效进程以释放旧 Go HTTP/2 连接池与 0 模型缓存，并等待网络真正恢复后再冷启新进程
+                    stopSessionDriver(key);
+                    drv = null;
+                    if (needsNetworkWait) {
+                      const probeEnv = baseEnv(m, null, networkConfig, userGlobalEnv, null, record.id);
+                      const waitRes = await waitForNetworkRecovery(turn, {
+                        agentId: m.id,
+                        sessionId: record.id,
+                        env: probeEnv,
+                        initialReason: attemptErr?.message || reasonLabel,
+                      });
+                      if (waitRes.cancelled || turn.cancelled) {
+                        stopReason = "cancelled";
+                        replyText = "";
+                        break;
+                      }
+                      if (!waitRes.recovered) {
+                        throw new Error(`锁屏或后台网络受限超过等待上限（${reasonLabel}），请解锁屏幕或检查网络/代理后重试`);
+                      }
+                      const settleMs = Number(process.env.GALIAIS_NET_WAIT_POLL_MS) > 0 ? 50 : 350;
+                      const keepGoing = await sleepCancellable(turn, settleMs);
+                      if (!keepGoing || turn.cancelled) {
+                        stopReason = "cancelled";
+                        replyText = "";
+                        break;
+                      }
+                    } else {
+                      const keepGoing = await sleepCancellable(turn, delayMs);
+                      if (!keepGoing || turn.cancelled) {
+                        stopReason = "cancelled";
+                        replyText = "";
+                        break;
+                      }
+                    }
                   }
                 }
-                const res = await Promise.race([
-                  drv.prompt(record.remoteSessionId, blocks, {stallTimeoutMs: 120_000}),
-                  circuitPromise,
-                ]);
-                stopReason = res?.stopReason || "end_turn";
-                replyText = turn.text;
-                exactUsage = res?.usage || null;
-              }
-              logMonitor.stop();
-              if (turn.cancelled || stopReason === "cancelled") {
-                stopReason = "cancelled";
-                break;
-              }
-              const softErr = isSoftNetworkReply(replyText);
-              const silentEmpty = stopReason === "end_turn" && !replyText.trim() && turn.toolMap.size === 0 && turn.planMap.size === 0;
-              if (softErr || silentEmpty) {
-                const err = new Error(softErr ? replyText.trim() : "服务端未返回任何内容，连接可能已中断");
-                err.retryable = true;
-                err.isSoftNetwork = true;
-                if (isAgyModelCatalogError(err.message)) {
-                  err.code = "ACP_MODEL_CATALOG_UNAVAILABLE";
-                  err.needsNetworkWait = true;
-                }
-                throw err;
-              }
-              break;
-            } catch (attemptErr) {
-              logMonitor.stop();
-              if (turn.cancelled || stopReason === "cancelled") {
-                stopReason = "cancelled";
-                replyText = isSoftNetworkReply(turn.text) ? "" : turn.text;
-                break;
-              }
-              const streamStarted = isAgyStreamJson && (turn.serverAccepted || attemptErr.promptStarted);
-              const canRetry = attempt < maxRetries && !streamStarted && isRetryableAcpError(attemptErr);
-              if (!canRetry) {
-                if (attemptErr?.isSoftNetwork || attemptErr?.code === "ACP_INTERNAL_RETRY_LOOP" || attemptErr?.code === "ACP_MODEL_CATALOG_UNAVAILABLE" || isAgyModelCatalogError(attemptErr?.message)) {
-                  const reasonLabel = formatAcpNetworkReason(attemptErr.message);
-                  throw new Error(`网络连接异常（${reasonLabel}），已自动重试 ${attempt} 次仍失败，请检查网络或代理后重试`);
-                }
-                throw attemptErr;
-              }
-              // 记录自动重试前失败的那次直连请求，避免用量中心漏掉重试消耗
-              if (!params.provider?.id) {
-                const retryFailMs = Math.max(1, Date.now() - (turn.stepStartedAt || turnStartMs));
-                void usageLedger.recordUsageEvent({
-                  agent: m.id,
-                  providerId: `official_${m.id}`,
-                  providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
-                  model: record.model || m.id,
-                  ms: retryFailMs,
-                  status: 502,
-                  err: `自动重试前失败：${attemptErr.message || "网络异常"}`.slice(0, 300),
-                  billingKind: "plan",
-                  sessionId: record.id,
-                  source: "direct",
-                });
-              }
-              turn.stepStartedAt = Date.now();
-              turn.stepFirstTokenAt = 0;
-              turn.stepLastTokenAt = 0;
-              turn.stepToolElapsedMs = 0;
-              turn.stepOutChars = 0;
-              turn.stepThoughtChars = 0;
-              turn.awaitingNextStepStart = false;
-              lastAttemptHadAccepted = Boolean(turn.serverAccepted);
-              const hadTools = turn.toolMap.size > 0;
-              if (turn.currentThought && !turn.currentThought.completedAtMs) {
-                turn.currentThought.completedAtMs = Date.now();
-                turn.currentThought = null;
-              }
-              turn.text = "";
-              if (!hadTools) {
-                turn.thoughts = [];
-                turn.timelineOrder = turn.timelineOrder.filter(entry => entry.type !== "thought");
-              }
-              const needsNetworkWait = m.id === "antigravity" && !params.provider?.id && isSocketPermissionOrNetworkBlocked(attemptErr);
-              const delayMs = computeRetryDelayMs(attempt);
-              const reasonLabel = formatAcpNetworkReason(attemptErr.message);
-              const delaySec = Math.max(1, Math.round(delayMs / 1000));
-              const retryFocus = needsNetworkWait
-                ? `${reasonLabel}，等待锁屏解除或网络恢复后自动重连（第 ${attempt + 1}/${maxRetries} 次）…`
-                : `${reasonLabel}，${delaySec}秒后重建连接并重试（第 ${attempt + 1}/${maxRetries} 次）…`;
-              notify("agent/event", {
-                agentId: m.id,
-                sessionId: record.id,
-                kind: "turn-retry",
-                attempt: attempt + 1,
-                maxAttempts: maxRetries,
-                delayMs: needsNetworkWait ? 0 : delayMs,
-                reason: reasonLabel,
-                focus: retryFocus,
-                clearPartialThought: !hadTools,
-                discardSoftReply: true,
-              });
-              // 主动停止失效进程以释放旧 Go HTTP/2 连接池与 0 模型缓存，并等待网络真正恢复后再冷启新进程
-              stopSessionDriver(key);
-              drv = null;
-              if (needsNetworkWait) {
-                const probeEnv = baseEnv(m, null, networkConfig, userGlobalEnv, null, record.id);
-                const waitRes = await waitForNetworkRecovery(turn, {
-                  agentId: m.id,
-                  sessionId: record.id,
-                  env: probeEnv,
-                  initialReason: attemptErr?.message || reasonLabel,
-                });
-                if (waitRes.cancelled || turn.cancelled) {
-                  stopReason = "cancelled";
-                  replyText = "";
-                  break;
-                }
-                if (!waitRes.recovered) {
-                  throw new Error(`锁屏或后台网络受限超过等待上限（${reasonLabel}），请解锁屏幕或检查网络/代理后重试`);
-                }
-                const settleMs = Number(process.env.GALIAIS_NET_WAIT_POLL_MS) > 0 ? 50 : 350;
-                const keepGoing = await sleepCancellable(turn, settleMs);
-                if (!keepGoing || turn.cancelled) {
-                  stopReason = "cancelled";
-                  replyText = "";
-                  break;
-                }
               } else {
-                const keepGoing = await sleepCancellable(turn, delayMs);
-                if (!keepGoing || turn.cancelled) {
-                  stopReason = "cancelled";
-                  replyText = "";
-                  break;
+                if (!drv || drv.closed) {
+                  drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
                 }
+                let effectivePrompt = promptTextForDriver;
+                if (record.messages.length <= 1) {
+                  const skillIndex = await extSync.buildSkillsPromptIndex(m.id, record.cwd).catch(() => "");
+                  if (skillIndex) effectivePrompt = `${skillIndex}\n\n${promptTextForDriver}`;
+                }
+                const res = await drv.prompt(record.id, effectivePrompt, {
+                  cwd: record.cwd,
+                  model: record.model,
+                  remoteSessionId: record.remoteSessionId,
+                });
+                replyText = res.text || "";
+                stopReason = res.stopReason || "end_turn";
+                if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
               }
             }
           }
-        } else {
-          if (!drv || drv.closed) {
-            drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
+          if (turn.currentThought && !turn.currentThought.completedAtMs) {
+            turn.currentThought.completedAtMs = Date.now();
+            turn.currentThought = null;
           }
-          let effectivePrompt = promptTextForDriver;
-          if (record.messages.length <= 1) {
-            const skillIndex = await extSync.buildSkillsPromptIndex(m.id, record.cwd).catch(() => "");
-            if (skillIndex) effectivePrompt = `${skillIndex}\n\n${promptTextForDriver}`;
-          }
-          const res = await drv.prompt(record.id, effectivePrompt, {
-            cwd: record.cwd,
-            model: record.model,
-            remoteSessionId: record.remoteSessionId,
-          });
-          replyText = res.text || "";
-          stopReason = res.stopReason || "end_turn";
-          if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
-        }
-        if (turn.currentThought && !turn.currentThought.completedAtMs) {
-          turn.currentThought.completedAtMs = Date.now();
-          turn.currentThought = null;
-        }
-        if (turn.usageEnd !== null) record.lastContextUsed = turn.usageEnd;
-        const effectiveWindow = turn.contextWindow || driverContextUsage?.size || inferModelContextWindow(record.model, Boolean(params.provider?.id));
-        if (effectiveWindow > 0) record.lastContextWindow = effectiveWindow;
-        const effectiveContextUsed = turn.usageEnd ?? driverContextUsage?.used ?? null;
-        const isCompactCommand = text.trim().toLowerCase().startsWith("/compact");
-        // Antigravity 在自定义服务商或 Stream-JSON 模式下达到 85% 真实上下文窗口时自动触发 /compact，防止后续请求超窗；
-        // 官方 agy acp 已有内置上下文管理，且 ACP session/prompt 会把 "/compact" 当普通文本处理，故仅限 Stream-JSON/自定义服务商。
-        if (
-          m.id === "antigravity" &&
-          (isAgyStreamJson || Boolean(params.provider?.id)) &&
-          stopReason === "end_turn" &&
-          !isCompactCommand &&
-          effectiveContextUsed !== null &&
-          effectiveWindow > 0 &&
-          effectiveContextUsed >= Math.floor(effectiveWindow * 0.85)
-        ) {
-          const pct = Math.min(100, Math.round((effectiveContextUsed / effectiveWindow) * 100));
-          notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `上下文占用已达 ${pct}%，正在自动压缩历史上下文…`, error: false});
-          try {
-            if (isAgyStreamJson) {
-              const cmpRes = await drv.prompt(record.id, "/compact", {
-                cwd: record.cwd, model: record.model, effort: record.effort, mode: record.mode, remoteSessionId: record.remoteSessionId, availableModels: record.availableModels,
-              });
-              if (cmpRes?.remoteSessionId) record.remoteSessionId = cmpRes.remoteSessionId;
-              if (cmpRes?.contextUsage?.used > 0) {
-                turn.usageEnd = cmpRes.contextUsage.used;
-                record.lastContextUsed = cmpRes.contextUsage.used;
+          if (turn.usageEnd !== null) record.lastContextUsed = turn.usageEnd;
+          const effectiveWindow = turn.contextWindow || driverContextUsage?.size || inferModelContextWindow(record.model, Boolean(params.provider?.id));
+          if (effectiveWindow > 0) record.lastContextWindow = effectiveWindow;
+          const effectiveContextUsed = turn.usageEnd ?? driverContextUsage?.used ?? null;
+          const isCompactCommand = text.trim().toLowerCase().startsWith("/compact");
+          // Antigravity 在自定义服务商或 Stream-JSON 模式下达到 85% 真实上下文窗口时自动触发 /compact，防止后续请求超窗；
+          // 官方 agy acp 已有内置上下文管理，且 ACP session/prompt 会把 "/compact" 当普通文本处理，故仅限 Stream-JSON/自定义服务商。
+          if (
+            m.id === "antigravity" &&
+            (isAgyStreamJson || Boolean(params.provider?.id)) &&
+            stopReason === "end_turn" &&
+            !isCompactCommand &&
+            effectiveContextUsed !== null &&
+            effectiveWindow > 0 &&
+            effectiveContextUsed >= Math.floor(effectiveWindow * 0.85)
+          ) {
+            const pct = Math.min(100, Math.round((effectiveContextUsed / effectiveWindow) * 100));
+            notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `上下文占用已达 ${pct}%，正在自动压缩历史上下文…`, error: false});
+            try {
+              if (isAgyStreamJson) {
+                const cmpRes = await drv.prompt(record.id, "/compact", {
+                  cwd: record.cwd, model: record.model, effort: record.effort, mode: record.mode, remoteSessionId: record.remoteSessionId, availableModels: record.availableModels,
+                });
+                if (cmpRes?.remoteSessionId) record.remoteSessionId = cmpRes.remoteSessionId;
+                if (cmpRes?.contextUsage?.used > 0) {
+                  turn.usageEnd = cmpRes.contextUsage.used;
+                  record.lastContextUsed = cmpRes.contextUsage.used;
+                }
+              } else if (m.protocol === "acp" && record.remoteSessionId) {
+                await drv.prompt(record.remoteSessionId, [{type: "text", text: "/compact"}]);
+                if (turn.usageEnd !== null) record.lastContextUsed = turn.usageEnd;
               }
-            } else if (m.protocol === "acp" && record.remoteSessionId) {
-              await drv.prompt(record.remoteSessionId, [{type: "text", text: "/compact"}]);
-              if (turn.usageEnd !== null) record.lastContextUsed = turn.usageEnd;
+              notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: "上下文已自动压缩", error: false});
+            } catch (cmpErr) {
+              notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `自动压缩未完成：${cmpErr.message}`, error: false});
             }
-            notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: "上下文已自动压缩", error: false});
-          } catch (cmpErr) {
-            notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `自动压缩未完成：${cmpErr.message}`, error: false});
           }
-        }
-        if (typeof turn.scanBrainArtifacts === "function") {
-          await turn.scanBrainArtifacts();
-        }
-        const finalContextUsage = (record.lastContextUsed != null || effectiveWindow > 0)
-          ? {used: record.lastContextUsed ?? -1, size: effectiveWindow}
-          : null;
-        const doneAt = Date.now();
-        let thoughtIdx = 0;
-        for (const entry of turn.timelineOrder) {
-          if (entry.type === "thought") {
-            const th = entry.ref;
-            const cleaned = String(th.text || "").trim();
-            if (cleaned) {
+          if (typeof turn.scanBrainArtifacts === "function") {
+            await turn.scanBrainArtifacts();
+          }
+          const finalContextUsage = (record.lastContextUsed != null || effectiveWindow > 0)
+            ? {used: record.lastContextUsed ?? -1, size: effectiveWindow}
+            : null;
+          const doneAt = Date.now();
+          let thoughtIdx = 0;
+          for (const entry of turn.timelineOrder) {
+            if (entry.type === "thought") {
+              const th = entry.ref;
+              const cleaned = String(th.text || "").trim();
+              if (cleaned) {
+                record.messages.push({
+                  id: `thought-${doneAt}-${thoughtIdx++}`,
+                  role: "thought",
+                  text: cleaned,
+                  startedAtMs: th.startedAtMs || turnStartMs,
+                  completedAtMs: th.completedAtMs || doneAt,
+                  ts: th.startedAtMs || doneAt,
+                });
+              }
+            } else if (entry.type === "tool") {
+              const t = entry.ref;
               record.messages.push({
-                id: `thought-${doneAt}-${thoughtIdx++}`,
-                role: "thought",
-                text: cleaned,
-                startedAtMs: th.startedAtMs || turnStartMs,
-                completedAtMs: th.completedAtMs || doneAt,
-                ts: th.startedAtMs || doneAt,
+                id: t.id,
+                role: "tool",
+                name: t.name,
+                kind: t.kind || "",
+                command: t.command,
+                cwd: t.cwd,
+                input: t.input || "",
+                result: t.result || "",
+                diffs: Array.isArray(t.diffs) && t.diffs.length ? t.diffs : undefined,
+                exitCode: typeof t.exitCode === "number" ? t.exitCode : undefined,
+                status: t.status === "running" ? "completed" : t.status,
+                durationMs: t.durationMs,
+                ts: t.ts || doneAt,
+              });
+            } else if (entry.type === "plan") {
+              const p = entry.ref;
+              if (p.text && p.text.trim()) {
+                record.messages.push({
+                  id: p.id,
+                  role: "plan",
+                  title: p.title,
+                  text: p.text,
+                  filePath: p.filePath,
+                  status: p.status || "completed",
+                  requestFeedback: Boolean(p.requestFeedback),
+                  summary: p.summary || undefined,
+                  artifactType: p.artifactType || "plan",
+                  ts: p.ts || doneAt,
+                });
+              }
+            } else if (entry.type === "receipt") {
+              const r = entry.ref;
+              record.messages.push({
+                id: r.id,
+                role: "receipt",
+                kind: r.kind || "question",
+                title: r.title || "交互记录",
+                entries: Array.isArray(r.entries) ? r.entries : [],
+                status: r.status || "completed",
+                ts: r.ts || doneAt,
               });
             }
-          } else if (entry.type === "tool") {
-            const t = entry.ref;
-            record.messages.push({
-              id: t.id,
-              role: "tool",
-              name: t.name,
-              kind: t.kind || "",
-              command: t.command,
-              cwd: t.cwd,
-              input: t.input || "",
-              result: t.result || "",
-              diffs: Array.isArray(t.diffs) && t.diffs.length ? t.diffs : undefined,
-              exitCode: typeof t.exitCode === "number" ? t.exitCode : undefined,
-              status: t.status === "running" ? "completed" : t.status,
-              durationMs: t.durationMs,
-              ts: t.ts || doneAt,
+          }
+          if (Array.isArray(turn.planSteps)) {
+            record.plan = turn.planSteps;
+            record.planExplanation = turn.planExplanation || null;
+          }
+          if (replyText) {
+            record.messages.push({id: `agent-${doneAt}`, role: "agent", text: replyText, ts: doneAt});
+            replySaved = true;
+            record.preview = replyText.trim().slice(0, 120);
+          }
+          record.updatedAt = doneAt;
+          await saveSession(record);
+          const wallDurationMs = Math.max(0, doneAt - turnStartMs);
+          if (turn.toolActiveSince > 0) {
+            turn.toolElapsedMs += Math.max(0, doneAt - turn.toolActiveSince);
+            turn.toolActiveSince = 0;
+          }
+          const apiDurationMs = Math.max(1, wallDurationMs - Math.min(wallDurationMs, turn.toolElapsedMs));
+          const ttftMs = turn.firstTokenAt > turnStartMs ? Math.max(1, turn.firstTokenAt - turnStartMs) : 0;
+          const rawGenMs = turn.firstTokenAt > 0 && turn.lastTokenAt > turn.firstTokenAt ? (turn.lastTokenAt - turn.firstTokenAt) : 0;
+          const genMs = Math.max(0, rawGenMs - Math.min(rawGenMs, turn.toolElapsedMs));
+          const hasExactUsage = Boolean(
+            exactUsage && (
+              exactUsage.input_tokens !== undefined || exactUsage.inputTokens !== undefined ||
+              exactUsage.output_tokens !== undefined || exactUsage.outputTokens !== undefined
+            )
+          );
+          const estIn = Math.max(1, Math.ceil(text.length / 3.2));
+          const estOut = Math.max(1, Math.ceil(replyText.length / 3.2));
+          const acpDelta = (turn.usageEnd !== null && turn.usageStart !== null)
+            ? Math.max(0, turn.usageEnd - turn.usageStart)
+            : (turn.usageEnd || 0);
+          const rawInTok = exactUsage?.input_tokens ?? exactUsage?.inputTokens ?? (acpDelta > estOut ? acpDelta - estOut : Math.max(acpDelta, estIn));
+          const outTok = exactUsage?.output_tokens ?? exactUsage?.outputTokens ?? estOut;
+          const cacheRead = exactUsage?.cache_read_tokens ?? exactUsage?.cached_read_tokens ?? exactUsage?.cachedReadTokens ?? exactUsage?.cacheReadTokens ?? exactUsage?.cachedContentTokenCount ?? 0;
+          const cacheWrite = exactUsage?.cache_write_tokens ?? exactUsage?.cached_write_tokens ?? exactUsage?.cachedWriteTokens ?? exactUsage?.cacheWriteTokens ?? 0;
+          const reasoning = exactUsage?.thinking_tokens ?? exactUsage?.thoughtTokens ?? exactUsage?.reasoningTokens ?? exactUsage?.thoughtsTokenCount ?? 0;
+          const rawTotal = exactUsage?.total_tokens ?? exactUsage?.totalTokens ?? exactUsage?.totalTokenCount ?? 0;
+          // Antigravity (agy) 返回的 inputTokens 为未命中缓存的增量输入，需合并 cacheRead + cacheWrite 为统一总输入口径。
+          const inTok = hasExactUsage
+            ? resolveNormalizedTotalInput(rawInTok, outTok, cacheRead, cacheWrite, rawTotal, m.id === "antigravity", reasoning)
+            : Math.max(rawInTok, cacheRead + cacheWrite);
+          const normalizedUsage = {
+            inputTokens: inTok,
+            outputTokens: outTok,
+            cachedReadTokens: cacheRead,
+            cachedWriteTokens: cacheWrite,
+            thoughtTokens: reasoning,
+            totalTokens: rawTotal > 0 ? Math.max(rawTotal, inTok + outTok) : (inTok + outTok),
+          };
+          // 直连账号（未经过本地 provider-gateway）在此按观测到的逐次 LLM 步骤精确守恒拆分入账，避免多步回合被压成 1 条
+          if (!params.provider?.id) {
+            const isTurnCancelled = Boolean(turn.cancelled || stopReason === "cancelled");
+            const stepRows = buildPerStepUsageRecords({
+              steps: turn.llmSteps,
+              inTok,
+              outTok,
+              cacheRead,
+              cacheWrite,
+              reasoning,
+              usageStart: turn.initialContextUsed ?? 0,
+              turnStartMs,
+              doneAt,
+              apiDurationMs,
+              ttftMs,
+              genMs,
+              streamed: turn.firstTokenAt > 0,
+              hasExactUsage,
+              contextUsed: record.lastContextUsed || (inTok + outTok),
+              contextWindow: effectiveWindow || 0,
             });
-          } else if (entry.type === "plan") {
-            const p = entry.ref;
-            if (p.text && p.text.trim()) {
-              record.messages.push({
-                id: p.id,
-                role: "plan",
-                title: p.title,
-                text: p.text,
-                filePath: p.filePath,
-                status: p.status || "completed",
-                requestFeedback: Boolean(p.requestFeedback),
-                summary: p.summary || undefined,
-                artifactType: p.artifactType || "plan",
-                ts: p.ts || doneAt,
+            for (let si = 0; si < stepRows.length; si++) {
+              const row = stepRows[si];
+              const isLastCancelled = isTurnCancelled && si === stepRows.length - 1;
+              void usageLedger.recordUsageEvent({
+                t: row.t,
+                agent: m.id,
+                providerId: `official_${m.id}`,
+                providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
+                model: record.model || m.id,
+                in: row.in,
+                out: row.out,
+                cacheRead: row.cacheRead,
+                cacheWrite: row.cacheWrite,
+                reasoning: row.reasoning,
+                inNormalized: true,
+                ms: row.ms,
+                ttftMs: row.ttftMs,
+                genMs: row.genMs,
+                streamed: row.streamed,
+                exact: row.exact,
+                contextUsed: row.contextUsed,
+                contextWindow: row.contextWindow,
+                status: isLastCancelled ? 499 : 200,
+                err: isLastCancelled ? "用户中断" : "",
+                billingKind: "plan",
+                sessionId: record.id,
+                source: "direct",
               });
             }
-          } else if (entry.type === "receipt") {
-            const r = entry.ref;
-            record.messages.push({
-              id: r.id,
-              role: "receipt",
-              kind: r.kind || "question",
-              title: r.title || "交互记录",
-              entries: Array.isArray(r.entries) ? r.entries : [],
-              status: r.status || "completed",
-              ts: r.ts || doneAt,
-            });
           }
-        }
-        if (Array.isArray(turn.planSteps)) {
-          record.plan = turn.planSteps;
-          record.planExplanation = turn.planExplanation || null;
-        }
-        if (replyText) {
-          record.messages.push({id: `agent-${doneAt}`, role: "agent", text: replyText, ts: doneAt});
-          replySaved = true;
-          record.preview = replyText.trim().slice(0, 120);
-        }
-        record.updatedAt = doneAt;
-        await saveSession(record);
-        const wallDurationMs = Math.max(0, doneAt - turnStartMs);
-        if (turn.toolActiveSince > 0) {
-          turn.toolElapsedMs += Math.max(0, doneAt - turn.toolActiveSince);
-          turn.toolActiveSince = 0;
-        }
-        const apiDurationMs = Math.max(1, wallDurationMs - Math.min(wallDurationMs, turn.toolElapsedMs));
-        const ttftMs = turn.firstTokenAt > turnStartMs ? Math.max(1, turn.firstTokenAt - turnStartMs) : 0;
-        const rawGenMs = turn.firstTokenAt > 0 && turn.lastTokenAt > turn.firstTokenAt ? (turn.lastTokenAt - turn.firstTokenAt) : 0;
-        const genMs = Math.max(0, rawGenMs - Math.min(rawGenMs, turn.toolElapsedMs));
-        const hasExactUsage = Boolean(
-          exactUsage && (
-            exactUsage.input_tokens !== undefined || exactUsage.inputTokens !== undefined ||
-            exactUsage.output_tokens !== undefined || exactUsage.outputTokens !== undefined
-          )
-        );
-        const estIn = Math.max(1, Math.ceil(text.length / 3.2));
-        const estOut = Math.max(1, Math.ceil(replyText.length / 3.2));
-        const acpDelta = (turn.usageEnd !== null && turn.usageStart !== null)
-          ? Math.max(0, turn.usageEnd - turn.usageStart)
-          : (turn.usageEnd || 0);
-        const rawInTok = exactUsage?.input_tokens ?? exactUsage?.inputTokens ?? (acpDelta > estOut ? acpDelta - estOut : Math.max(acpDelta, estIn));
-        const outTok = exactUsage?.output_tokens ?? exactUsage?.outputTokens ?? estOut;
-        const cacheRead = exactUsage?.cache_read_tokens ?? exactUsage?.cached_read_tokens ?? exactUsage?.cachedReadTokens ?? exactUsage?.cacheReadTokens ?? exactUsage?.cachedContentTokenCount ?? 0;
-        const cacheWrite = exactUsage?.cache_write_tokens ?? exactUsage?.cached_write_tokens ?? exactUsage?.cachedWriteTokens ?? exactUsage?.cacheWriteTokens ?? 0;
-        const reasoning = exactUsage?.thinking_tokens ?? exactUsage?.thoughtTokens ?? exactUsage?.reasoningTokens ?? exactUsage?.thoughtsTokenCount ?? 0;
-        const rawTotal = exactUsage?.total_tokens ?? exactUsage?.totalTokens ?? exactUsage?.totalTokenCount ?? 0;
-        // Antigravity (agy) 返回的 inputTokens 为未命中缓存的增量输入，需合并 cacheRead + cacheWrite 为统一总输入口径。
-        const inTok = hasExactUsage
-          ? resolveNormalizedTotalInput(rawInTok, outTok, cacheRead, cacheWrite, rawTotal, m.id === "antigravity", reasoning)
-          : Math.max(rawInTok, cacheRead + cacheWrite);
-        const normalizedUsage = {
-          inputTokens: inTok,
-          outputTokens: outTok,
-          cachedReadTokens: cacheRead,
-          cachedWriteTokens: cacheWrite,
-          thoughtTokens: reasoning,
-          totalTokens: rawTotal > 0 ? Math.max(rawTotal, inTok + outTok) : (inTok + outTok),
-        };
-        // 直连账号（未经过本地 provider-gateway）在此按观测到的逐次 LLM 步骤精确守恒拆分入账，避免多步回合被压成 1 条
-        if (!params.provider?.id) {
-          const isTurnCancelled = Boolean(turn.cancelled || stopReason === "cancelled");
-          const stepRows = buildPerStepUsageRecords({
-            steps: turn.llmSteps,
-            inTok,
-            outTok,
-            cacheRead,
-            cacheWrite,
-            reasoning,
-            usageStart: turn.initialContextUsed ?? 0,
-            turnStartMs,
-            doneAt,
-            apiDurationMs,
-            ttftMs,
-            genMs,
-            streamed: turn.firstTokenAt > 0,
-            hasExactUsage,
-            contextUsed: record.lastContextUsed || (inTok + outTok),
-            contextWindow: effectiveWindow || 0,
-          });
-          for (let si = 0; si < stepRows.length; si++) {
-            const row = stepRows[si];
-            const isLastCancelled = isTurnCancelled && si === stepRows.length - 1;
-            void usageLedger.recordUsageEvent({
-              t: row.t,
-              agent: m.id,
-              providerId: `official_${m.id}`,
-              providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
-              model: record.model || m.id,
-              in: row.in,
-              out: row.out,
-              cacheRead: row.cacheRead,
-              cacheWrite: row.cacheWrite,
-              reasoning: row.reasoning,
-              inNormalized: true,
-              ms: row.ms,
-              ttftMs: row.ttftMs,
-              genMs: row.genMs,
-              streamed: row.streamed,
-              exact: row.exact,
-              contextUsed: row.contextUsed,
-              contextWindow: row.contextWindow,
-              status: isLastCancelled ? 499 : 200,
-              err: isLastCancelled ? "用户中断" : "",
-              billingKind: "plan",
+          const turnDiff = await devTools.captureGitDiff(record.cwd);
+          refreshNativeTitle(record, m);
+          const completedText = Buffer.byteLength(replyText || "", "utf8") <= 2 * 1024 * 1024 ? (replyText || "") : "";
+          const textStreamed = Boolean(turn.text && turn.text === replyText);
+          if (!deletedSessions.has(key)) {
+            notify("sessions/completed", {
+              agentId: m.id,
               sessionId: record.id,
-              source: "direct",
+              turnId,
+              messageId: userMsgId,
+              stopReason,
+              text: completedText,
+              textStreamed,
+              turnDiff,
+              usage: normalizedUsage,
+              contextUsage: finalContextUsage,
+              remoteSessionId: record.remoteSessionId,
             });
           }
-        }
-        const turnDiff = await devTools.captureGitDiff(record.cwd);
-        refreshNativeTitle(record, m);
-        notify("sessions/completed", {agentId: m.id, sessionId: record.id, stopReason, turnDiff, usage: normalizedUsage, contextUsage: finalContextUsage});
-        pluginKernel.emitObserve("session.completed", {agentId: m.id, sessionId: record.id, stopReason, cwd: record.cwd});
-        const afterHook = await pluginKernel.runAfterResponseHooks({
-          agentId: m.id,
-          sessionId: record.id,
-          cwd: record.cwd,
-          text: replyText,
-          stopReason,
-        });
-        for (const notice of afterHook.notices) {
-          notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `[插件:${notice.pluginId}] ${notice.message}`, error: false});
-        }
-        return {stopReason, text: replyText, turnDiff, usage: normalizedUsage, contextUsage: finalContextUsage,
-          remoteSessionId: record.remoteSessionId};
-      } catch (error) {
-        stopSessionDriver(key);
-        if (bridgedDuringTurn && !replySaved) {
-          record.remoteSessionId = null;
-          record.pendingContextBridge = true;
-        }
-        if (!params.provider?.id) {
-          // 中途异常或取消前已完成的模型步骤同样补记入账，杜绝长回合中途失败后已耗 Token 归零
-          const completedSteps = Array.isArray(turn.llmSteps) ? turn.llmSteps.filter(s => s && s.used > 0) : [];
-          for (const st of completedSteps) {
-            const estOutStep = Math.max(0, Math.round((st.outChars || 0) / 3.2));
-            const estInStep = Math.max(0, st.used - estOutStep);
-            void usageLedger.recordUsageEvent({
-              t: st.endedAt || Date.now(),
-              agent: m.id,
-              providerId: `official_${m.id}`,
-              providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
-              model: record.model || m.id,
-              in: estInStep,
-              out: estOutStep,
-              inNormalized: true,
-              ms: Math.max(1, st.apiMs || 1),
-              ttftMs: st.ttftMs || 0,
-              genMs: st.genMs || 0,
-              streamed: Boolean(st.streamed),
-              exact: false,
-              contextUsed: st.used,
-              contextWindow: st.contextWindow || turn.contextWindow || 0,
-              status: 200,
-              billingKind: "plan",
-              sessionId: record.id,
-              source: "direct",
-            });
-          }
-          const isCancelledErr = Boolean(turn.cancelled) || /用户中断|cancelled|canceled/i.test(String(error?.message || ""));
-          void usageLedger.recordUsageEvent({
-            agent: m.id,
-            providerId: `official_${m.id}`,
-            providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
-            model: record.model || m.id,
-            ms: Math.max(1, Date.now() - (turn.stepStartedAt || turnStartMs)),
-            status: isCancelledErr ? 499 : 500,
-            err: isCancelledErr ? "用户中断" : (error.message || "Execution failed"),
-            billingKind: "plan",
+          pluginKernel.emitObserve("session.completed", {agentId: m.id, sessionId: record.id, stopReason, cwd: record.cwd});
+          const afterHook = await pluginKernel.runAfterResponseHooks({
+            agentId: m.id,
             sessionId: record.id,
-            source: "direct",
+            cwd: record.cwd,
+            text: replyText,
+            stopReason,
           });
+          if (!deletedSessions.has(key)) {
+            for (const notice of afterHook.notices) {
+              notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "notice", text: `[插件:${notice.pluginId}] ${notice.message}`, error: false});
+            }
+          }
+          return {stopReason, text: replyText, turnDiff, usage: normalizedUsage, contextUsage: finalContextUsage,
+            remoteSessionId: record.remoteSessionId};
+        } catch (error) {
+          stopSessionDriver(key);
+          if (bridgedDuringTurn && !replySaved) {
+            record.remoteSessionId = null;
+            record.pendingContextBridge = true;
+          }
+          if (!params.provider?.id) {
+            // 中途异常或取消前已完成的模型步骤同样补记入账，杜绝长回合中途失败后已耗 Token 归零
+            const completedSteps = Array.isArray(turn.llmSteps) ? turn.llmSteps.filter(s => s && s.used > 0) : [];
+            for (const st of completedSteps) {
+              const estOutStep = Math.max(0, Math.round((st.outChars || 0) / 3.2));
+              const estInStep = Math.max(0, st.used - estOutStep);
+              void usageLedger.recordUsageEvent({
+                t: st.endedAt || Date.now(),
+                agent: m.id,
+                providerId: `official_${m.id}`,
+                providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
+                model: record.model || m.id,
+                in: estInStep,
+                out: estOutStep,
+                inNormalized: true,
+                ms: Math.max(1, st.apiMs || 1),
+                ttftMs: st.ttftMs || 0,
+                genMs: st.genMs || 0,
+                streamed: Boolean(st.streamed),
+                exact: false,
+                contextUsed: st.used,
+                contextWindow: st.contextWindow || turn.contextWindow || 0,
+                status: 200,
+                billingKind: "plan",
+                sessionId: record.id,
+                source: "direct",
+              });
+            }
+            const isCancelledErr = Boolean(turn.cancelled) || /用户中断|cancelled|canceled/i.test(String(error?.message || ""));
+            void usageLedger.recordUsageEvent({
+              agent: m.id,
+              providerId: `official_${m.id}`,
+              providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
+              model: record.model || m.id,
+              ms: Math.max(1, Date.now() - (turn.stepStartedAt || turnStartMs)),
+              status: isCancelledErr ? 499 : 500,
+              err: isCancelledErr ? "用户中断" : (error.message || "Execution failed"),
+              billingKind: "plan",
+              sessionId: record.id,
+              source: "direct",
+            });
+          }
+          if (turn.text && !replySaved && !isSoftNetworkReply(turn.text)) {
+            record.messages.push({id: `agent-${Date.now()}`, role: "agent", text: turn.text, ts: Date.now()});
+          }
+          record.messages.push({id: `error-${Date.now()}`, role: "notice", text: error.message, error: true, ts: Date.now()});
+          record.updatedAt = Date.now();
+          if (!deletedSessions.has(key)) {
+            notify("sessions/failed", {agentId: m.id, sessionId: record.id, turnId, messageId: userMsgId, message: error.message || "执行失败"});
+          }
+          pluginKernel.emitObserve("session.failed", {agentId: m.id, sessionId: record.id, message: error.message});
+          await saveSession(record);
+          if (!isAsync) throw error;
+        } finally {
+          if (activeTurns.get(key) === turn) activeTurns.delete(key);
         }
-        if (turn.text && !replySaved && !isSoftNetworkReply(turn.text)) {
-          record.messages.push({id: `agent-${Date.now()}`, role: "agent", text: turn.text, ts: Date.now()});
-        }
-        record.messages.push({id: `error-${Date.now()}`, role: "notice", text: error.message, error: true, ts: Date.now()});
-        record.updatedAt = Date.now();
-        notify("sessions/failed", {agentId: m.id, sessionId: record.id, message: error.message});
-        pluginKernel.emitObserve("session.failed", {agentId: m.id, sessionId: record.id, message: error.message});
-        await saveSession(record);
-        throw error;
-      } finally { activeTurns.delete(key); }
+      }
+      if (isAsync) {
+        // 先写出受理响应，再开始钩子与驱动；activeTurns 已登记，取消可立即命中。
+        setImmediate(() => { void executeTurnBody().catch(() => {}); });
+        return {accepted: true, async: true, turnId, messageId: userMsgId};
+      }
+      return await executeTurnBody();
     }
 
     case "sessions/cancel": {

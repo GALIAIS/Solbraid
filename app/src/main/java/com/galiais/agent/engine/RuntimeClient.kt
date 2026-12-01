@@ -426,6 +426,12 @@ class RuntimeClient(val app: Application) {
     val hubAvailable: Boolean
         get() = snapshotFlow.value.engineInfo?.optJSONObject("agentHub")?.has("error") == false
 
+    val hubSupportsAsyncPrompt: Boolean
+        get() = snapshotFlow.value.engineInfo
+            ?.optJSONObject("agentHub")
+            ?.optJSONObject("capabilities")
+            ?.optBoolean("asyncPrompt", false) == true
+
     /** 实时读取底层前台服务状态，消除异步快照延迟窗口下的误判。 */
     val isServiceReady: Boolean
         get() = service?.state == "ready"

@@ -20,9 +20,17 @@ import java.util.concurrent.atomic.AtomicReference
 
 class CliRpcException(val code: Int, message: String, val data: Any?) : Exception(message)
 
+internal fun isValidRpcTimeoutMs(timeoutMs: Long): Boolean =
+    timeoutMs == CliRpcConnection.NO_TIMEOUT_MS || timeoutMs in 1L..CliRpcConnection.MAX_TIMEOUT_MS
+
 class CliRpcConnection(private val context: Context, private val event: (JSONObject) -> Unit,
     private val stopped: (String) -> Unit, private val launcher: String = "launch-engine.sh",
     private val mode: String = RUNTIME_MODE_ROOT) : AutoCloseable {
+    companion object {
+        const val NO_TIMEOUT_MS = 0L
+        const val MAX_TIMEOUT_MS = 1_800_000L
+    }
+
     private val sequence = AtomicLong()
     private val connectionId = newId()
     private val pending = ConcurrentHashMap<String, CompletableFuture<Any?>>()
@@ -103,15 +111,15 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
         ensureOpen()
         check(process != null) { "引擎尚未启动" }
         require(method.isNotBlank() && method.length <= 200) { "引擎方法无效" }
-        require(timeoutMs in 1..1_800_000) { "引擎超时范围无效" }
+        require(isValidRpcTimeoutMs(timeoutMs)) { "引擎超时范围无效" }
         check(pending.size < 64) { "等待中的引擎请求过多，请稍后再试" }
         val id = "android-$connectionId-${sequence.incrementAndGet()}"
         val future = CompletableFuture<Any?>()
         pending[id] = future
         try {
-            val timeout = timers.schedule({ pending.remove(id)?.completeExceptionally(java.util.concurrent.TimeoutException("引擎请求超时：$method；执行结果未知，未自动重试。请先核对任务状态")) }, timeoutMs, TimeUnit.MILLISECONDS)
+            val timeout = if (timeoutMs > 0L) timers.schedule({ pending.remove(id)?.completeExceptionally(java.util.concurrent.TimeoutException("引擎请求超时：$method；执行结果未知，未自动重试。请先核对任务状态")) }, timeoutMs, TimeUnit.MILLISECONDS) else null
             future.whenComplete { _, failure ->
-                timeout.cancel(false)
+                timeout?.cancel(false)
                 pending.remove(id, future)
                 if (method == "thread/sample" && !isClosed && (future.isCancelled || failure is java.util.concurrent.TimeoutException)) {
                     try { request("thread/sample/cancel", JSONObject().put("requestId", id)) }

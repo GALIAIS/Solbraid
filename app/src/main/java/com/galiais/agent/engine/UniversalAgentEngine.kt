@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeoutException
 
 private val MULTI_NL_RE = Regex("\n{3,}")
 private val ACP_META_RUN_PREFIX_RE = Regex("^(?:run|call|tool)_+")
@@ -47,6 +49,95 @@ internal fun normalizeAcpMetaToolName(title: String): String =
 internal fun isAcpMetaToolTitle(title: String): Boolean =
     normalizeAcpMetaToolName(title) in ACP_META_TOOL_NAMES
 
+internal data class HubTurnOutcome(val turnId: String?, val stopReason: String, val text: String)
+
+internal class HubTurnTracker {
+    private val waiters = ConcurrentHashMap<ConversationKey, CompletableDeferred<HubTurnOutcome>>()
+    private val acceptedMessageIds = ConcurrentHashMap<ConversationKey, String>()
+    private val activeTurnIds = ConcurrentHashMap<ConversationKey, String>()
+    private val lastTerminalTurnIds = ConcurrentHashMap<ConversationKey, String>()
+
+    @Synchronized
+    fun registerWaiter(key: ConversationKey, waiter: CompletableDeferred<HubTurnOutcome>): Boolean =
+        waiters.putIfAbsent(key, waiter) == null
+
+    @Synchronized
+    fun unregisterWaiter(key: ConversationKey, waiter: CompletableDeferred<HubTurnOutcome>) {
+        waiters.remove(key, waiter)
+    }
+
+    @Synchronized
+    fun markAccepted(key: ConversationKey, clientMessageId: String?, turnId: String?) {
+        if (clientMessageId != null) acceptedMessageIds[key] = clientMessageId
+        // 若同 turnId 的终态通知先于 sessions/prompt 响应到达，绝不将其复活进 activeTurnIds。
+        if (turnId != null && lastTerminalTurnIds[key] != turnId) activeTurnIds[key] = turnId
+    }
+
+    @Synchronized
+    fun clearAccepted(key: ConversationKey) {
+        acceptedMessageIds.remove(key)
+        activeTurnIds.remove(key)
+    }
+
+    @Synchronized
+    fun wasAccepted(key: ConversationKey, clientMessageId: String): Boolean =
+        acceptedMessageIds[key] == clientMessageId
+
+    @Synchronized
+    fun completeTurn(key: ConversationKey, turnId: String?, outcome: HubTurnOutcome) {
+        if (!removeActiveTurn(key, turnId)) return
+        // 先移除等待者再唤醒，避免恢复的调用者注册下一轮时被旧轮次清理误删。
+        waiters.remove(key)?.complete(outcome)
+    }
+
+    @Synchronized
+    fun failTurn(key: ConversationKey, turnId: String?, error: Throwable) {
+        if (!removeActiveTurn(key, turnId)) return
+        waiters.remove(key)?.completeExceptionally(error)
+    }
+
+    @Synchronized
+    fun failAll(error: Throwable) {
+        val pending = waiters.values.toList()
+        waiters.clear()
+        acceptedMessageIds.clear()
+        activeTurnIds.clear()
+        lastTerminalTurnIds.clear()
+        pending.forEach { it.completeExceptionally(error) }
+    }
+
+    private fun removeActiveTurn(key: ConversationKey, turnId: String?): Boolean {
+        val activeTurnId = activeTurnIds[key]
+        if (turnId != null && activeTurnId != null && turnId != activeTurnId) return false
+        if (activeTurnId != null) activeTurnIds.remove(key, activeTurnId)
+        if (turnId != null) lastTerminalTurnIds[key] = turnId
+        // 受理凭据保留到下一次提交：完成通知可能先于 sessions/prompt 响应到达。
+        return true
+    }
+}
+
+internal fun hasTurnProgressedBeyond(items: List<TimelineItem>, clientMessageId: String): Boolean {
+    val userIndex = items.indexOfLast { it.id == clientMessageId }
+    return userIndex >= 0 && items.asSequence().drop(userIndex + 1).any { it !is TimelineItem.Notice }
+}
+
+internal fun shouldSynthesizeCompletedAgentMessage(items: List<TimelineItem>, finalText: String): Boolean {
+    if (finalText.isBlank()) return false
+    val userIndex = items.indexOfLast { it is TimelineItem.UserMessage }
+    return items.asSequence().drop(userIndex + 1).none { it is TimelineItem.AgentMessage && it.text.isNotBlank() }
+}
+
+internal enum class TurnSubmitFailureAction { HANDOFF_TO_EVENT_STREAM, FAIL_AFTER_DELIVERY, ROLLBACK_AND_RESTORE_DRAFT }
+
+internal fun classifyTurnSubmitFailure(alreadyAccepted: Boolean, error: Throwable): TurnSubmitFailureAction = when {
+    alreadyAccepted && error is TimeoutException -> TurnSubmitFailureAction.HANDOFF_TO_EVENT_STREAM
+    alreadyAccepted -> TurnSubmitFailureAction.FAIL_AFTER_DELIVERY
+    else -> TurnSubmitFailureAction.ROLLBACK_AND_RESTORE_DRAFT
+}
+
+internal fun resolvePromptHandshakeTimeoutMs(hubSupportsAsyncPrompt: Boolean): Long =
+    if (hubSupportsAsyncPrompt) 60_000L else com.galiais.agent.CliRpcConnection.NO_TIMEOUT_MS
+
 /**
  * 手机版 Agent Harness 核心控制器：对接虚拟机内 `agent-hub.mjs`，统一调度所有外部
  * ACP（Antigravity CLI / Gemini CLI / OpenCode / Goose 等）与通用 CLI 桥接（NDJSON / Exec-Stream）Agent。
@@ -54,6 +145,7 @@ internal fun isAcpMetaToolTitle(title: String): Boolean =
 class AgentHubController(val repo: ConversationRepository) {
     private val runtime get() = repo.runtime
     private val settings get() = repo.settings
+    internal val turnTracker = HubTurnTracker()
 
     private val statusesFlow = MutableStateFlow<Map<String, AgentRuntimeStatus>>(emptyMap())
     val statuses: StateFlow<Map<String, AgentRuntimeStatus>> = statusesFlow.asStateFlow()
@@ -486,6 +578,7 @@ class AgentHubController(val repo: ConversationRepository) {
     }
 
     fun reset() {
+        turnTracker.failAll(IllegalStateException("外部 Agent 服务已断开"))
         terminals.disconnected()
         syncedNetwork = null
         projectedNetwork = null
@@ -874,6 +967,16 @@ class AgentHubController(val repo: ConversationRepository) {
         activeStreamMsgId.remove(key)
         activeThoughtMsgId.remove(key)
         interceptedMetaTools.remove(key)
+    }
+
+    internal fun addTurnNotice(key: ConversationKey, notice: TimelineItem.Notice) {
+        val items = repo.state(key)?.items.orEmpty()
+        val userIndex = items.indexOfLast { it is TimelineItem.UserMessage }
+        if (items.any { it.id == notice.id }) return
+        if (items.asSequence().drop(userIndex + 1).any {
+                it is TimelineItem.Notice && it.error == notice.error && it.text == notice.text
+            }) return
+        repo.upsertItem(key, notice)
     }
 
     private fun closeActiveThought(key: ConversationKey, endedAt: Long = System.currentTimeMillis()) {
@@ -1280,8 +1383,9 @@ class AgentHubController(val repo: ConversationRepository) {
         }
         when (method) {
             "hub/disconnected" -> {
-                reset()
                 val message = params.optString("message", "外部 Agent 服务已断开")
+                turnTracker.failAll(IllegalStateException(message))
+                reset()
                 repo.requests.value.filter { it.engine.id !in setOf("codex", "claude") }.forEach { repo.removeRequest(it.engine, it.requestId) }
                 repo.conversations.value.keys.filter { it.engine.id !in setOf("codex", "claude") }.forEach { key ->
                     repo.update(key) { it.copy(running = false, loaded = false, turnStartedAt = null) }
@@ -1296,7 +1400,10 @@ class AgentHubController(val repo: ConversationRepository) {
             "sessions/started", "sessions/completed", "sessions/failed" -> {
                 val kind = EngineKind.of(params.getString("agentId"))
                 val key = ConversationKey(kind, params.getString("sessionId"))
+                val turnId = params.str("turnId")
                 if (method == "sessions/started") {
+                    val messageId = params.str("messageId")
+                    turnTracker.markAccepted(key, messageId, turnId)
                     repo.update(key) { state ->
                         state.copy(
                             running = true,
@@ -1360,9 +1467,27 @@ class AgentHubController(val repo: ConversationRepository) {
                             }
                         }
                     }
-                    finishTurn(key, params.str("turnDiff"))
+                    if (method == "sessions/completed") {
+                        val stopReason = params.optString("stopReason", "end_turn")
+                        val finalText = params.optString("text")
+                        if (params.has("remoteSessionId")) params.str("remoteSessionId")?.let { remoteSessionId ->
+                            repo.update(key) { it.copy(remoteSessionId = remoteSessionId) }
+                        }
+                        if (shouldSynthesizeCompletedAgentMessage(repo.state(key)?.items.orEmpty(), finalText)) {
+                            repo.upsertItem(key, TimelineItem.AgentMessage("agent-" + newId(), finalText, streaming = false))
+                        }
+                        finishTurn(key, params.str("turnDiff"))
+                        if (stopReason == "cancelled") {
+                            addTurnNotice(key, TimelineItem.Notice("cancelled-" + (turnId ?: newId()), "已中断"))
+                        }
+                        turnTracker.completeTurn(key, turnId, HubTurnOutcome(turnId, stopReason, finalText))
+                    } else {
+                        val errMsg = params.optString("message").ifBlank { "${kind.label} 执行失败" }
+                        finishTurn(key, null)
+                        addTurnNotice(key, TimelineItem.Notice("hub-failure-${turnId ?: newId()}", errMsg, error = true))
+                        turnTracker.failTurn(key, turnId, EngineException(-32000, errMsg))
+                    }
                 }
-                if (method == "sessions/failed") repo.upsertItem(key, TimelineItem.Notice("hub-failure-${key.id}", params.optString("message"), error = true))
             }
             "agents/installProgress" -> {
                 val id = params.getString("agentId")
@@ -2182,41 +2307,51 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
     }
 
     override suspend fun send(key: ConversationKey, text: String, attachments: List<ImageAttachment>) {
-        executeTurn(key, text, attachments)
+        startTurn(key, text, attachments)
     }
 
     override suspend fun runTask(key: ConversationKey, text: String): String {
-        val result = executeTurn(key, text, emptyList())
-        check(result.optString("stopReason") == "end_turn") { "${kind.label} 任务未完成：${result.optString("stopReason")}" }
-        return result.optString("text").ifBlank { latestTaskReply(repo.state(key)?.items.orEmpty()) }
+        val waiter = CompletableDeferred<HubTurnOutcome>()
+        check(hub.turnTracker.registerWaiter(key, waiter)) { "该会话已有任务正在等待完成" }
+        try {
+            val immediate = startTurn(key, text, emptyList())
+            val outcome = immediate ?: waiter.await()
+            check(outcome.stopReason == "end_turn") { "${kind.label} 任务未完成：${outcome.stopReason}" }
+            return outcome.text.ifBlank { latestTaskReply(repo.state(key)?.items.orEmpty()) }
+        } finally {
+            hub.turnTracker.unregisterWaiter(key, waiter)
+        }
     }
 
-    private suspend fun executeTurn(key: ConversationKey, text: String, attachments: List<ImageAttachment>): JSONObject {
-        hub.clearTurnStream(key)
+    private suspend fun startTurn(key: ConversationKey, text: String, attachments: List<ImageAttachment>): HubTurnOutcome? {
+        check(repo.state(key)?.running != true) { "该会话正在执行，请先停止后重试" }
         val current = repo.state(key)
+        val previousSummary = current?.summary
+        hub.clearTurnStream(key)
+        hub.turnTracker.clearAccepted(key)
         val clientId = "user-" + newId()
-        repo.upsertItem(key, repo.retainSentImages(key, clientId, text, attachments))
-        repo.update(key) { st ->
-            val preview = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: st.summary.title
-            st.copy(
-                running = true,
-                turnStartedAt = System.currentTimeMillis(),
-                focusText = null,
-                turnDiff = null,
-                summary = st.summary.copy(
-                    title = if (kind.id != "antigravity" && st.summary.title in setOf("新会话", "未命名会话")) preview else st.summary.title,
-                    updatedAt = System.currentTimeMillis(),
-                ),
-            )
-        }
-        val imagesArr = JSONArray().apply {
-            attachments.forEach { put(jsonOf("mimeType" to it.mimeType, "base64" to it.base64)) }
-        }
-        var returnedDiff: String? = null
         try {
+            repo.upsertItem(key, repo.retainSentImages(key, clientId, text, attachments))
+            repo.update(key) { st ->
+                val preview = text.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: st.summary.title
+                st.copy(
+                    running = true,
+                    turnStartedAt = System.currentTimeMillis(),
+                    focusText = null,
+                    turnDiff = null,
+                    summary = st.summary.copy(
+                        title = if (kind.id != "antigravity" && st.summary.title in setOf("新会话", "未命名会话")) preview else st.summary.title,
+                        updatedAt = System.currentTimeMillis(),
+                    ),
+                )
+            }
+            val imagesArr = JSONArray().apply {
+                attachments.forEach { put(jsonOf("mimeType" to it.mimeType, "base64" to it.base64)) }
+            }
             if (current?.providerId != null) repo.syncProvidersNow()
             repo.envSsh.syncBeforeLaunch()
             val directApiKey = if (current?.providerId == null && kind.id == "antigravity") settings.antigravityApiKey() else null
+            val timeoutMs = resolvePromptHandshakeTimeoutMs(runtime.hubSupportsAsyncPrompt)
             val res = runtime.hubRequest("sessions/prompt", jsonOf(
                 "agentId" to kind.id,
                 "sessionId" to key.id,
@@ -2225,35 +2360,65 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                 "images" to imagesArr,
                 "provider" to hub.providerPayload(kind.id, current?.providerId, current?.model),
                 "apiKey" to directApiKey,
-            ), timeoutMs = 1_500_000)
-            if (res.has("remoteSessionId")) repo.update(key) { it.copy(remoteSessionId = res.str("remoteSessionId")) }
+                "async" to true,
+            ), timeoutMs = timeoutMs)
+            if (res.optBoolean("accepted", false)) {
+                hub.turnTracker.markAccepted(key, clientId, res.str("turnId"))
+                return null
+            }
+            if (res.has("remoteSessionId")) res.str("remoteSessionId")?.let { remoteSessionId ->
+                repo.update(key) { it.copy(remoteSessionId = remoteSessionId) }
+            }
+            val turnId = res.str("turnId")
+            val stopReason = res.optString("stopReason", "end_turn")
             val finalText = res.optString("text")
-            if (finalText.isNotBlank()) {
-                val hasAgentMsg = repo.state(key)?.items?.lastOrNull() is TimelineItem.AgentMessage
-                if (!hasAgentMsg) {
-                    repo.upsertItem(key, TimelineItem.AgentMessage("agent-" + newId(), finalText, streaming = false))
-                }
+            if (shouldSynthesizeCompletedAgentMessage(repo.state(key)?.items.orEmpty(), finalText)) {
+                repo.upsertItem(key, TimelineItem.AgentMessage("agent-" + newId(), finalText, streaming = false))
             }
-            returnedDiff = res.str("turnDiff")
-            if (res.optString("stopReason") == "cancelled") {
-                repo.upsertItem(key, TimelineItem.Notice("cancelled-" + newId(), "已中断"))
+            hub.finishTurn(key, res.str("turnDiff"))
+            if (stopReason == "cancelled") {
+                hub.addTurnNotice(key, TimelineItem.Notice("cancelled-" + (turnId ?: newId()), "已中断"))
             }
-            return res
-        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            return HubTurnOutcome(turnId, stopReason, finalText)
+        } catch (cancel: CancellationException) {
+            if (!hub.turnTracker.wasAccepted(key, clientId) && !hasTurnProgressedBeyond(repo.state(key)?.items.orEmpty(), clientId)) {
+                rollbackUnacceptedTurn(key, clientId, previousSummary)
+            }
             throw cancel
         } catch (e: Exception) {
-            // 若消息在送达或产生任何回复前即失败，回滚乐观插入的用户消息气泡，避免留下发送失败的幽灵消息
-            repo.update(key) { st ->
-                if (st.items.lastOrNull()?.id == clientId) st.copy(items = st.items.dropLast(1)) else st
+            val alreadyAccepted = hub.turnTracker.wasAccepted(key, clientId) || hasTurnProgressedBeyond(repo.state(key)?.items.orEmpty(), clientId)
+            val errMsg = e.message?.takeIf { it.isNotBlank() } ?: "${kind.label} 执行失败"
+            when (classifyTurnSubmitFailure(alreadyAccepted, e)) {
+                TurnSubmitFailureAction.HANDOFF_TO_EVENT_STREAM -> {
+                    Log.w("GALIAIS", "${kind.label} 提示词已受理，请求超时后继续等待轮次事件", e)
+                    return null
+                }
+                TurnSubmitFailureAction.FAIL_AFTER_DELIVERY -> {
+                    hub.addTurnNotice(key, TimelineItem.Notice("error-" + newId(), errMsg, error = true))
+                    if (repo.state(key)?.running == true) hub.finishTurn(key, null)
+                    throw TurnFailedAfterDeliveryException(errMsg, e)
+                }
+                TurnSubmitFailureAction.ROLLBACK_AND_RESTORE_DRAFT -> {
+                    rollbackUnacceptedTurn(key, clientId, previousSummary)
+                    hub.addTurnNotice(key, TimelineItem.Notice("error-" + newId(), errMsg, error = true))
+                    throw e
+                }
             }
-            val errMsg = e.message ?: "${kind.label} 执行失败"
-            val lastNotice = repo.state(key)?.items?.lastOrNull() as? TimelineItem.Notice
-            if (lastNotice == null || !lastNotice.error || lastNotice.text != errMsg) {
-                repo.upsertItem(key, TimelineItem.Notice("error-" + newId(), errMsg, error = true))
-            }
-            throw e
-        } finally {
-            hub.finishTurn(key, returnedDiff)
+        }
+    }
+
+    private fun rollbackUnacceptedTurn(key: ConversationKey, clientMessageId: String, previousSummary: ConversationSummary?) {
+        hub.clearTurnStream(key)
+        hub.turnTracker.clearAccepted(key)
+        repo.update(key) { state ->
+            state.copy(
+                items = state.items.filterNot { it.id == clientMessageId },
+                summary = previousSummary ?: state.summary,
+                running = false,
+                turnStartedAt = null,
+                focusText = null,
+                turnDiff = null,
+            )
         }
     }
 
