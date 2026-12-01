@@ -1,6 +1,7 @@
 package com.galiais.agent.ui
 
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import android.content.Context
 import android.graphics.Bitmap
@@ -183,6 +184,7 @@ fun SessionInfoSheet(
     onDelete: () -> Unit,
     onViewDiffs: (() -> Unit)? = null,
     onViewArtifacts: (() -> Unit)? = null,
+    onSearchMessages: (() -> Unit)? = null,
     pluginActions: List<com.galiais.agent.engine.HostPluginUiSlot> = emptyList(),
     onPluginAction: (com.galiais.agent.engine.HostPluginUiSlot) -> Unit = {},
     onDismiss: () -> Unit,
@@ -217,8 +219,11 @@ fun SessionInfoSheet(
                 )
             }
 
-            if (onViewDiffs != null || onViewArtifacts != null || pluginActions.isNotEmpty()) {
+            if (onSearchMessages != null || onViewDiffs != null || onViewArtifacts != null || pluginActions.isNotEmpty()) {
                 CrispCard(padding = PaddingValues(0.dp)) {
+                    onSearchMessages?.let { search ->
+                        SheetActionRow(GaliaisIcons.Search, "会话内搜索消息", "查找已加载消息与执行记录", onClick = { onDismiss(); search() })
+                    }
                     onViewDiffs?.let { show ->
                         SheetActionRow(GaliaisIcons.FileDiff, "查看全部改动", onClick = { onDismiss(); show() })
                     }
@@ -251,7 +256,7 @@ fun SessionInfoSheet(
                         },
                     )
                     state?.model?.let { MetaRow("模型", it) }
-                    state?.effort?.let { MetaRow("推理强度", it) }
+                    state?.effort?.let { MetaRow("推理强度", effortLabel(it)) }
                     if (key.engine == EngineKind.CLAUDE) {
                         MetaRow("权限模式", claudePermissionModeLabel(state?.permissionMode))
                         state?.claudeAccountSummary?.takeIf { it.isNotBlank() }?.let { MetaRow("账号", it) }
@@ -413,8 +418,8 @@ fun effortLabel(value: String?): String = when (value) {
     "medium" -> "中"
     "high" -> "高"
     "xhigh" -> "极高"
-    "max" -> "最高"
-    "ultra" -> "超高"
+    "max" -> "Max"
+    "ultra" -> "Ultra"
     else -> value
 }
 
@@ -845,6 +850,8 @@ fun SlashCommandSheet(
     }
 }
 
+internal fun deduplicateModelOptions(models: List<ModelOption>): List<ModelOption> = models.distinctBy { it.id }
+
 /** 可搜索的模型、服务商、推理强度、推理摘要详细度与双引擎权限模式一体化配置抽屉。 */
 @Composable
 fun ModelPickerSheet(
@@ -870,197 +877,231 @@ fun ModelPickerSheet(
     var filter by remember { mutableStateOf("") }
     var targetProvider by remember(currentProviderId) { mutableStateOf<CustomProvider?>(null) }
     var targetModel by remember(targetProvider) { mutableStateOf("") }
-    var visibleCount by remember(models, filter) { androidx.compose.runtime.mutableIntStateOf(40) }
-    val filtered = remember(models, filter) {
+    val uniqueModels = remember(models) { deduplicateModelOptions(models) }
+    val filtered = remember(uniqueModels, filter) {
         val q = filter.trim().lowercase()
-        if (q.isEmpty()) models
-        else models.filter {
+        if (q.isEmpty()) uniqueModels
+        else uniqueModels.filter {
             it.id.lowercase().contains(q) || it.label.lowercase().contains(q) || it.description.lowercase().contains(q)
         }
     }
 
     GaliaisSheet(onDismissRequest = onDismiss) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .imePadding()
-                .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = D.space(22.dp)),
+            verticalArrangement = Arrangement.spacedBy(D.space(4.dp)),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                EngineLabel(engine)
-                Text("模型与权限", style = MaterialTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
-                SecondaryPillButton("完成", onClick = onDismiss)
-            }
-
-            val missingProvider = currentProviderId != null && activeProvider == null
-            val disabledProvider = activeProvider != null && !activeProvider.enabled
-            if (missingProvider) {
-                Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint) {
-                    Text(
-                        "此会话的服务商不可用，请重新选择。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = G.danger,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            } else if (disabledProvider) {
-                Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.warningTint) {
-                    Text(
-                        "当前服务商「${activeProvider.name}」已停用，请在服务商页重新启用或切换为其他服务商。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = G.warning,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            }
-
-            val canSwitchProvider = engine == EngineKind.CODEX || engine == EngineKind.CLAUDE || AgentCatalog.find(engine.id)?.providerBridge != null
-            if (canSwitchProvider && (providers.isNotEmpty() || currentProviderId != null)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SectionLabel("服务商")
-                    if (switchingProvider) {
-                        TagPill("切换中…", fg = G.accent, bg = G.accentContainer)
+            item(contentType = "model_picker_header") {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = D.space(8.dp)),
+                    verticalArrangement = Arrangement.spacedBy(D.space(12.dp)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        EngineLabel(engine)
+                        Text("模型与权限", style = MaterialTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
+                        SecondaryPillButton("完成", onClick = onDismiss)
                     }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectableChip(
-                        text = when (engine.id) {
-                            "codex" -> "OpenAI 官方"
-                            "claude" -> "Anthropic 官方"
-                            "antigravity" -> "Google 官方"
-                            else -> "Agent 自带配置"
-                        },
-                        selected = activeProvider == null && currentProviderId == null,
-                        onClick = { if (!switchingProvider && currentProviderId != null) onSelectProvider(null, null) },
-                    )
-                    providers.forEach { p ->
-                        SelectableChip(
-                            text = "${p.name} · ${p.displayTypeBadge()}",
-                            selected = activeProvider?.id == p.id,
-                            onClick = {
-                                if (!switchingProvider && p.id != currentProviderId) {
-                                    val only = p.models.singleOrNull()
-                                    if (only == null) targetProvider = p else onSelectProvider(p.id, only)
-                                }
-                            },
-                        )
-                    }
-                }
-            } else if (canSwitchProvider) {
-                Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+
+                    val missingProvider = currentProviderId != null && activeProvider == null
+                    val disabledProvider = activeProvider != null && !activeProvider.enabled
+                    if (missingProvider) {
+                        Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint) {
                             Text(
-                                "当前服务商：${when (engine.id) { "codex" -> "OpenAI 官方"; "claude" -> "Anthropic 官方"; "antigravity" -> "Google 官方"; else -> "Agent 自带配置" }}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = G.ink,
-                                fontWeight = FontWeight.Medium,
+                                "此会话的服务商不可用，请重新选择。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = G.danger,
+                                modifier = Modifier.padding(10.dp),
                             )
-                            Text("在「设置 → 服务商」添加并启用自定义服务商后，可在此随时切换。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        }
+                    } else if (disabledProvider) {
+                        Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.warningTint) {
+                            Text(
+                                "当前服务商「${activeProvider.name}」已停用，请在服务商页重新启用或切换为其他服务商。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = G.warning,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    val canSwitchProvider = engine == EngineKind.CODEX || engine == EngineKind.CLAUDE || AgentCatalog.find(engine.id)?.providerBridge != null
+                    if (canSwitchProvider && (providers.isNotEmpty() || currentProviderId != null)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionLabel("服务商")
+                            if (switchingProvider) {
+                                TagPill("切换中…", fg = G.accent, bg = G.accentContainer)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SelectableChip(
+                                text = when (engine.id) {
+                                    "codex" -> "OpenAI 官方"
+                                    "claude" -> "Anthropic 官方"
+                                    "antigravity" -> "Google 官方"
+                                    else -> "Agent 自带配置"
+                                },
+                                selected = activeProvider == null && currentProviderId == null,
+                                onClick = { if (!switchingProvider && currentProviderId != null) onSelectProvider(null, null) },
+                            )
+                            providers.forEach { p ->
+                                SelectableChip(
+                                    text = "${p.name} · ${p.displayTypeBadge()}",
+                                    selected = activeProvider?.id == p.id,
+                                    onClick = {
+                                        if (!switchingProvider && p.id != currentProviderId) {
+                                            val only = p.models.singleOrNull()
+                                            if (only == null) targetProvider = p else onSelectProvider(p.id, only)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    } else if (canSwitchProvider) {
+                        Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "当前服务商：${when (engine.id) { "codex" -> "OpenAI 官方"; "claude" -> "Anthropic 官方"; "antigravity" -> "Google 官方"; else -> "Agent 自带配置" }}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = G.ink,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text("在「设置 → 服务商」添加并启用自定义服务商后，可在此随时切换。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                }
+                            }
+                        }
+                    }
+
+                    optionsContent()
+
+                    if (engine == EngineKind.CODEX) {
+                        SectionLabel("操作审批")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val activeKey = when {
+                                codexApprovalPolicy == "never" -> "never"
+                                codexApprovalsReviewer == "auto_review" -> "auto_review"
+                                codexApprovalPolicy == "untrusted" -> "untrusted"
+                                else -> "on-request"
+                            }
+                            listOf(
+                                Triple("on-request", "按需审批", "on-request" to "user"),
+                                Triple("untrusted", "严格审批", "untrusted" to "user"),
+                                Triple("auto_review", "AI 自动审校", "on-request" to "auto_review"),
+                                Triple("never", "完全访问", "never" to "user"),
+                            ).forEach { (id, label, pair) ->
+                                SelectableChip(
+                                    text = label,
+                                    selected = activeKey == id,
+                                    onClick = { onSelectCodexApproval(pair.first, pair.second) },
+                                )
+                            }
+                        }
+                    } else if (engine == EngineKind.CLAUDE) {
+                        SectionLabel("权限模式")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "default" to "默认询问",
+                                "acceptEdits" to "自动允许编辑",
+                                "plan" to "计划模式",
+                                "auto" to "AI 自动审校",
+                                "bypassPermissions" to "完全访问",
+                            ).filter { (id, _) -> id != "auto" || supportsAutoMode }.forEach { (id, label) ->
+                                SelectableChip(
+                                    text = label,
+                                    selected = permissionMode == id,
+                                    onClick = { onSelectPermissionMode(id) },
+                                )
+                            }
+                        }
+                    } else if (engine.id == "antigravity") {
+                        SectionLabel("执行权限模式")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                "default" to "默认询问",
+                                "accept-edits" to "自动允许编辑",
+                                "auto" to "智能自动",
+                                "plan" to "计划模式",
+                                "bypass" to "完全访问",
+                            ).forEach { (id, label) ->
+                                SelectableChip(
+                                    text = label,
+                                    selected = permissionMode == id,
+                                    onClick = { onSelectPermissionMode(id) },
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SectionLabel("选择模型")
+                        Spacer(Modifier.weight(1f))
+                        if (activeProvider != null) {
+                            TagPill("手动输入 ID", fg = G.accent, bg = G.accentContainer, onClick = { onDismiss(); onManualModel() })
+                        }
+                    }
+                    if (uniqueModels.size > 5 || filter.isNotBlank()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            SearchBar(value = filter, onValueChange = { filter = it }, placeholder = "搜索模型 ID 或名称…")
+                            if (filter.isNotBlank()) {
+                                Text(
+                                    "${filtered.size} / ${uniqueModels.size}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = G.inkSubtle,
+                                    modifier = Modifier.align(Alignment.End),
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            optionsContent()
-
-            if (engine == EngineKind.CODEX) {
-                SectionLabel("操作审批")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val activeKey = when {
-                        codexApprovalPolicy == "never" -> "never"
-                        codexApprovalsReviewer == "auto_review" -> "auto_review"
-                        codexApprovalPolicy == "untrusted" -> "untrusted"
-                        else -> "on-request"
-                    }
-                    listOf(
-                        Triple("on-request", "按需审批", "on-request" to "user"),
-                        Triple("untrusted", "严格审批", "untrusted" to "user"),
-                        Triple("auto_review", "AI 自动审校", "on-request" to "auto_review"),
-                        Triple("never", "完全访问", "never" to "user"),
-                    ).forEach { (id, label, pair) ->
-                        SelectableChip(
-                            text = label,
-                            selected = activeKey == id,
-                            onClick = { onSelectCodexApproval(pair.first, pair.second) },
-                        )
-                    }
-                }
-            } else if (engine == EngineKind.CLAUDE) {
-                SectionLabel("权限模式")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "default" to "默认询问",
-                        "acceptEdits" to "自动允许编辑",
-                        "plan" to "计划模式",
-                        "auto" to "AI 自动审校",
-                        "bypassPermissions" to "完全访问",
-                    ).filter { (id, _) -> id != "auto" || supportsAutoMode }.forEach { (id, label) ->
-                        SelectableChip(
-                            text = label,
-                            selected = permissionMode == id,
-                            onClick = { onSelectPermissionMode(id) },
-                        )
-                    }
-                }
-            } else if (engine.id == "antigravity") {
-                SectionLabel("执行权限模式")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "default" to "默认询问",
-                        "accept-edits" to "自动允许编辑",
-                        "auto" to "智能自动",
-                        "plan" to "计划模式",
-                        "bypass" to "完全访问",
-                    ).forEach { (id, label) ->
-                        SelectableChip(
-                            text = label,
-                            selected = permissionMode == id,
-                            onClick = { onSelectPermissionMode(id) },
+            if (activeProvider == null) {
+                item(contentType = "engine_default") {
+                    CrispCard(
+                        padding = PaddingValues(0.dp),
+                        groupPosition = if (filtered.isEmpty()) CardGroupPos.SINGLE else CardGroupPos.FIRST,
+                    ) {
+                        ModelOptionRow(
+                            title = "引擎默认",
+                            subtitle = "跟随引擎当前默认模型",
+                            selected = currentModel == null,
+                            badge = null,
+                            onClick = { onSelectModel(null); onDismiss() },
                         )
                     }
                 }
             }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel("选择模型")
-                Spacer(Modifier.weight(1f))
-                if (activeProvider != null) {
-                    TagPill("手动输入 ID", fg = G.accent, bg = G.accentContainer, onClick = { onDismiss(); onManualModel() })
+            if (filtered.isEmpty()) {
+                item(contentType = "empty_models") {
+                    CrispCard(padding = PaddingValues(14.dp)) {
+                        Text(
+                            when {
+                                filter.isNotBlank() -> "未找到匹配的模型"
+                                activeProvider != null -> "暂无模型，请选择「手动输入 ID」"
+                                else -> "暂无模型，可使用引擎默认"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = G.inkMuted,
+                        )
+                    }
                 }
             }
-            if (models.size > 5) {
-                SearchBar(value = filter, onValueChange = { filter = it }, placeholder = "搜索模型 ID 或名称…")
-            }
-
-            CrispCard(padding = PaddingValues(0.dp)) {
-                if (activeProvider == null) {
-                    ModelOptionRow(
-                        title = "引擎默认",
-                        subtitle = "跟随引擎当前默认模型",
-                        selected = currentModel == null,
-                        badge = null,
-                        onClick = { onSelectModel(null); onDismiss() },
-                    )
-                    if (filtered.isNotEmpty()) Hairline()
+            itemsIndexed(filtered, key = { _, opt -> opt.id }, contentType = { _, _ -> "model" }) { index, opt ->
+                val position = when {
+                    activeProvider != null && filtered.size == 1 -> CardGroupPos.SINGLE
+                    index == filtered.lastIndex -> CardGroupPos.LAST
+                    activeProvider != null && index == 0 -> CardGroupPos.FIRST
+                    else -> CardGroupPos.MIDDLE
                 }
-                if (filtered.isEmpty() && activeProvider != null) {
-                    Text(
-                        if (filter.isBlank()) "暂无模型，请选择「手动输入 ID」" else "未找到匹配的模型",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = G.inkMuted,
-                        modifier = Modifier.padding(14.dp),
-                    )
-                }
-                filtered.take(visibleCount).forEachIndexed { idx, opt ->
+                CrispCard(padding = PaddingValues(0.dp), groupPosition = position) {
                     ModelOptionRow(
                         title = opt.label,
                         subtitle = opt.description.ifBlank { if (opt.id != opt.label) opt.id else "" },
@@ -1068,9 +1109,7 @@ fun ModelPickerSheet(
                         badge = if (opt.isDefault) "默认" else null,
                         onClick = { onSelectModel(opt.id); onDismiss() },
                     )
-                    if (idx < filtered.lastIndex) Hairline()
                 }
-                if (visibleCount < filtered.size) SecondaryPillButton("显示更多模型", onClick = { visibleCount += 40 })
             }
         }
     }

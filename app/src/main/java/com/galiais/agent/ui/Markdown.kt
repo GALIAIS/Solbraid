@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -931,6 +932,9 @@ fun CodeBlock(
     previewLabel: String = "预览",
     streaming: Boolean = false,
     streamStyle: String = STREAM_ANIM_SMOOTH_FADE,
+    copyText: String = code,
+    truncationNotice: String? = null,
+    onViewFull: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -979,9 +983,9 @@ fun CodeBlock(
                 }
                 val copyTint = if (copied) (if (palette.dark) Color(0xFF7EE787) else Color(0xFF116329)) else G.codeMuted
                 Row(
-                    modifier = Modifier.clip(D.shape(6.dp)).clickable {
+                    modifier = Modifier.clip(D.shape(6.dp)).clickable(role = Role.Button) {
                         scope.launch {
-                            clipboard.setClipEntry(ClipData.newPlainText("code", code).toClipEntry())
+                            clipboard.setClipEntry(ClipData.newPlainText("code", copyText).toClipEntry())
                             copied = true
                         }
                     }.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -990,7 +994,7 @@ fun CodeBlock(
                 ) {
                     Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = copyTint, modifier = Modifier.size(12.dp))
                     Text(
-                        if (copied) "已复制" else "复制",
+                        if (copied) "已复制" else if (truncationNotice != null) "复制全文" else "复制",
                         fontSize = 11.5.sp,
                         color = copyTint,
                         fontWeight = FontWeight.Medium,
@@ -998,6 +1002,31 @@ fun CodeBlock(
                 }
             }
             CodeContent(highlighted)
+            if (truncationNotice != null) {
+                val noticeColor = remember(palette) {
+                    ColorEngine.ensureTextContrast(palette.muted, palette.header, preferDarker = !palette.dark)
+                }
+                Hairline()
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(G.codeHeader)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(truncationNotice, fontSize = 11.sp, color = noticeColor, modifier = Modifier.weight(1f))
+                    if (onViewFull != null) {
+                        Text(
+                            "查看完整内容",
+                            fontSize = 11.sp,
+                            color = G.onAccent,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(D.shape(6.dp)).background(G.accent)
+                                .clickable(role = Role.Button, onClick = onViewFull)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

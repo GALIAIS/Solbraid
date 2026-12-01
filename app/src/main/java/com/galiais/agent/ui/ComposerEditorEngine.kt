@@ -441,9 +441,17 @@ internal fun ExpandedComposerDialog(
     onSend: () -> Unit,
     onOpenArtifact: (ChatArtifact) -> Unit,
     onDismiss: () -> Unit,
+    primaryActionLabel: String = "发送",
+    attachmentSummary: String? = null,
+    canEdit: Boolean = true,
 ) {
     val isPlain = settings.plainTextEditor
     var tab by remember(isPlain) { mutableIntStateOf(0) } // 0=编辑 1=实时预览
+    var clearedBackup by remember { mutableStateOf<TextFieldValue?>(null) }
+    LaunchedEffect(value.text) {
+        if (value.text.isNotEmpty()) clearedBackup = null
+    }
+    val dismissEditor = { clearedBackup = null; onDismiss() }
     val colors = G
     val overLimit = settings.editorPlainFallbackThreshold > 0 && value.text.length > settings.editorPlainFallbackThreshold
     val visualTransformation = remember(isPlain, settings.editorSyntaxHighlight, settings.renderMathFormulas, settings.editorPlainFallbackThreshold, colors) {
@@ -453,7 +461,7 @@ internal fun ExpandedComposerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissEditor,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             dismissOnClickOutside = false,
@@ -473,7 +481,7 @@ internal fun ExpandedComposerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    IconButton(onClick = onDismiss) {
+                    IconButton(onClick = dismissEditor) {
                         Icon(GaliaisIcons.Close, contentDescription = "关闭全屏编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
@@ -505,7 +513,18 @@ internal fun ExpandedComposerDialog(
                 }
                 Hairline()
 
-                if (!isPlain && tab == 0) {
+                attachmentSummary?.let { summary ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().background(G.accentContainer.copy(alpha = 0.45f)).padding(horizontal = 16.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
+                        Text(summary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                if (!isPlain && tab == 0 && canEdit) {
                     ComposerFormatToolbar(
                         value = value,
                         indentStr = settings.tabIndentString(),
@@ -528,8 +547,10 @@ internal fun ExpandedComposerDialog(
                         BasicTextField(
                             value = value,
                             onValueChange = { next ->
+                                clearedBackup = null
                                 onValueChange(if (!isPlain && settings.editorAutoPair) applyAutoPairEdit(value, next) else next)
                             },
+                            enabled = canEdit,
                             visualTransformation = visualTransformation,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = G.ink,
@@ -563,17 +584,26 @@ internal fun ExpandedComposerDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (isPlain) {
+                    if (isPlain && canEdit && clearedBackup == null) {
                         TagPill("插入缩进", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
                             onValueChange(wrapComposerSelection(value, settings.tabIndentString()))
                         })
                     }
-                    if (value.text.isNotEmpty()) {
-                        TagPill("清空", fg = G.danger, bg = G.dangerTint, onClick = { onValueChange(TextFieldValue("")) })
+                    if (value.text.isNotEmpty() && canEdit) {
+                        TagPill("清空", fg = G.danger, bg = G.dangerTint, onClick = {
+                            clearedBackup = value
+                            onValueChange(TextFieldValue(""))
+                        })
+                    }
+                    clearedBackup?.takeIf { canEdit }?.let { backup ->
+                        TagPill("已清空 · 撤销", fg = G.accent, bg = G.accentContainer, onClick = {
+                            clearedBackup = null
+                            onValueChange(backup)
+                        })
                     }
                     Spacer(Modifier.weight(1f))
-                    SecondaryPillButton("收起", onClick = onDismiss)
-                    PrimaryPillButton("发送", enabled = canSend, onClick = { onDismiss(); onSend() })
+                    SecondaryPillButton("收起", onClick = dismissEditor)
+                    PrimaryPillButton(primaryActionLabel, enabled = canSend, onClick = { dismissEditor(); onSend() })
                 }
             }
         }

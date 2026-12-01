@@ -23,6 +23,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -56,6 +58,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -98,6 +102,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -111,6 +117,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -129,6 +136,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -140,6 +148,11 @@ import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.CustomProvider
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.DiffHistoryCache
+import com.galiais.agent.engine.DraftAttachmentStore
+import com.galiais.agent.engine.DraftAttachmentSnapshot
+import com.galiais.agent.engine.DraftAttachments
+import com.galiais.agent.engine.PendingClaudeDocument
+import com.galiais.agent.engine.MessageImage
 import com.galiais.agent.engine.FileDiff
 import com.galiais.agent.engine.FuzzyMatch
 import com.galiais.agent.engine.ImageAttachment
@@ -161,6 +174,12 @@ import com.galiais.agent.ui.files.CodeEditorDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.util.Base64
+import java.util.UUID
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -222,7 +241,10 @@ fun ChatScreen(
     val composerFocus = remember(key) { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val attachments = remember(key.route) { mutableStateListOf<ImageAttachment>() }
-    var pendingFailedDoc by remember(key.route) { mutableStateOf<PendingClaudeDocument?>(null) }
+    var pendingDocument by remember(key.route) { mutableStateOf<PendingClaudeDocument?>(null) }
+    var pendingImagePreview by remember(key.route) { mutableStateOf<MessageImage?>(null) }
+    var draftAttachmentsLoaded by remember(key.route) { mutableStateOf(false) }
+    var sendingMessage by remember(key.route) { mutableStateOf(false) }
     var sendingDoc by remember(key.route) { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -233,6 +255,10 @@ fun ChatScreen(
     var revertingSingleFile by remember { mutableStateOf(false) }
     var showPreview by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf(false) }
+    var showMessageSearch by remember(key) { mutableStateOf(false) }
+    var messageSearchQuery by remember(key) { mutableStateOf("") }
+    var activeSearchMatchIdx by remember(key) { mutableIntStateOf(0) }
+    var searchNavigationRevision by remember(key) { mutableIntStateOf(0) }
     var showMentions by remember { mutableStateOf(false) }
     var showSlash by remember { mutableStateOf(false) }
     var showModelPopover by remember { mutableStateOf(false) }
@@ -245,6 +271,7 @@ fun ChatScreen(
     var editingTarget by remember(key) { mutableStateOf<TimelineItem.UserMessage?>(null) }
     var stashedDraftBeforeEdit by remember(key) { mutableStateOf<TextFieldValue?>(null) }
     var stashedAttachmentsBeforeEdit by remember(key) { mutableStateOf<List<ImageAttachment>>(emptyList()) }
+    var stashedDocumentBeforeEdit by remember(key) { mutableStateOf<PendingClaudeDocument?>(null) }
     var pendingEditConfirm by remember(key) { mutableStateOf<PendingEditResend?>(null) }
     var editRewindClaudeFiles by remember(key) { mutableStateOf(false) }
     var editSubmitting by remember(key) { mutableStateOf(false) }
@@ -288,6 +315,111 @@ fun ChatScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val files = remember { WorkspaceFiles(app.runtime, app.envSsh) }
+    val draftAttachmentStore = remember(context.cacheDir) { DraftAttachmentStore(File(context.cacheDir, "draft_attachments")) }
+    val draftPersistenceMutex = remember(key.route) { Mutex() }
+    var draftAttachmentSnapshot by remember(key.route) { mutableStateOf<DraftAttachmentSnapshot?>(null) }
+    val draftRevision = draftAttachmentSnapshot?.revision
+    var attachmentRouteMigrated by remember(key.route) { mutableStateOf(false) }
+    var attachmentScreenActive by remember(key.route) { mutableStateOf(true) }
+    androidx.compose.runtime.DisposableEffect(key.route) {
+        attachmentScreenActive = true
+        onDispose { attachmentScreenActive = false }
+    }
+
+    fun editableAttachments() = if (editingTarget != null) {
+        DraftAttachments(stashedAttachmentsBeforeEdit, stashedDocumentBeforeEdit)
+    } else DraftAttachments(attachments.toList(), pendingDocument)
+
+    fun applyAttachmentSnapshot(saved: DraftAttachmentSnapshot, baseline: DraftAttachments = draftAttachmentSnapshot?.attachments ?: DraftAttachments()) {
+        if (!attachmentScreenActive || attachmentRouteMigrated) return
+        // Preserve picker/removal changes made while IO was suspended, including during hydration.
+        val local = editableAttachments()
+        val previousIds = baseline.images.mapTo(hashSetOf()) { it.id }
+        val localIds = local.images.mapTo(hashSetOf()) { it.id }
+        val removedIds = previousIds - localIds
+        val images = (local.images.filter { it.id !in previousIds } + saved.attachments.images.filterNot { it.id in removedIds })
+            .distinctBy { it.id }.take(4)
+        val document = if (local.document != baseline.document) local.document else saved.attachments.document
+        if (editingTarget != null) {
+            stashedAttachmentsBeforeEdit = images
+            stashedDocumentBeforeEdit = document
+        } else {
+            attachments.clear()
+            attachments.addAll(images)
+            pendingDocument = document
+        }
+        draftAttachmentSnapshot = saved
+    }
+
+    suspend fun persistDraftAttachments() = withContext(NonCancellable) {
+        draftPersistenceMutex.withLock {
+            while (draftAttachmentsLoaded && attachmentScreenActive && !attachmentRouteMigrated) {
+                val baseline = draftAttachmentSnapshot ?: return@withLock
+                val local = editableAttachments()
+                if (local == baseline.attachments) return@withLock
+                val saved = withContext(Dispatchers.IO) {
+                    draftAttachmentStore.setPersistenceEnabled(key.route, app.settings.state.value.keepUnsentDrafts)
+                    draftAttachmentStore.save(key.route, local.images, local.document, expectedRevision = baseline.revision)
+                }
+                applyAttachmentSnapshot(saved, if (saved.attachments == local) local else baseline.attachments)
+                if (saved.revision == baseline.revision && saved.attachments != local) return@withLock
+            }
+        }
+    }
+
+    LaunchedEffect(key.route, settings.keepUnsentDrafts) {
+        draftPersistenceMutex.withLock {
+            val saved = withContext(Dispatchers.IO) {
+                draftAttachmentStore.setPersistenceEnabled(key.route, app.settings.state.value.keepUnsentDrafts)
+            }
+            applyAttachmentSnapshot(saved)
+            draftAttachmentsLoaded = true
+        }
+        draftAttachmentStore.revisions(key.route).collect { revision ->
+            draftPersistenceMutex.withLock {
+                if (!attachmentRouteMigrated && revision > (draftAttachmentSnapshot?.revision ?: -1L)) {
+                    val saved = withContext(Dispatchers.IO) { draftAttachmentStore.snapshot(key.route) }
+                    applyAttachmentSnapshot(saved)
+                }
+            }
+        }
+    }
+    LaunchedEffect(key.route, draftAttachmentsLoaded, attachments.toList(), pendingDocument, stashedAttachmentsBeforeEdit, stashedDocumentBeforeEdit, draftRevision) {
+        if (!draftAttachmentsLoaded) return@LaunchedEffect
+        try { persistDraftAttachments() }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { app.conversations.notify("保存附件草稿失败：${error.message ?: "请重试"}") }
+    }
+
+    suspend fun beginAttachmentSend(operationId: String, images: List<ImageAttachment>, document: PendingClaudeDocument?) = withContext(NonCancellable) {
+        persistDraftAttachments()
+        draftPersistenceMutex.withLock {
+            val baseline = editableAttachments()
+            val saved = withContext(Dispatchers.IO) { draftAttachmentStore.beginSend(key.route, operationId, images, document) }
+            applyAttachmentSnapshot(saved, baseline)
+        }
+    }
+
+    suspend fun completeAttachmentSend(route: String, operationId: String, failedImages: List<ImageAttachment> = emptyList(), failedDoc: PendingClaudeDocument? = null) = withContext(NonCancellable) {
+        draftPersistenceMutex.withLock {
+            val saved = withContext(NonCancellable + Dispatchers.IO) {
+                draftAttachmentStore.completeSend(route, operationId, failedImages, failedDoc)
+            }
+            if (route == key.route) applyAttachmentSnapshot(saved)
+        }
+    }
+
+    suspend fun migrateDraftAttachments(replacementKey: ConversationKey) = withContext(NonCancellable) {
+        if (replacementKey == key) return@withContext
+        persistDraftAttachments()
+        draftPersistenceMutex.withLock {
+            withContext(NonCancellable + Dispatchers.IO) {
+                draftAttachmentStore.setPersistenceEnabled(replacementKey.route, app.settings.state.value.keepUnsentDrafts)
+                draftAttachmentStore.migrateRoute(key.route, replacementKey.route)
+            }
+            attachmentRouteMigrated = true
+        }
+    }
 
     fun replaceDraft(text: String) {
         draftValue = TextFieldValue(text, selection = TextRange(text.length))
@@ -302,34 +434,29 @@ fun ChatScreen(
         })
     }
 
+    fun recoverSubmittedText(original: TextFieldValue) {
+        if (!attachmentScreenActive) {
+            val pending = app.conversations.state(key)?.unsentMessage
+            val recovered = listOf(original.text, pending?.text.orEmpty()).filter { it.isNotBlank() }.distinct().joinToString("\n\n")
+            app.conversations.keepComposerForSwitch(key, recovered, pending?.attachments.orEmpty())
+        } else if (editingTarget != null) {
+            val existing = stashedDraftBeforeEdit?.text.orEmpty()
+            val recovered = listOf(original.text, existing).filter { it.isNotBlank() }.distinct().joinToString("\n\n")
+            stashedDraftBeforeEdit = TextFieldValue(recovered, TextRange(recovered.length))
+            app.settings.setConversationDraft(key.route, recovered)
+        } else {
+            if (draftValue.text.isEmpty()) draftValue = original else restoreDraft(original.text)
+            app.settings.setConversationDraft(key.route, draftValue.text)
+        }
+    }
+
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         if (attachments.size >= 4) { app.conversations.notify("单条消息最多附带 4 张图片"); return@rememberLauncherForActivityResult }
         scope.launch {
             val loaded = try { loadScaledImageAttachment(context, uri) } catch (_: Exception) { null }
             if (loaded == null) app.conversations.notify("无法读取图片，或处理后的图片超过 3 MB")
-            else attachments.add(loaded)
-        }
-    }
-
-    fun sendDocumentWithRecovery(doc: PendingClaudeDocument) {
-        if (sendingDoc) return
-        val prompt = draft.trim()
-        draftValue = TextFieldValue("")
-        sendingDoc = true
-        scope.launch {
-            try {
-                app.conversations.sendClaudeDocumentNow(key, prompt, doc.name, doc.mimeType, doc.data, doc.isPdf)
-                pendingFailedDoc = null
-            } catch (cancel: CancellationException) {
-                throw cancel
-            } catch (err: Exception) {
-                if (prompt.isNotEmpty()) restoreDraft(prompt)
-                pendingFailedDoc = doc
-                app.conversations.notify("发送文档失败：${err.message ?: "请重试"}")
-            } finally {
-                sendingDoc = false
-            }
+            else if (attachments.size < 4) attachments.add(loaded)
         }
     }
 
@@ -340,12 +467,15 @@ fun ChatScreen(
             if (doc == null) {
                 app.conversations.notify("无法读取文档，或大小超过限制（PDF ≤5MB，文本 ≤512KB）")
             } else {
-                sendDocumentWithRecovery(PendingClaudeDocument(doc.name, doc.mimeType, doc.data, doc.isPdf))
+                pendingDocument = PendingClaudeDocument(doc.name, doc.mimeType, doc.data, doc.isPdf)
             }
         }
     }
 
     val activeProvider = settings.provider(state?.providerId)
+    val providerDeleted = state?.providerId != null && activeProvider == null
+    val providerDisabled = activeProvider?.enabled == false
+    val topBarStatus = computeChatTopBarStatus(state?.running == true, requests.isNotEmpty(), providerDeleted, providerDisabled)
     val fileEdits = remember(state?.items) {
         state?.items?.filterIsInstance<TimelineItem.FileEdit>()?.filter { it.status == com.galiais.agent.engine.ItemStatus.COMPLETED }?.flatMap { it.changes }.orEmpty()
     }
@@ -414,6 +544,28 @@ fun ChatScreen(
     val overviewEdits = remember(inspectedEarlierEdits, fileEdits) { inspectedEarlierEdits + fileEdits }
     val cwd = state?.summary?.cwd
     val needsTrust = key.engine == EngineKind.CLAUDE && cwd != null && cwd !in settings.trustedProjects
+    val pluginDriverMissing = remember(key.engine.id, hostPlugins) {
+        AgentCatalog.find(key.engine.id) == null && !app.conversations.hub.isInstalled(key.engine.id)
+    }
+    val isRunning = state?.running == true
+    val canSteerMode = isRunning && key.engine == EngineKind.CODEX && state.activeTurnId != null
+    val composerState = computeComposerState(
+        pluginDriverMissing = pluginDriverMissing,
+        runtimeReady = runtime.ready,
+        sessionLoaded = state?.loaded == true && draftAttachmentsLoaded,
+        needsTrust = needsTrust,
+        providerDeleted = providerDeleted,
+        providerDisabled = providerDisabled,
+        awaitingApproval = requests.isNotEmpty(),
+        reverting = state?.reverting == true,
+        running = isRunning,
+        canSteerMode = canSteerMode,
+        editingPreviousMessage = editingTarget != null,
+        hasText = draft.isNotBlank(),
+        hasImages = attachments.isNotEmpty(),
+        hasDocument = pendingDocument != null,
+        submitting = editSubmitting || sendingDoc || sendingMessage,
+    )
 
     LaunchedEffect(key) {
         val initial = app.conversations.consumeInitialDraft(key)
@@ -429,12 +581,22 @@ fun ChatScreen(
         delay(280)
         app.settings.setConversationDraft(key.route, draft)
     }
-    LaunchedEffect(key, state?.unsentMessage?.id) {
+    LaunchedEffect(key, state?.unsentMessage?.id, sendingMessage, draftAttachmentsLoaded) {
+        if (sendingMessage || !draftAttachmentsLoaded) return@LaunchedEffect
         val failed = state?.unsentMessage ?: return@LaunchedEffect
-        restoreDraft(failed.text)
-        val existingIds = attachments.map { it.id }.toSet()
-        attachments.addAll(failed.attachments.filter { it.id !in existingIds })
-        app.conversations.clearUnsentMessage(key, failed.id)
+        recoverSubmittedText(TextFieldValue(failed.text))
+        if (editingTarget != null) {
+            stashedAttachmentsBeforeEdit = (stashedAttachmentsBeforeEdit + failed.attachments).distinctBy { it.id }.take(4)
+        } else {
+            val existingIds = attachments.map { it.id }.toSet()
+            attachments.addAll(failed.attachments.filter { it.id !in existingIds }.take((4 - attachments.size).coerceAtLeast(0)))
+        }
+        try {
+            persistDraftAttachments()
+            app.conversations.clearUnsentMessage(key, failed.id)
+        } catch (error: Exception) {
+            app.conversations.notify("恢复附件草稿失败：${error.message ?: "请重试"}")
+        }
     }
     LaunchedEffect(key, state?.revertedMessage?.id, state?.loaded, runtime.ready) {
         val restored = state?.revertedMessage ?: return@LaunchedEffect
@@ -486,9 +648,9 @@ fun ChatScreen(
 
     var visibleTurnLimit by remember(key) { mutableIntStateOf(com.galiais.agent.engine.HISTORY_PAGE_TURNS) }
     val items = state?.items.orEmpty()
-    val firstVisible = remember(items, visibleTurnLimit) {
+    val firstVisible = remember(items, visibleTurnLimit, showMessageSearch) {
         var remaining = visibleTurnLimit
-        items.indexOfLast { it is TimelineItem.UserMessage && --remaining == 0 }.coerceAtLeast(0)
+        if (showMessageSearch) 0 else items.indexOfLast { it is TimelineItem.UserMessage && --remaining == 0 }.coerceAtLeast(0)
     }
     val turnBlockCache = remember(key) { TurnBlockIncrementalCache() }
     val turnBlocks by rememberRetainedBackgroundValue(emptyList<TurnBlock>(), key, items, firstVisible, state?.turnDurations, state?.running) {
@@ -496,6 +658,15 @@ fun ChatScreen(
         turnBlockCache.group(items.subList(firstVisible, items.size), state?.turnDurations.orEmpty(), state?.running == true, checkCancelled = { context.ensureActive() })
     }
     val latestTurnBlocks by rememberUpdatedState(turnBlocks)
+    val messageSearchMatches by produceState<List<ChatSearchMatch>>(emptyList(), turnBlocks, messageSearchQuery, showMessageSearch) {
+        value = if (!showMessageSearch || messageSearchQuery.isBlank()) emptyList()
+        else withContext(Dispatchers.Default) { findTurnSearchMatches(turnBlocks, messageSearchQuery) }
+    }
+    LaunchedEffect(messageSearchMatches.size) {
+        activeSearchMatchIdx = activeSearchMatchIdx.coerceIn(0, (messageSearchMatches.size - 1).coerceAtLeast(0))
+    }
+    val searchingMessages by rememberUpdatedState(showMessageSearch && messageSearchQuery.isNotBlank())
+    BackHandler(enabled = showMessageSearch) { showMessageSearch = false }
     val hasLocalHistory by rememberUpdatedState(firstVisible > 0)
     val hasMoreHistory = hasLocalHistory || hasEarlierHistory
     val latestHasMoreHistory by rememberUpdatedState(hasMoreHistory)
@@ -717,7 +888,7 @@ fun ChatScreen(
     LaunchedEffect(key, list) {
         snapshotFlow { !list.isScrollInProgress && !list.canScrollForward && list.canScrollBackward }
             .collect { atBottom ->
-                if (atBottom && !latestLoadingEarlier) followLatest = true
+                if (atBottom && !latestLoadingEarlier && !searchingMessages) followLatest = true
             }
     }
 
@@ -782,7 +953,7 @@ fun ChatScreen(
             val addedAtTail = totalCount > lastTotalCount && tailId != null && tailId != lastTailId
             lastTotalCount = totalCount
             lastTailId = tailId
-            if (!initialPositioned || !settings.autoScroll || !followLatest || list.isScrollInProgress || totalCount <= 0) return@collect
+            if (!initialPositioned || searchingMessages || !settings.autoScroll || !followLatest || list.isScrollInProgress || totalCount <= 0) return@collect
             if (!currentRunning && !addedAtTail && !inSettleWindow) return@collect
             val lastIdx = totalCount - 1
             if (lastVis == null || lastVis.first < lastIdx) {
@@ -941,14 +1112,17 @@ fun ChatScreen(
     }
 
     fun beginEditMessage(target: TimelineItem.UserMessage) {
+        if (sendingMessage || sendingDoc || editSubmitting) return
         if (editingTarget == null) {
             stashedDraftBeforeEdit = draftValue
             stashedAttachmentsBeforeEdit = attachments.toList()
+            stashedDocumentBeforeEdit = pendingDocument
         }
         editingTarget = target
         pendingEditConfirm = null
         editRewindClaudeFiles = false
         attachments.clear()
+        pendingDocument = null
         replaceDraft(target.text)
         composerFocus.requestFocus()
         keyboard?.show()
@@ -957,6 +1131,8 @@ fun ChatScreen(
     fun cancelEditMode() {
         val restoreDraftVal = stashedDraftBeforeEdit
         val restorePics = stashedAttachmentsBeforeEdit
+        pendingDocument = stashedDocumentBeforeEdit
+        stashedDocumentBeforeEdit = null
         editingTarget = null
         pendingEditConfirm = null
         editRewindClaudeFiles = false
@@ -973,31 +1149,80 @@ fun ChatScreen(
     }
 
     fun executeEditAndResend(req: PendingEditResend, rewindFiles: Boolean) {
+        val retainedDraft = if (editingTarget != null) stashedDraftBeforeEdit ?: TextFieldValue() else draftValue
+        val retainedAttachments = editableAttachments()
+        pendingDocument = retainedAttachments.document
+        stashedDocumentBeforeEdit = null
         editingTarget = null
         pendingEditConfirm = null
         editRewindClaudeFiles = false
         stashedDraftBeforeEdit = null
         stashedAttachmentsBeforeEdit = emptyList()
         followLatest = true
-        replaceDraft("")
-        app.settings.setConversationDraft(key.route, "")
+        draftValue = retainedDraft
+        app.settings.setConversationDraft(key.route, retainedDraft.text)
         attachments.clear()
+        attachments.addAll(retainedAttachments.images)
         editSubmitting = true
-        app.conversations.editAndResend(
-            key = key,
-            userMessageId = req.target.id,
-            newText = req.newText,
-            attachments = req.attachments,
-            rewindClaudeFiles = rewindFiles,
-            onMigrated = onReplaceConversation,
-            onFailedBeforeSend = {
-                editingTarget = req.target
-                replaceDraft(req.newText)
-                attachments.clear()
-                attachments.addAll(req.attachments)
-            },
-            onFinished = { editSubmitting = false },
-        )
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            // The repository owns the resend job. Finish its handoff even if this screen closes.
+            withContext(NonCancellable) {
+                val operationId = UUID.randomUUID().toString()
+                var replacementKey = key
+                var beganSend = false
+                var delivered = false
+                var failedBeforeSend = false
+                try {
+                    beginAttachmentSend(operationId, req.attachments, null)
+                    beganSend = true
+                    val sendJob = app.conversations.editAndResend(
+                        key = key,
+                        userMessageId = req.target.id,
+                        newText = req.newText,
+                        attachments = req.attachments,
+                        rewindClaudeFiles = rewindFiles,
+                        onMigrated = { replacementKey = it },
+                        onFailedBeforeSend = { failedBeforeSend = true },
+                    )
+                    sendJob.join()
+                    delivered = !sendJob.isCancelled && !failedBeforeSend && app.conversations.state(replacementKey)?.unsentMessage == null
+                } catch (cancel: CancellationException) {
+                    failedBeforeSend = replacementKey == key
+                } catch (error: Exception) {
+                    failedBeforeSend = replacementKey == key
+                    app.conversations.notify("编辑重发失败：${error.message ?: "请重试"}")
+                } finally {
+                    try {
+                        if (beganSend) completeAttachmentSend(key.route, operationId, failedImages = if (delivered) emptyList() else req.attachments)
+                        if (replacementKey != key) {
+                            // Commit both stashed images and the document before retiring the route.
+                            migrateDraftAttachments(replacementKey)
+                            val nextDraft = if (delivered) draftValue.text else listOf(req.newText, draftValue.text).filter { it.isNotBlank() }.distinct().joinToString("\n\n")
+                            app.settings.setConversationDraft(key.route, "")
+                            app.settings.setConversationDraft(replacementKey.route, nextDraft)
+                            app.conversations.putInitialDraft(replacementKey, nextDraft)
+                            onReplaceConversation(replacementKey)
+                        } else if (failedBeforeSend && attachmentScreenActive) {
+                            stashedDraftBeforeEdit = draftValue
+                            stashedAttachmentsBeforeEdit = attachments.filterNot { image -> req.attachments.any { it.id == image.id } }
+                            stashedDocumentBeforeEdit = pendingDocument
+                            pendingDocument = null
+                            editingTarget = req.target
+                            replaceDraft(req.newText)
+                            attachments.clear()
+                            attachments.addAll(req.attachments)
+                        } else if (!delivered) {
+                            recoverSubmittedText(TextFieldValue(req.newText))
+                        }
+                    } catch (error: Exception) {
+                        app.conversations.notify("恢复附件草稿失败：${error.message ?: "请重试"}")
+                    } finally {
+                        editSubmitting = false
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+        }
     }
 
     fun triggerRegenerate(target: TimelineItem.UserMessage) {
@@ -1023,10 +1248,67 @@ fun ChatScreen(
         }
     }
 
+    fun sendComposerDraft(doc: PendingClaudeDocument? = null, steerTurnId: String? = null) {
+        val originalDraft = draftValue
+        val text = originalDraft.text.trim()
+        val pics = if (doc == null) attachments.toList() else emptyList()
+        val operationId = UUID.randomUUID().toString()
+        sendingDoc = doc != null
+        sendingMessage = doc == null
+        followLatest = true
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var beganSend = false
+            var delivered = false
+            var failedMessageId: String? = null
+            try {
+                beginAttachmentSend(operationId, pics, doc)
+                beganSend = true
+                currentCoroutineContext().ensureActive()
+                if (draftValue == originalDraft) replaceDraft("")
+                app.settings.setConversationDraft(key.route, draftValue.text)
+                if (doc != null) {
+                    app.conversations.sendClaudeDocumentNow(key, text, doc.name, doc.mimeType, doc.data, doc.isPdf)
+                    delivered = true
+                    if (attachments.isNotEmpty()) app.conversations.notify("文档已发送，图片已保留在草稿中，可在下一条消息发送")
+                } else {
+                    val sendJob = if (steerTurnId != null) app.conversations.steer(key, steerTurnId, text, pics)
+                        else app.conversations.send(key, text, pics)
+                    sendJob.join()
+                    if (sendJob.isCancelled) throw CancellationException("发送已取消")
+                    val failed = app.conversations.state(key)?.unsentMessage
+                    // Leave any unrelated recovery for the observer above to consume.
+                    failedMessageId = failed?.takeIf { it.text == text && it.attachments == pics }?.id
+                    delivered = failed == null
+                }
+            } catch (cancel: CancellationException) {
+                // join() does not throw for a cancelled repository job; the check above does.
+                // Propagate cancellation only when this screen's coroutine was also cancelled.
+                currentCoroutineContext().ensureActive()
+            } catch (error: Exception) {
+                app.conversations.notify("发送失败：${error.message ?: "请重试"}")
+            } finally {
+                withContext(NonCancellable) {
+                    try {
+                        if (!delivered && beganSend) recoverSubmittedText(originalDraft)
+                        if (beganSend) completeAttachmentSend(
+                            key.route, operationId,
+                            failedImages = if (delivered) emptyList() else pics,
+                            failedDoc = doc.takeUnless { delivered },
+                        )
+                        if (attachmentScreenActive) failedMessageId?.let { app.conversations.clearUnsentMessage(key, it) }
+                    } catch (error: Exception) {
+                        app.conversations.notify("恢复附件草稿失败：${error.message ?: "请重试"}")
+                    }
+                    sendingMessage = false
+                    sendingDoc = false
+                }
+            }
+        }
+    }
+
     fun submitMessage() {
-        if (requests.isNotEmpty()) return
+        if (!composerState.canSendPrimary || sendingDoc || sendingMessage) return
         val text = draft.trim()
-        if (text.isEmpty() && attachments.isEmpty()) return
         val pics = attachments.toList()
         val activeEdit = editingTarget
         if (activeEdit != null) {
@@ -1047,24 +1329,13 @@ fun ChatScreen(
             }
             return
         }
-        followLatest = true
-        replaceDraft("")
-        app.settings.setConversationDraft(key.route, "")
-        attachments.clear()
-        app.conversations.send(key, text, pics)
+        sendComposerDraft(doc = pendingDocument)
     }
 
     fun submitSteer() {
-        if (requests.isNotEmpty()) return
+        if (!composerState.canSendPrimary || composerState.primaryAction != ComposerPrimaryAction.STEER || sendingMessage) return
         val expectedTurnId = state?.activeTurnId ?: return
-        val text = draftValue.text.trim()
-        if (text.isEmpty() && attachments.isEmpty()) return
-        val pics = attachments.toList()
-        followLatest = true
-        replaceDraft("")
-        app.settings.setConversationDraft(key.route, "")
-        attachments.clear()
-        app.conversations.steer(key, expectedTurnId, text, pics)
+        sendComposerDraft(steerTurnId = expectedTurnId)
     }
 
     fun copyMarkdownArchive() {
@@ -1221,26 +1492,31 @@ fun ChatScreen(
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
                                 }
-                                when {
-                                    state?.providerId != null && activeProvider == null -> Text(
+                                when (topBarStatus) {
+                                    ChatTopBarStatus.PROVIDER_DELETED -> Text(
                                         "服务商已删",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = G.danger,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
-                                    activeProvider != null && !activeProvider.enabled -> Text(
+                                    ChatTopBarStatus.PROVIDER_DISABLED -> Text(
                                         "已停用",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = G.warning,
                                         maxLines = 1,
                                         softWrap = false,
                                     )
-                                }
-                                if (state?.running == true) {
-                                    val fallbackTurnStart = remember(key, state.running) { System.currentTimeMillis() }
-                                    PulsingDot(agentAccent(key.engine), size = 5.5.dp)
-                                    ElapsedTimerText(state.turnStartedAt ?: fallbackTurnStart)
+                                    ChatTopBarStatus.AWAITING_APPROVAL -> {
+                                        Box(Modifier.size(5.5.dp).background(G.warning, CircleShape))
+                                        Text("等待确认", style = MaterialTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
+                                    }
+                                    ChatTopBarStatus.RUNNING -> {
+                                        val fallbackTurnStart = remember(key, state?.running) { System.currentTimeMillis() }
+                                        PulsingDot(agentAccent(key.engine), size = 5.5.dp)
+                                        ElapsedTimerText(state?.turnStartedAt ?: fallbackTurnStart)
+                                    }
+                                    ChatTopBarStatus.IDLE -> Unit
                                 }
                             }
                         }
@@ -1286,6 +1562,34 @@ fun ChatScreen(
                         IconButton(onClick = { showInfo = true }) {
                             Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
                         }
+                    }
+                    if (showMessageSearch) {
+                        ChatMessageSearchBar(
+                            query = messageSearchQuery,
+                            matchCount = messageSearchMatches.size,
+                            snippet = messageSearchMatches.getOrNull(activeSearchMatchIdx)?.snippet,
+                            activeIndex = activeSearchMatchIdx,
+                            onQueryChange = {
+                                messageSearchQuery = it
+                                activeSearchMatchIdx = 0
+                                if (it.isNotBlank()) followLatest = false
+                            },
+                            onPrevious = {
+                                if (messageSearchMatches.isNotEmpty()) {
+                                    followLatest = false
+                                    activeSearchMatchIdx = (activeSearchMatchIdx - 1 + messageSearchMatches.size) % messageSearchMatches.size
+                                    searchNavigationRevision++
+                                }
+                            },
+                            onNext = {
+                                if (messageSearchMatches.isNotEmpty()) {
+                                    followLatest = false
+                                    activeSearchMatchIdx = (activeSearchMatchIdx + 1) % messageSearchMatches.size
+                                    searchNavigationRevision++
+                                }
+                            },
+                            onClose = { showMessageSearch = false },
+                        )
                     }
                     val readingHistory = state == null || (!state.loaded && state.historyError == null)
                     HeaderProgressSlot(runtime.ready && (readingHistory || state.reverting || editSubmitting))
@@ -1558,6 +1862,9 @@ fun ChatScreen(
                         composerBottomPadDp = composerBottomPadDp,
                         isEmptyConversation = state?.loaded == true && state.historyCursor == null && state.items.isEmpty() && requests.isEmpty(),
                         showAllLoadedCap = showAllLoadedCap,
+                        searchMatch = if (showMessageSearch && initialPositioned) messageSearchMatches.getOrNull(activeSearchMatchIdx) else null,
+                        searchQuery = messageSearchQuery,
+                        searchNavigationRevision = searchNavigationRevision,
                         engine = key.engine,
                         cwd = cwd,
                         starterPrompts = starterPrompts,
@@ -1744,1089 +2051,1083 @@ fun ChatScreen(
                     }
 
                     // Measure approvals, plan and composer together so messages remain above the dock.
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged {
-                                dockHeightPx = it.height
-                                if (it.height > 0 && requests.isEmpty() && !showLivePlan) {
-                                    lastKnownChatDockHeightPx = it.height
-                                }
-                            },
-                    ) {
-                        AnimatedVisibility(
-                            visible = requests.isNotEmpty(),
-                            modifier = Modifier.weight(1f, fill = false),
-                            enter = GaliaisMotion.popoverEnter,
-                            exit = GaliaisMotion.popoverExit,
-                        ) {
-                            DockedApprovalPanel(
-                                requests = requests,
-                                modifier = Modifier.testTag("chat-approval"),
-                                onDecision = { req, dec -> app.conversations.resolve(req, dec) },
-                                onOpenArtifact = { art -> studioArtifact = art },
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val dockBudget = remember(maxHeight, requests.isNotEmpty(), state != null && showLivePlan) {
+                            computeApprovalDockBudget(
+                                availableHeightDp = if (maxHeight != Dp.Unspecified && maxHeight.value.isFinite()) maxHeight.value else 0f,
+                                hasRequests = requests.isNotEmpty(),
+                                hasLivePlan = state != null && showLivePlan,
                             )
                         }
-
-                        if (state != null && showLivePlan) {
-                            androidx.compose.runtime.key(key) {
-                                PlanChecklistCard(
-                                    steps = state.plan,
-                                    explanation = state.planExplanation,
-                                    focusText = state.focusText,
-                                    executing = state.running && requests.isEmpty(),
-                                    awaitingApproval = requests.isNotEmpty(),
-                                    compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
-                                    modifier = Modifier.testTag("chat-plan").padding(horizontal = 14.dp, vertical = 4.dp),
-                                )
-                            }
-                        }
-
-                        // 浮层输入框（透明外框容器，四周圆角与底部导航安全区透出画布与滚动消息）
-                        val composerColors = G
-                        val composerVisualTransformation = remember(
-                            settings.plainTextEditor,
-                            settings.editorSyntaxHighlight,
-                            settings.renderMathFormulas,
-                            settings.editorPlainFallbackThreshold,
-                            composerColors,
-                        ) {
-                            if (!settings.plainTextEditor && settings.editorSyntaxHighlight) {
-                                ComposerRichVisualTransformation(
-                                    colors = composerColors,
-                                    renderMath = settings.renderMathFormulas,
-                                    fallbackThreshold = settings.editorPlainFallbackThreshold,
-                                )
-                            } else VisualTransformation.None
-                        }
-                        Column(Modifier.fillMaxWidth().testTag("chat-composer")) {
-                            // Codex Guardian 自动审校拦截一键单次放行横幅
-                            state?.guardianDenied?.let { denied ->
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-                                    shape = D.shape(10.dp),
-                                    color = G.warningTint,
-                                    border = BorderStroke(0.75.dp, G.warning.copy(alpha = 0.45f)),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                "Guardian 拦截：${denied.summary}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = G.warning,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            denied.rationale?.let { rat ->
-                                                Text(rat, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            }
-                                        }
-                                        TagPill("单次放行", fg = G.onAccent, bg = G.warning, onClick = {
-                                            scope.launch {
-                                                runCatching { app.conversations.codex.approveGuardianDeniedAction(key, denied.reviewId) }
-                                                    .onSuccess { app.conversations.notify("已单次放行被 Guardian 拦截的操作") }
-                                                    .onFailure { app.conversations.notify("放行失败：${it.message}") }
-                                            }
-                                        })
-                                        TagPill("忽略", fg = G.inkMuted, bg = G.surface, onClick = {
-                                            app.conversations.update(key) { it.copy(guardianDenied = null) }
-                                        })
-                                    }
-                                }
-                            }
-                            // 活跃目标 / Codex 原生队列 / Claude 后台任务与 Ctrl+B / 下一条提示词预测快捷栏
-                            val hasGoal = !state?.activeGoal.isNullOrBlank()
-                            val queueCount = state?.queuedSubmissions?.size ?: 0
-                            val activeClaudeBgCount = if (key.engine == EngineKind.CLAUDE) {
-                                state?.backgroundTasks?.count { it.status == "running" || it.status == "in_progress" } ?: 0
-                            } else 0
-                            val showClaudeBg = key.engine == EngineKind.CLAUDE && state?.running == true
-                            val showPred = draft.isBlank() && state?.running != true && !state?.nextPromptPrediction.isNullOrBlank()
-                            if (hasGoal || queueCount > 0 || activeClaudeBgCount > 0 || showClaudeBg || showPred) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    if (hasGoal) {
-                                        TagPill(
-                                            text = "目标：${state.activeGoal.orEmpty().take(24)}",
-                                            fg = G.accent,
-                                            bg = G.accentContainer,
-                                            onClick = { showMemoryGoalSheet = true },
-                                        )
-                                    }
-                                    if (queueCount > 0) {
-                                        TagPill(
-                                            text = "队列中 $queueCount 条",
-                                            fg = G.codex,
-                                            bg = G.surfaceSubtle,
-                                            onClick = { showQueueTasksSheet = true },
-                                        )
-                                    }
-                                    if (activeClaudeBgCount > 0) {
-                                        TagPill(
-                                            text = "后台任务 $activeClaudeBgCount",
-                                            fg = G.claude,
-                                            bg = G.claudeTint,
-                                            onClick = { showQueueTasksSheet = true },
-                                        )
-                                    }
-                                    if (showClaudeBg) {
-                                        TagPill(
-                                            text = "转入后台 (Ctrl+B)",
-                                            fg = G.claude,
-                                            bg = G.surfaceSubtle,
-                                            onClick = {
-                                                scope.launch {
-                                                    runCatching { app.conversations.claude.backgroundTasks(key) }
-                                                        .onSuccess { moved ->
-                                                            app.conversations.notify(if (moved) "已将前景任务转入后台" else "当前无阻塞前景任务")
-                                                        }
-                                                        .onFailure { app.conversations.notify("转入后台失败：${it.message}") }
-                                                }
-                                            },
-                                        )
-                                    }
-                                    if (showPred) {
-                                        val predText = state.nextPromptPrediction.orEmpty()
-                                        TagPill(
-                                            text = "建议：${predText.take(28)}",
-                                            fg = G.inkMuted,
-                                            bg = G.surfaceSubtle,
-                                            onClick = {
-                                                replaceDraft(predText)
-                                                composerFocus.requestFocus()
-                                            },
-                                        )
-                                    }
-                                }
-                            }
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.48f to Color.Transparent,
-                                        0.84f to G.canvas.copy(alpha = 0.82f),
-                                        1.0f to G.canvas,
-                                    ),
+                                .onSizeChanged {
+                                    dockHeightPx = it.height
+                                    if (it.height > 0 && requests.isEmpty() && !showLivePlan) {
+                                        lastKnownChatDockHeightPx = it.height
+                                    }
+                                },
+                        ) {
+                            AnimatedVisibility(
+                                visible = requests.isNotEmpty(),
+                                modifier = Modifier.weight(1f, fill = false),
+                                enter = GaliaisMotion.popoverEnter,
+                                exit = GaliaisMotion.popoverExit,
+                            ) {
+                                DockedApprovalPanel(
+                                    requests = requests,
+                                    modifier = Modifier.testTag("chat-approval"),
+                                    onDecision = { req, dec -> app.conversations.resolve(req, dec) },
+                                    onOpenArtifact = { art -> studioArtifact = art },
                                 )
-                                .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
-                        ) {
-                val pluginDriverMissing = remember(key.engine.id, hostPlugins) {
-                    AgentCatalog.find(key.engine.id) == null && !app.conversations.hub.isInstalled(key.engine.id)
-                }
-                val inputEnabled = runtime.ready && state?.loaded == true && !needsTrust && !pluginDriverMissing
-                val isRunning = state?.running == true
-                val canSteerMode = inputEnabled && requests.isEmpty() && isRunning && key.engine == EngineKind.CODEX && state.activeTurnId != null
-                val fieldEnabled = inputEnabled
-                val hasPayload = draft.isNotBlank() || attachments.isNotEmpty()
-                val canSend = inputEnabled && requests.isEmpty() && !isRunning && state.reverting != true && !editSubmitting && hasPayload
-                val canSteer = canSteerMode && hasPayload
-                val isEditingMode = editingTarget != null && !isRunning
-                val composerBorderColor by animateColorAsState(
-                    targetValue = when {
-                        isEditingMode -> G.accent
-                        canSteer -> G.codex
-                        hasPayload -> G.accent.copy(alpha = 0.65f)
-                        else -> G.borderStrong
-                    },
-                    animationSpec = tween(180),
-                    label = "composerBorder",
-                )
-                Column(Modifier.fillMaxWidth()) {
-                pendingFailedDoc?.let { failedDoc ->
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        shape = D.shape(12.dp),
-                        color = G.dangerTint,
-                        border = BorderStroke(0.75.dp, G.danger.copy(alpha = 0.4f)),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.danger, modifier = Modifier.size(15.dp))
-                            Text(
-                                "文档待重试：${failedDoc.name}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = G.danger,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TagPill(
-                                text = if (sendingDoc) "重试中…" else "重试发送",
-                                fg = G.onDanger,
-                                bg = G.danger,
-                                onClick = { if (!sendingDoc) sendDocumentWithRecovery(failedDoc) },
-                            )
-                            TagPill(
-                                text = "移除",
-                                fg = G.inkMuted,
-                                bg = G.surface,
-                                border = G.border,
-                                onClick = { if (!sendingDoc) pendingFailedDoc = null },
-                            )
-                        }
-                    }
-                }
-                PluginSlotActionBar(
-                    app = app,
-                    slotName = "chat.composerBar",
-                    cwd = cwd,
-                    sessionId = key.id,
-                    scrollable = true,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
-                    onOpenPanel = { pid, art -> studioPluginId = pid; studioArtifact = art },
-                    onInjectPrompt = { txt -> replaceDraft(if (draft.isBlank()) txt else "$draft\n$txt") },
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = D.composerShape,
-                    color = if (D.material) MaterialTheme.colorScheme.surfaceContainerHigh else G.surface,
-                    border = if (D.material && !isEditingMode && !canSteer && !hasPayload) null else BorderStroke(if (isEditingMode) 1.5.dp else 1.dp, composerBorderColor),
-                    shadowElevation = if (G.dark || D.material) 0.dp else 2.dp,
-                ) {
-                    Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 7.dp)) {
-                        AnimatedVisibility(visible = isEditingMode) {
-                            editingTarget?.let { target ->
-                                val (turnNum, laterCount, _) = remember(target.id, turnBlocks.size) { computeEditImpact(target) }
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                    shape = D.shape(10.dp),
-                                    color = G.accentContainer.copy(alpha = 0.72f),
-                                    border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.35f)),
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            }
+
+                            if (state != null && showLivePlan) {
+                                androidx.compose.runtime.key(key) {
+                                    PlanChecklistCard(
+                                        steps = state.plan,
+                                        explanation = state.planExplanation,
+                                        focusText = state.focusText,
+                                        executing = state.running && requests.isEmpty(),
+                                        awaitingApproval = requests.isNotEmpty(),
+                                        compact = requests.isNotEmpty() || WindowInsets.ime.getBottom(LocalDensity.current) > 0,
+                                        modifier = Modifier
+                                            .testTag("chat-plan")
+                                            .then(
+                                                if (dockBudget.maxPlanHeightDp != null) {
+                                                    Modifier
+                                                        .heightIn(max = dockBudget.maxPlanHeightDp.dp)
+                                                        .verticalScroll(rememberScrollState())
+                                                } else Modifier,
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+
+                            // 浮层输入框（透明外框容器，四周圆角与底部导航安全区透出画布与滚动消息）
+                            val composerColors = G
+                            val composerVisualTransformation = remember(
+                                settings.plainTextEditor,
+                                settings.editorSyntaxHighlight,
+                                settings.renderMathFormulas,
+                                settings.editorPlainFallbackThreshold,
+                                composerColors,
+                            ) {
+                                if (!settings.plainTextEditor && settings.editorSyntaxHighlight) {
+                                    ComposerRichVisualTransformation(
+                                        colors = composerColors,
+                                        renderMath = settings.renderMathFormulas,
+                                        fallbackThreshold = settings.editorPlainFallbackThreshold,
+                                    )
+                                } else VisualTransformation.None
+                            }
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .testTag("chat-composer")
+                                    .then(
+                                        if (dockBudget.maxComposerHeightDp != null) {
+                                            Modifier
+                                                .heightIn(max = dockBudget.maxComposerHeightDp.dp)
+                                                .verticalScroll(rememberScrollState())
+                                        } else Modifier,
+                                    ),
+                            ) {
+                                // Codex Guardian 自动审校拦截一键单次放行横幅
+                                state?.guardianDenied?.let { denied ->
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                        shape = D.shape(10.dp),
+                                        color = G.warningTint,
+                                        border = BorderStroke(0.75.dp, G.warning.copy(alpha = 0.45f)),
                                     ) {
-                                        Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
-                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
-                                                    if (!hasEarlierHistory && !hasLocalHistory) "编辑第 $turnNum 轮并重发" else "编辑此轮并重发",
+                                                    "Guardian 拦截：${denied.summary}",
                                                     style = MaterialTheme.typography.labelMedium,
-                                                    color = G.accent,
+                                                    color = G.warning,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                )
-                                                if (laterCount > 0) {
-                                                    Text(
-                                                        "将重置后续 $laterCount 轮",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = G.warning,
-                                                        maxLines = 1,
-                                                    )
-                                                } else if (target.imageCount > 0) {
-                                                    Text(
-                                                        "原图需重新添加",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = G.inkMuted,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                            if (target.text.isNotBlank()) {
-                                                Text(
-                                                    target.text.replace('\n', ' '),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                denied.rationale?.let { rat ->
+                                                    Text(rat, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                }
                                             }
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .semantics { contentDescription = "取消编辑" }
-                                                .clickable(role = Role.Button) { cancelEditMode() },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(14.dp))
+                                            TagPill("单次放行", fg = G.onAccent, bg = G.warning, onClick = {
+                                                scope.launch {
+                                                    runCatching { app.conversations.codex.approveGuardianDeniedAction(key, denied.reviewId) }
+                                                        .onSuccess { app.conversations.notify("已单次放行被 Guardian 拦截的操作") }
+                                                        .onFailure { app.conversations.notify("放行失败：${it.message}") }
+                                                }
+                                            })
+                                            TagPill("忽略", fg = G.inkMuted, bg = G.surface, onClick = {
+                                                app.conversations.update(key) { it.copy(guardianDenied = null) }
+                                            })
                                         }
                                     }
                                 }
-                            }
-                        }
-                        if (pluginDriverMissing) {
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                                shape = D.shape(10.dp),
-                                color = G.warningTint,
-                            ) {
-                                Text(
-                                    "插件驱动「${key.engine.label}」已卸载、停用或处于安全模式，当前为只读模式；可继续浏览、导出或删除此会话。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = G.warning,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                )
-                            }
-                        }
-                        if (attachments.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                attachments.forEach { att ->
-                                    Surface(
-                                        shape = D.shape(10.dp),
-                                        color = G.surfaceSubtle,
-                                        border = BorderStroke(0.75.dp, G.border),
+                                // 活跃目标 / Codex 原生队列 / Claude 后台任务与 Ctrl+B / 下一条提示词预测快捷栏
+                                val hasGoal = !state?.activeGoal.isNullOrBlank()
+                                val queueCount = state?.queuedSubmissions?.size ?: 0
+                                val activeClaudeBgCount = if (key.engine == EngineKind.CLAUDE) {
+                                    state?.backgroundTasks?.count { it.status == "running" || it.status == "in_progress" } ?: 0
+                                } else 0
+                                val showClaudeBg = key.engine == EngineKind.CLAUDE && state?.running == true
+                                val showPred = draft.isBlank() && state?.running != true && !state?.nextPromptPrediction.isNullOrBlank()
+                                if (hasGoal || queueCount > 0 || activeClaudeBgCount > 0 || showClaudeBg || showPred) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            Icon(GaliaisIcons.Image, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
-                                            Text("${att.name} (${att.bytes / 1024}K)", fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Box(
-                                                modifier = Modifier.size(22.dp).clip(CircleShape).clickable { attachments.remove(att) },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(
-                                                    GaliaisIcons.Close,
-                                                    contentDescription = "移除图片",
-                                                    tint = G.inkMuted,
-                                                    modifier = Modifier.size(12.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (!settings.plainTextEditor && settings.editorFormatToolbar && fieldEnabled) {
-                            ComposerFormatToolbar(
-                                value = draftValue,
-                                indentStr = settings.tabIndentString(),
-                                onValueChange = { draftValue = it },
-                                onInsertMention = if (cwd != null && !isRunning) ({ showMentions = true }) else null,
-                                onExpandEditor = { showExpandedComposer = true },
-                            )
-                        }
-
-                        if ((settings.showComposerWordCount && draft.isNotEmpty()) || draft.length >= 120 || draft.count { it == '\n' } >= 3) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                if (settings.showComposerWordCount && draft.isNotEmpty()) {
-                                    val lineCnt = draft.count { it == '\n' } + 1
-                                    Text(
-                                        "${draft.length} 字 · ${lineCnt} 行 · ≈${estimatePromptTokens(draft)} tok",
-                                        fontFamily = Mono,
-                                        fontSize = 10.5.sp,
-                                        color = G.inkSubtle,
-                                    )
-                                }
-                                if (!settings.plainTextEditor && overPlainLimit) {
-                                    TagPill("超长纯文本保护", fg = G.warning, bg = G.warningTint)
-                                }
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "全屏编辑",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = G.accent,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier
-                                        .clip(D.shape(6.dp))
-                                        .clickable { showExpandedComposer = true }
-                                        .padding(horizontal = 5.dp, vertical = 1.dp),
-                                )
-                            }
-                        }
-
-                        Box(Modifier.fillMaxWidth().heightIn(min = 28.dp, max = if (requests.isNotEmpty()) 72.dp else 160.dp)) {
-                            if (draft.isEmpty()) {
-                                Text(
-                                    when {
-                                        pluginDriverMissing -> "插件驱动未加载（只读历史模式）"
-                                        isEditingMode -> "修改消息内容后点击重发…"
-                                        canSteerMode -> "补充指令，调整当前任务…"
-                                        isRunning -> "${key.engine.label} 正在工作…"
-                                        else -> "和 ${key.engine.label} 一起工作"
-                                    },
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = G.inkSubtle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BasicTextField(
-                                value = draftValue,
-                                onValueChange = { next ->
-                                    draftValue = if (!settings.plainTextEditor && settings.editorAutoPair) {
-                                        applyAutoPairEdit(draftValue, next)
-                                    } else next
-                                },
-                                enabled = fieldEnabled,
-                                visualTransformation = composerVisualTransformation,
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                    color = G.ink,
-                                    fontFamily = if (settings.editorMonospace) Mono else MaterialTheme.typography.bodyLarge.fontFamily,
-                                ),
-                                cursorBrush = SolidColor(G.accent),
-                                maxLines = if (requests.isNotEmpty()) 2 else 6,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(composerFocus)
-                                    .onPreviewKeyEvent { ev ->
-                                        if (settings.enterToSend && ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed) {
-                                            if (canSend) { submitMessage(); true }
-                                            else if (canSteer) { submitSteer(); true }
-                                            else false
-                                        } else false
-                                    },
-                            )
-                        }
-
-                        Spacer(Modifier.height(6.dp))
-                        // 三段防溢出底栏：左侧「+」+ 权限 + 上下文环 + 模型触发器共享 weight(1f)，右侧发送/中断按钮永远固定不被挤出
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                            // 左侧：+ 菜单 + 权限模式直切（首帧即渲染占位与控件，加载完成时不跳变）
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                run {
-                                    val idle = !isRunning
-                                    val canOpenAttach = inputEnabled && (idle || canSteerMode)
-                                    Box {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(CircleShape)
-                                                .background(if (attachMenu) G.accentContainer else Color.Transparent)
-                                                .semantics { contentDescription = "添加附件或快捷指令" }
-                                                .clickable(enabled = canOpenAttach, role = Role.Button) { attachMenu = true },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                GaliaisIcons.Add,
-                                                contentDescription = null,
-                                                tint = if (!canOpenAttach) G.inkSubtle else if (attachMenu) G.accent else G.ink,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                        GaliaisAnchoredPopover(
-                                            expanded = attachMenu,
-                                            onDismissRequest = { attachMenu = false },
-                                            preferAbove = true,
-                                            alignEnd = false,
-                                            minWidth = 196.dp,
-                                            maxWidth = 240.dp,
-                                        ) {
-                                            GaliaisMenuRow(
-                                                title = "添加图片",
-                                                subtitle = "从相册附加截图或参考图",
-                                                icon = GaliaisIcons.Image,
-                                                onClick = { attachMenu = false; imagePicker.launch("image/*") },
-                                            )
-                                            if (cwd != null && idle) {
-                                                GaliaisMenuRow(
-                                                    title = "引用工作区文件",
-                                                    subtitle = "输入 @ 模糊搜索项目文件",
-                                                    icon = GaliaisIcons.AtSign,
-                                                    onClick = { attachMenu = false; showMentions = true },
-                                                )
-                                            }
-                                            if (idle) {
-                                                GaliaisMenuRow(
-                                                    title = "快捷指令",
-                                                    subtitle = "输入 / 执行会话与工具指令",
-                                                    icon = GaliaisIcons.Slash,
-                                                    onClick = { attachMenu = false; showSlash = true },
-                                                )
-                                                GaliaisMenuRow(
-                                                    title = "可视化与产物模板",
-                                                    subtitle = "架构图、原型、SVG 与 LaTeX 模板",
-                                                    icon = GaliaisIcons.Sparkles,
-                                                    onClick = { attachMenu = false; showVisualTemplates = true },
-                                                )
-                                                GaliaisMenuRow(
-                                                    title = "离线 LaTeX 编译器",
-                                                    subtitle = "编辑、实时渲染公式/论文并导出 PDF",
-                                                    icon = GaliaisIcons.FileLines,
-                                                    onClick = { attachMenu = false; showLatexScratchpad = true },
-                                                )
-                                                if (key.engine == EngineKind.CLAUDE) {
-                                                    GaliaisMenuRow(
-                                                        title = "附加 PDF / 文档",
-                                                        subtitle = "发送给 Claude Code 原生文档块",
-                                                        icon = GaliaisIcons.FilePlus,
-                                                        onClick = {
-                                                            attachMenu = false
-                                                            documentPicker.launch(arrayOf("application/pdf", "text/*"))
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            if (conversationArtifacts.isNotEmpty() || hasEarlierHistory) {
-                                                GaliaisMenuRow(
-                                                    title = if (hasEarlierHistory) "会话产物" else "会话产物（${conversationArtifacts.size}）",
-                                                    subtitle = "打开离线产物工作台查看全部结果",
-                                                    icon = GaliaisIcons.Layers,
-                                                    onClick = { attachMenu = false; showArtifactsDrawer = true },
-                                                )
-                                            }
-                                            if (idle && pluginComposerActions.isNotEmpty()) {
-                                                Hairline(Modifier.padding(vertical = 2.dp))
-                                                Text(
-                                                    "插件快捷动作",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                                                )
-                                                pluginComposerActions.take(6).forEach { act ->
-                                                    GaliaisMenuRow(
-                                                        title = act.label,
-                                                        subtitle = act.description.ifBlank { "来自插件 ${act.pluginId}" },
-                                                        icon = GaliaisIcons.Sparkles,
-                                                        onClick = {
-                                                            attachMenu = false
-                                                            scope.launch {
-                                                                try {
-                                                                    when {
-                                                                        !act.panelId.isNullOrBlank() -> {
-                                                                            val art = app.extensions.renderHostPluginPanel(act.pluginId, act.panelId, cwd)
-                                                                            studioPluginId = act.pluginId
-                                                                            studioArtifact = art
-                                                                        }
-                                                                        !act.command.isNullOrBlank() -> {
-                                                                            val res = app.extensions.runHostPluginCommand(act.pluginId, act.command, cwd = cwd, sessionId = key.id)
-                                                                            when (res.kind) {
-                                                                                "prompt" -> if (res.prompt.isNotBlank()) replaceDraft("${res.prompt} ")
-                                                                                "artifact" -> if (res.content.isNotBlank()) {
-                                                                                    val artKind = ArtifactKind.fromMimeOrLang(res.artifactKind, res.artifactKind)
-                                                                                    studioPluginId = act.pluginId
-                                                                                    studioArtifact = ChatArtifact(
-                                                                                        id = "hostcmd:${act.pluginId}:${act.command}",
-                                                                                        identifier = "hostcmd-${act.pluginId}-${act.command}",
-                                                                                        title = res.title.ifBlank { act.label },
-                                                                                        kind = artKind,
-                                                                                        language = artKind.extension,
-                                                                                        content = res.content,
-                                                                                    )
-                                                                                }
-                                                                                else -> app.conversations.notify(res.message.ifBlank { "${act.label} 已执行" })
-                                                                            }
-                                                                        }
-                                                                        else -> app.conversations.notify("插件动作未绑定面板或命令")
-                                                                    }
-                                                                } catch (e: Exception) {
-                                                                    app.conversations.notify("执行插件动作失败：${e.message}")
-                                                                }
-                                                            }
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                            Hairline(Modifier.padding(vertical = 2.dp))
-                                            GaliaisMenuRow(
-                                                title = "全屏编辑器",
-                                                subtitle = if (settings.plainTextEditor) "当前：纯文本无渲染模式" else "当前：自动渲染预览模式",
-                                                icon = GaliaisIcons.FilePen,
-                                                onClick = { attachMenu = false; showExpandedComposer = true },
-                                            )
-                                            GaliaisMenuRow(
-                                                title = if (settings.plainTextEditor) "切回自动渲染编辑" else "切换纯文本编辑器",
-                                                subtitle = if (settings.plainTextEditor) "恢复语法高亮与实时预览" else "关闭一切输入渲染",
-                                                icon = GaliaisIcons.Gear,
-                                                onClick = {
-                                                    attachMenu = false
-                                                    val nextPlain = !settings.plainTextEditor
-                                                    app.settings.setPlainTextEditor(nextPlain)
-                                                    app.conversations.notify(if (nextPlain) "已切换为纯文本编辑器" else "已切换为自动渲染编辑器")
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (runtime.ready) {
-                                    if (key.engine == EngineKind.CODEX) {
-                                        val effPolicy = state?.approvalPolicy ?: settings.approvalPolicy
-                                        val effReviewer = state?.approvalsReviewer ?: settings.approvalsReviewer
-                                        val effMode = effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode)
-                                        val isPlan = effMode == "plan"
-                                        val isFullAccess = effPolicy == "never"
-                                        val isAuto = effReviewer == "auto_review" && !isFullAccess
-                                        val permText = codexPermissionModeLabel(effPolicy, effReviewer)
-                                        val permIcon = when {
-                                            isPlan -> GaliaisIcons.ListCheck
-                                            isFullAccess -> GaliaisIcons.AlertTriangle
-                                            isAuto -> GaliaisIcons.Sparkles
-                                            else -> GaliaisIcons.ShieldCheck
-                                        }
-                                        Box {
-                                            ComposerPermissionPill(
-                                                label = if (isPlan) "计划模式" else compactComposerPermLabel(permText),
-                                                icon = permIcon,
-                                                dangerHighlight = isFullAccess && !isPlan,
-                                                accentHighlight = isPlan || isAuto,
-                                                expanded = permissionMenu,
-                                                onClick = { permissionMenu = true },
-                                            )
-                                            GaliaisAnchoredPopover(
-                                                expanded = permissionMenu,
-                                                onDismissRequest = { permissionMenu = false },
-                                                preferAbove = true,
-                                                alignEnd = false,
-                                                minWidth = 232.dp,
-                                                maxWidth = 272.dp,
-                                            ) {
-                                                Text(
-                                                    if (state?.running == true) "工作模式（下轮生效）" else "工作模式",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
-                                                GaliaisMenuRow(
-                                                    title = "执行模式",
-                                                    subtitle = "按当前审批策略执行任务",
-                                                    icon = GaliaisIcons.Play,
-                                                    selected = effMode == "default",
-                                                    onClick = {
-                                                        app.conversations.setCollaborationMode(key, "default")
-                                                        permissionMenu = false
-                                                    },
-                                                )
-                                                GaliaisMenuRow(
-                                                    title = "计划模式",
-                                                    subtitle = "先制定方案，审批后执行",
-                                                    icon = GaliaisIcons.ListCheck,
-                                                    selected = isPlan,
-                                                    onClick = {
-                                                        app.conversations.setCollaborationMode(key, "plan")
-                                                        permissionMenu = false
-                                                    },
-                                                )
-                                                Text(
-                                                    "执行审批策略",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
-                                                listOf(
-                                                    Triple("on-request" to "user", "按需审批", "默认，高风险前询问"),
-                                                    Triple("untrusted" to "user", "严格审批", "除只读命令外均询问"),
-                                                    Triple("on-request" to "auto_review", "AI 自动审校", "Guardian 风险子代理判定"),
-                                                    Triple("never" to "user", "完全访问", "跳过询问直接执行"),
-                                                ).forEach { (pair, label, desc) ->
-                                                    val active = effPolicy == pair.first && effReviewer == pair.second
-                                                    val rowIcon = when {
-                                                        pair.first == "never" -> GaliaisIcons.AlertTriangle
-                                                        pair.second == "auto_review" -> GaliaisIcons.Sparkles
-                                                        else -> GaliaisIcons.ShieldCheck
-                                                    }
-                                                    GaliaisMenuRow(
-                                                        title = label,
-                                                        subtitle = desc,
-                                                        icon = rowIcon,
-                                                        selected = active,
-                                                        tintOverride = if (pair.first == "never") G.warning else Color.Unspecified,
-                                                        onClick = {
-                                                            app.conversations.setCodexApproval(key, pair.first, pair.second)
-                                                            permissionMenu = false
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else if (key.engine == EngineKind.CLAUDE) {
-                                        val pm = state?.permissionMode ?: settings.claudePermissionMode
-                                        val isFullAccess = pm == "bypassPermissions"
-                                        val isAccent = pm == "plan" || pm == "auto"
-                                        val permIcon = when (pm) {
-                                            "bypassPermissions" -> GaliaisIcons.AlertTriangle
-                                            "plan" -> GaliaisIcons.ListCheck
-                                            "auto" -> GaliaisIcons.Sparkles
-                                            "acceptEdits" -> GaliaisIcons.FilePen
-                                            else -> GaliaisIcons.ShieldCheck
-                                        }
-                                        Box {
-                                            ComposerPermissionPill(
-                                                label = compactComposerPermLabel(claudePermissionModeLabel(pm)),
-                                                icon = permIcon,
-                                                dangerHighlight = isFullAccess,
-                                                accentHighlight = isAccent,
-                                                expanded = permissionMenu,
-                                                onClick = { permissionMenu = true },
-                                            )
-                                            GaliaisAnchoredPopover(
-                                                expanded = permissionMenu,
-                                                onDismissRequest = { permissionMenu = false },
-                                                preferAbove = true,
-                                                alignEnd = false,
-                                                minWidth = 232.dp,
-                                                maxWidth = 272.dp,
-                                            ) {
-                                                Text(
-                                                    "权限模式",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
-                                                listOf(
-                                                    Triple("default", "默认询问", "写入与命令逐次确认"),
-                                                    Triple("acceptEdits", "自动允许编辑", "文件修改自动放行"),
-                                                    Triple("plan", "计划模式", "分析与方案规划"),
-                                                    Triple("auto", "AI 自动审校", "安全分类器自动判定"),
-                                                    Triple("bypassPermissions", "完全访问", "跳过全部权限确认"),
-                                                ).filter { (id, _, _) -> id != "auto" || currentModelOption?.supportsAutoMode == true }.forEach { (id, label, desc) ->
-                                                    val active = pm == id
-                                                    val rowIcon = when (id) {
-                                                        "bypassPermissions" -> GaliaisIcons.AlertTriangle
-                                                        "plan" -> GaliaisIcons.ListCheck
-                                                        "auto" -> GaliaisIcons.Sparkles
-                                                        "acceptEdits" -> GaliaisIcons.FilePen
-                                                        else -> GaliaisIcons.ShieldCheck
-                                                    }
-                                                    GaliaisMenuRow(
-                                                        title = label,
-                                                        subtitle = desc,
-                                                        icon = rowIcon,
-                                                        selected = active,
-                                                        tintOverride = if (id == "bypassPermissions") G.warning else Color.Unspecified,
-                                                        onClick = {
-                                                            app.conversations.setPermissionMode(key, id)
-                                                            permissionMenu = false
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else if (key.engine.id == "antigravity") {
-                                        val pm = state?.permissionMode?.ifBlank { settings.antigravityPermissionMode } ?: settings.antigravityPermissionMode
-                                        val isBypass = pm == "bypass"
-                                        val isAccent = pm in setOf("plan", "auto", "accept-edits")
-                                        val permIcon = when (pm) {
-                                            "bypass" -> GaliaisIcons.AlertTriangle
-                                            "plan" -> GaliaisIcons.ListCheck
-                                            "auto" -> GaliaisIcons.Sparkles
-                                            "accept-edits" -> GaliaisIcons.FilePen
-                                            else -> GaliaisIcons.ShieldCheck
-                                        }
-                                        Box {
-                                            ComposerPermissionPill(
-                                                label = compactComposerPermLabel(antigravityPermissionModeLabel(pm)),
-                                                icon = permIcon,
-                                                dangerHighlight = isBypass,
-                                                accentHighlight = isAccent,
-                                                expanded = permissionMenu,
-                                                onClick = { permissionMenu = true },
-                                            )
-                                            GaliaisAnchoredPopover(
-                                                expanded = permissionMenu,
-                                                onDismissRequest = { permissionMenu = false },
-                                                preferAbove = true,
-                                                alignEnd = false,
-                                                minWidth = 236.dp,
-                                                maxWidth = 276.dp,
-                                            ) {
-                                                Text(
-                                                    "Antigravity 执行权限模式",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
-                                                listOf(
-                                                    Triple("default", "默认询问", "编辑文件与终端命令均先确认"),
-                                                    Triple("accept-edits", "自动允许编辑", "自动放行工作区改动，命令询问"),
-                                                    Triple("auto", "智能自动", "编辑与安全命令自动放行"),
-                                                    Triple("plan", "计划模式", "先分析规划再执行修改"),
-                                                    Triple("bypass", "完全访问", "跳过全部工具权限确认"),
-                                                ).forEach { (id, label, desc) ->
-                                                    val active = pm == id
-                                                    val rowIcon = when (id) {
-                                                        "bypass" -> GaliaisIcons.AlertTriangle
-                                                        "plan" -> GaliaisIcons.ListCheck
-                                                        "auto" -> GaliaisIcons.Sparkles
-                                                        "accept-edits" -> GaliaisIcons.FilePen
-                                                        else -> GaliaisIcons.ShieldCheck
-                                                    }
-                                                    GaliaisMenuRow(
-                                                        title = label,
-                                                        subtitle = desc,
-                                                        icon = rowIcon,
-                                                        selected = active,
-                                                        tintOverride = if (id == "bypass") G.warning else Color.Unspecified,
-                                                        onClick = {
-                                                            app.conversations.setPermissionMode(key, id)
-                                                            permissionMenu = false
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else if (AgentCatalog.capabilitiesOf(key.engine).modes) {
-                                        val acpModes = remember(key, state?.permissionMode, state?.loaded) {
-                                            app.conversations.hub.modesOf(key).ifEmpty {
-                                                listOf("default" to "默认模式", "plan" to "计划模式")
-                                            }
-                                        }
-                                        val currentModeId = state?.permissionMode?.ifBlank { acpModes.first().first } ?: acpModes.first().first
-                                        val currentModeName = acpModes.firstOrNull { it.first == currentModeId }?.second ?: currentModeId
-                                        Box {
-                                            ComposerPermissionPill(
-                                                label = currentModeName,
-                                                icon = if (currentModeId.contains("plan", ignoreCase = true)) GaliaisIcons.ListCheck else GaliaisIcons.Sparkles,
-                                                dangerHighlight = false,
-                                                accentHighlight = currentModeId != "default",
-                                                expanded = permissionMenu,
-                                                onClick = { permissionMenu = true },
-                                            )
-                                            GaliaisAnchoredPopover(
-                                                expanded = permissionMenu,
-                                                onDismissRequest = { permissionMenu = false },
-                                                preferAbove = true,
-                                                alignEnd = false,
-                                                minWidth = 216.dp,
-                                                maxWidth = 264.dp,
-                                            ) {
-                                                Text(
-                                                    "${key.engine.label} 会话模式",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = G.inkMuted,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                                )
-                                                acpModes.forEach { (id, label) ->
-                                                    GaliaisMenuRow(
-                                                        title = label,
-                                                        subtitle = id,
-                                                        icon = if (id.contains("plan", ignoreCase = true)) GaliaisIcons.ListCheck else GaliaisIcons.Sparkles,
-                                                        selected = currentModeId == id,
-                                                        onClick = {
-                                                            app.conversations.setPermissionMode(key, id)
-                                                            permissionMenu = false
-                                                        },
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        val pmFallback = state?.permissionMode
-                                        if (!pmFallback.isNullOrBlank() && pmFallback != "default") {
+                                        if (hasGoal) {
                                             TagPill(
-                                                text = pmFallback,
+                                                text = "目标：${state.activeGoal.orEmpty().take(24)}",
                                                 fg = G.accent,
                                                 bg = G.accentContainer,
+                                                onClick = { showMemoryGoalSheet = true },
+                                            )
+                                        }
+                                        if (queueCount > 0) {
+                                            TagPill(
+                                                text = "队列中 $queueCount 条",
+                                                fg = G.codex,
+                                                bg = G.surfaceSubtle,
+                                                onClick = { showQueueTasksSheet = true },
+                                            )
+                                        }
+                                        if (activeClaudeBgCount > 0) {
+                                            TagPill(
+                                                text = "后台任务 $activeClaudeBgCount",
+                                                fg = G.claude,
+                                                bg = G.claudeTint,
+                                                onClick = { showQueueTasksSheet = true },
+                                            )
+                                        }
+                                        if (showClaudeBg) {
+                                            TagPill(
+                                                text = "转入后台 (Ctrl+B)",
+                                                fg = G.claude,
+                                                bg = G.surfaceSubtle,
+                                                onClick = {
+                                                    scope.launch {
+                                                        runCatching { app.conversations.claude.backgroundTasks(key) }
+                                                            .onSuccess { moved ->
+                                                                app.conversations.notify(if (moved) "已将前景任务转入后台" else "当前无阻塞前景任务")
+                                                            }
+                                                            .onFailure { app.conversations.notify("转入后台失败：${it.message}") }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        if (showPred) {
+                                            val predText = state.nextPromptPrediction.orEmpty()
+                                            TagPill(
+                                                text = "建议：${predText.take(28)}",
+                                                fg = G.inkMuted,
+                                                bg = G.surfaceSubtle,
+                                                onClick = {
+                                                    replaceDraft(predText)
+                                                    composerFocus.requestFocus()
+                                                },
                                             )
                                         }
                                     }
                                 }
-                            }
-
-                            // 右侧元数据放入单权重右对齐容器，彻底消除 Spacer 与模型触发器 1:1 抢宽导致的「. 极高」截断
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                                verticalAlignment = Alignment.CenterVertically,
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0.0f to Color.Transparent,
+                                            0.48f to Color.Transparent,
+                                            0.84f to G.canvas.copy(alpha = 0.82f),
+                                            1.0f to G.canvas,
+                                        ),
+                                    )
+                                    .padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
                             ) {
-                                if (settings.showTokenUsage) {
-                                    Box {
-                                        ContextUsageRing(
-                                            ratio = state?.tokenUsage?.ratio(),
-                                            hasData = state?.tokenUsage != null,
-                                            expanded = showUsagePopover,
-                                            onClick = { showUsagePopover = true },
-                                        )
-                                        GaliaisAnchoredPopover(
-                                            expanded = showUsagePopover,
-                                            onDismissRequest = { showUsagePopover = false },
-                                            preferAbove = true,
-                                            alignEnd = true,
-                                            minWidth = 244.dp,
-                                            maxWidth = 288.dp,
-                                            contentPadding = PaddingValues(12.dp),
+                    val fieldEnabled = composerState.canEditDraft
+                    val hasPayload = draft.isNotBlank() || attachments.isNotEmpty() || pendingDocument != null
+                    val canSend = composerState.canSendPrimary && composerState.primaryAction != ComposerPrimaryAction.STEER
+                    val canSteer = composerState.canSendPrimary && composerState.primaryAction == ComposerPrimaryAction.STEER
+                    val isEditingMode = editingTarget != null && !isRunning
+                    val composerBorderColor by animateColorAsState(
+                        targetValue = when {
+                            isEditingMode -> G.accent
+                            canSteer -> G.codex
+                            hasPayload -> G.accent.copy(alpha = 0.65f)
+                            else -> G.borderStrong
+                        },
+                        animationSpec = tween(180),
+                        label = "composerBorder",
+                    )
+                    Column(Modifier.fillMaxWidth()) {
+                    PluginSlotActionBar(
+                        app = app,
+                        slotName = "chat.composerBar",
+                        cwd = cwd,
+                        sessionId = key.id,
+                        scrollable = true,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
+                        onOpenPanel = { pid, art -> studioPluginId = pid; studioArtifact = art },
+                        onInjectPrompt = { txt -> replaceDraft(if (draft.isBlank()) txt else "$draft\n$txt") },
+                    )
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = D.composerShape,
+                        color = if (D.material) MaterialTheme.colorScheme.surfaceContainerHigh else G.surface,
+                        border = if (D.material && !isEditingMode && !canSteer && !hasPayload) null else BorderStroke(if (isEditingMode) 1.5.dp else 1.dp, composerBorderColor),
+                        shadowElevation = if (G.dark || D.material) 0.dp else 2.dp,
+                    ) {
+                        Column(Modifier.padding(start = 14.dp, end = 10.dp, top = 9.dp, bottom = 7.dp)) {
+                            AnimatedVisibility(visible = isEditingMode) {
+                                editingTarget?.let { target ->
+                                    val (turnNum, laterCount, _) = remember(target.id, turnBlocks.size) { computeEditImpact(target) }
+                                    Surface(
+                                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                        shape = D.shape(10.dp),
+                                        color = G.accentContainer.copy(alpha = 0.72f),
+                                        border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.35f)),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            ContextUsagePopoverContent(
-                                                usage = state?.tokenUsage,
-                                                running = isRunning,
-                                                onCompact = {
-                                                    showUsagePopover = false
-                                                    app.conversations.compact(key)
-                                                },
-                                                onOpenInfo = {
-                                                    showUsagePopover = false
-                                                    showInfo = true
-                                                },
-                                            )
+                                            Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Text(
+                                                        if (!hasEarlierHistory && !hasLocalHistory) "编辑第 $turnNum 轮并重发" else "编辑此轮并重发",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = G.accent,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                    if (laterCount > 0) {
+                                                        Text(
+                                                            "将重置后续 $laterCount 轮",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = G.warning,
+                                                            maxLines = 1,
+                                                        )
+                                                    } else if (target.imageCount > 0) {
+                                                        Text(
+                                                            "原图需重新添加",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = G.inkMuted,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                                if (target.text.isNotBlank()) {
+                                                    Text(
+                                                        target.text.replace('\n', ' '),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .semantics { contentDescription = "取消编辑" }
+                                                    .clickable(role = Role.Button) { cancelEditMode() },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(14.dp))
+                                            }
                                         }
                                     }
                                 }
-
-                                if (runtime.ready) {
-                                    val modelShort = (currentModelOption?.label ?: state?.model ?: "默认模型")
-                                    val effortShort = state?.effort?.let { effortLabel(it) }
-                                    Box(Modifier.weight(1f, fill = false)) {
-                                        ComposerModelTrigger(
-                                            modelLabel = modelShort,
-                                            effortLabel = effortShort,
-                                            enabled = !isRunning && state?.loaded == true,
-                                            expanded = showModelPopover,
-                                            onClick = { showModelPopover = true },
-                                        )
-                                        GaliaisAnchoredPopover(
-                                            expanded = showModelPopover,
-                                            onDismissRequest = { showModelPopover = false },
-                                            preferAbove = true,
-                                            alignEnd = true,
-                                            minWidth = 264.dp,
-                                            maxWidth = 316.dp,
-                                            contentPadding = PaddingValues(8.dp),
-                                        ) {
-                                            ModelSwitcherPopoverContent(
-                                                engine = key.engine,
-                                                activeProvider = activeProvider,
-                                            models = effectiveModels,
-                                            currentModel = state?.model,
-                                            optionsContent = { ConversationModelOptions(app, key, state, currentModelOption, compact = true) },
-                                            onSelectModel = { m ->
-                                                app.conversations.setModel(key, m)
-                                                showModelPopover = false
-                                            },
-                                            onOpenFullSheet = {
-                                                showModelPopover = false
-                                                showModelSheet = true
-                                            },
-                                        )
+                            }
+                            if (pluginDriverMissing) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                    shape = D.shape(10.dp),
+                                    color = G.warningTint,
+                                ) {
+                                    Text(
+                                        "插件驱动「${key.engine.label}」已卸载、停用或处于安全模式，当前为只读模式；可继续浏览、导出或删除此会话。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = G.warning,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    )
+                                }
+                            }
+                            if (attachments.isNotEmpty() || pendingDocument != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    attachments.forEach { att ->
+                                        androidx.compose.runtime.key(att.id) {
+                                            PendingImageChip(
+                                                attachment = att,
+                                                onPreview = { pendingImagePreview = MessageImage(att.dataUrl, att.mimeType, att.name) },
+                                                onRemove = { attachments.remove(att) },
+                                            )
+                                        }
+                                    }
+                                    pendingDocument?.let { doc ->
+                                        PendingDocumentChip(doc, onRemove = { pendingDocument = null })
+                                    }
+                                }
+                                if (pendingDocument != null && attachments.isNotEmpty()) {
+                                    Text("本次发送文档，图片保留供下一条消息发送", style = MaterialTheme.typography.labelSmall,
+                                        color = G.inkMuted, modifier = Modifier.padding(bottom = 6.dp))
+                                }
+                            }
+                            if (hasPayload && !pluginDriverMissing) composerState.blockBannerText?.let { banner ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(banner, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    when (composerState.blockReason) {
+                                        SendBlockReason.PROVIDER_DELETED, SendBlockReason.PROVIDER_DISABLED ->
+                                            TagPill("切换服务商", fg = G.accent, bg = G.accentContainer, onClick = { showModelSheet = true })
+                                        SendBlockReason.NEEDS_TRUST ->
+                                            TagPill("信任项目", fg = G.accent, bg = G.accentContainer, onClick = { cwd?.let { app.settings.trust(it) } })
+                                        SendBlockReason.RUNTIME_NOT_READY -> if (!runtime.busy && runtime.bound)
+                                            TagPill("启动", fg = G.accent, bg = G.accentContainer, onClick = app.runtime::start)
+                                        else -> Unit
                                     }
                                 }
                             }
-                            } // 结束右侧元数据容器
-                            } // 结束 weight(1f) 自适应左中区
 
+                            if (!settings.plainTextEditor && settings.editorFormatToolbar && fieldEnabled) {
+                                ComposerFormatToolbar(
+                                    value = draftValue,
+                                    indentStr = settings.tabIndentString(),
+                                    onValueChange = { draftValue = it },
+                                    onInsertMention = if (cwd != null && !isRunning) ({ showMentions = true }) else null,
+                                    onExpandEditor = { showExpandedComposer = true },
+                                )
+                            }
+
+                            if ((settings.showComposerWordCount && draft.isNotEmpty()) || draft.length >= 120 || draft.count { it == '\n' } >= 3) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (settings.showComposerWordCount && draft.isNotEmpty()) {
+                                        val lineCnt = draft.count { it == '\n' } + 1
+                                        Text(
+                                            "${draft.length} 字 · ${lineCnt} 行 · ≈${estimatePromptTokens(draft)} tok",
+                                            fontFamily = Mono,
+                                            fontSize = 10.5.sp,
+                                            color = G.inkSubtle,
+                                        )
+                                    }
+                                    if (!settings.plainTextEditor && overPlainLimit) {
+                                        TagPill("超长纯文本保护", fg = G.warning, bg = G.warningTint)
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        "全屏编辑",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = G.accent,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier
+                                            .clip(D.shape(6.dp))
+                                            .clickable { showExpandedComposer = true }
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            }
+
+                            Box(Modifier.fillMaxWidth().heightIn(min = 28.dp, max = if (requests.isNotEmpty()) 72.dp else 160.dp)) {
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        when {
+                                            pluginDriverMissing -> "插件驱动未加载（只读历史模式）"
+                                            isEditingMode -> "修改消息内容后点击重发…"
+                                            canSteerMode -> "补充指令，调整当前任务…"
+                                            isRunning -> "${key.engine.label} 正在工作…"
+                                            else -> "和 ${key.engine.label} 一起工作"
+                                        },
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = G.inkSubtle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = draftValue,
+                                    onValueChange = { next ->
+                                        draftValue = if (!settings.plainTextEditor && settings.editorAutoPair) {
+                                            applyAutoPairEdit(draftValue, next)
+                                        } else next
+                                    },
+                                    enabled = fieldEnabled,
+                                    visualTransformation = composerVisualTransformation,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                        color = G.ink,
+                                        fontFamily = if (settings.editorMonospace) Mono else MaterialTheme.typography.bodyLarge.fontFamily,
+                                    ),
+                                    cursorBrush = SolidColor(G.accent),
+                                    maxLines = if (requests.isNotEmpty()) 2 else 6,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .focusRequester(composerFocus)
+                                        .onPreviewKeyEvent { ev ->
+                                            if (settings.enterToSend && ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed) {
+                                                if (canSend) { submitMessage(); true }
+                                                else if (canSteer) { submitSteer(); true }
+                                                else false
+                                            } else false
+                                        },
+                                )
+                            }
+
+                            Spacer(Modifier.height(6.dp))
                             if (canSteer) {
-                                if (draft.isNotBlank() && attachments.isEmpty()) {
-                                    TagPill(
-                                        text = "排队",
-                                        fg = G.codex,
-                                        bg = G.codexTint,
-                                        onClick = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)
+                                        .clip(D.shape(10.dp)).background(G.codexTint.copy(alpha = 0.45f))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Text("任务运行中", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    if (composerState.canQueue) {
+                                        TagPill("排队", fg = G.codex, bg = G.codexTint, onClick = {
                                             val queuedText = draftValue.text.trim()
-                                            if (queuedText.isEmpty() || attachments.isNotEmpty()) return@TagPill
+                                            if (queuedText.isEmpty() || attachments.isNotEmpty() || pendingDocument != null || !composerState.canQueue) return@TagPill
                                             replaceDraft("")
                                             app.settings.setConversationDraft(key.route, "")
                                             app.conversations.enqueue(key, queuedText)
-                                        },
-                                    )
+                                        })
+                                    }
+                                    TagPill("引导", fg = G.onAccent, bg = G.codex, onClick = { submitSteer() })
                                 }
-                                TagPill(
-                                    text = "引导",
-                                    fg = G.onAccent,
-                                    bg = G.codex,
-                                    onClick = { submitSteer() },
-                                )
                             }
-                            AnimatedContent(
-                                targetState = Pair(isRunning, isEditingMode),
-                                modifier = Modifier.height(if (D.material) 40.dp else 36.dp),
-                                contentAlignment = Alignment.Center,
-                                transitionSpec = { (fadeIn(tween(120)) togetherWith fadeOut(tween(90))).using(null) },
-                                label = "sendStopButton",
-                            ) { (running, editing) ->
-                                if (running) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(if (D.material) 40.dp else 36.dp)
-                                            .clip(CircleShape)
-                                            .background(G.danger)
-                                            .semantics { contentDescription = "中断" }
-                                            .clickable(role = Role.Button) { app.conversations.interrupt(key) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(GaliaisIcons.Stop, contentDescription = null, tint = G.onDanger, modifier = Modifier.size(16.dp))
+                            // 三段防溢出底栏：左侧「+」+ 权限 + 上下文环 + 模型触发器共享 weight(1f)，右侧发送/中断按钮永远固定不被挤出
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                // 左侧：+ 菜单 + 权限模式直切（首帧即渲染占位与控件，加载完成时不跳变）
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    run {
+                                        val idle = !isRunning
+                                        val canOpenAttach = fieldEnabled && draftAttachmentsLoaded && !sendingDoc && !sendingMessage
+                                        Box {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (attachMenu) G.accentContainer else Color.Transparent)
+                                                    .semantics { contentDescription = "添加附件或快捷指令" }
+                                                    .clickable(enabled = canOpenAttach, role = Role.Button) { attachMenu = true },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    GaliaisIcons.Add,
+                                                    contentDescription = null,
+                                                    tint = if (!canOpenAttach) G.inkSubtle else if (attachMenu) G.accent else G.ink,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                            GaliaisAnchoredPopover(
+                                                expanded = attachMenu,
+                                                onDismissRequest = { attachMenu = false },
+                                                preferAbove = true,
+                                                alignEnd = false,
+                                                minWidth = 196.dp,
+                                                maxWidth = 240.dp,
+                                            ) {
+                                                GaliaisMenuRow(
+                                                    title = "添加图片",
+                                                    subtitle = "从相册附加截图或参考图",
+                                                    icon = GaliaisIcons.Image,
+                                                    onClick = { attachMenu = false; imagePicker.launch("image/*") },
+                                                )
+                                                if (cwd != null && idle) {
+                                                    GaliaisMenuRow(
+                                                        title = "引用工作区文件",
+                                                        subtitle = "输入 @ 模糊搜索项目文件",
+                                                        icon = GaliaisIcons.AtSign,
+                                                        onClick = { attachMenu = false; showMentions = true },
+                                                    )
+                                                }
+                                                if (idle) {
+                                                    GaliaisMenuRow(
+                                                        title = "快捷指令",
+                                                        subtitle = "输入 / 执行会话与工具指令",
+                                                        icon = GaliaisIcons.Slash,
+                                                        onClick = { attachMenu = false; showSlash = true },
+                                                    )
+                                                    GaliaisMenuRow(
+                                                        title = "可视化与产物模板",
+                                                        subtitle = "架构图、原型、SVG 与 LaTeX 模板",
+                                                        icon = GaliaisIcons.Sparkles,
+                                                        onClick = { attachMenu = false; showVisualTemplates = true },
+                                                    )
+                                                    GaliaisMenuRow(
+                                                        title = "离线 LaTeX 编译器",
+                                                        subtitle = "编辑、实时渲染公式/论文并导出 PDF",
+                                                        icon = GaliaisIcons.FileLines,
+                                                        onClick = { attachMenu = false; showLatexScratchpad = true },
+                                                    )
+                                                    if (key.engine == EngineKind.CLAUDE && !isEditingMode) {
+                                                        GaliaisMenuRow(
+                                                            title = "附加 PDF / 文档",
+                                                            subtitle = "添加到草稿，确认后发送",
+                                                            icon = GaliaisIcons.FilePlus,
+                                                            onClick = {
+                                                                attachMenu = false
+                                                                documentPicker.launch(arrayOf("application/pdf", "text/*"))
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                                if (conversationArtifacts.isNotEmpty() || hasEarlierHistory) {
+                                                    GaliaisMenuRow(
+                                                        title = if (hasEarlierHistory) "会话产物" else "会话产物（${conversationArtifacts.size}）",
+                                                        subtitle = "打开离线产物工作台查看全部结果",
+                                                        icon = GaliaisIcons.Layers,
+                                                        onClick = { attachMenu = false; showArtifactsDrawer = true },
+                                                    )
+                                                }
+                                                if (idle && pluginComposerActions.isNotEmpty()) {
+                                                    Hairline(Modifier.padding(vertical = 2.dp))
+                                                    Text(
+                                                        "插件快捷动作",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                                    )
+                                                    pluginComposerActions.take(6).forEach { act ->
+                                                        GaliaisMenuRow(
+                                                            title = act.label,
+                                                            subtitle = act.description.ifBlank { "来自插件 ${act.pluginId}" },
+                                                            icon = GaliaisIcons.Sparkles,
+                                                            onClick = {
+                                                                attachMenu = false
+                                                                scope.launch {
+                                                                    try {
+                                                                        when {
+                                                                            !act.panelId.isNullOrBlank() -> {
+                                                                                val art = app.extensions.renderHostPluginPanel(act.pluginId, act.panelId, cwd)
+                                                                                studioPluginId = act.pluginId
+                                                                                studioArtifact = art
+                                                                            }
+                                                                            !act.command.isNullOrBlank() -> {
+                                                                                val res = app.extensions.runHostPluginCommand(act.pluginId, act.command, cwd = cwd, sessionId = key.id)
+                                                                                when (res.kind) {
+                                                                                    "prompt" -> if (res.prompt.isNotBlank()) replaceDraft("${res.prompt} ")
+                                                                                    "artifact" -> if (res.content.isNotBlank()) {
+                                                                                        val artKind = ArtifactKind.fromMimeOrLang(res.artifactKind, res.artifactKind)
+                                                                                        studioPluginId = act.pluginId
+                                                                                        studioArtifact = ChatArtifact(
+                                                                                            id = "hostcmd:${act.pluginId}:${act.command}",
+                                                                                            identifier = "hostcmd-${act.pluginId}-${act.command}",
+                                                                                            title = res.title.ifBlank { act.label },
+                                                                                            kind = artKind,
+                                                                                            language = artKind.extension,
+                                                                                            content = res.content,
+                                                                                        )
+                                                                                    }
+                                                                                    else -> app.conversations.notify(res.message.ifBlank { "${act.label} 已执行" })
+                                                                                }
+                                                                            }
+                                                                            else -> app.conversations.notify("插件动作未绑定面板或命令")
+                                                                        }
+                                                                    } catch (e: Exception) {
+                                                                        app.conversations.notify("执行插件动作失败：${e.message}")
+                                                                    }
+                                                                }
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                                Hairline(Modifier.padding(vertical = 2.dp))
+                                                GaliaisMenuRow(
+                                                    title = "全屏编辑器",
+                                                    subtitle = if (settings.plainTextEditor) "当前：纯文本无渲染模式" else "当前：自动渲染预览模式",
+                                                    icon = GaliaisIcons.FilePen,
+                                                    onClick = { attachMenu = false; showExpandedComposer = true },
+                                                )
+                                                GaliaisMenuRow(
+                                                    title = if (settings.plainTextEditor) "切回自动渲染编辑" else "切换纯文本编辑器",
+                                                    subtitle = if (settings.plainTextEditor) "恢复语法高亮与实时预览" else "关闭一切输入渲染",
+                                                    icon = GaliaisIcons.Gear,
+                                                    onClick = {
+                                                        attachMenu = false
+                                                        val nextPlain = !settings.plainTextEditor
+                                                        app.settings.setPlainTextEditor(nextPlain)
+                                                        app.conversations.notify(if (nextPlain) "已切换为纯文本编辑器" else "已切换为自动渲染编辑器")
+                                                    },
+                                                )
+                                            }
+                                        }
                                     }
-                                } else if (editing) {
-                                    Row(
-                                        modifier = Modifier
-                                            .height(if (D.material) 40.dp else 36.dp)
-                                            .clip(if (D.material) D.shape(12.dp) else CircleShape)
-                                            .background(if (canSend) G.accent else G.surfaceSubtle)
-                                            .semantics { contentDescription = "确认重发消息" }
-                                            .clickable(enabled = canSend, role = Role.Button) { submitMessage() }
-                                            .padding(horizontal = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    ) {
-                                        Icon(
-                                            GaliaisIcons.Send,
-                                            contentDescription = null,
-                                            tint = if (canSend) G.onAccent else G.inkSubtle,
-                                            modifier = Modifier.size(14.dp),
-                                        )
-                                        Text(
-                                            "重发",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = if (canSend) G.onAccent else G.inkSubtle,
-                                            maxLines = 1,
-                                        )
+
+                                    if (runtime.ready) {
+                                        if (key.engine == EngineKind.CODEX) {
+                                            val effPolicy = state?.approvalPolicy ?: settings.approvalPolicy
+                                            val effReviewer = state?.approvalsReviewer ?: settings.approvalsReviewer
+                                            val effMode = effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode)
+                                            val isPlan = effMode == "plan"
+                                            val isFullAccess = effPolicy == "never"
+                                            val isAuto = effReviewer == "auto_review" && !isFullAccess
+                                            val permText = codexPermissionModeLabel(effPolicy, effReviewer)
+                                            val permIcon = when {
+                                                isPlan -> GaliaisIcons.ListCheck
+                                                isFullAccess -> GaliaisIcons.AlertTriangle
+                                                isAuto -> GaliaisIcons.Sparkles
+                                                else -> GaliaisIcons.ShieldCheck
+                                            }
+                                            Box {
+                                                ComposerPermissionPill(
+                                                    label = if (isPlan) "计划模式" else compactComposerPermLabel(permText),
+                                                    icon = permIcon,
+                                                    dangerHighlight = isFullAccess && !isPlan,
+                                                    accentHighlight = isPlan || isAuto,
+                                                    expanded = permissionMenu,
+                                                    onClick = { permissionMenu = true },
+                                                )
+                                                GaliaisAnchoredPopover(
+                                                    expanded = permissionMenu,
+                                                    onDismissRequest = { permissionMenu = false },
+                                                    preferAbove = true,
+                                                    alignEnd = false,
+                                                    minWidth = 232.dp,
+                                                    maxWidth = 272.dp,
+                                                ) {
+                                                    Text(
+                                                        if (state?.running == true) "工作模式（下轮生效）" else "工作模式",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                    GaliaisMenuRow(
+                                                        title = "执行模式",
+                                                        subtitle = "按当前审批策略执行任务",
+                                                        icon = GaliaisIcons.Play,
+                                                        selected = effMode == "default",
+                                                        onClick = {
+                                                            app.conversations.setCollaborationMode(key, "default")
+                                                            permissionMenu = false
+                                                        },
+                                                    )
+                                                    GaliaisMenuRow(
+                                                        title = "计划模式",
+                                                        subtitle = "先制定方案，审批后执行",
+                                                        icon = GaliaisIcons.ListCheck,
+                                                        selected = isPlan,
+                                                        onClick = {
+                                                            app.conversations.setCollaborationMode(key, "plan")
+                                                            permissionMenu = false
+                                                        },
+                                                    )
+                                                    Text(
+                                                        "执行审批策略",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                    listOf(
+                                                        Triple("on-request" to "user", "按需审批", "默认，高风险前询问"),
+                                                        Triple("untrusted" to "user", "严格审批", "除只读命令外均询问"),
+                                                        Triple("on-request" to "auto_review", "AI 自动审校", "Guardian 风险子代理判定"),
+                                                        Triple("never" to "user", "完全访问", "跳过询问直接执行"),
+                                                    ).forEach { (pair, label, desc) ->
+                                                        val active = effPolicy == pair.first && effReviewer == pair.second
+                                                        val rowIcon = when {
+                                                            pair.first == "never" -> GaliaisIcons.AlertTriangle
+                                                            pair.second == "auto_review" -> GaliaisIcons.Sparkles
+                                                            else -> GaliaisIcons.ShieldCheck
+                                                        }
+                                                        GaliaisMenuRow(
+                                                            title = label,
+                                                            subtitle = desc,
+                                                            icon = rowIcon,
+                                                            selected = active,
+                                                            tintOverride = if (pair.first == "never") G.warning else Color.Unspecified,
+                                                            onClick = {
+                                                                app.conversations.setCodexApproval(key, pair.first, pair.second)
+                                                                permissionMenu = false
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else if (key.engine == EngineKind.CLAUDE) {
+                                            val pm = state?.permissionMode ?: settings.claudePermissionMode
+                                            val isFullAccess = pm == "bypassPermissions"
+                                            val isAccent = pm == "plan" || pm == "auto"
+                                            val permIcon = when (pm) {
+                                                "bypassPermissions" -> GaliaisIcons.AlertTriangle
+                                                "plan" -> GaliaisIcons.ListCheck
+                                                "auto" -> GaliaisIcons.Sparkles
+                                                "acceptEdits" -> GaliaisIcons.FilePen
+                                                else -> GaliaisIcons.ShieldCheck
+                                            }
+                                            Box {
+                                                ComposerPermissionPill(
+                                                    label = compactComposerPermLabel(claudePermissionModeLabel(pm)),
+                                                    icon = permIcon,
+                                                    dangerHighlight = isFullAccess,
+                                                    accentHighlight = isAccent,
+                                                    expanded = permissionMenu,
+                                                    onClick = { permissionMenu = true },
+                                                )
+                                                GaliaisAnchoredPopover(
+                                                    expanded = permissionMenu,
+                                                    onDismissRequest = { permissionMenu = false },
+                                                    preferAbove = true,
+                                                    alignEnd = false,
+                                                    minWidth = 232.dp,
+                                                    maxWidth = 272.dp,
+                                                ) {
+                                                    Text(
+                                                        "权限模式",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                    listOf(
+                                                        Triple("default", "默认询问", "写入与命令逐次确认"),
+                                                        Triple("acceptEdits", "自动允许编辑", "文件修改自动放行"),
+                                                        Triple("plan", "计划模式", "分析与方案规划"),
+                                                        Triple("auto", "AI 自动审校", "安全分类器自动判定"),
+                                                        Triple("bypassPermissions", "完全访问", "跳过全部权限确认"),
+                                                    ).filter { (id, _, _) -> id != "auto" || currentModelOption?.supportsAutoMode == true }.forEach { (id, label, desc) ->
+                                                        val active = pm == id
+                                                        val rowIcon = when (id) {
+                                                            "bypassPermissions" -> GaliaisIcons.AlertTriangle
+                                                            "plan" -> GaliaisIcons.ListCheck
+                                                            "auto" -> GaliaisIcons.Sparkles
+                                                            "acceptEdits" -> GaliaisIcons.FilePen
+                                                            else -> GaliaisIcons.ShieldCheck
+                                                        }
+                                                        GaliaisMenuRow(
+                                                            title = label,
+                                                            subtitle = desc,
+                                                            icon = rowIcon,
+                                                            selected = active,
+                                                            tintOverride = if (id == "bypassPermissions") G.warning else Color.Unspecified,
+                                                            onClick = {
+                                                                app.conversations.setPermissionMode(key, id)
+                                                                permissionMenu = false
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else if (key.engine.id == "antigravity") {
+                                            val pm = state?.permissionMode?.ifBlank { settings.antigravityPermissionMode } ?: settings.antigravityPermissionMode
+                                            val isBypass = pm == "bypass"
+                                            val isAccent = pm in setOf("plan", "auto", "accept-edits")
+                                            val permIcon = when (pm) {
+                                                "bypass" -> GaliaisIcons.AlertTriangle
+                                                "plan" -> GaliaisIcons.ListCheck
+                                                "auto" -> GaliaisIcons.Sparkles
+                                                "accept-edits" -> GaliaisIcons.FilePen
+                                                else -> GaliaisIcons.ShieldCheck
+                                            }
+                                            Box {
+                                                ComposerPermissionPill(
+                                                    label = compactComposerPermLabel(antigravityPermissionModeLabel(pm)),
+                                                    icon = permIcon,
+                                                    dangerHighlight = isBypass,
+                                                    accentHighlight = isAccent,
+                                                    expanded = permissionMenu,
+                                                    onClick = { permissionMenu = true },
+                                                )
+                                                GaliaisAnchoredPopover(
+                                                    expanded = permissionMenu,
+                                                    onDismissRequest = { permissionMenu = false },
+                                                    preferAbove = true,
+                                                    alignEnd = false,
+                                                    minWidth = 236.dp,
+                                                    maxWidth = 276.dp,
+                                                ) {
+                                                    Text(
+                                                        "Antigravity 执行权限模式",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                    listOf(
+                                                        Triple("default", "默认询问", "编辑文件与终端命令均先确认"),
+                                                        Triple("accept-edits", "自动允许编辑", "自动放行工作区改动，命令询问"),
+                                                        Triple("auto", "智能自动", "编辑与安全命令自动放行"),
+                                                        Triple("plan", "计划模式", "先分析规划再执行修改"),
+                                                        Triple("bypass", "完全访问", "跳过全部工具权限确认"),
+                                                    ).forEach { (id, label, desc) ->
+                                                        val active = pm == id
+                                                        val rowIcon = when (id) {
+                                                            "bypass" -> GaliaisIcons.AlertTriangle
+                                                            "plan" -> GaliaisIcons.ListCheck
+                                                            "auto" -> GaliaisIcons.Sparkles
+                                                            "accept-edits" -> GaliaisIcons.FilePen
+                                                            else -> GaliaisIcons.ShieldCheck
+                                                        }
+                                                        GaliaisMenuRow(
+                                                            title = label,
+                                                            subtitle = desc,
+                                                            icon = rowIcon,
+                                                            selected = active,
+                                                            tintOverride = if (id == "bypass") G.warning else Color.Unspecified,
+                                                            onClick = {
+                                                                app.conversations.setPermissionMode(key, id)
+                                                                permissionMenu = false
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else if (AgentCatalog.capabilitiesOf(key.engine).modes) {
+                                            val acpModes = remember(key, state?.permissionMode, state?.loaded) {
+                                                app.conversations.hub.modesOf(key).ifEmpty {
+                                                    listOf("default" to "默认模式", "plan" to "计划模式")
+                                                }
+                                            }
+                                            val currentModeId = state?.permissionMode?.ifBlank { acpModes.first().first } ?: acpModes.first().first
+                                            val currentModeName = acpModes.firstOrNull { it.first == currentModeId }?.second ?: currentModeId
+                                            Box {
+                                                ComposerPermissionPill(
+                                                    label = currentModeName,
+                                                    icon = if (currentModeId.contains("plan", ignoreCase = true)) GaliaisIcons.ListCheck else GaliaisIcons.Sparkles,
+                                                    dangerHighlight = false,
+                                                    accentHighlight = currentModeId != "default",
+                                                    expanded = permissionMenu,
+                                                    onClick = { permissionMenu = true },
+                                                )
+                                                GaliaisAnchoredPopover(
+                                                    expanded = permissionMenu,
+                                                    onDismissRequest = { permissionMenu = false },
+                                                    preferAbove = true,
+                                                    alignEnd = false,
+                                                    minWidth = 216.dp,
+                                                    maxWidth = 264.dp,
+                                                ) {
+                                                    Text(
+                                                        "${key.engine.label} 会话模式",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = G.inkMuted,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                    )
+                                                    acpModes.forEach { (id, label) ->
+                                                        GaliaisMenuRow(
+                                                            title = label,
+                                                            subtitle = id,
+                                                            icon = if (id.contains("plan", ignoreCase = true)) GaliaisIcons.ListCheck else GaliaisIcons.Sparkles,
+                                                            selected = currentModeId == id,
+                                                            onClick = {
+                                                                app.conversations.setPermissionMode(key, id)
+                                                                permissionMenu = false
+                                                            },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            val pmFallback = state?.permissionMode
+                                            if (!pmFallback.isNullOrBlank() && pmFallback != "default") {
+                                                TagPill(
+                                                    text = pmFallback,
+                                                    fg = G.accent,
+                                                    bg = G.accentContainer,
+                                                )
+                                            }
+                                        }
                                     }
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(if (D.material) 40.dp else 36.dp)
-                                            .clip(if (D.material) D.shape(12.dp) else CircleShape)
-                                            .background(if (canSend) G.accent else G.surfaceSubtle)
-                                            .semantics { contentDescription = "发送" }
-                                            .clickable(enabled = canSend, role = Role.Button) { submitMessage() },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            GaliaisIcons.Send,
-                                            contentDescription = null,
-                                            tint = if (canSend) G.onAccent else G.inkSubtle,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                }
+
+                                // 右侧元数据放入单权重右对齐容器，彻底消除 Spacer 与模型触发器 1:1 抢宽导致的「. 极高」截断
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (settings.showTokenUsage) {
+                                        Box {
+                                            ContextUsageRing(
+                                                ratio = state?.tokenUsage?.ratio(),
+                                                hasData = state?.tokenUsage != null,
+                                                expanded = showUsagePopover,
+                                                onClick = { showUsagePopover = true },
+                                            )
+                                            GaliaisAnchoredPopover(
+                                                expanded = showUsagePopover,
+                                                onDismissRequest = { showUsagePopover = false },
+                                                preferAbove = true,
+                                                alignEnd = true,
+                                                minWidth = 244.dp,
+                                                maxWidth = 288.dp,
+                                                contentPadding = PaddingValues(12.dp),
+                                            ) {
+                                                ContextUsagePopoverContent(
+                                                    usage = state?.tokenUsage,
+                                                    running = isRunning,
+                                                    onCompact = {
+                                                        showUsagePopover = false
+                                                        app.conversations.compact(key)
+                                                    },
+                                                    onOpenInfo = {
+                                                        showUsagePopover = false
+                                                        showInfo = true
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (runtime.ready) {
+                                        val modelShort = (currentModelOption?.label ?: state?.model ?: "默认模型")
+                                        val effortShort = state?.effort?.let { effortLabel(it) }
+                                        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                                            ComposerModelTrigger(
+                                                modelLabel = modelShort,
+                                                effortLabel = effortShort,
+                                                enabled = !isRunning && state?.loaded == true,
+                                                expanded = showModelPopover,
+                                                compact = maxWidth < 144.dp,
+                                                onClick = { showModelPopover = true },
+                                            )
+                                            GaliaisAnchoredPopover(
+                                                expanded = showModelPopover,
+                                                onDismissRequest = { showModelPopover = false },
+                                                preferAbove = true,
+                                                alignEnd = true,
+                                                minWidth = 264.dp,
+                                                maxWidth = 316.dp,
+                                                contentPadding = PaddingValues(8.dp),
+                                            ) {
+                                                ModelSwitcherPopoverContent(
+                                                    engine = key.engine,
+                                                    activeProvider = activeProvider,
+                                                models = effectiveModels,
+                                                currentModel = state?.model,
+                                                optionsContent = { ConversationModelOptions(app, key, state, currentModelOption, compact = true) },
+                                                onSelectModel = { m ->
+                                                    app.conversations.setModel(key, m)
+                                                    showModelPopover = false
+                                                },
+                                                onOpenFullSheet = {
+                                                    showModelPopover = false
+                                                    showModelSheet = true
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                                } // 结束右侧元数据容器
+                                } // 结束 weight(1f) 自适应左中区
+
+                                AnimatedContent(
+                                    targetState = Pair(isRunning, isEditingMode),
+                                    modifier = Modifier.height(if (D.material) 40.dp else 36.dp),
+                                    contentAlignment = Alignment.Center,
+                                    transitionSpec = { (fadeIn(tween(120)) togetherWith fadeOut(tween(90))).using(null) },
+                                    label = "sendStopButton",
+                                ) { (running, editing) ->
+                                    if (running) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (D.material) 40.dp else 36.dp)
+                                                .clip(CircleShape)
+                                                .background(G.danger)
+                                                .semantics { contentDescription = "中断" }
+                                                .clickable(role = Role.Button) { app.conversations.interrupt(key) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(GaliaisIcons.Stop, contentDescription = null, tint = G.onDanger, modifier = Modifier.size(16.dp))
+                                        }
+                                    } else if (editing) {
+                                        Row(
+                                            modifier = Modifier
+                                                .height(if (D.material) 40.dp else 36.dp)
+                                                .clip(if (D.material) D.shape(12.dp) else CircleShape)
+                                                .background(if (canSend) G.accent else G.surfaceSubtle)
+                                                .semantics { contentDescription = "确认重发消息" }
+                                                .clickable(enabled = canSend, role = Role.Button) { submitMessage() }
+                                                .padding(horizontal = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Icon(
+                                                GaliaisIcons.Send,
+                                                contentDescription = null,
+                                                tint = if (canSend) G.onAccent else G.inkSubtle,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                            Text(
+                                                "重发",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (canSend) G.onAccent else G.inkSubtle,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (D.material) 40.dp else 36.dp)
+                                                .clip(if (D.material) D.shape(12.dp) else CircleShape)
+                                                .background(if (canSend) G.accent else G.surfaceSubtle)
+                                                .semantics { contentDescription = "发送" }
+                                                .clickable(enabled = canSend, role = Role.Button) { submitMessage() },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                GaliaisIcons.Send,
+                                                contentDescription = null,
+                                                tint = if (canSend) G.onAccent else G.inkSubtle,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    }
+                    }
                 }
-                }
-                }
-            }
+                        }
                     }
                 }
                 }
@@ -2845,6 +3146,7 @@ fun ChatScreen(
             pluginActions = pluginTopBarSlots,
             onPluginAction = { slot -> triggerPluginUiSlot(slot) },
             onSwitchProviderModel = { showModelSheet = true },
+            onSearchMessages = { showInfo = false; showMessageSearch = true; followLatest = false },
             onRename = { renaming = true },
             onCompact = { app.conversations.compact(key) },
             onFork = if (AgentCatalog.capabilitiesOf(key.engine).fork) ({ forkConversation() }) else null,
@@ -2891,9 +3193,19 @@ fun ChatScreen(
                     providerId = pid,
                     model = m,
                     onMigrated = { nextKey ->
-                        app.conversations.keepComposerForSwitch(nextKey, draftValue.text, attachments.toList())
-                        showModelSheet = false
-                        onReplaceConversation(nextKey)
+                        val text = draftValue.text
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            withContext(NonCancellable) {
+                                try {
+                                    migrateDraftAttachments(nextKey)
+                                    app.conversations.keepComposerForSwitch(nextKey, text, emptyList())
+                                    showModelSheet = false
+                                    onReplaceConversation(nextKey)
+                                } catch (error: Exception) {
+                                    app.conversations.notify("转移附件草稿失败：${error.message ?: "请重试"}")
+                                }
+                            }
+                        }
                     },
                     onFinished = { switchingProvider = false },
                 )
@@ -3184,20 +3496,24 @@ fun ChatScreen(
             onDismiss = { showArtifactsDrawer = false },
         )
     }
+    pendingImagePreview?.let { image ->
+        MessageImagePreview(image, onDismiss = { pendingImagePreview = null })
+    }
     if (showExpandedComposer && requests.isEmpty()) {
-        val pluginDriverMissing = remember(key.engine.id, hostPlugins) {
-            AgentCatalog.find(key.engine.id) == null && !app.conversations.hub.isInstalled(key.engine.id)
-        }
-        val inputReady = runtime.ready && state?.loaded == true && !needsTrust && !pluginDriverMissing
-        val isRun = state?.running == true
-        val steerMode = inputReady && isRun && key.engine == EngineKind.CODEX && state.activeTurnId != null
-        val sendAllowed = inputReady && (!isRun || steerMode) && state.reverting != true && !editSubmitting && (draft.isNotBlank() || attachments.isNotEmpty())
+        val attachmentSummary = listOfNotNull(
+            attachments.takeIf { it.isNotEmpty() }?.let { "已附带 ${it.size} 张图片" },
+            pendingDocument?.let { "已附带 ${if (it.isPdf) "PDF" else "文档"}：${it.name}" },
+            "本次发送文档，图片保留供下一条消息发送".takeIf { pendingDocument != null && attachments.isNotEmpty() },
+        ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
         ExpandedComposerDialog(
             value = draftValue,
             settings = settings,
-            canSend = sendAllowed,
+            canSend = composerState.canSendPrimary,
+            canEdit = composerState.canEditDraft,
+            primaryActionLabel = composerState.primaryLabel,
+            attachmentSummary = attachmentSummary,
             onValueChange = { draftValue = it },
-            onSend = { if (steerMode) submitSteer() else submitMessage() },
+            onSend = { if (composerState.primaryAction == ComposerPrimaryAction.STEER) submitSteer() else submitMessage() },
             onOpenArtifact = { art -> studioArtifact = art },
             onDismiss = { showExpandedComposer = false },
         )
@@ -3338,6 +3654,8 @@ private fun ComposerPermissionPill(
     expanded: Boolean = false,
     onClick: () -> Unit,
 ) {
+    val windowWidth = LocalWindowInfo.current.containerSize.width
+    val compact = with(LocalDensity.current) { windowWidth.toDp() / fontScale.coerceAtLeast(1f) < 380.dp }
     val shape = D.chipShape
     val fg = when {
         dangerHighlight -> G.warning
@@ -3363,7 +3681,7 @@ private fun ComposerPermissionPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+        if (!compact) Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
@@ -3373,7 +3691,133 @@ private fun ComposerPermissionPill(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 76.dp),
         )
-        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = fg.copy(alpha = 0.78f), modifier = Modifier.size(13.dp))
+        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = fg.copy(alpha = 0.78f), modifier = Modifier.size(if (compact) 10.dp else 13.dp))
+    }
+}
+
+private val ImageAttachment.dataUrl: String get() = "data:$mimeType;base64,$base64"
+
+private fun attachmentSizeLabel(bytes: Int): String = "%.1f KB".format(java.util.Locale.ROOT, bytes / 1024.0)
+
+@Composable
+private fun PendingImageChip(attachment: ImageAttachment, onPreview: () -> Unit, onRemove: () -> Unit) {
+    val dataUrl = remember(attachment.base64, attachment.mimeType) { attachment.dataUrl }
+    var thumbnail by remember(dataUrl) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(dataUrl) {
+        thumbnail = withContext(Dispatchers.IO) {
+            runCatching { decodePreviewBitmap(Base64.getMimeDecoder().decode(dataUrl.substringAfter(',')), 160)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
+        Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.clip(D.shape(7.dp)).clickable(role = Role.Button, onClick = onPreview)
+                    .semantics { contentDescription = "查看图片：${attachment.name}" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Box(Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)).background(G.accentContainer), contentAlignment = Alignment.Center) {
+                    val bitmap = thumbnail
+                    if (bitmap != null) Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    else Icon(GaliaisIcons.Image, contentDescription = null, tint = G.accent, modifier = Modifier.size(17.dp))
+                }
+                Column(Modifier.widthIn(max = 132.dp)) {
+                    Text(attachment.name, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(attachmentSizeLabel(attachment.bytes), fontSize = 10.sp, color = G.inkMuted, maxLines = 1)
+                }
+            }
+            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                Icon(GaliaisIcons.Close, contentDescription = "移除图片", tint = G.inkMuted, modifier = Modifier.size(13.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingDocumentChip(document: PendingClaudeDocument, onRemove: () -> Unit) {
+    val bytes = remember(document) {
+        if (document.isPdf) (document.data.length * 3 / 4 - document.data.takeLast(2).count { it == '=' }).coerceAtLeast(0)
+        else document.data.toByteArray(Charsets.UTF_8).size
+    }
+    val badgeColor = if (document.isPdf) G.danger else G.accent
+    Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
+        Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Column(
+                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)).background(if (document.isPdf) G.dangerTint else G.accentContainer),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(GaliaisIcons.FileLines, contentDescription = null, tint = badgeColor, modifier = Modifier.size(14.dp))
+                Text(if (document.isPdf) "PDF" else "DOC", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = badgeColor)
+            }
+            Column(Modifier.widthIn(max = 156.dp)) {
+                Text(document.name, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(attachmentSizeLabel(bytes), fontSize = 10.sp, color = G.inkMuted, maxLines = 1)
+            }
+            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
+                Icon(GaliaisIcons.Close, contentDescription = "移除文档", tint = G.inkMuted, modifier = Modifier.size(13.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatMessageSearchBar(
+    query: String,
+    matchCount: Int,
+    snippet: String?,
+    activeIndex: Int,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+            .clip(D.shape(12.dp)).background(G.surfaceSubtle).padding(start = 10.dp, end = 3.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(15.dp))
+            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
+                if (query.isEmpty()) Text("搜索已加载消息", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1)
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall.copy(color = G.ink),
+                    cursorBrush = SolidColor(G.accent),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "搜索会话消息" },
+                )
+            }
+            IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(44.dp)) {
+                Icon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(14.dp))
+            }
+            IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(44.dp)) {
+                Icon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(14.dp))
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
+                Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(14.dp))
+            }
+        }
+        if (matchCount > 0 || query.isNotBlank()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 2.dp, end = 10.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    snippet.orEmpty(), modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall, color = G.inkMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    if (matchCount > 0) "${activeIndex + 1} / $matchCount" else "无匹配",
+                    style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -3385,16 +3829,20 @@ private fun ContextUsageRing(
     expanded: Boolean,
     onClick: () -> Unit,
 ) {
-    val effective = ratio ?: if (hasData) 0.12f else 0f
     val track = G.borderStrong.copy(alpha = if (hasData) 0.45f else 0.35f)
+    val dot = if (expanded) G.accent else G.inkMuted
     val arc = when {
         !hasData -> Color.Transparent
-        effective >= 0.85f -> G.danger
-        effective >= 0.65f -> G.warning
+        ratio != null && ratio >= 0.85f -> G.danger
+        ratio != null && ratio >= 0.65f -> G.warning
         expanded -> G.accent
         else -> G.inkMuted
     }
-    val desc = if (ratio != null) "上下文用量 ${(ratio * 100).toInt()}%" else "上下文用量"
+    val desc = when {
+        !hasData -> "尚无上下文用量数据"
+        ratio == null -> "已统计 Token，容量上限未知"
+        else -> "上下文用量 ${(ratio * 100).toInt()}%"
+    }
     Box(
         modifier = Modifier
             .size(28.dp)
@@ -3407,11 +3855,13 @@ private fun ContextUsageRing(
         Canvas(Modifier.size(16.dp)) {
             val stroke = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round)
             drawArc(color = track, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
-            if (hasData) {
+            if (hasData && ratio == null) {
+                drawCircle(color = dot, radius = 2.5.dp.toPx())
+            } else if (hasData && ratio != null) {
                 drawArc(
                     color = arc,
                     startAngle = -90f,
-                    sweepAngle = (effective.coerceIn(0.05f, 1f) * 360f),
+                    sweepAngle = (ratio.coerceIn(0.03f, 1f) * 360f),
                     useCenter = false,
                     style = stroke,
                 )
@@ -3428,6 +3878,7 @@ private fun ComposerModelTrigger(
     enabled: Boolean,
     expanded: Boolean,
     onClick: () -> Unit,
+    compact: Boolean = false,
 ) {
     val shape = D.chipShape
     val bg = when {
@@ -3449,20 +3900,24 @@ private fun ComposerModelTrigger(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(
-            modelLabel,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = when {
-                !enabled -> G.inkSubtle
-                expanded -> G.accent
-                else -> G.ink
-            },
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = 112.dp),
-        )
-        if (!effortLabel.isNullOrBlank()) {
+        Column(Modifier.weight(1f, fill = false).widthIn(max = 112.dp)) {
+            Text(
+                modelLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = when {
+                    !enabled -> G.inkSubtle
+                    expanded -> G.accent
+                    else -> G.ink
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (compact && !effortLabel.isNullOrBlank()) {
+                Text(effortLabel, fontSize = 10.sp, lineHeight = 12.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (!compact && !effortLabel.isNullOrBlank()) {
             Text(
                 effortLabel,
                 style = MaterialTheme.typography.labelSmall,
@@ -3623,6 +4078,7 @@ private fun ModelSwitcherPopoverContent(
     onSelectModel: (String?) -> Unit,
     onOpenFullSheet: () -> Unit,
 ) {
+    val uniqueModels = remember(models) { deduplicateModelOptions(models) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
@@ -3653,10 +4109,10 @@ private fun ModelSwitcherPopoverContent(
         optionsContent()
         Hairline()
         Text("切换模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 8.dp))
-        val selectedIndex = models.indexOfFirst { it.id == currentModel }.coerceAtLeast(0)
+        val selectedIndex = uniqueModels.indexOfFirst { it.id == currentModel }.coerceAtLeast(0)
         val modelList = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex + if (activeProvider == null && currentModel != null) 1 else 0)
-        LaunchedEffect(currentModel, models, activeProvider?.id) {
-            if (models.any { it.id == currentModel }) {
+        LaunchedEffect(currentModel, uniqueModels, activeProvider?.id) {
+            if (uniqueModels.any { it.id == currentModel }) {
                 modelList.scrollToItem(selectedIndex + if (activeProvider == null) 1 else 0)
             }
         }
@@ -3678,7 +4134,7 @@ private fun ModelSwitcherPopoverContent(
                     )
                 }
             }
-            if (currentModel != null && models.none { it.id == currentModel }) {
+            if (currentModel != null && uniqueModels.none { it.id == currentModel }) {
                 item(key = "current-custom-model") {
                     GaliaisMenuRow(
                         title = currentModel,
@@ -3688,7 +4144,7 @@ private fun ModelSwitcherPopoverContent(
                     )
                 }
             }
-            items(models, key = { "model-${it.id}" }) { opt ->
+            items(uniqueModels, key = { "model-${it.id}" }) { opt ->
                 GaliaisMenuRow(
                     title = opt.label,
                     subtitle = opt.id.takeIf { it != opt.label },
@@ -3696,7 +4152,7 @@ private fun ModelSwitcherPopoverContent(
                     onClick = { onSelectModel(opt.id) },
                 )
             }
-            if (models.isEmpty() && activeProvider != null) {
+            if (uniqueModels.isEmpty() && activeProvider != null) {
                 item(key = "empty-models") {
                     Text(
                         "该服务商尚未配置模型。",
@@ -3767,13 +4223,6 @@ private fun PopoverChoiceChip(
         )
     }
 }
-
-private data class PendingClaudeDocument(
-    val name: String,
-    val mimeType: String,
-    val data: String,
-    val isPdf: Boolean,
-)
 
 private fun formatCompactTokens(n: Long): String = when {
     n >= 1_000_000 -> "%.2fM".format(n / 1_000_000.0)
@@ -3874,6 +4323,9 @@ private fun ChatTimelineViewport(
     composerBottomPadDp: androidx.compose.ui.unit.Dp,
     isEmptyConversation: Boolean,
     showAllLoadedCap: Boolean,
+    searchMatch: ChatSearchMatch?,
+    searchQuery: String,
+    searchNavigationRevision: Int,
     engine: EngineKind,
     cwd: String?,
     starterPrompts: List<String>,
@@ -3892,6 +4344,49 @@ private fun ChatTimelineViewport(
     var traceChoices by rememberSaveable(conversationKey) { mutableStateOf(emptyMap<String, Boolean>()) }
     val onTraceExpansionChange: (String, Boolean) -> Unit = remember(conversationKey) {
         { id, expanded -> traceChoices = traceChoices + (id to expanded) }
+    }
+    val searchItemKey = remember(searchMatch, turnBlocks, searchQuery) {
+        val match = searchMatch
+        val block = turnBlocks.firstOrNull { it.id == match?.turnId }
+        val itemId = match?.itemId
+        when {
+            block == null -> null
+            itemId == null -> "f-${block.id}"
+            block.userMessage?.id == itemId -> "u-${block.id}-$itemId"
+            block.finalMessage?.id == itemId -> {
+                val message = block.finalMessage
+                val position = message.text.indexOf(searchQuery.trim(), ignoreCase = true).coerceAtLeast(0)
+                val chunk = if (message.text.length > 1800) splitMarkdownVirtualChunksIndexed(message.text)
+                    .indexOfLast { it.first <= position }.coerceAtLeast(0) else 0
+                "m-${block.id}-$itemId-c$chunk"
+            }
+            block.traceItems.any { it.id == itemId } -> "trace-${block.id}-$itemId"
+            block.receipts.any { it.id == itemId } -> "r-$itemId"
+            block.planItems.any { it.id == itemId } -> "p-$itemId"
+            block.visualToolCalls.any { it.id == itemId } -> "v-$itemId"
+            block.questionMessages.any { it.id == itemId } -> "q-$itemId"
+            block.trailingNotices.any { it.id == itemId } -> "n-$itemId"
+            else -> null
+        }
+    }
+    val turnOffsets = remember(turnBlocks, traceChoices, showAllLoadedCap, isEmptyConversation, showLivePlan, expandByDefault, searchItemKey) {
+        mutableMapOf<String, Int>()
+    }
+    val itemOffsets = remember(turnBlocks, traceChoices, showAllLoadedCap, isEmptyConversation, showLivePlan, expandByDefault, searchItemKey) {
+        mutableMapOf<Any, Int>()
+    }
+    val latestTurnOffsets by rememberUpdatedState(turnOffsets)
+    val latestItemOffsets by rememberUpdatedState(itemOffsets)
+    LaunchedEffect(searchMatch?.turnId, searchItemKey, searchQuery, searchNavigationRevision) {
+        val target = searchMatch?.turnId ?: return@LaunchedEffect
+        if (searchQuery.isBlank()) return@LaunchedEffect
+        // Wait for the actual lazy content to be measured. This includes the history/welcome
+        // headers, expanded tool rows, plan cards and all virtual chunks of long replies.
+        val index = snapshotFlow {
+            val total = list.layoutInfo.totalItemsCount
+            (searchItemKey?.let { latestItemOffsets[it] } ?: latestTurnOffsets[target])?.takeIf { it < total }
+        }.first { it != null } ?: return@LaunchedEffect
+        list.animateScrollToItem(index)
     }
     LazyColumn(
         modifier = Modifier.testTag("chat-timeline").fillMaxSize().graphicsLayer {
@@ -3917,6 +4412,8 @@ private fun ChatTimelineViewport(
         ),
         verticalArrangement = Arrangement.spacedBy(ChatTimelineItemSpacing),
     ) {
+        val indexedScope = IndexedChatTimelineScope(this, itemOffsets)
+        with(indexedScope) {
         if (showAllLoadedCap && !isEmptyConversation) {
             item(key = "history-reached-top", contentType = "history_cap") {
                 Row(
@@ -3957,6 +4454,7 @@ private fun ChatTimelineViewport(
             }
         }
         turnBlocks.forEachIndexed { localIdx, block ->
+            turnOffsets[block.id] = nextIndex
             val isLastTurn = localIdx == turnBlocks.lastIndex
             val hasPendingPlan = block.planItems.any { it.requestFeedback || it.status == com.galiais.agent.engine.ItemStatus.RUNNING }
             val enablePlanActions = (isLastTurn && (inPlanMode || hasPendingPlan)) || hasPendingPlan
@@ -3970,11 +4468,39 @@ private fun ChatTimelineViewport(
                 editingUserMessageId = editingUserMessageId,
                 enablePlanActions = enablePlanActions,
                 showExecutionPlanOutput = !isLastTurn || !showLivePlan,
-                traceExpanded = traceChoices[block.id] ?: block.traceExpandedByDefault(expandByDefault),
+                traceExpanded = (block.id == searchMatch?.turnId && block.traceItems.any { it.id == searchMatch.itemId }) ||
+                    (traceChoices[block.id] ?: block.traceExpandedByDefault(expandByDefault)),
                 onTraceExpansionChange = onTraceExpansionChange,
                 actions = actions,
             )
         }
         item(key = "conversation-end", contentType = "sentinel") { Spacer(Modifier.height(2.dp)) }
+        }
+    }
+}
+
+/** Counts the items actually emitted by turnBlockItems, without duplicating its layout rules. */
+private class IndexedChatTimelineScope(
+    private val delegate: LazyListScope,
+    private val itemOffsets: MutableMap<Any, Int>,
+) : LazyListScope by delegate {
+    var nextIndex: Int = 0
+        private set
+
+    override fun item(key: Any?, contentType: Any?, content: @Composable LazyItemScope.() -> Unit) {
+        if (key != null) itemOffsets[key] = nextIndex
+        delegate.item(key, contentType, content)
+        nextIndex++
+    }
+
+    override fun items(
+        count: Int,
+        key: ((Int) -> Any)?,
+        contentType: (Int) -> Any?,
+        itemContent: @Composable LazyItemScope.(Int) -> Unit,
+    ) {
+        if (key != null) repeat(count) { index -> itemOffsets[key(index)] = nextIndex + index }
+        delegate.items(count, key, contentType, itemContent)
+        nextIndex += count
     }
 }

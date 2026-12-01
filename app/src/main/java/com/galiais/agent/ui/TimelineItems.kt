@@ -15,16 +15,19 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -50,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,16 +62,22 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.ConversationKey
@@ -82,6 +92,7 @@ import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.computeStats
 import com.galiais.agent.engine.extractArtifactsFromItems
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -150,8 +161,14 @@ internal fun UserMessageBubble(
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    var showActions by remember { mutableStateOf(false) }
-    var copied by remember { mutableStateOf(false) }
+    var showActions by remember(item.id) { mutableStateOf(false) }
+    var copied by remember(item.id) { mutableStateOf(false) }
+    val copyMessage: () -> Unit = {
+        scope.launch {
+            clipboard.setClipEntry(ClipData.newPlainText("user", item.text).toClipEntry())
+            copied = true
+        }
+    }
     LaunchedEffect(copied) { if (copied) { delay(1400); copied = false } }
 
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -171,58 +188,85 @@ internal fun UserMessageBubble(
             G.userBubbleBorder == Color.Transparent -> null
             else -> BorderStroke(0.75.dp, G.userBubbleBorder)
         }
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 316.dp)
-                .pointerInput(Unit) {
-                    val slop = viewConfiguration.touchSlop
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                        val startPos = down.position
-                        val startTime = System.currentTimeMillis()
-                        var moved = down.isConsumed
-                        while (true) {
-                            val ev = awaitPointerEvent(pass = PointerEventPass.Main)
-                            val change = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if (change.isConsumed || (change.position - startPos).getDistance() > slop) moved = true
-                            if (!change.pressed) {
-                                if (!moved && System.currentTimeMillis() - startTime < 350L) {
-                                    showActions = !showActions
-                                }
-                                break
-                            }
+        Row(
+            modifier = Modifier.widthIn(max = 352.dp),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .widthIn(max = 316.dp)
+                    .semantics(mergeDescendants = true) {
+                        customActions = buildList {
+                            add(CustomAccessibilityAction(if (showActions) "收起消息操作" else "展开消息操作") {
+                                showActions = !showActions
+                                true
+                            })
+                            if (item.text.isNotBlank()) add(CustomAccessibilityAction("复制消息") {
+                                copyMessage()
+                                true
+                            })
+                            if (onEditResend != null) add(CustomAccessibilityAction("编辑重发") {
+                                showActions = false
+                                onEditResend()
+                                true
+                            })
                         }
                     }
-                },
-            shape = RoundedCornerShape(big, big, D.radius(5.dp), big),
-            color = G.userBubble,
-            border = bubbleBorder,
-        ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (item.images.isNotEmpty() || item.imageCount > 0) MessageImages(item.images, item.imageCount)
-                if (item.text.isBlank() && item.imageCount > 0) {
-                    Icon(GaliaisIcons.MoreHoriz, "消息操作", tint = G.onUserBubble.copy(alpha = 0.78f),
-                        modifier = Modifier.align(Alignment.End).size(32.dp).clickable { showActions = !showActions }.padding(6.dp))
-                }
-                if (item.text.isNotEmpty()) {
-                    val prefs = RPrefs
-                    val shouldRender = remember(item.text, prefs.shouldRenderUserMessages, prefs.renderMathFormulas) {
-                        prefs.shouldRenderUserMessages && hasRichRenderableContent(item.text, prefs.renderMathFormulas)
-                    }
-                    if (shouldRender) {
-                        Markdown(
-                            text = item.text,
-                            compact = false,
-                            sourceItemId = item.id,
-                            overrideTextColor = G.onUserBubble,
-                        )
-                    } else {
-                        SelectionContainer {
-                            Text(item.text, style = MaterialTheme.typography.bodyLarge, color = G.onUserBubble)
+                    .pointerInput(Unit) {
+                        val slop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                            val startPos = down.position
+                            val startTime = System.currentTimeMillis()
+                            var moved = down.isConsumed
+                            while (true) {
+                                val ev = awaitPointerEvent(pass = PointerEventPass.Main)
+                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                if (change.isConsumed || (change.position - startPos).getDistance() > slop) moved = true
+                                if (!change.pressed) {
+                                    if (!moved && System.currentTimeMillis() - startTime < 350L) {
+                                        showActions = !showActions
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    },
+                shape = RoundedCornerShape(big, big, D.radius(5.dp), big),
+                color = G.userBubble,
+                border = bubbleBorder,
+            ) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (item.images.isNotEmpty() || item.imageCount > 0) MessageImages(item.images, item.imageCount)
+                    if (item.text.isNotEmpty()) {
+                        val prefs = RPrefs
+                        val shouldRender = remember(item.text, prefs.shouldRenderUserMessages, prefs.renderMathFormulas) {
+                            prefs.shouldRenderUserMessages && hasRichRenderableContent(item.text, prefs.renderMathFormulas)
+                        }
+                        if (shouldRender) {
+                            Markdown(
+                                text = item.text,
+                                compact = false,
+                                sourceItemId = item.id,
+                                overrideTextColor = G.onUserBubble,
+                            )
+                        } else {
+                            SelectionContainer {
+                                Text(item.text, style = MaterialTheme.typography.bodyLarge, color = G.onUserBubble)
+                            }
                         }
                     }
                 }
             }
+            Icon(
+                GaliaisIcons.MoreHoriz,
+                contentDescription = if (showActions) "收起消息操作" else "展开消息操作",
+                tint = G.inkSubtle,
+                modifier = Modifier.size(32.dp).clip(D.shape(6.dp))
+                    .clickable(role = Role.Button) { showActions = !showActions }.padding(6.dp),
+            )
         }
         AnimatedExpandable(expanded = showActions) {
             FlowRow(
@@ -249,12 +293,8 @@ internal fun UserMessageBubble(
                 }
                 if (item.text.isNotBlank()) {
                     Row(
-                        modifier = Modifier.clip(D.shape(6.dp)).clickable {
-                            scope.launch {
-                                clipboard.setClipEntry(ClipData.newPlainText("user", item.text).toClipEntry())
-                                copied = true
-                            }
-                        }.padding(horizontal = 5.dp, vertical = 3.dp),
+                        modifier = Modifier.clip(D.shape(6.dp)).clickable(role = Role.Button, onClick = copyMessage)
+                            .padding(horizontal = 5.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
@@ -378,26 +418,111 @@ private fun SmartToolCallCard(
     }
 }
 
+internal fun buildTruncationNotice(fullText: String, previewLimit: Int): String? =
+    if (fullText.length <= previewLimit) null
+    else "已截断 · 仅预览前 $previewLimit / ${fullText.length} 字符（共 ${fullText.count { it == '\n' } + 1} 行）"
+
 @Composable
 internal fun ToolCallDetails(item: TimelineItem.ToolCall) {
     val input = item.input.takeUnless { it.isBlank() || it.trim() in setOf("{}", "null") }
     val output = item.result?.takeIf { it.isNotBlank() }
+    var viewingInput by rememberSaveable(item.id) { mutableStateOf<Boolean?>(null) }
+    val inputNotice by rememberRetainedBackgroundValue<String?>(null, item.id, input) {
+        input?.let { buildTruncationNotice(it, 12_000) }
+    }
+    val outputNotice by rememberRetainedBackgroundValue<String?>(null, item.id, output) {
+        output?.let { buildTruncationNotice(it, 24_000) }
+    }
     Column(Modifier.fillMaxWidth().testTag("tool-details-${item.id}"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (input != null) {
             Text("参数", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
             Box(Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState()).testTag("tool-input-${item.id}")) {
-                CodeBlock(input.take(12_000), "json")
+                CodeBlock(
+                    input.take(12_000), "json",
+                    copyText = input,
+                    truncationNotice = inputNotice,
+                    onViewFull = { viewingInput = true },
+                )
             }
         }
         if (output != null) {
             Text("结果", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
             Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState()).testTag("tool-output-${item.id}")) {
-                CodeBlock(output.take(24_000), "txt")
+                CodeBlock(
+                    output.take(24_000), "txt",
+                    copyText = output,
+                    truncationNotice = outputNotice,
+                    onViewFull = { viewingInput = false },
+                )
             }
         }
         if (input == null && output == null) {
             Text(if (item.status == ItemStatus.RUNNING) "等待工具返回详情…" else "该记录未包含工具参数或结果。",
                 style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+        }
+    }
+    val fullText = when (viewingInput) {
+        true -> input
+        false -> output
+        null -> null
+    }
+    if (fullText != null) {
+        ToolFullTextViewerDialog(
+            title = if (viewingInput == true) "完整参数" else "完整结果",
+            text = fullText,
+            onDismiss = { viewingInput = null },
+        )
+    }
+}
+
+@Composable
+internal fun ToolFullTextViewerDialog(title: String, text: String, onDismiss: () -> Unit) {
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
+    val lineCount by rememberRetainedBackgroundValue<Int?>(null, title, text) { text.count { it == '\n' } + 1 }
+    val content = remember(text) { AnnotatedString(text) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        SyncFullscreenDialogWindow(G.canvas)
+        Surface(modifier = Modifier.fillMaxSize(), color = G.canvas) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text("${text.length} 字符" + (lineCount?.let { " · $it 行" } ?: ""),
+                            style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    }
+                    SecondaryPillButton(if (copied) "已复制" else "复制全文", onClick = {
+                        scope.launch {
+                            clipboard.setClipEntry(ClipData.newPlainText(title, text).toClipEntry())
+                            copied = true
+                        }
+                    })
+                    SecondaryPillButton("关闭", onClick = onDismiss)
+                }
+                Hairline()
+                SelectionContainer(Modifier.weight(1f).fillMaxWidth().background(G.codeBg)) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        LazyCodeContent(
+                            text = content,
+                            modifier = Modifier.fillMaxSize(),
+                            baseSize = 12.5f,
+                            padding = 12.dp,
+                            softWrap = false,
+                            maxHeight = maxHeight,
+                            initiallyExpanded = true,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1300,6 +1425,9 @@ private fun ThinkingHeaderText(
     )
 }
 
+internal fun shouldAutoFollowTail(maxScroll: Int, currentScroll: Int, thresholdPx: Int = 48): Boolean =
+    (maxScroll - currentScroll) <= thresholdPx
+
 @Composable
 internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean, awaitingApproval: Boolean = false) {
     val summary = item.summaryText.trim()
@@ -1307,6 +1435,11 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
     val preview = remember(summary, item.streaming) { reasoningPreview(summary, item.streaming) }
     val liveTitle = remember(summary, preview.title) { reasoningActivityLabel(summary, preview.title) }
     var expanded by rememberSaveable(item.id) { mutableStateOf(initiallyOpen) }
+    var userToggledExpanded by rememberSaveable(item.id) { mutableStateOf(false) }
+    var followTail by rememberSaveable(item.id) { mutableStateOf(true) }
+    LaunchedEffect(item.id, initiallyOpen) {
+        if (item.streaming && !userToggledExpanded) expanded = initiallyOpen
+    }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
@@ -1316,6 +1449,32 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
     val hasBody = effectiveBody.isNotBlank()
     val showBody = hasBody && expanded
     val scroll = rememberScrollState()
+    // A larger viewport at completion can clamp the saved offset back toward the top.
+    val bodyMaxHeight = if (rememberSaveable(item.id) { item.streaming }) 172.dp else 320.dp
+    val density = LocalDensity.current
+    val completedBodyMinHeight = remember(item.id, item.streaming) {
+        if (!item.streaming && scroll.maxValue != Int.MAX_VALUE) {
+            with(density) { (scroll.value + scroll.viewportSize).toDp() }
+        } else 0.dp
+    }
+    LaunchedEffect(item.id, item.streaming, showBody) {
+        if (!item.streaming || !showBody) return@LaunchedEffect
+        var previousScroll = scroll.value
+        snapshotFlow { Triple(scroll.isScrollInProgress, scroll.value, scroll.maxValue) }
+            .collect { (scrolling, currentScroll, maxScroll) ->
+                if (scrolling) {
+                    val nearTail = shouldAutoFollowTail(maxScroll, currentScroll)
+                    if (currentScroll < previousScroll && !nearTail) followTail = false
+                    else if (nearTail) followTail = true
+                }
+                previousScroll = currentScroll
+            }
+    }
+    LaunchedEffect(item.id, item.streaming, showBody, scroll.maxValue, followTail) {
+        if (item.streaming && showBody && followTail && !scroll.isScrollInProgress && scroll.maxValue != Int.MAX_VALUE) {
+            scroll.animateScrollTo(scroll.maxValue, animationSpec = tween(180))
+        }
+    }
 
     val doneElapsed = item.durationMs?.takeIf { it >= 1000L }?.let(::formatTurnDuration)
 
@@ -1324,7 +1483,10 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
         Row(
             Modifier
                 .clip(D.shape(8.dp))
-                .clickable(enabled = hasBody, role = Role.Button) { expanded = !expanded }
+                .clickable(enabled = hasBody, role = Role.Button) {
+                    userToggledExpanded = true
+                    expanded = !expanded
+                }
                 .semantics { if (hasBody) stateDescription = if (expanded) "已展开" else "已折叠" }
                 .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1364,12 +1526,13 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .let { mod ->
-                                if (item.streaming) mod.heightIn(max = 172.dp).verticalScroll(scroll)
-                                else mod.heightIn(max = 320.dp).verticalScroll(scroll)
-                            },
+                            .heightIn(max = bodyMaxHeight)
+                            .verticalScroll(scroll),
                     ) {
-                        Markdown(effectiveBody, compact = true, sourceItemId = item.id, streaming = item.streaming && !awaitingApproval)
+                        // Keep the offset while Markdown prepares its final, non-streaming frame.
+                        Box(Modifier.fillMaxWidth().heightIn(min = completedBodyMinHeight)) {
+                            Markdown(effectiveBody, compact = true, sourceItemId = item.id, streaming = item.streaming && !awaitingApproval)
+                        }
                     }
                     if (!item.streaming && hasBody) {
                         Row(

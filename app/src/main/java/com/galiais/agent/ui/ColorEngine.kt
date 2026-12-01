@@ -4,6 +4,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.pow
@@ -94,6 +95,51 @@ object ColorEngine {
     fun relativeLuminance(color: Color): Double {
         fun ch(v: Float) = toLinear(v.toDouble())
         return 0.2126 * ch(color.red) + 0.7152 * ch(color.green) + 0.0722 * ch(color.blue)
+    }
+
+    /** WCAG 2.1 contrast for opaque sRGB foreground/background tokens. */
+    fun contrastRatio(fg: Color, bg: Color): Double {
+        val foreground = relativeLuminance(fg)
+        val background = relativeLuminance(bg)
+        return (maxOf(foreground, background) + 0.05) / (minOf(foreground, background) + 0.05)
+    }
+
+    /**
+     * Finds the nearest passing OKLCH lightness, leaving compliant colors untouched.
+     * Hue and chroma are retained; chroma is reduced only when required by the sRGB gamut.
+     * If the preferred direction cannot pass, tries the other direction. An unattainable
+     * ratio returns whichever endpoint offers the strongest contrast.
+     */
+    fun ensureTextContrast(
+        color: Color,
+        against: Color,
+        minRatio: Double = 4.55,
+        preferDarker: Boolean,
+    ): Color {
+        require(minRatio in 1.0..21.0) { "Contrast ratio must be between 1 and 21" }
+        if (contrastRatio(color, against) >= minRatio) return color
+        val source = toOklch(color.toArgb().toLong())
+
+        fun solve(darker: Boolean): Color? {
+            var failingLightness = source.l
+            var passingLightness = if (darker) 0.0 else 1.0
+            var passingColor = toColor(fit(passingLightness, source.c, source.h))
+            if (contrastRatio(passingColor, against) < minRatio) return null
+            repeat(20) {
+                val lightness = (failingLightness + passingLightness) / 2.0
+                val candidate = toColor(fit(lightness, source.c, source.h))
+                if (contrastRatio(candidate, against) >= minRatio) {
+                    passingLightness = lightness
+                    passingColor = candidate
+                } else {
+                    failingLightness = lightness
+                }
+            }
+            return passingColor
+        }
+
+        return solve(preferDarker) ?: solve(!preferDarker)
+            ?: if (contrastRatio(Color.Black, against) >= contrastRatio(Color.White, against)) Color.Black else Color.White
     }
 
     class TonalPalette(private val hue: Double, private val chroma: Double) {

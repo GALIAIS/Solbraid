@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -59,6 +61,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ChatArtifact
@@ -79,6 +82,31 @@ data class FileChangeSummary(
     val diffs: List<FileDiff>,
 )
 
+@Immutable
+internal data class EditedFilesPartition(
+    val primary: List<FileChangeSummary>,
+    val inlineOverflow: List<FileChangeSummary>,
+    val remainingInOverviewCount: Int,
+)
+
+/** Keep inline composition bounded; the searchable overview owns the remaining files. */
+internal fun partitionEditedFiles(
+    files: List<FileChangeSummary>,
+    primaryLimit: Int = 3,
+    inlineOverflowLimit: Int = 12,
+): EditedFilesPartition {
+    require(primaryLimit >= 0) { "primaryLimit must be non-negative" }
+    require(inlineOverflowLimit >= 0) { "inlineOverflowLimit must be non-negative" }
+    val primaryCount = minOf(files.size, primaryLimit)
+    val inlineCount = minOf(files.size - primaryCount, inlineOverflowLimit)
+    val inlineEnd = primaryCount + inlineCount
+    return EditedFilesPartition(
+        primary = files.take(primaryCount),
+        inlineOverflow = files.subList(primaryCount, inlineEnd).toList(),
+        remainingInOverviewCount = files.size - inlineEnd,
+    )
+}
+
 /** Codex 风格轮次分组模型：将一轮的用户消息、可折叠执行轨迹、内联交互组件、最终答复与变更文件汇总打包。 */
 @Immutable
 data class TurnBlock(
@@ -96,7 +124,9 @@ data class TurnBlock(
     val questionMessages: List<TimelineItem.AgentMessage> = emptyList(),
 )
 
-internal val ChatTimelineItemSpacing = 6.dp
+// Keep the shared property name so all timeline callers follow the selected density.
+internal val ChatTimelineItemSpacing: Dp
+    @Composable get() = D.space(6.dp)
 
 private val VISUAL_TOOL_NAMES = setOf("show_widget", "visualize", "render_artifact", "create_artifact")
 
@@ -474,7 +504,7 @@ fun LazyListScope.turnBlockItems(
             val isLastChunk = cIdx == chunks.lastIndex
             item(key = "m-${block.id}-${msg.id}-c$cIdx", contentType = "agent_msg_chunk") {
                 if (!isLastChunk) {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = D.space(1.dp))) {
                         if (RPrefs.assistantRichRender) {
                             Markdown(
                                 text = chunk,
@@ -489,7 +519,7 @@ fun LazyListScope.turnBlockItems(
                         }
                     }
                 } else {
-                    Column(Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = D.space(1.dp))) {
                         val tailItem = if (chunks.size == 1) msg else msg.copy(text = chunk)
                         AgentMessageView(
                             item = tailItem,
@@ -502,7 +532,7 @@ fun LazyListScope.turnBlockItems(
                             val pluginFooter = LocalPluginMessageFooter.current
                             if (pluginFooter != null && pluginFooter.first.isNotEmpty() && msg.text.isNotBlank()) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(top = D.space(6.dp)),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -807,7 +837,7 @@ private fun CodexTurnTraceHeader(
             .clip(D.shape(8.dp))
             .clickable(enabled = block.traceItems.isNotEmpty(), role = Role.Button, onClick = onToggle)
             .heightIn(min = 36.dp)
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = D.space(4.dp), horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -847,9 +877,10 @@ private fun TraceItemRow(
     awaitingApproval: Boolean = false,
 ) {
     val guideColor = G.border
+    val itemSpacing = ChatTimelineItemSpacing
     Box(Modifier.testTag("trace-item-${item.id}").fillMaxWidth().drawBehind {
         val x = if (layoutDirection == LayoutDirection.Rtl) size.width - 8.dp.toPx() else 8.dp.toPx()
-        val halfGap = ChatTimelineItemSpacing.toPx() / 2
+        val halfGap = itemSpacing.toPx() / 2
         drawLine(guideColor, Offset(x, -halfGap), Offset(x, size.height + halfGap), strokeWidth = 1.dp.toPx())
     }.padding(start = 24.dp)) {
         when (item) {
@@ -1162,8 +1193,7 @@ fun EditedFilesSummaryCard(
     var expanded by remember(files.size) { mutableStateOf(false) }
     val totalAdded = remember(files) { files.sumOf { it.added } }
     val totalRemoved = remember(files) { files.sumOf { it.removed } }
-    val primaryFiles = remember(files) { files.take(3) }
-    val overflowFiles = remember(files) { if (files.size > 3) files.drop(3) else emptyList() }
+    val partition = remember(files) { partitionEditedFiles(files) }
 
     CrispCard(padding = PaddingValues(0.dp)) {
         // 顶栏：± 图标盒 + 已编辑 N 个文件 +A -B + 撤销 + 查看变更
@@ -1215,26 +1245,48 @@ fun EditedFilesSummaryCard(
         Hairline()
 
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            primaryFiles.forEach { file ->
+            partition.primary.forEach { file ->
                 EditedFileSummaryRow(file = file, cwd = cwd, onViewFile = onViewFile)
             }
-            if (overflowFiles.isNotEmpty()) {
+            if (partition.inlineOverflow.isNotEmpty()) {
                 AnimatedExpandable(expanded = expanded) {
-                    overflowFiles.forEach { file ->
+                    partition.inlineOverflow.forEach { file ->
                         EditedFileSummaryRow(file = file, cwd = cwd, onViewFile = onViewFile)
+                    }
+                    if (partition.remainingInOverviewCount > 0) {
+                        Hairline(Modifier.padding(horizontal = 14.dp, vertical = 4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp)
+                                .clip(D.shape(8.dp))
+                                .clickable(role = Role.Button, onClick = onViewAll)
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                "在改动总览中查看全部 ${files.size} 个文件",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = G.accent,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
                 Row(
                     modifier = Modifier
                         .padding(horizontal = 6.dp)
                         .clip(D.shape(8.dp))
-                        .clickable { expanded = !expanded }
+                        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
+                        .clickable(role = Role.Button) { expanded = !expanded }
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Text(
-                        if (expanded) "收起文件列表" else "再显示 ${overflowFiles.size} 个文件",
+                        if (expanded) "收起文件列表" else "再显示 ${partition.inlineOverflow.size} 个文件",
                         style = MaterialTheme.typography.labelMedium,
                         color = G.inkMuted,
                     )
@@ -1325,13 +1377,15 @@ private fun TurnFooterActionBar(
 
     val hasMore = onViewDiffs != null || onUndo != null || onRewindFiles != null || onFork != null || onEditResend != null || onRegenerate != null
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = 1.dp),
+        modifier = Modifier.fillMaxWidth().padding(top = D.space(1.dp)),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (copyText != null) {
-            Row(
+            Box(
                 modifier = Modifier
+                    .height(34.dp)
+                    .widthIn(min = 34.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = if (copied) "已复制" else "复制回复" }
                     .clickable(role = Role.Button) {
@@ -1340,9 +1394,8 @@ private fun TurnFooterActionBar(
                             copied = true
                         }
                     }
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 AnimatedContent(
                     targetState = copied,
@@ -1367,7 +1420,7 @@ private fun TurnFooterActionBar(
         if (onQuote != null) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(34.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = "引用到输入框" }
                     .clickable(role = Role.Button, onClick = onQuote),
@@ -1380,7 +1433,7 @@ private fun TurnFooterActionBar(
         if (onEditResend != null) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(34.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = "编辑并重发" }
                     .clickable(role = Role.Button, onClick = onEditResend),
@@ -1393,7 +1446,7 @@ private fun TurnFooterActionBar(
         if (onRegenerate != null) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(34.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = "重新生成回复" }
                     .clickable(role = Role.Button, onClick = onRegenerate),
@@ -1407,7 +1460,7 @@ private fun TurnFooterActionBar(
             Box {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(34.dp)
                         .clip(D.shape(8.dp))
                         .background(if (moreOpen) G.surfaceSubtle else androidx.compose.ui.graphics.Color.Transparent)
                         .semantics { contentDescription = "本轮更多操作" }

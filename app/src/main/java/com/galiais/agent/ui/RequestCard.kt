@@ -44,8 +44,11 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -62,7 +65,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
@@ -84,6 +86,7 @@ fun ApprovalCardContainer(
     badgeText: String = "需要确认",
     icon: ImageVector = GaliaisIcons.ShieldCheck,
     headerTrailing: @Composable (() -> Unit)? = null,
+    compactMode: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val g = G
@@ -91,6 +94,7 @@ fun ApprovalCardContainer(
     val style = d.approvalStyle
     val shape = d.cardShape
     val pad = d.space(14.dp)
+    val verticalPad = if (compactMode) d.space(8.dp) else pad
 
     val bg = if (style == "tonal_banner") g.warningTint else g.surface
     val borderColor = when (style) {
@@ -180,7 +184,7 @@ fun ApprovalCardContainer(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(g.warningTint)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = if (compactMode) 4.dp else 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -213,8 +217,8 @@ fun ApprovalCardContainer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = startPad, end = pad, top = pad, bottom = pad),
-                verticalArrangement = Arrangement.spacedBy(d.space(9.dp)),
+                    .padding(start = startPad, end = pad, top = verticalPad, bottom = verticalPad),
+                verticalArrangement = Arrangement.spacedBy(d.space(if (compactMode) 5.dp else 9.dp)),
             ) {
                 if (style != "hazard_header") {
                     Row(
@@ -281,12 +285,13 @@ fun DockedApprovalPanel(
             .heightIn(max = 480.dp)
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
-        val availableBodyHeight = (maxHeight - 160.dp).coerceIn(64.dp, 320.dp)
+        val isCompactHeight = maxHeight < 270.dp
         key(active.conversation, active.requestId) {
+            // Keep the body, wrapped decisions and rejection form in one scroll viewport.
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 RequestCard(
                     request = active,
-                    maxBodyHeight = availableBodyHeight,
+                    compactMode = isCompactHeight,
                     queuePosition = if (requests.size > 1) "${safeIndex + 1}/${requests.size}" else null,
                     onPrevQueue = if (requests.size > 1) ({
                         val prev = (safeIndex - 1 + requests.size) % requests.size
@@ -304,6 +309,13 @@ fun DockedApprovalPanel(
     }
 }
 
+internal fun compactApprovalPath(directory: String): String {
+    if (directory.isBlank()) return ""
+    val path = directory.trim().trimEnd('/').ifEmpty { "/" }
+    val segments = path.split('/').filter { it.isNotEmpty() }
+    return if (segments.size <= 2) path else "…/${segments.takeLast(2).joinToString("/")}"
+}
+
 /** 审批与提问卡片：完整适配 Codex 6 级决策、Claude Code 建议规则/计划退出/多选提问、Elicitation Schema 表单与 ACP 外部 Agent。 */
 @Composable
 fun RequestCard(
@@ -312,7 +324,7 @@ fun RequestCard(
     onPrevQueue: (() -> Unit)? = null,
     onNextQueue: (() -> Unit)? = null,
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
-    maxBodyHeight: Dp? = null,
+    compactMode: Boolean = false,
     onDecision: (Decision) -> Unit,
 ) {
     var denying by remember(request.requestId) { mutableStateOf(false) }
@@ -341,27 +353,60 @@ fun RequestCard(
     ApprovalCardContainer(
         badgeText = badge,
         icon = headerIcon,
+        compactMode = compactMode,
         headerTrailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (queuePosition != null && onPrevQueue != null && onNextQueue != null) {
-                    TagPill("‹", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = onPrevQueue)
-                    TagPill(queuePosition, fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
-                    TagPill("›", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = onNextQueue)
+                    TagPill("‹", modifier = Modifier.semantics { contentDescription = "上一条待审批"; role = Role.Button },
+                        fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = onPrevQueue)
+                    TagPill(queuePosition, modifier = Modifier.semantics {
+                        contentDescription = "第 ${queuePosition.substringBefore('/').trim()} 条，共 ${queuePosition.substringAfter('/').trim()} 条待审批"
+                    }, fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
+                    TagPill("›", modifier = Modifier.semantics { contentDescription = "下一条待审批"; role = Role.Button },
+                        fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = onNextQueue)
                 }
                 EngineLabel(request.engine)
             }
         },
     ) {
-        Text(request.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+        Text(request.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink,
+            maxLines = if (compactMode) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         val hasSchemaForm = request is PendingRequest.Elicitation && request.schemaFields.isNotEmpty()
-        val bodyMaxHeight = maxBodyHeight ?: if (request is PendingRequest.UserInput || hasSchemaForm || (request is PendingRequest.ToolApproval && request.isExitPlanMode)) 360.dp else 260.dp
-        Column(Modifier.heightIn(max = bodyMaxHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 8.dp),
+        ) {
             when (request) {
                 is PendingRequest.CommandApproval -> {
+                    // CodeBlock already bounds long commands through LazyCodeContent.
                     CodeBlock(request.command, "sh")
                     request.cwd?.takeIf { it.isNotBlank() }?.let { directory ->
-                        Text("工作目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                        SelectionContainer { Text(directory, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink) }
+                        var pathExpanded by rememberSaveable(request.requestId.toString(), directory) { mutableStateOf(false) }
+                        if (compactMode) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(D.chipShape).background(G.surfaceSubtle)
+                                    .clickable(role = Role.Button, onClickLabel = if (pathExpanded) "收起工作目录" else "展开完整工作目录") {
+                                        pathExpanded = !pathExpanded
+                                    }
+                                    .semantics {
+                                        contentDescription = "工作目录：$directory"
+                                        stateDescription = if (pathExpanded) "已展开" else "已折叠"
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("工作目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text(compactApprovalPath(directory), fontFamily = Mono, fontSize = 11.sp, color = G.ink,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                AnimatedChevron(expanded = pathExpanded, tint = G.inkSubtle, size = 12.dp)
+                            }
+                        } else {
+                            Text("工作目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        }
+                        if (!compactMode || pathExpanded) {
+                            SelectionContainer { Text(directory, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink) }
+                        }
                     }
                     if (!request.networkHost.isNullOrBlank()) {
                         val endpoint = listOfNotNull(request.networkProtocol?.uppercase(), request.networkHost).joinToString(" · ")
@@ -397,9 +442,7 @@ fun RequestCard(
                                 border = BorderStroke(0.75.dp, G.border),
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Box(Modifier.fillMaxWidth().heightIn(max = 200.dp).verticalScroll(rememberScrollState())) {
-                                        Markdown(request.planMarkdown, compact = true, onOpenArtifact = onOpenArtifact)
-                                    }
+                                    Markdown(request.planMarkdown, compact = true, onOpenArtifact = onOpenArtifact)
                                     if (onOpenArtifact != null) {
                                         val planArt = remember(request.requestId, request.planMarkdown, request.planFilePath) {
                                             ChatArtifact(

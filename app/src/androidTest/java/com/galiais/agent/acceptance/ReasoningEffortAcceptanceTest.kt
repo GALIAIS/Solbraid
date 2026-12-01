@@ -73,7 +73,7 @@ class ReasoningEffortAcceptanceTest {
     @Test fun highestEffortsAreSelectablePersistedAndSent() {
         show()
         openPicker()
-        for ((value, label) in listOf("max" to "最高", "ultra" to "超高")) {
+        for ((value, label) in listOf("max" to "Max", "ultra" to "Ultra")) {
             val previous = fixture.sent("model/list").size
             choice(label).assertIsDisplayed().performClick()
             choice(label).assertIsNotEnabled()
@@ -108,8 +108,8 @@ class ReasoningEffortAcceptanceTest {
         compose.onNodeWithTag("composer-model").performClick()
         fixture.complete(awaitRequest("model/list", previous + 1), error = "Model catalog temporarily unavailable")
         compose.waitForIdle()
-        choice("最高").assertIsDisplayed()
-        choice("超高").assertIsDisplayed()
+        choice("Max").assertIsDisplayed()
+        choice("Ultra").assertIsDisplayed()
         compose.onNodeWithTag("model-switcher-list").assertIsDisplayed()
             .assert(hasAnyDescendant(hasText("GPT 6.1 Sol")))
         assertTrue("Only visible models should be composed", compose.onAllNodes(hasText("custom-model-", substring = true))

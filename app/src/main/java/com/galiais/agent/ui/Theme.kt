@@ -283,38 +283,51 @@ private data class Neutrals(
     val ink: Color, val inkMuted: Color, val inkSubtle: Color, val onInk: Color,
 )
 
-private fun neutrals(config: ThemeConfig, dark: Boolean): Neutrals = if (!dark) when (config.paper) {
-    "neutral" -> Neutrals(Color(0xFFF7F8FA), Color.White, Color(0xFFEFF1F5), Color(0xFFE2E5EC), Color(0xFFCCD1DC),
-        Color(0xFF111318), Color(0xFF5D6475), Color(0xFF8E95A6), Color.White)
-    "cool" -> Neutrals(Color(0xFFF2F6FC), Color.White, Color(0xFFE7EFFA), Color(0xFFD8E2F0), Color(0xFFBECDE0),
-        Color(0xFF101928), Color(0xFF596980), Color(0xFF8A9AB0), Color.White)
-    "sand" -> Neutrals(Color(0xFFEAE8E0), Color(0xFFF7F6F0), Color(0xFFDFDDD4), Color(0xFFC5C2B6), Color(0xFF9E9B8F),
-        Color(0xFF141412), Color(0xFF595850), Color(0xFF848279), Color.White)
-    "lavender" -> Neutrals(Color(0xFFFEF7FF), Color(0xFFF4EEF8), Color(0xFFE9DFF6), Color(0xFFD9CEE8), Color(0xFFC1B3D6),
-        Color(0xFF1D1B20), Color(0xFF49454F), Color(0xFF7A757F), Color.White)
-    "mint" -> Neutrals(Color(0xFFF2F8F5), Color.White, Color(0xFFE4F1EC), Color(0xFFD0E4DC), Color(0xFFB3CFC4),
-        Color(0xFF10211B), Color(0xFF506B61), Color(0xFF819A90), Color.White)
-    else -> Neutrals(Color(0xFFF8F6F1), Color.White, Color(0xFFEFECE4), Color(0xFFE3DFD6), Color(0xFFCEC9BE),
-        Color(0xFF181715), Color(0xFF69655C), Color(0xFF9A9489), Color.White)
-} else when (config.darkTone) {
-    "dim" -> Neutrals(Color(0xFF181A20), Color(0xFF22252E), Color(0xFF2C303C), Color(0xFF393E4D), Color(0xFF4C5264),
-        Color(0xFFECEEF5), Color(0xFF9EA5B8), Color(0xFF6E7588), Color(0xFF16171A))
-    "amoled" -> Neutrals(Color.Black, Color(0xFF0B0B0E), Color(0xFF16161C), Color(0xFF24242D), Color(0xFF373744),
-        Color(0xFFF7F7FA), Color(0xFF9A9AA8), Color(0xFF636370), Color.Black)
-    "midnight" -> Neutrals(Color(0xFF0B1120), Color(0xFF131C31), Color(0xFF1C2944), Color(0xFF273759), Color(0xFF3A4F7A),
-        Color(0xFFEEF4FF), Color(0xFF92A6CC), Color(0xFF5C7096), Color(0xFF0B1120))
-    "forest" -> Neutrals(Color(0xFF0B120F), Color(0xFF121C18), Color(0xFF1A2823), Color(0xFF263A33), Color(0xFF38544A),
-        Color(0xFFECF7F1), Color(0xFF8FAE9E), Color(0xFF5B786A), Color(0xFF0B120F))
-    "espresso" -> Neutrals(Color(0xFF141210), Color(0xFF1E1B18), Color(0xFF292420), Color(0xFF3B342E), Color(0xFF524940),
-        Color(0xFFF4EFE8), Color(0xFFA89E91), Color(0xFF736A5F), Color(0xFF141210))
-    else -> Neutrals(Color(0xFF0B0C10), Color(0xFF14161D), Color(0xFF1D202B), Color(0xFF292D3B), Color(0xFF3C4154),
-        Color(0xFFF3F4F8), Color(0xFF9298AC), Color(0xFF60667A), Color(0xFF0B0C10))
+private fun neutrals(config: ThemeConfig, dark: Boolean): Neutrals {
+    val palette = if (!dark) when (config.paper) {
+        "neutral" -> Neutrals(Color(0xFFF7F8FA), Color.White, Color(0xFFEFF1F5), Color(0xFFE2E5EC), Color(0xFFCCD1DC),
+            Color(0xFF111318), Color(0xFF5D6475), Color(0xFF8E95A6), Color.White)
+        "cool" -> Neutrals(Color(0xFFF2F6FC), Color.White, Color(0xFFE7EFFA), Color(0xFFD8E2F0), Color(0xFFBECDE0),
+            Color(0xFF101928), Color(0xFF596980), Color(0xFF8A9AB0), Color.White)
+        "sand" -> Neutrals(Color(0xFFEAE8E0), Color(0xFFF7F6F0), Color(0xFFDFDDD4), Color(0xFFC5C2B6), Color(0xFF9E9B8F),
+            Color(0xFF141412), Color(0xFF595850), Color(0xFF848279), Color.White)
+        "lavender" -> Neutrals(Color(0xFFFEF7FF), Color(0xFFF4EEF8), Color(0xFFE9DFF6), Color(0xFFD9CEE8), Color(0xFFC1B3D6),
+            Color(0xFF1D1B20), Color(0xFF49454F), Color(0xFF7A757F), Color.White)
+        "mint" -> Neutrals(Color(0xFFF2F8F5), Color.White, Color(0xFFE4F1EC), Color(0xFFD0E4DC), Color(0xFFB3CFC4),
+            Color(0xFF10211B), Color(0xFF506B61), Color(0xFF819A90), Color.White)
+        else -> Neutrals(Color(0xFFF8F6F1), Color.White, Color(0xFFEFECE4), Color(0xFFE3DFD6), Color(0xFFCEC9BE),
+            Color(0xFF181715), Color(0xFF69655C), Color(0xFF9A9489), Color.White)
+    } else when (config.darkTone) {
+        "dim" -> Neutrals(Color(0xFF181A20), Color(0xFF22252E), Color(0xFF2C303C), Color(0xFF393E4D), Color(0xFF4C5264),
+            Color(0xFFECEEF5), Color(0xFF9EA5B8), Color(0xFF6E7588), Color(0xFF16171A))
+        "amoled" -> Neutrals(Color.Black, Color(0xFF0B0B0E), Color(0xFF16161C), Color(0xFF24242D), Color(0xFF373744),
+            Color(0xFFF7F7FA), Color(0xFF9A9AA8), Color(0xFF636370), Color.Black)
+        "midnight" -> Neutrals(Color(0xFF0B1120), Color(0xFF131C31), Color(0xFF1C2944), Color(0xFF273759), Color(0xFF3A4F7A),
+            Color(0xFFEEF4FF), Color(0xFF92A6CC), Color(0xFF5C7096), Color(0xFF0B1120))
+        "forest" -> Neutrals(Color(0xFF0B120F), Color(0xFF121C18), Color(0xFF1A2823), Color(0xFF263A33), Color(0xFF38544A),
+            Color(0xFFECF7F1), Color(0xFF8FAE9E), Color(0xFF5B786A), Color(0xFF0B120F))
+        "espresso" -> Neutrals(Color(0xFF141210), Color(0xFF1E1B18), Color(0xFF292420), Color(0xFF3B342E), Color(0xFF524940),
+            Color(0xFFF4EFE8), Color(0xFFA89E91), Color(0xFF736A5F), Color(0xFF141210))
+        else -> Neutrals(Color(0xFF0B0C10), Color(0xFF14161D), Color(0xFF1D202B), Color(0xFF292D3B), Color(0xFF3C4154),
+            Color(0xFFF3F4F8), Color(0xFF9298AC), Color(0xFF60667A), Color(0xFF0B0C10))
+    }
+    // Adjust against the less forgiving background, preserving each paper/tone's undertone.
+    val backgrounds = listOf(palette.canvas, palette.surface)
+    val textBackground = if (dark) backgrounds.maxBy { ColorEngine.relativeLuminance(it) }
+        else backgrounds.minBy { ColorEngine.relativeLuminance(it) }
+    return palette.copy(
+        inkMuted = ColorEngine.ensureTextContrast(palette.inkMuted, textBackground, 5.55, preferDarker = !dark),
+        inkSubtle = ColorEngine.ensureTextContrast(palette.inkSubtle, textBackground, 4.6, preferDarker = !dark),
+    )
 }
 
-/** 按感知亮度阈值选择前景墨色：中高饱和度强调色保持清晰纯白，较亮深色态强调色切深墨以满足 WCAG AA 对比度。 */
+/** Choose the stronger WCAG foreground; deepen ink only in the narrow midtone AA gap. */
 internal fun readableOn(bg: Color): Color {
-    val lum = ColorEngine.relativeLuminance(bg)
-    return if (lum > 0.32) Color(0xFF111114) else Color.White
+    val ink = Color(0xFF111114)
+    val foreground = if (ColorEngine.contrastRatio(ink, bg) >= ColorEngine.contrastRatio(Color.White, bg)) ink else Color.White
+    if (ColorEngine.contrastRatio(foreground, bg) >= 4.5) return foreground
+    // Neither off-black nor white reaches AA on colors such as #0F8A68.
+    return ColorEngine.ensureTextContrast(ink, bg, preferDarker = true)
 }
 
 /** GALIAIS 编辑风：中性纸张/深色基调 + 可选强调色（默认墨色）。 */
@@ -331,13 +344,18 @@ fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
         val lch = ColorEngine.toOklch(config.accent)
         val exact = Color(config.accent.toInt())
         val lum = ColorEngine.relativeLuminance(exact)
-        accent = if (dark) {
+        val resolvedAccent = if (dark) {
             if (lum >= 0.16) exact else ColorEngine.tone(lch.h, lch.c.coerceAtMost(0.22), 68.0)
         } else {
             if (lum in 0.03..0.28) exact else ColorEngine.tone(lch.h, lch.c, 45.0)
         }
+        val onAcc = readableOn(resolvedAccent)
+        accent = if (ColorEngine.contrastRatio(onAcc, resolvedAccent) < 4.5) {
+            ColorEngine.ensureTextContrast(resolvedAccent, onAcc, preferDarker = !dark)
+        } else resolvedAccent
         accentContainer = if (dark) ColorEngine.tone(lch.h, lch.c * 0.45, 24.0) else ColorEngine.tone(lch.h, lch.c * 0.3, 94.0)
-        onAccentContainer = if (dark) ColorEngine.tone(lch.h, lch.c, 88.0) else ColorEngine.tone(lch.h, lch.c, 28.0)
+        val containerInk = if (dark) ColorEngine.tone(lch.h, lch.c, 88.0) else ColorEngine.tone(lch.h, lch.c, 28.0)
+        onAccentContainer = ColorEngine.ensureTextContrast(containerInk, accentContainer, preferDarker = !dark)
     }
     val accentBubble = config.bubbleStyle == "accent"
     val filledBg = lerp(n.surface, n.subtle, if (dark) 0.52f else 0.55f)
@@ -375,6 +393,12 @@ fun materialColors(scheme: ColorScheme, config: ThemeConfig, dark: Boolean): Gal
     val f = if (dark) DarkFixed else LightFixed
     val code = CodePalettes.resolve(config.codeTheme, true, dark)
     val neutralBubble = config.bubbleStyle == "neutral"
+    // Resolve transparency into a solid token so contrast stays reliable on either surface.
+    val inkSubtle = listOf(scheme.surface, scheme.surfaceContainerLow).fold(
+        lerp(scheme.surface, scheme.onSurfaceVariant, 0.86f),
+    ) { ink, background ->
+        ColorEngine.ensureTextContrast(ink, background, 4.6, preferDarker = !dark)
+    }
     return GaliaisColors(
         dark = dark,
         canvas = scheme.surface,
@@ -386,7 +410,7 @@ fun materialColors(scheme: ColorScheme, config: ThemeConfig, dark: Boolean): Gal
         borderStrong = scheme.outline,
         ink = scheme.onSurface,
         inkMuted = scheme.onSurfaceVariant,
-        inkSubtle = scheme.onSurfaceVariant.copy(alpha = 0.72f),
+        inkSubtle = inkSubtle,
         onInk = scheme.surface,
         accent = scheme.primary,
         onAccent = scheme.onPrimary,

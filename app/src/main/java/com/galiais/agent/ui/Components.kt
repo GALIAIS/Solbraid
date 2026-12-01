@@ -36,10 +36,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -86,6 +88,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,10 +110,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -491,7 +498,7 @@ fun TagPill(
     val material = D.material
     val base = modifier.clip(shape).background(bg)
         .let { if (border != null) it.border(if (material) 1.dp else 0.75.dp, border, shape) else it }
-        .let { if (onClick != null) it.clickable(onClick = onClick) else it }
+        .let { if (onClick != null) it.clickable(role = Role.Button, onClick = onClick) else it }
         .padding(horizontal = if (material) 12.dp else 10.dp, vertical = if (material) 6.dp else 5.dp)
     Box(base, contentAlignment = Alignment.Center) {
         Text(
@@ -507,7 +514,14 @@ fun TagPill(
 
 /** 可选中的筛选胶囊：固定宽度不跳动，切换干脆无双项残影或误触涟漪。 */
 @Composable
-fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun SelectableChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    role: Role = Role.Tab,
+) {
     val g = G
     val fg = when {
         D.material && selected -> g.onAccentContainer
@@ -535,7 +549,11 @@ fun SelectableChip(text: String, selected: Boolean, onClick: () -> Unit, modifie
             .clip(shape)
             .background(bg)
             .border(if (D.material) 1.dp else 0.75.dp, borderColor, shape)
-            .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null, role = Role.Tab, onClick = onClick)
+            .semantics {
+                this.selected = selected
+                if (!enabled) disabled()
+            }
+            .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null, role = role, onClick = onClick)
             .padding(horizontal = if (D.material) 12.dp else 10.dp, vertical = if (D.material) 6.dp else 5.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1357,6 +1375,45 @@ fun GaliaisDropdownMenu(
     )
 }
 
+internal data class PopoverVerticalPlacement(val y: Int, val maxHeight: Int)
+
+/** Share the same anchor-side budget between popup measurement and placement. */
+internal fun popoverVerticalPlacement(
+    anchorBounds: IntRect,
+    windowHeight: Int,
+    popupHeight: Int,
+    maxHeight: Int,
+    preferAbove: Boolean,
+    marginPx: Int,
+    gapPx: Int,
+    topInsetPx: Int = 0,
+): PopoverVerticalPlacement {
+    val windowBottom = windowHeight.coerceAtLeast(0)
+    val top = (topInsetPx + marginPx).coerceIn(0, windowBottom)
+    val bottom = (windowBottom - marginPx).coerceIn(top, windowBottom)
+    val availableHeight = bottom - top
+    val above = (anchorBounds.top - gapPx - top).coerceIn(0, availableHeight)
+    val below = (bottom - anchorBounds.bottom - gapPx).coerceIn(0, availableHeight)
+    val heightLimit = maxHeight.coerceAtLeast(0)
+    val desiredHeight = if (heightLimit == 0) 0 else popupHeight.coerceIn(1, heightLimit)
+    val placeAbove = when {
+        preferAbove && above >= desiredHeight -> true
+        !preferAbove && below >= desiredHeight -> false
+        above >= desiredHeight -> true
+        below >= desiredHeight -> false
+        above == below -> preferAbove
+        else -> above > below
+    }
+    val budget = minOf(heightLimit, if (placeAbove) above else below)
+    // Keep the current measurement visible while a smaller budget triggers remeasurement.
+    val height = popupHeight.coerceIn(0, availableHeight)
+    val desiredY = if (placeAbove) anchorBounds.top - gapPx - height else anchorBounds.bottom + gapPx
+    return PopoverVerticalPlacement(
+        y = desiredY.coerceIn(top, (bottom - height).coerceAtLeast(top)),
+        maxHeight = budget,
+    )
+}
+
 /**
  * 紧贴锚点的主题悬浮卡（用于聊天底部 `+`、权限、模型切换与上下文用量浮窗）：
  * 消除 M3 `DropdownMenu` 默认 48dp 顶部/底部留白，精准贴合锚点 6dp，自动防越界。
@@ -1370,6 +1427,7 @@ fun GaliaisAnchoredPopover(
     minWidth: Dp = 200.dp,
     maxWidth: Dp = 316.dp,
     contentPadding: PaddingValues = PaddingValues(6.dp),
+    maxHeight: Dp? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (!expanded) return
@@ -1378,7 +1436,18 @@ fun GaliaisAnchoredPopover(
     val density = LocalDensity.current
     val gapPx = with(density) { 6.dp.roundToPx() }
     val marginPx = with(density) { 12.dp.roundToPx() }
-    val provider = remember(preferAbove, alignEnd, gapPx, marginPx) {
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val requestedMaxHeight = (maxHeight ?: (screenHeight * 0.62f).coerceIn(180.dp, 460.dp)).coerceAtLeast(0.dp)
+    val requestedMaxHeightPx = with(density) { requestedMaxHeight.roundToPx() }
+    val windowHeightPx = LocalWindowInfo.current.containerSize.height.takeIf { it > 0 }
+        ?: with(density) { screenHeight.roundToPx() }
+    val topInsetPx = WindowInsets.safeDrawing.getTop(density)
+    val bottomInsetPx = maxOf(WindowInsets.safeDrawing.getBottom(density), WindowInsets.ime.getBottom(density))
+    val visibleBottomPx = (windowHeightPx - bottomInsetPx).coerceAtLeast(0)
+    val heightBudgetPx = remember(preferAbove, requestedMaxHeightPx, visibleBottomPx, topInsetPx, marginPx) {
+        mutableIntStateOf(minOf(requestedMaxHeightPx, (visibleBottomPx - topInsetPx - 2 * marginPx).coerceAtLeast(0)))
+    }
+    val provider = remember(preferAbove, alignEnd, gapPx, marginPx, requestedMaxHeightPx, visibleBottomPx, topInsetPx, heightBudgetPx) {
         object : PopupPositionProvider {
             override fun calculatePosition(
                 anchorBounds: IntRect,
@@ -1389,17 +1458,19 @@ fun GaliaisAnchoredPopover(
                 val desiredX = if (alignEnd) anchorBounds.right - popupContentSize.width else anchorBounds.left
                 val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
                 val x = desiredX.coerceIn(marginPx, maxX)
-                val aboveY = anchorBounds.top - popupContentSize.height - gapPx
-                val belowY = anchorBounds.bottom + gapPx
-                val y = when {
-                    preferAbove && aboveY >= marginPx -> aboveY
-                    !preferAbove && belowY + popupContentSize.height <= windowSize.height - marginPx -> belowY
-                    aboveY >= marginPx -> aboveY
-                    belowY + popupContentSize.height <= windowSize.height - marginPx -> belowY
-                    preferAbove -> marginPx
-                    else -> (windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx)
-                }
-                return IntOffset(x, y)
+                val placement = popoverVerticalPlacement(
+                    anchorBounds = anchorBounds,
+                    // Popup's visible frame may already exclude the IME: intersect, never subtract twice.
+                    windowHeight = minOf(windowSize.height, visibleBottomPx),
+                    popupHeight = popupContentSize.height,
+                    maxHeight = requestedMaxHeightPx,
+                    preferAbove = preferAbove,
+                    marginPx = marginPx,
+                    gapPx = gapPx,
+                    topInsetPx = topInsetPx,
+                )
+                heightBudgetPx.intValue = placement.maxHeight
+                return IntOffset(x, placement.y)
             }
         }
     }
@@ -1414,6 +1485,7 @@ fun GaliaisAnchoredPopover(
         onDismissRequest = onDismissRequest,
         properties = PopupProperties(focusable = true),
     ) {
+        val resolvedMaxHeight = with(density) { heightBudgetPx.intValue.toDp() }
         val specularMod = if (topSpecular) {
             val hi = if (g.dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.92f)
             Modifier.drawWithContent {
@@ -1458,7 +1530,7 @@ fun GaliaisAnchoredPopover(
         }
 
         Surface(
-            modifier = hardwareOuter,
+            modifier = Modifier.heightIn(max = resolvedMaxHeight).then(hardwareOuter),
             shape = d.popupShape,
             color = popupBg,
             border = BorderStroke(d.borderWidth, if (isHardware) g.borderStrong else g.border),
@@ -1468,7 +1540,6 @@ fun GaliaisAnchoredPopover(
             CompositionLocalProvider(LocalFlatCardContext provides true) {
                 Column(
                     modifier = specularMod
-                        .heightIn(max = 360.dp)
                         .verticalScroll(rememberScrollState())
                         .padding(contentPadding),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
