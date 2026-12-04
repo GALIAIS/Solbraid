@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -58,6 +57,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -89,6 +90,8 @@ import com.galiais.agent.engine.PlanStep
 import com.galiais.agent.engine.PlanStepDisplayState
 import com.galiais.agent.engine.displayState
 import com.galiais.agent.engine.normalizePlanStepStatus
+import com.galiais.agent.engine.primaryRunningStepIndex
+import com.galiais.agent.engine.shouldShowPlanHeaderSpinner
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.computeStats
 import com.galiais.agent.engine.extractArtifactsFromItems
@@ -190,85 +193,73 @@ internal fun UserMessageBubble(
             G.userBubbleBorder == Color.Transparent -> null
             else -> BorderStroke(0.75.dp, G.userBubbleBorder)
         }
-        Row(
-            modifier = Modifier.widthIn(max = 352.dp),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Surface(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .widthIn(max = 316.dp)
-                    .semantics(mergeDescendants = true) {
-                        customActions = buildList {
-                            add(CustomAccessibilityAction(if (showActions) "收起消息操作" else "展开消息操作") {
-                                showActions = !showActions
-                                true
-                            })
-                            if (item.text.isNotBlank()) add(CustomAccessibilityAction("复制消息") {
-                                copyMessage()
-                                true
-                            })
-                            if (onEditResend != null) add(CustomAccessibilityAction("编辑重发") {
-                                showActions = false
-                                onEditResend()
-                                true
-                            })
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 316.dp)
+                .semantics(mergeDescendants = true) {
+                    customActions = buildList {
+                        add(CustomAccessibilityAction(if (showActions) "收起消息操作" else "展开消息操作") {
+                            showActions = !showActions
+                            true
+                        })
+                        if (item.text.isNotBlank()) add(CustomAccessibilityAction("复制消息") {
+                            copyMessage()
+                            true
+                        })
+                        if (onEditResend != null) add(CustomAccessibilityAction("编辑重发") {
+                            showActions = false
+                            onEditResend()
+                            true
+                        })
+                    }
+                }
+                .pointerInput(Unit) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                        val startPos = down.position
+                        val startTime = System.currentTimeMillis()
+                        var moved = down.isConsumed
+                        while (true) {
+                            val ev = awaitPointerEvent(pass = PointerEventPass.Main)
+                            val change = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed || (change.position - startPos).getDistance() > slop) moved = true
+                            if (!change.pressed) {
+                                if (!moved && System.currentTimeMillis() - startTime < 350L) {
+                                    showActions = !showActions
+                                }
+                                break
+                            }
                         }
                     }
-                    .pointerInput(Unit) {
-                        val slop = viewConfiguration.touchSlop
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
-                            val startPos = down.position
-                            val startTime = System.currentTimeMillis()
-                            var moved = down.isConsumed
-                            while (true) {
-                                val ev = awaitPointerEvent(pass = PointerEventPass.Main)
-                                val change = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                if (change.isConsumed || (change.position - startPos).getDistance() > slop) moved = true
-                                if (!change.pressed) {
-                                    if (!moved && System.currentTimeMillis() - startTime < 350L) {
-                                        showActions = !showActions
-                                    }
-                                    break
-                                }
-                            }
-                        }
-                    },
-                shape = RoundedCornerShape(big, big, D.radius(5.dp), big),
-                color = G.userBubble,
-                border = bubbleBorder,
-            ) {
-                Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (item.images.isNotEmpty() || item.imageCount > 0) MessageImages(item.images, item.imageCount)
-                    if (item.text.isNotEmpty()) {
-                        val prefs = RPrefs
-                        val shouldRender = remember(item.text, prefs.shouldRenderUserMessages, prefs.renderMathFormulas) {
-                            prefs.shouldRenderUserMessages && hasRichRenderableContent(item.text, prefs.renderMathFormulas)
-                        }
-                        if (shouldRender) {
-                            Markdown(
-                                text = item.text,
-                                compact = false,
-                                sourceItemId = item.id,
-                                overrideTextColor = G.onUserBubble,
-                            )
-                        } else {
-                            SelectionContainer {
-                                Text(item.text, style = MaterialTheme.typography.bodyLarge, color = G.onUserBubble)
-                            }
+                },
+            shape = RoundedCornerShape(big, big, D.radius(5.dp), big),
+            color = G.userBubble,
+            border = bubbleBorder,
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (item.images.isNotEmpty() || item.imageCount > 0) {
+                    MessageImages(item.images, item.imageCount, onLongClick = { showActions = !showActions })
+                }
+                if (item.text.isNotEmpty()) {
+                    val prefs = RPrefs
+                    val shouldRender = remember(item.text, prefs.shouldRenderUserMessages, prefs.renderMathFormulas) {
+                        prefs.shouldRenderUserMessages && hasRichRenderableContent(item.text, prefs.renderMathFormulas)
+                    }
+                    if (shouldRender) {
+                        Markdown(
+                            text = item.text,
+                            compact = false,
+                            sourceItemId = item.id,
+                            overrideTextColor = G.onUserBubble,
+                        )
+                    } else {
+                        SelectionContainer {
+                            Text(item.text, style = MaterialTheme.typography.bodyLarge, color = G.onUserBubble)
                         }
                     }
                 }
             }
-            Icon(
-                GaliaisIcons.MoreHoriz,
-                contentDescription = if (showActions) "收起消息操作" else "展开消息操作",
-                tint = G.inkSubtle,
-                modifier = Modifier.size(32.dp).clip(D.shape(6.dp))
-                    .clickable(role = Role.Button) { showActions = !showActions }.padding(6.dp),
-            )
         }
         AnimatedExpandable(expanded = showActions) {
             FlowRow(
@@ -370,7 +361,7 @@ private fun SmartToolCallCard(
     ) {
         Column {
             Row(
-                Modifier.clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -782,6 +773,7 @@ internal fun AgentMessageView(
         style = streamStyle,
         speed = streamSpeed,
         globalOffset = globalOffset,
+        skipMarkdownDestinations = RPrefs.assistantRichRender,
     )
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -939,7 +931,7 @@ fun PlanArtifactCard(
             Row(
                 modifier = Modifier
                     .background(accentTint)
-                    .clickable { open = !open }
+                    .clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }
                     .padding(horizontal = 13.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1156,77 +1148,139 @@ fun PlanChecklistCard(
         else -> "执行步骤 $currentStep/${stats.total}"
     }
 
+    val isFloatingDock = !archived
+    val primaryRunningIndex = remember(steps, executing, archived) {
+        steps.primaryRunningStepIndex(executing && !archived)
+    }
+    val showHeaderSpinner = shouldShowPlanHeaderSpinner(steps, executing, archived, expanded)
+    val dockContainerColor = when {
+        !isFloatingDock -> Color.Transparent
+        D.material -> MaterialTheme.colorScheme.surfaceContainerHigh
+        else -> G.surface
+    }
+    val dockBorder = if (!isFloatingDock) null else BorderStroke(
+        width = 0.75.dp,
+        color = when {
+            stats.failed > 0 -> G.danger.copy(alpha = 0.45f)
+            awaitingApproval -> G.warning.copy(alpha = 0.48f)
+            else -> G.border
+        },
+    )
+
     Surface(
-        modifier = modifier,
-        shape = D.cardShape,
-        color = Color.Transparent,
+        modifier = if (isFloatingDock) modifier.fillMaxWidth() else modifier,
+        shape = if (isFloatingDock) D.shape(16.dp) else D.cardShape,
+        color = dockContainerColor,
+        border = dockBorder,
+        shadowElevation = if (isFloatingDock && !G.dark && !D.material) 2.dp else 0.dp,
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
+                    .let { if (isFloatingDock) it.fillMaxWidth() else it }
                     .testTag("plan-toggle")
                     .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
                     .clickable(interactionSource = null, indication = null, role = Role.Button,
                         onClickLabel = if (expanded) "收起执行步骤" else "展开执行步骤") {
                         if (compact) compactExpanded = !expanded else expandedChoice = !expanded
                     }
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                    .heightIn(min = if (isFloatingDock) 42.dp else 40.dp)
+                    .padding(
+                        horizontal = if (isFloatingDock) 13.dp else 4.dp,
+                        vertical = if (isFloatingDock) 9.dp else 6.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (activeStep != null && executing && !archived) {
-                    StatusProgressArc(G.inkMuted, size = 14.dp, strokeWidth = 1.5.dp)
+                if (showHeaderSpinner) {
+                    StatusProgressArc(G.accent, size = 14.5.dp, strokeWidth = 1.6.dp)
                 } else {
                     Icon(
                         when {
                             stats.failed > 0 -> GaliaisIcons.AlertTriangle
                             stats.allSettled -> GaliaisIcons.CheckCircle
+                            awaitingApproval -> GaliaisIcons.Clock
                             else -> GaliaisIcons.ListCheck
                         },
                         contentDescription = null,
                         tint = when {
                             stats.failed > 0 -> G.danger
+                            stats.allSettled && isFloatingDock -> G.success
+                            awaitingApproval -> G.warning
+                            primaryRunningIndex >= 0 -> G.accent
                             else -> G.inkMuted
                         },
                         modifier = Modifier.size(15.dp),
                     )
                 }
-                Text(
-                    headerText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (stats.failed > 0) G.danger else G.inkMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
+                Row(
+                    modifier = Modifier.weight(1f, fill = isFloatingDock),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        headerText,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (isFloatingDock) FontWeight.Medium else FontWeight.Normal,
+                        color = when {
+                            stats.failed > 0 -> G.danger
+                            awaitingApproval -> G.warning
+                            isFloatingDock -> G.ink
+                            else -> G.inkMuted
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (!expanded && isFloatingDock && activeStep != null) Modifier else Modifier.weight(1f, fill = false),
+                    )
+                    if (!expanded && isFloatingDock && activeStep != null && activeStep.step.isNotBlank()) {
+                        Text(
+                            "· ${activeStep.step}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = G.inkMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
                 AnimatedChevron(expanded = expanded, tint = G.inkSubtle, size = 14.dp)
             }
             AnimatedExpandable(expanded = expanded) {
-                Surface(
-                    modifier = Modifier.widthIn(max = 360.dp).padding(bottom = 4.dp),
-                    shape = D.shape(12.dp),
-                    color = G.surfaceSubtle,
-                    border = BorderStroke(0.75.dp, G.border),
-                ) {
+                val trackBaseColor = G.border
+                val trackDoneColor = G.success.copy(alpha = 0.35f)
+                Column(Modifier.fillMaxWidth()) {
+                    if (isFloatingDock) Hairline()
                     LazyColumn(
                         Modifier
-                            .fillMaxWidth()
+                            .let { if (isFloatingDock) it.fillMaxWidth() else it.widthIn(max = 360.dp).fillMaxWidth() }
                             .heightIn(max = if (compact) 120.dp else 220.dp),
                         state = stepList,
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = if (isFloatingDock) {
+                            PaddingValues(horizontal = 13.dp, vertical = 9.dp)
+                        } else {
+                            PaddingValues(start = 6.dp, top = 2.dp, end = 4.dp, bottom = 6.dp)
+                        },
+                        verticalArrangement = Arrangement.spacedBy(0.dp),
                     ) {
                         if (detailText != null) item(key = "plan-explanation") {
-                            Text(detailText, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text(
+                                detailText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = G.inkSubtle,
+                                modifier = Modifier.padding(bottom = 6.dp),
+                            )
                         }
                         itemsIndexed(steps, key = { index, step -> "${step.id ?: step.step}:$index" }) { index, step ->
                             val display = step.displayState(executing && !archived)
-                            val isActive = display == PlanStepDisplayState.RUNNING
+                            val isPrimaryRunning = display == PlanStepDisplayState.RUNNING && index == primaryRunningIndex
+                            val isSecondaryRunning = display == PlanStepDisplayState.RUNNING && !isPrimaryRunning
                             val isPaused = display == PlanStepDisplayState.PAUSED
                             val isDone = display == PlanStepDisplayState.COMPLETED
                             val isFailed = display == PlanStepDisplayState.FAILED
                             val isSkipped = display == PlanStepDisplayState.SKIPPED
+                            val isFirst = index == 0
+                            val isLast = index == steps.lastIndex
+                            val prevDone = index > 0 && steps[index - 1].displayState(executing && !archived) == PlanStepDisplayState.COMPLETED
                             val statusLabel = when (display) {
                                 PlanStepDisplayState.RUNNING -> "执行中"
                                 PlanStepDisplayState.PAUSED -> when {
@@ -1242,33 +1296,57 @@ fun PlanChecklistCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .drawBehind {
+                                        val cx = 8.dp.toPx()
+                                        val nodeCenterY = 14.dp.toPx()
+                                        val nodeHalfGap = 9.dp.toPx()
+                                        val stroke = 1.25.dp.toPx()
+                                        if (!isFirst && nodeCenterY - nodeHalfGap > 0f) {
+                                            drawLine(
+                                                color = if (prevDone) trackDoneColor else trackBaseColor,
+                                                start = Offset(cx, 0f),
+                                                end = Offset(cx, nodeCenterY - nodeHalfGap),
+                                                strokeWidth = stroke,
+                                            )
+                                        }
+                                        if (!isLast && nodeCenterY + nodeHalfGap < size.height) {
+                                            drawLine(
+                                                color = if (isDone) trackDoneColor else trackBaseColor,
+                                                start = Offset(cx, nodeCenterY + nodeHalfGap),
+                                                end = Offset(cx, size.height),
+                                                strokeWidth = stroke,
+                                            )
+                                        }
+                                    }
+                                    .padding(vertical = 5.dp)
                                     .semantics { stateDescription = statusLabel }
                                     .testTag("plan-step-$index"),
                                 verticalAlignment = Alignment.Top,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
-                                Box(Modifier.padding(top = 2.dp).size(16.dp), contentAlignment = Alignment.Center) {
+                                Box(Modifier.padding(top = 1.dp).size(16.dp), contentAlignment = Alignment.Center) {
                                     when {
-                                        isDone -> StatusGlyph(StatusVisual.SUCCESS, G.inkMuted, size = 16.dp)
-                                        isActive -> StatusGlyph(StatusVisual.RUNNING, G.ink, size = 16.dp)
+                                        isDone -> StatusGlyph(StatusVisual.SUCCESS, if (isFloatingDock) G.success else G.inkMuted, size = 16.dp)
+                                        isPrimaryRunning -> StatusGlyph(StatusVisual.RUNNING, G.accent, size = 16.dp)
+                                        isSecondaryRunning -> StatusGlyph(StatusVisual.PENDING, G.accent.copy(alpha = 0.72f), size = 16.dp)
                                         isPaused -> StatusGlyph(StatusVisual.PENDING, G.inkMuted, size = 16.dp)
                                         isFailed -> StatusGlyph(StatusVisual.DANGER, G.danger, size = 16.dp)
                                         isSkipped -> StatusGlyph(StatusVisual.SKIPPED, G.inkSubtle, size = 16.dp)
                                         else -> StatusGlyph(StatusVisual.PENDING, G.inkSubtle, size = 16.dp)
                                     }
                                 }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         step.step,
                                         style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                                        fontWeight = if (isPrimaryRunning) FontWeight.SemiBold else FontWeight.Normal,
                                         color = when {
                                             isFailed -> G.danger
                                             isDone || isSkipped -> G.inkMuted
                                             else -> G.ink
                                         },
                                     )
-                                    val activeDetail = if (isActive) step.activeForm?.takeIf { it.isNotBlank() }
+                                    val activeDetail = if (isPrimaryRunning) step.activeForm?.takeIf { it.isNotBlank() }
                                         ?: focusText?.takeIf { it.isNotBlank() } else null
                                     if (activeDetail != null && activeDetail != step.step) {
                                         Text(
@@ -1329,8 +1407,7 @@ fun InteractionReceiptCard(item: TimelineItem.InteractionReceipt) {
         Column {
             Row(
                 modifier = Modifier
-                    .clip(D.shape(11.dp))
-                    .let { m -> if (item.entries.isNotEmpty()) m.clickable { open = !open } else m }
+                    .let { m -> if (item.entries.isNotEmpty()) m.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open } else m }
                     .padding(horizontal = 11.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1451,14 +1528,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
     val hasBody = effectiveBody.isNotBlank()
     val showBody = hasBody && expanded
     val scroll = rememberScrollState()
-    // A larger viewport at completion can clamp the saved offset back toward the top.
-    val bodyMaxHeight = if (rememberSaveable(item.id) { item.streaming }) 172.dp else 320.dp
-    val density = LocalDensity.current
-    val completedBodyMinHeight = remember(item.id, item.streaming) {
-        if (!item.streaming && scroll.maxValue != Int.MAX_VALUE) {
-            with(density) { (scroll.value + scroll.viewportSize).toDp() }
-        } else 0.dp
-    }
+    val bodyMaxHeight = if (item.streaming) 172.dp else 320.dp
     LaunchedEffect(item.id, item.streaming, showBody) {
         if (!item.streaming || !showBody) return@LaunchedEffect
         var previousScroll = scroll.value
@@ -1484,8 +1554,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
         // 与顶层折叠条保持一致：包裹内容宽度且箭头紧跟文字后，无大块留白且展开前后标题长度恒定不横跳。
         Row(
             Modifier
-                .clip(D.shape(8.dp))
-                .clickable(enabled = hasBody, role = Role.Button) {
+                .clickable(interactionSource = null, indication = null, enabled = hasBody, role = Role.Button) {
                     userToggledExpanded = true
                     expanded = !expanded
                 }
@@ -1510,50 +1579,42 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
             }
         }
         AnimatedExpandable(expanded = showBody) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(top = 3.dp, bottom = 1.dp),
-                shape = D.shape(11.dp),
-                color = G.surfaceSubtle.copy(alpha = if (G.dark) 0.52f else 0.62f),
-                border = BorderStroke(
-                    0.5.dp,
-                    if (item.streaming) G.accent.copy(alpha = 0.35f) else G.border.copy(alpha = 0.65f),
-                ),
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, top = 2.dp, end = 2.dp, bottom = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Column(
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 11.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                        .heightIn(max = bodyMaxHeight)
+                        .verticalScroll(scroll),
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = bodyMaxHeight)
-                            .verticalScroll(scroll),
-                    ) {
-                        // Keep the offset while Markdown prepares its final, non-streaming frame.
-                        Box(Modifier.fillMaxWidth().heightIn(min = completedBodyMinHeight)) {
-                            Markdown(effectiveBody, compact = true, sourceItemId = item.id, streaming = item.streaming && !awaitingApproval)
-                        }
-                    }
-                    if (!item.streaming && hasBody) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.End)
-                                .clip(D.shape(5.dp))
-                                .clickable {
-                                    scope.launch {
-                                        clipboard.setClipEntry(ClipData.newPlainText("reasoning", summary).toClipEntry())
-                                        copied = true
-                                    }
+                    Markdown(
+                        effectiveBody,
+                        compact = true,
+                        sourceItemId = item.id,
+                        streaming = item.streaming && !awaitingApproval,
+                        overrideTextColor = G.inkMuted,
+                    )
+                }
+                if (!item.streaming && hasBody) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipData.newPlainText("reasoning", summary).toClipEntry())
+                                    copied = true
                                 }
-                                .padding(horizontal = 5.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(11.dp))
-                            Text(if (copied) "已复制" else "复制摘要", fontSize = 10.5.sp, color = if (copied) G.success else G.inkSubtle)
-                        }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(11.dp))
+                        Text(if (copied) "已复制" else "复制摘要", fontSize = 10.5.sp, color = if (copied) G.success else G.inkSubtle)
                     }
                 }
             }
@@ -1584,7 +1645,7 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
     ) {
         Column {
             Row(
-                Modifier.background(G.codeHeader).clickable { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
+                Modifier.background(G.codeHeader).clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1725,10 +1786,10 @@ private fun DelegationCard(
         }
     }
     val heading = item.description?.takeIf { it.isNotBlank() } ?: "子代理 · ${item.target.label}"
-    val borderColor = if (item.awaitingApproval && item.status == ItemStatus.RUNNING) {
-        G.warning.copy(alpha = 0.7f)
-    } else {
-        accent.copy(alpha = 0.4f)
+    val borderColor = when {
+        item.awaitingApproval && item.status == ItemStatus.RUNNING -> G.warning.copy(alpha = 0.72f)
+        item.status == ItemStatus.RUNNING -> accent.copy(alpha = 0.55f)
+        else -> accent.copy(alpha = 0.36f)
     }
     Surface(
         Modifier.fillMaxWidth(),
@@ -1737,7 +1798,19 @@ private fun DelegationCard(
         border = BorderStroke(1.dp, borderColor),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(D.shape(8.dp))
+                    .then(item.child?.let { child ->
+                        Modifier.clickable(
+                            role = Role.Button,
+                            onClickLabel = if (item.status == ItemStatus.RUNNING) "实时查看子代理" else "查看子代理会话",
+                        ) { onOpenConversation(child) }
+                    } ?: Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 AgentAppIcon(engine = item.target, size = 20.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -1752,6 +1825,9 @@ private fun DelegationCard(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         TagPill("委派 → ${item.target.label}", fg = accent, bg = tint)
+                        if (item.inheritsParent) {
+                            TagPill("继承父会话", fg = G.accent, bg = G.accentContainer)
+                        }
                         if (item.resumed) {
                             TagPill("续跑", fg = G.accent, bg = G.accentContainer)
                         }
@@ -1772,6 +1848,14 @@ private fun DelegationCard(
                     )
                 }
                 StatusMark(item.status)
+                if (item.child != null) {
+                    Icon(
+                        GaliaisIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = G.inkSubtle,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
             }
 
             if (item.awaitingApproval && item.status == ItemStatus.RUNNING) {
@@ -1829,14 +1913,17 @@ private fun DelegationCard(
             if (item.child != null || item.status == ItemStatus.RUNNING) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     item.child?.let { child ->
-                        if (item.awaitingApproval && item.status == ItemStatus.RUNNING) {
-                            TagPill("进入处理审批", fg = G.warning, bg = G.warningTint, onClick = { onOpenConversation(child) })
-                        } else {
-                            TagPill("查看子会话", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { onOpenConversation(child) })
-                        }
+                        PrimaryPillButton(
+                            when {
+                                item.awaitingApproval && item.status == ItemStatus.RUNNING -> "进入处理审批 →"
+                                item.status == ItemStatus.RUNNING -> "实时查看 →"
+                                else -> "查看子会话 →"
+                            },
+                            onClick = { onOpenConversation(child) },
+                        )
                     }
                     if (item.status == ItemStatus.RUNNING) {
-                        TagPill("取消委派", fg = G.danger, bg = G.dangerTint, onClick = { onCancelDelegation(item.id) })
+                        SecondaryPillButton("取消委派", danger = true, onClick = { onCancelDelegation(item.id) })
                     }
                 }
             }
@@ -1890,7 +1977,7 @@ private fun ActivityCard(
     ) {
         Column {
             Row(
-                Modifier.clickable { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -1925,7 +2012,7 @@ fun Collapsible(title: String, initiallyOpen: Boolean, content: @Composable () -
     var open by remember { mutableStateOf(initiallyOpen) }
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.clip(D.shape(6.dp)).clickable { open = !open }.padding(vertical = 4.dp),
+            Modifier.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {

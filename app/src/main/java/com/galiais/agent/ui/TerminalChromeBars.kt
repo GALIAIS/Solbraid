@@ -99,21 +99,21 @@ internal fun resolveTerminalSearchPalette(scheme: TerminalColorScheme): Terminal
         else ColorEngine.ensureTextContrast(rendered, background, preferDarker = scheme.isLight)
     }
 
-    val muted = scheme.fgColor.copy(alpha = 0.68f)
-    val activeBackground = scheme.accentColor.copy(alpha = 1f)
+    val muted = scheme.fgColor.copy(alpha = 0.65f)
+    val activeBackground = scheme.accentColor.copy(alpha = 0.22f).compositeOver(scheme.keyColor)
     return TerminalSearchPalette(
         placeholderFg = contrasting(muted, scheme.bgColor),
         counterFg = contrasting(scheme.accentColor, scheme.barColor),
         chipInactiveFg = contrasting(muted, scheme.keyColor),
         chipActiveBg = activeBackground,
-        chipActiveFg = readableOn(activeBackground),
+        chipActiveFg = contrasting(scheme.accentColor, activeBackground),
         navEnabledFg = contrasting(scheme.fgColor, scheme.keyColor),
         navDisabledFg = scheme.fgColor.copy(alpha = 0.36f).compositeOver(scheme.keyColor),
         errorFg = contrasting(Color(scheme.ansi16[1]), scheme.barColor),
     )
 }
 
-/** 两行回滚搜索条：输入与导航在首行，模式和匹配状态在次行。 */
+/** 紧凑两行回滚搜索条：输入与导航在首行（36dp），模式标志与匹配计数在次行（26dp），避免遮挡终端正文。 */
 @Composable
 internal fun TerminalSearchBar(
     scheme: TerminalColorScheme,
@@ -141,8 +141,8 @@ internal fun TerminalSearchBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(scheme.barColor)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -152,7 +152,7 @@ internal fun TerminalSearchBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(44.dp)
+                    .height(34.dp)
                     .clip(RoundedCornerShape(7.dp))
                     .background(scheme.bgColor)
                     .border(0.75.dp, scheme.borderColor, RoundedCornerShape(7.dp))
@@ -189,13 +189,13 @@ internal fun TerminalSearchBar(
                 if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(30.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .clickable(role = Role.Button) { onQueryChange("") }
                             .semantics { contentDescription = "清除终端搜索" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(GaliaisIcons.Close, contentDescription = null, tint = palette.placeholderFg, modifier = Modifier.size(14.dp))
+                        Icon(GaliaisIcons.Close, contentDescription = null, tint = palette.placeholderFg, modifier = Modifier.size(13.dp))
                     }
                 }
             }
@@ -226,7 +226,7 @@ internal fun TerminalSearchBar(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             SearchFlagChip("Aa", "区分大小写", options.caseSensitive, scheme, palette) {
                 onOptionsChange(options.copy(caseSensitive = !options.caseSensitive))
@@ -247,7 +247,7 @@ internal fun TerminalSearchBar(
                 fontSize = 10.sp,
                 color = if (regexError != null) palette.errorFg else palette.counterFg,
                 textAlign = TextAlign.End,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
@@ -266,21 +266,14 @@ private fun TerminalSearchButton(
 ) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(34.dp)
             .clip(RoundedCornerShape(7.dp))
+            .background(scheme.keyColor)
+            .border(0.75.dp, scheme.borderColor, RoundedCornerShape(7.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(7.dp))
-                .background(scheme.keyColor)
-                .border(0.75.dp, scheme.borderColor, RoundedCornerShape(7.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(16.dp))
-        }
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(15.dp))
     }
 }
 
@@ -295,35 +288,27 @@ private fun SearchFlagChip(
 ) {
     Box(
         modifier = Modifier
-            .widthIn(min = 44.dp)
-            .heightIn(min = 44.dp)
+            .widthIn(min = 32.dp)
+            .height(26.dp)
             .clip(RoundedCornerShape(6.dp))
+            .background(if (active) palette.chipActiveBg else scheme.keyColor)
+            .border(0.75.dp, if (active) scheme.accentColor else scheme.borderColor, RoundedCornerShape(6.dp))
             .toggleable(value = active, role = Role.Checkbox, onValueChange = { onClick() })
             .semantics {
                 selected = active
                 role = Role.Checkbox
                 contentDescription = description
-            },
+            }
+            .padding(horizontal = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .widthIn(min = 32.dp)
-                .height(30.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(if (active) palette.chipActiveBg else scheme.keyColor)
-                .border(0.75.dp, if (active) scheme.accentColor else scheme.borderColor, RoundedCornerShape(6.dp))
-                .padding(horizontal = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                label,
-                fontFamily = Mono,
-                fontSize = 10.sp,
-                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                color = if (active) palette.chipActiveFg else palette.chipInactiveFg,
-            )
-        }
+        Text(
+            label,
+            fontFamily = Mono,
+            fontSize = 10.sp,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+            color = if (active) palette.chipActiveFg else palette.chipInactiveFg,
+        )
     }
 }
 

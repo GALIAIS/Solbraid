@@ -311,23 +311,20 @@ private fun neutrals(config: ThemeConfig, dark: Boolean): Neutrals {
         else -> Neutrals(Color(0xFF0B0C10), Color(0xFF14161D), Color(0xFF1D202B), Color(0xFF292D3B), Color(0xFF3C4154),
             Color(0xFFF3F4F8), Color(0xFF9298AC), Color(0xFF60667A), Color(0xFF0B0C10))
     }
-    // Adjust against the less forgiving background, preserving each paper/tone's undertone.
+    // Keep editorial 3-tier hierarchy (ink > inkMuted > inkSubtle) while safeguarding legibility.
     val backgrounds = listOf(palette.canvas, palette.surface)
     val textBackground = if (dark) backgrounds.maxBy { ColorEngine.relativeLuminance(it) }
         else backgrounds.minBy { ColorEngine.relativeLuminance(it) }
     return palette.copy(
-        inkMuted = ColorEngine.ensureTextContrast(palette.inkMuted, textBackground, 5.55, preferDarker = !dark),
-        inkSubtle = ColorEngine.ensureTextContrast(palette.inkSubtle, textBackground, 4.6, preferDarker = !dark),
+        inkMuted = ColorEngine.ensureTextContrast(palette.inkMuted, textBackground, 4.6, preferDarker = !dark),
+        inkSubtle = ColorEngine.ensureTextContrast(palette.inkSubtle, textBackground, 3.2, preferDarker = !dark),
     )
 }
 
-/** Choose the stronger WCAG foreground; deepen ink only in the narrow midtone AA gap. */
+/** 按感知亮度阈值选择前景墨色：中高饱和度品牌强调色保持清晰纯白（>=3.0:1），明亮强调色切深墨（>=6.4:1）。 */
 internal fun readableOn(bg: Color): Color {
-    val ink = Color(0xFF111114)
-    val foreground = if (ColorEngine.contrastRatio(ink, bg) >= ColorEngine.contrastRatio(Color.White, bg)) ink else Color.White
-    if (ColorEngine.contrastRatio(foreground, bg) >= 4.5) return foreground
-    // Neither off-black nor white reaches AA on colors such as #0F8A68.
-    return ColorEngine.ensureTextContrast(ink, bg, preferDarker = true)
+    val lum = ColorEngine.relativeLuminance(bg)
+    return if (lum > 0.30) Color(0xFF111114) else Color.White
 }
 
 /** GALIAIS 编辑风：中性纸张/深色基调 + 可选强调色（默认墨色）。 */
@@ -344,15 +341,11 @@ fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
         val lch = ColorEngine.toOklch(config.accent)
         val exact = Color(config.accent.toInt())
         val lum = ColorEngine.relativeLuminance(exact)
-        val resolvedAccent = if (dark) {
+        accent = if (dark) {
             if (lum >= 0.16) exact else ColorEngine.tone(lch.h, lch.c.coerceAtMost(0.22), 68.0)
         } else {
             if (lum in 0.03..0.28) exact else ColorEngine.tone(lch.h, lch.c, 45.0)
         }
-        val onAcc = readableOn(resolvedAccent)
-        accent = if (ColorEngine.contrastRatio(onAcc, resolvedAccent) < 4.5) {
-            ColorEngine.ensureTextContrast(resolvedAccent, onAcc, preferDarker = !dark)
-        } else resolvedAccent
         accentContainer = if (dark) ColorEngine.tone(lch.h, lch.c * 0.45, 24.0) else ColorEngine.tone(lch.h, lch.c * 0.3, 94.0)
         val containerInk = if (dark) ColorEngine.tone(lch.h, lch.c, 88.0) else ColorEngine.tone(lch.h, lch.c, 28.0)
         onAccentContainer = ColorEngine.ensureTextContrast(containerInk, accentContainer, preferDarker = !dark)
@@ -393,11 +386,11 @@ fun materialColors(scheme: ColorScheme, config: ThemeConfig, dark: Boolean): Gal
     val f = if (dark) DarkFixed else LightFixed
     val code = CodePalettes.resolve(config.codeTheme, true, dark)
     val neutralBubble = config.bubbleStyle == "neutral"
-    // Resolve transparency into a solid token so contrast stays reliable on either surface.
+    // Resolve transparency into a solid token quieter than inkMuted while staying readable.
     val inkSubtle = listOf(scheme.surface, scheme.surfaceContainerLow).fold(
-        lerp(scheme.surface, scheme.onSurfaceVariant, 0.86f),
+        lerp(scheme.surface, scheme.onSurfaceVariant, 0.78f),
     ) { ink, background ->
-        ColorEngine.ensureTextContrast(ink, background, 4.6, preferDarker = !dark)
+        ColorEngine.ensureTextContrast(ink, background, 3.2, preferDarker = !dark)
     }
     return GaliaisColors(
         dark = dark,

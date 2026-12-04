@@ -2,13 +2,20 @@ package com.galiais.agent.ui
 
 import android.graphics.Bitmap
 import android.util.LruCache
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -22,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -44,11 +52,11 @@ import com.galiais.agent.engine.DEFAULT_WORKSPACE
 import com.galiais.agent.engine.MessageImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
-import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
 
@@ -56,9 +64,23 @@ internal val LocalImageDirectory = staticCompositionLocalOf { DEFAULT_WORKSPACE 
 internal val LocalMarkdownImagePreview = staticCompositionLocalOf<((MessageImage) -> Unit)?> { null }
 private const val IMAGE_BYTE_LIMIT = 8 * 1024 * 1024
 
+private data class CachedMessageBitmap(val source: String, val bitmap: Bitmap, val imageBitmap: ImageBitmap)
+
 // Only immutable sources are cached. Files and URLs can change between previews.
-private val messageBitmapCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
-    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount
+private val messageBitmapCache = object : LruCache<String, CachedMessageBitmap>(24 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: CachedMessageBitmap): Int = value.bitmap.allocationByteCount
+}
+
+private fun isImmutableImageSource(source: String): Boolean =
+    source.startsWith("data:image/", true) || source.startsWith("attachment:")
+
+private fun messageBitmapCacheKey(source: String, maxDimension: Int): String =
+    "$maxDimension:${source.length}:${source.hashCode()}"
+
+private fun peekCachedMessageImage(source: String, maxDimension: Int): ImageBitmap? {
+    if (!isImmutableImageSource(source)) return null
+    val entry = messageBitmapCache.get(messageBitmapCacheKey(source, maxDimension)) ?: return null
+    return if (entry.source == source) entry.imageBitmap else null
 }
 
 private fun InputStream.readImageBytes(): ByteArray {
@@ -128,24 +150,32 @@ internal fun clampImagePanOffset(
 
 @Composable
 private fun messageBitmap(image: MessageImage, maxDimension: Int, retry: Int = 0): MessageBitmap {
+    val cachedSync = remember(image.source, maxDimension, retry) {
+        if (retry == 0) peekCachedMessageImage(image.source, maxDimension) else null
+    }
+    if (cachedSync != null) return MessageBitmap(bitmap = cachedSync)
     val app = LocalContext.current.applicationContext as GaliaisApplication
     val directory = LocalImageDirectory.current
     val result by produceState(MessageBitmap(), image.source, directory, maxDimension, retry) {
         value = MessageBitmap()
         value = try {
-            val bitmap = withContext(Dispatchers.IO) {
-                val immutable = image.source.startsWith("data:image/", true) || image.source.startsWith("attachment:")
-                val cacheKey = if (immutable) "$maxDimension:" + MessageDigest.getInstance("SHA-256")
-                    .digest(image.source.toByteArray()).joinToString("") { "%02x".format(it) } else null
-                val cached = if (retry == 0 && cacheKey != null) messageBitmapCache.get(cacheKey) else null
+            val imageBitmap = withContext(Dispatchers.IO) {
+                val immutable = isImmutableImageSource(image.source)
+                val cacheKey = if (immutable) messageBitmapCacheKey(image.source, maxDimension) else null
+                val cached = if (retry == 0 && cacheKey != null) {
+                    messageBitmapCache.get(cacheKey)?.takeIf { it.source == image.source }?.imageBitmap
+                } else null
                 cached ?: run {
                     val bytes = imageBytes(app, image, directory)
                     val decoded = requireNotNull(decodePreviewBitmap(bytes, maxDimension)) { "图片数据无效或格式不受支持" }
-                    if (cacheKey != null) messageBitmapCache.put(cacheKey, decoded)
-                    decoded
+                    val composed = decoded.asImageBitmap()
+                    if (cacheKey != null) {
+                        messageBitmapCache.put(cacheKey, CachedMessageBitmap(image.source, decoded, composed))
+                    }
+                    composed
                 }
             }
-            MessageBitmap(bitmap = bitmap.asImageBitmap())
+            MessageBitmap(bitmap = imageBitmap)
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
             MessageBitmap(error = when (error) {
@@ -159,28 +189,43 @@ private fun messageBitmap(image: MessageImage, maxDimension: Int, retry: Int = 0
 }
 
 /** One preview path for Markdown images and user attachments, independent of the agent. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun MessageImageCard(
     image: MessageImage,
     modifier: Modifier = Modifier,
     showCaption: Boolean = false,
     onClickOverride: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     compactTile: Boolean = false,
 ) {
     var selected by remember(image.source) { mutableStateOf(false) }
     val openPreview = LocalMarkdownImagePreview.current
     val result = messageBitmap(image, 640)
     val label = image.name.ifBlank { "图片" }
+    val handleClick: () -> Unit = {
+        when {
+            onClickOverride != null -> onClickOverride()
+            openPreview != null -> openPreview(image)
+            else -> selected = true
+        }
+    }
     Surface(
         modifier = modifier
             .semantics { contentDescription = "查看图片：$label" }
-            .clickable(role = Role.Button, onClickLabel = "放大图片") {
-                when {
-                    onClickOverride != null -> onClickOverride()
-                    openPreview != null -> openPreview(image)
-                    else -> selected = true
-                }
-            },
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        role = Role.Button,
+                        onClickLabel = "放大图片",
+                        onLongClickLabel = "消息操作",
+                        onClick = handleClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(role = Role.Button, onClickLabel = "放大图片", onClick = handleClick)
+                },
+            ),
         shape = D.shape(10.dp),
         color = G.surfaceSubtle,
         border = BorderStroke(0.75.dp, G.border),
@@ -213,11 +258,11 @@ internal fun MessageImageCard(
 }
 
 @Composable
-internal fun MessageImages(images: List<MessageImage>, imageCount: Int) {
+internal fun MessageImages(images: List<MessageImage>, imageCount: Int, onLongClick: (() -> Unit)? = null) {
     var previewIndex by remember(images) { mutableStateOf<Int?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (images.size == 1) {
-            MessageImageCard(images.single(), Modifier.widthIn(max = 260.dp), onClickOverride = { previewIndex = 0 })
+            MessageImageCard(images.single(), Modifier.widthIn(max = 260.dp), onClickOverride = { previewIndex = 0 }, onLongClick = onLongClick)
         } else if (images.size > 1) {
             Column(Modifier.widthIn(max = 268.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 images.chunked(2).forEachIndexed { rowIndex, rowImages ->
@@ -229,6 +274,7 @@ internal fun MessageImages(images: List<MessageImage>, imageCount: Int) {
                                     image,
                                     Modifier.weight(1f).aspectRatio(1f),
                                     onClickOverride = { previewIndex = index },
+                                    onLongClick = onLongClick,
                                     compactTile = true,
                                 )
                             }
@@ -252,107 +298,207 @@ internal fun MessageImagePreview(image: MessageImage, onDismiss: () -> Unit) =
 @Composable
 internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int = 0, onDismiss: () -> Unit) {
     if (images.isEmpty()) return
-    var currentIndex by remember(images, initialIndex) { mutableIntStateOf(initialIndex.coerceIn(images.indices)) }
-    val current = images[currentIndex]
+    val clampedInitial = initialIndex.coerceIn(images.indices)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         SyncFullscreenDialogWindow(Color.Black)
+        val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { images.size })
+        val scope = rememberCoroutineScope()
+        val currentIndex = pagerState.currentPage.coerceIn(images.indices)
+        val current = images[currentIndex]
+        var chromeVisible by remember { mutableStateOf(true) }
         var scale by remember(currentIndex, current.source) { mutableFloatStateOf(1f) }
         var offset by remember(currentIndex, current.source) { mutableStateOf(Offset.Zero) }
-        var retry by remember(currentIndex, current.source) { mutableIntStateOf(0) }
-        var containerSize by remember { mutableStateOf(IntSize.Zero) }
-        val result = key(currentIndex, current.source) { messageBitmap(current, 2048, retry) }
-        val bitmap = result.bitmap
-        Column(
-            Modifier.testTag("image-preview").fillMaxSize().background(Color.Black)
-                // A single image has no gallery bar to reserve the navigation inset.
-                .then(if (images.size == 1) Modifier.navigationBarsPadding() else Modifier),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().background(Color(0xFF0A0A0D))
-                    .statusBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(current.name.ifBlank { "图片" }, color = Color.White, style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (images.size > 1) Text("${currentIndex + 1} / ${images.size}", color = Color.White,
-                        style = MaterialTheme.typography.labelMedium, maxLines = 1,
-                        modifier = Modifier.background(Color.White.copy(alpha = 0.14f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp))
-                }
-                if (scale > 1.01f) TextButton(
-                    onClick = { scale = 1f; offset = Offset.Zero },
-                    modifier = Modifier.semantics { contentDescription = "重置缩放" },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White, containerColor = Color.White.copy(alpha = 0.12f)),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text("${String.format(Locale.US, "%.1f", scale)}× 复位", maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                }
-                Icon(GaliaisIcons.Close, "关闭图片预览", tint = Color.White,
-                    modifier = Modifier.size(48.dp).clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onDismiss).padding(12.dp))
-            }
-            Box(
-                Modifier.weight(1f).fillMaxWidth().clipToBounds()
-                    .onSizeChanged {
-                        containerSize = it
-                        if (bitmap != null) {
-                            offset = clampImagePanOffset(offset, it, bitmap.width, bitmap.height, scale)
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (bitmap != null) {
-                    Box(Modifier.fillMaxSize()
-                        .pointerInput(currentIndex, current.source) { detectTapGestures(onDoubleTap = {
-                            scale = if (scale > 1f) 1f else 2.5f
-                            offset = Offset.Zero
-                        }) }
-                        .pointerInput(currentIndex, current.source, bitmap.width, bitmap.height) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                scale = (scale * zoom).coerceIn(1f, 6f)
-                                offset = clampImagePanOffset(offset + pan, containerSize, bitmap.width, bitmap.height, scale)
+
+        Box(Modifier.testTag("image-preview").fillMaxSize().background(Color.Black)) {
+            HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = images.size > 1 && scale <= 1.01f,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val item = images[page]
+                val isCurrentPage = page == currentIndex
+                var retry by remember(page, item.source) { mutableIntStateOf(0) }
+                var containerSize by remember { mutableStateOf(IntSize.Zero) }
+                val result = key(page, item.source) { messageBitmap(item, 2048, retry) }
+                val bitmap = result.bitmap
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .onSizeChanged {
+                            containerSize = it
+                            if (isCurrentPage && bitmap != null) {
+                                offset = clampImagePanOffset(offset, it, bitmap.width, bitmap.height, scale)
                             }
-                        }) {
-                        Image(bitmap, current.name, Modifier.testTag("image-preview-bitmap").fillMaxSize().graphicsLayer {
-                            scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
-                        }, contentScale = ContentScale.Fit)
-                    }
-                } else {
-                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(result.error ?: "正在加载图片…", color = Color.White,
-                            modifier = Modifier.testTag(if (result.error == null) "image-preview-loading" else "image-preview-error"))
-                        if (result.error != null) TextButton(onClick = { retry++ }, modifier = Modifier.testTag("image-preview-retry")) {
-                            Text("重新加载", color = Color.White)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (bitmap != null) {
+                        val pageScale = if (isCurrentPage) scale else 1f
+                        val pageOffset = if (isCurrentPage) offset else Offset.Zero
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .pointerInput(page, item.source) {
+                                    detectTapGestures(
+                                        onTap = { chromeVisible = !chromeVisible },
+                                        onDoubleTap = {
+                                            scale = if (scale > 1f) 1f else 2.5f
+                                            offset = Offset.Zero
+                                        },
+                                    )
+                                }
+                                .pointerInput(page, item.source, bitmap.width, bitmap.height) {
+                                    detectTransformGestures { _, pan, zoom, _ ->
+                                        if (!isCurrentPage) return@detectTransformGestures
+                                        scale = (scale * zoom).coerceIn(1f, 6f)
+                                        offset = clampImagePanOffset(offset + pan, containerSize, bitmap.width, bitmap.height, scale)
+                                    }
+                                },
+                        ) {
+                            Image(
+                                bitmap,
+                                item.name,
+                                Modifier
+                                    .then(if (isCurrentPage) Modifier.testTag("image-preview-bitmap") else Modifier)
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = pageScale; scaleY = pageScale
+                                        translationX = pageOffset.x; translationY = pageOffset.y
+                                    },
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
+                    } else {
+                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                result.error ?: "正在加载图片…",
+                                color = Color.White,
+                                modifier = Modifier.then(
+                                    if (isCurrentPage) Modifier.testTag(if (result.error == null) "image-preview-loading" else "image-preview-error")
+                                    else Modifier,
+                                ),
+                            )
+                            if (result.error != null) {
+                                TextButton(
+                                    onClick = { retry++ },
+                                    modifier = Modifier.then(if (isCurrentPage) Modifier.testTag("image-preview-retry") else Modifier),
+                                ) {
+                                    Text("重新加载", color = Color.White)
+                                }
+                            }
                         }
                     }
                 }
             }
-            if (images.size > 1) {
-                val navigationColors = ButtonDefaults.textButtonColors(
-                    contentColor = Color.White,
-                    disabledContentColor = Color.White.copy(alpha = 0.38f),
-                )
+
+            AnimatedVisibility(
+                visible = chromeVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+            ) {
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF0A0A0D))
-                        .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                        .statusBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(
-                        onClick = { currentIndex = (currentIndex - 1).coerceIn(images.indices) },
-                        enabled = currentIndex > 0,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "上一张" },
-                        colors = navigationColors,
-                    ) { Text("上一张") }
-                    Text("${currentIndex + 1} / ${images.size}", color = Color.White, style = MaterialTheme.typography.labelLarge)
-                    TextButton(
-                        onClick = { currentIndex = (currentIndex + 1).coerceIn(images.indices) },
-                        enabled = currentIndex < images.lastIndex,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "下一张" },
-                        colors = navigationColors,
-                    ) { Text("下一张") }
+                    Text(
+                        current.name.ifBlank { "图片" },
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (scale > 1.01f) {
+                        TextButton(
+                            onClick = { scale = 1f; offset = Offset.Zero },
+                            modifier = Modifier.semantics { contentDescription = "重置缩放" },
+                            shape = CircleShape,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White, containerColor = Color.White.copy(alpha = 0.16f)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text("${String.format(Locale.US, "%.1f", scale)}× 复位", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.16f))
+                            .semantics { contentDescription = "关闭图片预览" }
+                            .clickable(role = Role.Button, onClick = onDismiss),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(GaliaisIcons.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            if (images.size > 1) {
+                AnimatedVisibility(
+                    visible = chromeVisible,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xCC16161B),
+                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = "上一张" }
+                                    .clickable(enabled = currentIndex > 0, role = Role.Button) {
+                                        scope.launch { pagerState.animateScrollToPage((currentIndex - 1).coerceAtLeast(0)) }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    GaliaisIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = if (currentIndex > 0) 1f else 0.32f),
+                                    modifier = Modifier.size(18.dp).graphicsLayer { rotationZ = 180f },
+                                )
+                            }
+                            Text(
+                                "${currentIndex + 1} / ${images.size}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = "下一张" }
+                                    .clickable(enabled = currentIndex < images.lastIndex, role = Role.Button) {
+                                        scope.launch { pagerState.animateScrollToPage((currentIndex + 1).coerceAtMost(images.lastIndex)) }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    GaliaisIcons.ChevronRight,
+                                    contentDescription = null,
+                                    tint = Color.White.copy(alpha = if (currentIndex < images.lastIndex) 1f else 0.32f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

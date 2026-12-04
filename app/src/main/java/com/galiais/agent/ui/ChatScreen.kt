@@ -145,6 +145,10 @@ import com.galiais.agent.engine.AgentCatalog
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.ConversationKey
+import com.galiais.agent.engine.PendingRequest
+import com.galiais.agent.engine.ItemStatus
+import com.galiais.agent.engine.delegationDefaults
+import com.galiais.agent.engine.formatDelegationRouteSummary
 import com.galiais.agent.engine.CustomProvider
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.DiffHistoryCache
@@ -236,6 +240,13 @@ fun ChatScreen(
     val allRequests by app.conversations.requests.collectAsState()
     val runtime by app.runtime.snapshot.collectAsState()
     val settings by app.settings.state.collectAsState()
+    val activeDelegations by app.conversations.delegation.activeDelegations.collectAsState()
+    val delegationOverrides by app.conversations.delegation.sessionOverrides.collectAsState()
+    val agentsDrawerState = rememberRightAgentsDrawerState()
+    var showDelegations by remember(key) { mutableStateOf(false) }
+    var showDelegationConfig by remember(key) { mutableStateOf(false) }
+    var configureDelegation by remember(key) { mutableStateOf<PendingRequest.Delegation?>(null) }
+    LaunchedEffect(key) { agentsDrawerState.snapProgress(0f) }
     val extRegistry by app.extensions.registry.collectAsState()
     val hostPlugins by app.extensions.hostPlugins.collectAsState()
     val requests = remember(allRequests, key) { allRequests.filter { it.conversation == key } }
@@ -295,8 +306,8 @@ fun ChatScreen(
     var showDiagnosticsSheet by remember { mutableStateOf(false) }
     var showQueueTasksSheet by remember { mutableStateOf(false) }
     var showMemoryGoalSheet by remember { mutableStateOf(false) }
-    var showSubagentsSheet by remember { mutableStateOf(false) }
-    var subagentInitialId by remember { mutableStateOf<String?>(null) }
+    var showSubagentsSheet by remember(key) { mutableStateOf(false) }
+    var subagentInitialId by remember(key) { mutableStateOf<String?>(null) }
     var showClaudeReloadSheet by remember { mutableStateOf(false) }
     var showAddDirDialog by remember { mutableStateOf(false) }
     var studioArtifact by remember { mutableStateOf<ChatArtifact?>(null) }
@@ -656,10 +667,15 @@ fun ChatScreen(
         if (showMessageSearch) 0 else items.indexOfLast { it is TimelineItem.UserMessage && --remaining == 0 }.coerceAtLeast(0)
     }
     val turnBlockCache = remember(key) { TurnBlockIncrementalCache() }
-    val turnBlocks by rememberRetainedBackgroundValue(emptyList<TurnBlock>(), key, items, firstVisible, state?.turnDurations, state?.running) {
+    val syncTurnBlocks = remember(key, items, firstVisible, state?.turnDurations, state?.running) {
+        if (items.size - firstVisible <= 80) {
+            turnBlockCache.group(items.subList(firstVisible, items.size), state?.turnDurations.orEmpty(), state?.running == true)
+        } else null
+    }
+    val turnBlocks = syncTurnBlocks ?: rememberRetainedBackgroundValue(emptyList<TurnBlock>(), key, items, firstVisible, state?.turnDurations, state?.running) {
         val context = currentCoroutineContext()
         turnBlockCache.group(items.subList(firstVisible, items.size), state?.turnDurations.orEmpty(), state?.running == true, checkCancelled = { context.ensureActive() })
-    }
+    }.value
     val latestTurnBlocks by rememberUpdatedState(turnBlocks)
     val messageSearchMatches by produceState<List<ChatSearchMatch>>(emptyList(), turnBlocks, messageSearchQuery, showMessageSearch) {
         value = if (!showMessageSearch || messageSearchQuery.isBlank()) emptyList()
@@ -814,16 +830,14 @@ fun ChatScreen(
         }
     }
 
-    // 临近顶部静默预加载：向上翻到距离顶部 3 项以内时提前在后台拉取下一页，尽量做到不撞顶无缝衔接。
+    // 临近顶部静默预加载：仅订阅整数项下标，避免滚动期间每像素触发 layoutInfo 通知。
     LaunchedEffect(key, list, hasMoreHistory, state?.historyError) {
         if (!hasMoreHistory || state?.historyError != null) return@LaunchedEffect
         snapshotFlow {
-            val info = list.layoutInfo
-            val firstIdx = info.visibleItemsInfo.firstOrNull()?.index ?: Int.MAX_VALUE
-            Triple(firstIdx, info.totalItemsCount, list.isScrollInProgress)
-        }.distinctUntilChanged().collect { (firstIdx, total, scrolling) ->
-            if (!initialPositioned || total <= 0) return@collect
-            if (scrolling && !followLatest && scrollMotionHolder.movingToHistory && firstIdx <= 3) {
+            if (!initialPositioned || !list.isScrollInProgress || followLatest) Int.MAX_VALUE
+            else list.firstVisibleItemIndex
+        }.distinctUntilChanged().collect { firstIdx ->
+            if (firstIdx <= 3 && scrollMotionHolder.movingToHistory && list.layoutInfo.totalItemsCount > 0) {
                 loadEarlier(true)
             }
         }
@@ -890,6 +904,7 @@ fun ChatScreen(
     // 当用户手动滑回底部时自动恢复跟随（拉取历史期间不抢占，避免补页后误拉回底部）
     LaunchedEffect(key, list) {
         snapshotFlow { !list.isScrollInProgress && !list.canScrollForward && list.canScrollBackward }
+            .distinctUntilChanged()
             .collect { atBottom ->
                 if (atBottom && !latestLoadingEarlier && !searchingMessages) followLatest = true
             }
@@ -936,6 +951,8 @@ fun ChatScreen(
         var settleUntilMs = 0L
         var lastStepNanos = 0L
         snapshotFlow {
+            // 用户手动滚动或脱离贴底时短路，不订阅 layoutInfo，消除 120Hz 滚动逐像素唤醒主线程。
+            if (!initialPositioned || !settings.autoScroll || !followLatest || list.isScrollInProgress) return@snapshotFlow null
             val info = list.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()
             Triple(
@@ -943,7 +960,12 @@ fun ChatScreen(
                 lastVisible?.let { Triple(it.index, it.offset, it.size) },
                 info.viewportEndOffset - info.afterContentPadding,
             )
-        }.collect { (totalCount, lastVis, viewportEnd) ->
+        }.distinctUntilChanged().collect { snap ->
+            if (snap == null) {
+                lastStepNanos = 0L
+                return@collect
+            }
+            val (totalCount, lastVis, viewportEnd) = snap
             val nowMs = android.os.SystemClock.uptimeMillis()
             if (currentRunning) {
                 wasRunning = true
@@ -956,7 +978,7 @@ fun ChatScreen(
             val addedAtTail = totalCount > lastTotalCount && tailId != null && tailId != lastTailId
             lastTotalCount = totalCount
             lastTailId = tailId
-            if (!initialPositioned || searchingMessages || !settings.autoScroll || !followLatest || list.isScrollInProgress || totalCount <= 0) return@collect
+            if (searchingMessages || totalCount <= 0) return@collect
             if (!currentRunning && !addedAtTail && !inSettleWindow) return@collect
             val lastIdx = totalCount - 1
             if (lastVis == null || lastVis.first < lastIdx) {
@@ -1389,7 +1411,7 @@ fun ChatScreen(
             "fork" -> forkConversation()
             "queue", "tasks" -> showQueueTasksSheet = true
             "memory" -> showMemoryGoalSheet = true
-            "agents" -> showSubagentsSheet = true
+            "agents" -> showDelegations = true
             "reload" -> showClaudeReloadSheet = true
             "add-dir" -> showAddDirDialog = true
             "doctor" -> showDiagnosticsSheet = true
@@ -1452,6 +1474,7 @@ fun ChatScreen(
         }
     }
 
+    InWindowPopoverHost(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = Color.Transparent,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -1489,6 +1512,34 @@ fun ChatScreen(
                                 running = state?.running,
                                 turnStartedAt = state?.turnStartedAt,
                             )
+                        }
+                        val runningNativeSubagentCount = remember(state?.items) {
+                            state?.items.orEmpty().count { it is TimelineItem.ToolCall && it.status == ItemStatus.RUNNING && isNativeSubagentToolCall(it) }
+                        }
+                        val activeAgentsBadgeCount = activeDelegations.size + runningNativeSubagentCount
+                        if (activeAgentsBadgeCount > 0) {
+                            val hasWaitingDelegation = activeDelegations.any { it.awaitingApproval } ||
+                                allRequests.any { it is PendingRequest.Delegation && (it.conversation == key || it.conversation == state?.summary?.parent) }
+                            Row(
+                                modifier = Modifier
+                                    .testTag("chat-agents-drawer-trigger")
+                                    .clip(D.chipShape)
+                                    .background(if (hasWaitingDelegation) G.warningTint else G.claudeTint)
+                                    .semantics { contentDescription = "打开运行中的委派与子代理侧边栏" }
+                                    .clickable(role = Role.Button) { agentsDrawerState.open() }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                PulsingDot(if (hasWaitingDelegation) G.warning else G.claude, size = 6.dp)
+                                Text(
+                                    "$activeAgentsBadgeCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hasWaitingDelegation) G.warning else G.claude,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                         if (showResultShortcuts && conversationArtifacts.isNotEmpty()) {
                             Row(
@@ -1611,6 +1662,22 @@ fun ChatScreen(
                 .padding(padding)
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
+            val sessionDelegationRuns = remember(activeDelegations, key) { activeDelegations.filter { it.parent == key } }
+            val delegationRouteSummary = remember(delegationOverrides, key, settings, state?.model) {
+                formatDelegationRouteSummary(delegationOverrides[key], settings, key.engine, state?.model)
+            }
+            if (shouldShowDelegationNavigationBar(state?.summary?.parent, sessionDelegationRuns.size)) {
+                DelegationNavigationBar(
+                    parent = state?.summary?.parent,
+                    runs = sessionDelegationRuns,
+                    summary = delegationRouteSummary,
+                    onOpenParent = { parent ->
+                        if (app.conversations.state(parent) != null) onOpenConversation(parent)
+                        else app.conversations.notify("父会话已删除或尚未加载")
+                    },
+                    onManage = { agentsDrawerState.open() },
+                )
+            }
             if (!runtime.ready) {
                 Surface(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), shape = D.shape(10.dp), color = G.dangerTint) {
                     Row(
@@ -1671,11 +1738,13 @@ fun ChatScreen(
             val density = LocalDensity.current
             var dockHeightPx by remember { mutableIntStateOf(lastKnownChatDockHeightPx) }
             val composerBottomPadDp = with(density) { dockHeightPx.toDp() }
-            val listRevealAlpha by animateFloatAsState(
+            val listRevealAlphaState = animateFloatAsState(
                 targetValue = if (initialPositioned) 1f else 0f,
                 animationSpec = tween(100),
                 label = "chatListReveal",
             )
+            val listRevealAlphaProvider = remember(listRevealAlphaState) { { listRevealAlphaState.value } }
+            val pullOffsetProvider = remember(pullOffset) { { pullOffset.value } }
             // 聊天页顶部原生 SDUI 槽位（无插件挂载时零占位）
             PluginSlotBannerColumn(
                 app = app,
@@ -1810,8 +1879,20 @@ fun ChatScreen(
                 }
             }
             val stablePickStarter: (String) -> Unit = remember { { hint -> replaceDraft(hint) } }
+            val answerAsyncQuestion = remember(key) {
+                { itemId: String, answers: Map<String, List<String>> ->
+                    app.conversations.answerAsyncQuestion(key, itemId, answers)
+                    Unit
+                }
+            }
             // 单容器浮层架构：消息列表延伸至底部透明输入框后方，并通过 ChatTimelineViewport 隔离 draftValue，打字零重组消息列表。
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            // 会话内容区挂接无冲突左滑手势，支持随时跟手拉出右侧「委派与子代理」边栏。
+            BoxWithConstraints(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .chatRightDrawerOpenGesture(agentsDrawerState),
+            ) {
                 val readingSidePad = computeChatReadingHorizontalPaddingDp(maxWidth.value).dp
                 CompositionLocalProvider(
                     LocalChatReadingHorizontalPadding provides readingSidePad,
@@ -1819,7 +1900,7 @@ fun ChatScreen(
                     LocalImageDirectory provides cwd.orEmpty().ifBlank { settings.defaultCwd },
                     LocalDiffActions provides diffActions,
                     LocalPluginMessageFooter provides rememberedPluginFooter,
-                    LocalAsyncQuestionAnswer provides { itemId, answers -> app.conversations.answerAsyncQuestion(key, itemId, answers); Unit },
+                    LocalAsyncQuestionAnswer provides answerAsyncQuestion,
                 ) {
                 if (!runtime.ready || state == null || state.loaded) {
                     val showAllLoadedCap = state?.loaded == true && !hasMoreHistory &&
@@ -1828,8 +1909,8 @@ fun ChatScreen(
                     ChatTimelineViewport(
                         conversationKey = key,
                         list = list,
-                        listRevealAlpha = listRevealAlpha,
-                        pullOffsetProvider = { pullOffset.value },
+                        listRevealAlphaProvider = listRevealAlphaProvider,
+                        pullOffsetProvider = pullOffsetProvider,
                         userScrollDetector = userScrollDetector,
                         composerBottomPadDp = composerBottomPadDp,
                         isEmptyConversation = state?.loaded == true && state.historyCursor == null && state.items.isEmpty() && requests.isEmpty(),
@@ -1858,7 +1939,7 @@ fun ChatScreen(
 
                 if (hasMoreHistory || isLoadingEarlier) {
                     HistoryPullIndicator(
-                        pullOffsetProvider = { pullOffset.value },
+                        pullOffsetProvider = pullOffsetProvider,
                         triggerPx = pullTriggerPx,
                         holdPx = pullHoldPx,
                         armed = pullArmed,
@@ -1866,8 +1947,11 @@ fun ChatScreen(
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                     )
                 }
-                val showTopHistoryError = state?.loaded == true && hasEarlierHistory &&
-                    state.historyError != null && !isLoadingEarlier && !list.canScrollBackward
+                val hasTopHistoryError = state?.loaded == true && hasEarlierHistory &&
+                    state.historyError != null && !isLoadingEarlier
+                val showTopHistoryError by remember(list, hasTopHistoryError) {
+                    derivedStateOf { hasTopHistoryError && !list.canScrollBackward }
+                }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showTopHistoryError,
                     enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
@@ -2052,6 +2136,7 @@ fun ChatScreen(
                                     requests = requests,
                                     modifier = Modifier.testTag("chat-approval"),
                                     onDecision = { req, dec -> app.conversations.resolve(req, dec) },
+                                    onConfigureDelegation = { configureDelegation = it },
                                     onOpenArtifact = { art -> studioArtifact = art },
                                 )
                             }
@@ -2074,7 +2159,7 @@ fun ChatScreen(
                                                         .verticalScroll(rememberScrollState())
                                                 } else Modifier,
                                             )
-                                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
                             }
@@ -2099,14 +2184,7 @@ fun ChatScreen(
                             Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .testTag("chat-composer")
-                                    .then(
-                                        if (dockBudget.maxComposerHeightDp != null) {
-                                            Modifier
-                                                .heightIn(max = dockBudget.maxComposerHeightDp.dp)
-                                                .verticalScroll(rememberScrollState())
-                                        } else Modifier,
-                                    ),
+                                    .testTag("chat-composer"),
                             ) {
                                 // Codex Guardian 自动审校拦截一键单次放行横幅
                                 state?.guardianDenied?.let { denied ->
@@ -2134,7 +2212,7 @@ fun ChatScreen(
                                                     Text(rat, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
                                             }
-                                            TagPill("单次放行", fg = G.onAccent, bg = G.warning, onClick = {
+                                            TagPill("单次放行", fg = G.onWarning, bg = G.warning, onClick = {
                                                 scope.launch {
                                                     runCatching { app.conversations.codex.approveGuardianDeniedAction(key, denied.reviewId) }
                                                         .onSuccess { app.conversations.notify("已单次放行被 Guardian 拦截的操作") }
@@ -2495,7 +2573,7 @@ fun ChatScreen(
                                             app.conversations.enqueue(key, queuedText)
                                         })
                                     }
-                                    TagPill("引导", fg = G.onAccent, bg = G.codex, onClick = { submitSteer() })
+                                    TagPill("引导", fg = G.onCodex, bg = G.codex, onClick = { submitSteer() })
                                 }
                             }
                             // 三段防溢出底栏：左侧「+」+ 权限 + 上下文环 + 模型触发器共享 weight(1f)，右侧发送/中断按钮永远固定不被挤出
@@ -2991,13 +3069,12 @@ fun ChatScreen(
                                     if (runtime.ready) {
                                         val modelShort = (currentModelOption?.label ?: state?.model ?: "默认模型")
                                         val effortShort = state?.effort?.let { effortLabel(it) }
-                                        BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+                                        Box(Modifier.weight(1f, fill = false)) {
                                             ComposerModelTrigger(
                                                 modelLabel = modelShort,
                                                 effortLabel = effortShort,
                                                 enabled = !isRunning && state?.loaded == true,
                                                 expanded = showModelPopover,
-                                                compact = maxWidth < 144.dp,
                                                 onClick = { showModelPopover = true },
                                             )
                                             GaliaisAnchoredPopover(
@@ -3107,6 +3184,39 @@ fun ChatScreen(
             }
         }
     }
+    if (agentsDrawerState.isVisible) {
+        val allConversations by app.conversations.conversations.collectAsState()
+        val drawerSnapshot = remember(key, allConversations, activeDelegations, allRequests) {
+            buildSessionAgentsDrawerSnapshot(key, allConversations, activeDelegations, allRequests)
+        }
+        val drawerRouteSummary = remember(delegationOverrides, drawerSnapshot.rootKey, settings, allConversations[drawerSnapshot.rootKey]?.model) {
+            formatDelegationRouteSummary(
+                delegationOverrides[drawerSnapshot.rootKey],
+                settings,
+                drawerSnapshot.rootKey.engine,
+                allConversations[drawerSnapshot.rootKey]?.model,
+            )
+        }
+        ChatAgentsDrawerOverlay(
+            drawerState = agentsDrawerState,
+            snapshot = drawerSnapshot,
+            allConversations = allConversations,
+            routeSummary = drawerRouteSummary,
+            delegationEnabled = settings.delegationEnabled,
+            onOpenConversation = { target ->
+                if (app.conversations.state(target) != null) onOpenConversation(target)
+                else app.conversations.notify("目标会话已删除或尚未加载")
+            },
+            onCancelDelegation = { parentKey, itemId -> app.conversations.cancelDelegation(parentKey, itemId) },
+            onConfigurePendingDelegation = { req -> configureDelegation = req },
+            onOpenDelegationConfig = { showDelegationConfig = true },
+            onOpenClaudeSubagents = { aid ->
+                subagentInitialId = aid
+                showSubagentsSheet = true
+            },
+        )
+    }
+    }
 
     if (showInfo) {
         SessionInfoSheet(
@@ -3120,6 +3230,12 @@ fun ChatScreen(
             onPluginAction = { slot -> triggerPluginUiSlot(slot) },
             onSwitchProviderModel = { showModelSheet = true },
             onSearchMessages = { showInfo = false; showMessageSearch = true; followLatest = false },
+            onDelegations = if (state?.summary?.parent == null) ({ showDelegations = true }) else null,
+            delegationSubtitle = remember(activeDelegations, delegationOverrides, key, settings, state?.model) {
+                val activeCount = activeDelegations.count { it.parent == key }
+                val summary = formatDelegationRouteSummary(delegationOverrides[key], settings, key.engine, state?.model)
+                if (activeCount > 0) "运行中 $activeCount 个 · $summary" else summary
+            },
             onRename = { renaming = true },
             onCompact = { app.conversations.compact(key) },
             onFork = if (AgentCatalog.capabilitiesOf(key.engine).fork) ({ forkConversation() }) else null,
@@ -3542,6 +3658,29 @@ fun ChatScreen(
             onDismiss = { showMemoryGoalSheet = false },
         )
     }
+    configureDelegation?.let { request ->
+        DelegationApprovalSheet(app, request, onDismiss = { configureDelegation = null })
+    }
+    if (showDelegations) DelegationsSheet(
+        app, key, onOpenConversation,
+        onOpenNative = { subagentInitialId = null; showSubagentsSheet = true },
+        onDismiss = { showDelegations = false },
+    )
+    if (showDelegationConfig) {
+        val configParentKey = state?.summary?.parent ?: key
+        val configParent = app.conversations.state(configParentKey)
+        DelegationConfigSheet(
+            app = app,
+            title = "本会话子代理配置",
+            initial = delegationOverrides[configParentKey] ?: settings.delegationDefaults(),
+            parent = configParent,
+            onDismiss = { showDelegationConfig = false },
+            onSave = { override, _ ->
+                app.conversations.delegation.setSessionOverride(configParentKey, override)
+                showDelegationConfig = false
+            },
+        )
+    }
     if (showSubagentsSheet) {
         SubagentsInspectorSheet(
             app = app,
@@ -3627,8 +3766,6 @@ private fun ComposerPermissionPill(
     expanded: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val windowWidth = LocalWindowInfo.current.containerSize.width
-    val compact = with(LocalDensity.current) { windowWidth.toDp() / fontScale.coerceAtLeast(1f) < 380.dp }
     val shape = D.chipShape
     val fg = when {
         dangerHighlight -> G.warning
@@ -3642,6 +3779,7 @@ private fun ComposerPermissionPill(
     }
     Row(
         modifier = Modifier
+            .heightIn(min = 30.dp)
             .clip(shape)
             .background(bg)
             .let {
@@ -3649,12 +3787,12 @@ private fun ComposerPermissionPill(
                 else if (expanded) it.border(0.75.dp, G.accent.copy(alpha = 0.4f), shape)
                 else it
             }
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 5.dp),
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        if (!compact) Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(12.5.dp))
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
@@ -3662,15 +3800,19 @@ private fun ComposerPermissionPill(
             color = fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 76.dp),
+            modifier = Modifier.widthIn(max = 72.dp),
         )
-        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = fg.copy(alpha = 0.78f), modifier = Modifier.size(if (compact) 10.dp else 13.dp))
+        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = fg.copy(alpha = 0.78f), modifier = Modifier.size(12.dp))
     }
 }
 
 private val ImageAttachment.dataUrl: String get() = "data:$mimeType;base64,$base64"
 
-private fun attachmentSizeLabel(bytes: Int): String = "%.1f KB".format(java.util.Locale.ROOT, bytes / 1024.0)
+private fun attachmentSizeLabel(bytes: Int): String = when {
+    bytes >= 1024 * 1024 -> "%.1f MB".format(java.util.Locale.ROOT, bytes / (1024.0 * 1024.0))
+    bytes >= 1024 -> "%.1f KB".format(java.util.Locale.ROOT, bytes / 1024.0)
+    else -> "$bytes B"
+}
 
 @Composable
 private fun PendingImageChip(attachment: ImageAttachment, onPreview: () -> Unit, onRemove: () -> Unit) {
@@ -3682,25 +3824,30 @@ private fun PendingImageChip(attachment: ImageAttachment, onPreview: () -> Unit,
         }
     }
     Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
-        Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.padding(start = 4.dp, end = 3.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.clip(D.shape(7.dp)).clickable(role = Role.Button, onClick = onPreview)
                     .semantics { contentDescription = "查看图片：${attachment.name}" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)).background(G.accentContainer), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(32.dp).clip(RoundedCornerShape(7.dp)).background(G.accentContainer), contentAlignment = Alignment.Center) {
                     val bitmap = thumbnail
                     if (bitmap != null) Image(bitmap, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                    else Icon(GaliaisIcons.Image, contentDescription = null, tint = G.accent, modifier = Modifier.size(17.dp))
+                    else Icon(GaliaisIcons.Image, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                 }
-                Column(Modifier.widthIn(max = 132.dp)) {
+                Column(Modifier.widthIn(max = 128.dp)) {
                     Text(attachment.name, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(attachmentSizeLabel(attachment.bytes), fontSize = 10.sp, color = G.inkMuted, maxLines = 1)
                 }
             }
-            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
-                Icon(GaliaisIcons.Close, contentDescription = "移除图片", tint = G.inkMuted, modifier = Modifier.size(13.dp))
+            Box(
+                modifier = Modifier.size(26.dp).clip(CircleShape)
+                    .semantics { contentDescription = "移除图片" }
+                    .clickable(role = Role.Button, onClick = onRemove),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.dp))
             }
         }
     }
@@ -3714,21 +3861,26 @@ private fun PendingDocumentChip(document: PendingClaudeDocument, onRemove: () ->
     }
     val badgeColor = if (document.isPdf) G.danger else G.accent
     Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
-        Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Row(Modifier.padding(start = 4.dp, end = 3.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(
-                modifier = Modifier.size(34.dp).clip(RoundedCornerShape(7.dp)).background(if (document.isPdf) G.dangerTint else G.accentContainer),
+                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(7.dp)).background(if (document.isPdf) G.dangerTint else G.accentContainer),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Icon(GaliaisIcons.FileLines, contentDescription = null, tint = badgeColor, modifier = Modifier.size(14.dp))
-                Text(if (document.isPdf) "PDF" else "DOC", fontSize = 8.sp, fontWeight = FontWeight.Bold, color = badgeColor)
+                Icon(GaliaisIcons.FileLines, contentDescription = null, tint = badgeColor, modifier = Modifier.size(13.dp))
+                Text(if (document.isPdf) "PDF" else "DOC", fontSize = 7.5.sp, fontWeight = FontWeight.Bold, color = badgeColor)
             }
-            Column(Modifier.widthIn(max = 156.dp)) {
+            Column(Modifier.widthIn(max = 148.dp)) {
                 Text(document.name, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(attachmentSizeLabel(bytes), fontSize = 10.sp, color = G.inkMuted, maxLines = 1)
             }
-            IconButton(onClick = onRemove, modifier = Modifier.size(32.dp)) {
-                Icon(GaliaisIcons.Close, contentDescription = "移除文档", tint = G.inkMuted, modifier = Modifier.size(13.dp))
+            Box(
+                modifier = Modifier.size(26.dp).clip(CircleShape)
+                    .semantics { contentDescription = "移除文档" }
+                    .clickable(role = Role.Button, onClick = onRemove),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.dp))
             }
         }
     }
@@ -3791,7 +3943,6 @@ private fun ComposerModelTrigger(
     enabled: Boolean,
     expanded: Boolean,
     onClick: () -> Unit,
-    compact: Boolean = false,
 ) {
     val shape = D.chipShape
     val bg = when {
@@ -3801,6 +3952,7 @@ private fun ComposerModelTrigger(
     Row(
         modifier = Modifier
             .testTag("composer-model")
+            .heightIn(min = 30.dp)
             .semantics { contentDescription = "模型：$modelLabel${effortLabel?.let { "，推理强度：$it" }.orEmpty()}" }
             .clip(shape)
             .background(bg)
@@ -3809,28 +3961,24 @@ private fun ComposerModelTrigger(
                 else it
             }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 7.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(Modifier.weight(1f, fill = false).widthIn(max = 112.dp)) {
-            Text(
-                modelLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Medium,
-                color = when {
-                    !enabled -> G.inkSubtle
-                    expanded -> G.accent
-                    else -> G.ink
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (compact && !effortLabel.isNullOrBlank()) {
-                Text(effortLabel, fontSize = 10.sp, lineHeight = 12.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (!compact && !effortLabel.isNullOrBlank()) {
+        Text(
+            modelLabel,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = when {
+                !enabled -> G.inkSubtle
+                expanded -> G.accent
+                else -> G.ink
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 112.dp),
+        )
+        if (!effortLabel.isNullOrBlank()) {
             Text(
                 effortLabel,
                 style = MaterialTheme.typography.labelSmall,
@@ -4229,7 +4377,7 @@ private fun HistoryPullIndicator(
 private fun ChatTimelineViewport(
     conversationKey: ConversationKey,
     list: androidx.compose.foundation.lazy.LazyListState,
-    listRevealAlpha: Float,
+    listRevealAlphaProvider: () -> Float,
     pullOffsetProvider: () -> Float,
     userScrollDetector: NestedScrollConnection,
     composerBottomPadDp: androidx.compose.ui.unit.Dp,
@@ -4268,8 +4416,7 @@ private fun ChatTimelineViewport(
             block.finalMessage?.id == itemId -> {
                 val message = block.finalMessage
                 val position = message.text.indexOf(searchQuery.trim(), ignoreCase = true).coerceAtLeast(0)
-                val chunk = if (message.text.length > 1800) splitMarkdownVirtualChunksIndexed(message.text)
-                    .indexOfLast { it.first <= position }.coerceAtLeast(0) else 0
+                val chunk = block.finalMessageChunks.indexOfLast { it.first <= position }.coerceAtLeast(0)
                 "m-${block.id}-$itemId-c$chunk"
             }
             block.traceItems.any { it.id == itemId } -> "trace-${block.id}-$itemId"
@@ -4303,7 +4450,7 @@ private fun ChatTimelineViewport(
     val readingSidePad = LocalChatReadingHorizontalPadding.current
     LazyColumn(
         modifier = Modifier.testTag("chat-timeline").fillMaxSize().graphicsLayer {
-            alpha = listRevealAlpha
+            alpha = listRevealAlphaProvider()
             translationY = pullOffsetProvider()
         }
             .nestedScroll(userScrollDetector)
@@ -4325,6 +4472,8 @@ private fun ChatTimelineViewport(
         ),
         verticalArrangement = Arrangement.spacedBy(ChatTimelineItemSpacing),
     ) {
+        turnOffsets.clear()
+        itemOffsets.clear()
         val indexedScope = IndexedChatTimelineScope(this, itemOffsets)
         with(indexedScope) {
         if (showAllLoadedCap && !isEmptyConversation) {

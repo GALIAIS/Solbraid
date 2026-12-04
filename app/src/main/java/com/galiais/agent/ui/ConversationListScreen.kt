@@ -111,6 +111,8 @@ fun ConversationListScreen(
     val tickets by app.superAgent.tickets.collectAsState()
     val loading by app.conversations.loading.collectAsState()
     val initialSyncDone by app.conversations.initialSyncDone.collectAsState()
+    var configureDelegation by remember { mutableStateOf<com.galiais.agent.engine.PendingRequest.Delegation?>(null) }
+    configureDelegation?.let { request -> DelegationApprovalSheet(app, request, onDismiss = { configureDelegation = null }) }
     val settings by app.settings.state.collectAsState()
     val hostPlugins by app.extensions.hostPlugins.collectAsState()
     var creating by remember { mutableStateOf<PendingCreate?>(null) }
@@ -191,11 +193,14 @@ fun ConversationListScreen(
     val filterChips = remember(summaries, pendingKeys, selectedFilter) {
         ensureSelectedFilterChip(buildConversationFilterChips(summaries, pendingKeys, selectedFilter), selectedFilter)
     }
-    val filtered by rememberRetainedBackgroundValue(
+    val syncFiltered = remember(summaries, selectedFilter, query, pendingKeys) {
+        if (summaries.size <= 300) filterConversations(summaries, selectedFilter, query, pendingKeys) else null
+    }
+    val filtered = syncFiltered ?: rememberRetainedBackgroundValue(
         emptyList<ConversationSummary>(), Unit, summaries, selectedFilter, query, pendingKeys,
     ) {
         filterConversations(summaries, selectedFilter, query, pendingKeys)
-    }
+    }.value
     val extraCodexSearchHits by rememberRetainedBackgroundValue(
         emptyList<ConversationSummary>(), Unit, codexSearchHits, summaries, filtered, selectedFilter, pendingKeys, query,
     ) {
@@ -212,11 +217,14 @@ fun ConversationListScreen(
                 .filterNot { it.key.route in localRoutes }
         }
     }
-    val projectGroups by rememberRetainedBackgroundValue(
+    val syncProjectGroups = remember(filtered, settings.projects, activeFilterOrSearch) {
+        if (filtered.size <= 300) groupConversationsByProject(filtered, settings.projects, activeFilterOrSearch, UNASSIGNED_PROJECT) else null
+    }
+    val projectGroups = syncProjectGroups ?: rememberRetainedBackgroundValue(
         emptyList<Pair<String, List<ConversationSummary>>>(), Unit, filtered, settings.projects, activeFilterOrSearch,
     ) {
         groupConversationsByProject(filtered, settings.projects, activeFilterOrSearch, UNASSIGNED_PROJECT)
-    }
+    }.value
 
     LaunchedEffect(pendingCreate) {
         if (pendingCreate != null) {
@@ -326,20 +334,19 @@ fun ConversationListScreen(
             if (shouldShowConversationFilterBar(filterChips.first().count, filterChips, selectedFilter)) {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().selectableGroup(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = D.space(6.dp)),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = if (searching) 2.dp else D.space(4.dp), bottom = D.space(6.dp)),
                     horizontalArrangement = Arrangement.spacedBy(D.space(6.dp)),
                 ) {
                     items(filterChips, key = { it.key }) { chip ->
                         SelectableChip(
                             text = "${chip.label} ${chip.count}",
                             selected = selectedFilter == chip.key,
+                            warningAccent = chip.emphasizeWarning,
                             onClick = { selectedFilter = chip.key },
-                            modifier = Modifier
-                                .then(if (chip.emphasizeWarning) Modifier.border(D.borderWidth, G.warning, D.chipShape) else Modifier)
-                                .semantics {
-                                    contentDescription = "${chip.label}，${chip.count} 个会话"
-                                    if (chip.emphasizeWarning) stateDescription = "有会话等待确认"
-                                },
+                            modifier = Modifier.semantics {
+                                contentDescription = "${chip.label}，${chip.count} 个会话"
+                                if (chip.emphasizeWarning) stateDescription = "有会话等待确认"
+                            },
                         )
                     }
                 }
@@ -419,7 +426,7 @@ fun ConversationListScreen(
                 }
 
                 items(orphanRequests, key = { "orphan-${it.engine.id}-${it.requestId}" }) { request ->
-                    RequestCard(request) { decision -> app.conversations.resolve(request, decision) }
+                    RequestCard(request, onConfigureDelegation = { configureDelegation = it }) { decision -> app.conversations.resolve(request, decision) }
                 }
 
                 if (allowsCodexSearch && query.isNotBlank() && (searchingCodex || extraCodexSearchHits.isNotEmpty())) {

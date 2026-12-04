@@ -66,9 +66,10 @@ internal fun ChatEmptyConversationWelcome(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        AgentAppIcon(engine = engine, size = 46.dp)
+        AgentAppIcon(engine = engine, size = 48.dp)
+        EngineLabel(engine)
         Text(
-            "开始与 ${engine.label} 协作",
+            "向 ${engine.label} 描述你的任务",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = G.ink,
@@ -82,15 +83,16 @@ internal fun ChatEmptyConversationWelcome(
                 border = BorderStroke(0.75.dp, G.border),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(GaliaisIcons.Folder, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(13.dp))
+                    Icon(GaliaisIcons.Folder, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.5.dp))
                     Text(
                         projectDisplayName(cwd),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = G.ink,
+                        fontFamily = Mono,
+                        fontSize = 11.5.sp,
+                        color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -105,24 +107,21 @@ internal fun ChatEmptyConversationWelcome(
             modifier = Modifier.fillMaxWidth(),
         ) {
             starterPrompts.forEach { hint ->
-                val shape = D.shape(12.dp)
+                val shape = D.chipShape
                 Surface(
                     modifier = Modifier
                         .clip(shape)
-                        .clickable(role = Role.Button) { onPickStarter(hint) }
-                        .heightIn(min = 40.dp),
+                        .clickable(role = Role.Button) { onPickStarter(hint) },
                     shape = shape,
                     color = G.surface,
                     border = BorderStroke(0.75.dp, G.border),
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
-                        Text(hint, style = MaterialTheme.typography.bodySmall, color = G.ink)
-                    }
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = G.ink,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
                 }
             }
         }
@@ -142,47 +141,71 @@ internal fun ChatMessageSearchBar(
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
-            .clip(D.shape(12.dp)).background(G.surfaceSubtle).padding(start = 10.dp, end = 3.dp),
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = D.shape(if (D.material) 20.dp else 12.dp),
+        color = if (D.material) MaterialTheme.colorScheme.surfaceContainerHigh else G.surface,
+        border = if (D.material) null else BorderStroke(0.75.dp, G.border),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(15.dp))
-            Box(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                if (query.isEmpty()) Text("搜索已加载消息", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1)
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodySmall.copy(color = G.ink),
-                    cursorBrush = SolidColor(G.accent),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "搜索会话消息" },
-                )
-            }
-            IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(44.dp)) {
-                Icon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(14.dp))
-            }
-            IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(44.dp)) {
-                Icon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(14.dp))
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(44.dp)) {
-                Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(14.dp))
-            }
-        }
-        if (matchCount > 0 || query.isNotBlank()) {
+        Column(Modifier.fillMaxWidth().padding(start = 11.dp, end = 4.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 2.dp, end = 10.dp, bottom = 8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(15.dp))
+                Box(Modifier.weight(1f).padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
+                    if (query.isEmpty()) {
+                        Text("搜索已加载消息…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(color = G.ink),
+                        cursorBrush = SolidColor(G.accent),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "搜索会话消息" },
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    Text(
+                        if (matchCount > 0) "${activeIndex + 1}/$matchCount" else "无匹配",
+                        fontFamily = Mono,
+                        fontSize = 11.sp,
+                        color = if (matchCount > 0) G.inkMuted else G.inkSubtle,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                    Box(
+                        modifier = Modifier.size(28.dp).clip(CircleShape)
+                            .semantics { contentDescription = "清空搜索" }
+                            .clickable(role = Role.Button) { onQueryChange("") },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(18.dp).clip(CircleShape).background(G.surfaceSubtle), contentAlignment = Alignment.Center) {
+                            Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(10.dp))
+                        }
+                    }
+                }
+                IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                    Icon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
+                }
+                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                    Icon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
+                }
+                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                    Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(15.dp))
+                }
+            }
+            if (matchCount > 0 && !snippet.isNullOrBlank()) {
+                Hairline(Modifier.padding(end = 7.dp))
                 Text(
-                    snippet.orEmpty(), modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.bodySmall, color = G.inkMuted,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    if (matchCount > 0) "${activeIndex + 1} / $matchCount" else "无匹配",
-                    style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1,
+                    snippet,
+                    modifier = Modifier.fillMaxWidth().padding(end = 8.dp, top = 5.dp, bottom = 7.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = G.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -788,26 +788,23 @@ fun CodeEditorDialog(
                         Icon(GaliaisIcons.ArrowBack, contentDescription = "关闭编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            fileRef.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = G.ink,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (isDirty) Text("未保存", fontSize = 9.sp, color = G.accent, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                (if (isDirty) "● " else "") + fileRef.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isDirty) G.accent else G.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                             if (fileRef.scope.isRootElevated) {
-                                Text("ROOT", fontFamily = Mono, fontSize = 9.sp, color = G.warning, maxLines = 1)
+                                Surface(shape = D.shape(4.dp), color = G.warningTint) {
+                                    Text("ROOT", fontFamily = Mono, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = G.warning, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                }
                             }
-                            Text(fileRef.path, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         }
+                        Text(fileRef.path, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!largeFileMode) {
                         IconButton(

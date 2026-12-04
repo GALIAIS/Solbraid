@@ -64,6 +64,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ArtifactKind
@@ -274,6 +275,7 @@ fun DockedApprovalPanel(
     requests: List<PendingRequest>,
     onDecision: (PendingRequest, Decision) -> Unit,
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
+    onConfigureDelegation: ((PendingRequest.Delegation) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (requests.isEmpty()) return
@@ -287,25 +289,25 @@ fun DockedApprovalPanel(
             .padding(horizontal = 12.dp, vertical = 4.dp),
     ) {
         val isCompactHeight = maxHeight < 270.dp
+        val availableBodyHeight = (maxHeight - if (isCompactHeight) 140.dp else 172.dp).coerceIn(72.dp, 320.dp)
         key(active.conversation, active.requestId) {
-            // Keep the body, wrapped decisions and rejection form in one scroll viewport.
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                RequestCard(
-                    request = active,
-                    compactMode = isCompactHeight,
-                    queuePosition = if (requests.size > 1) "${safeIndex + 1}/${requests.size}" else null,
-                    onPrevQueue = if (requests.size > 1) ({
-                        val prev = (safeIndex - 1 + requests.size) % requests.size
-                        activeRequestId = requests[prev].requestId
-                    }) else null,
-                    onNextQueue = if (requests.size > 1) ({
-                        val next = (safeIndex + 1) % requests.size
-                        activeRequestId = requests[next].requestId
-                    }) else null,
-                    onOpenArtifact = onOpenArtifact,
-                    onDecision = { onDecision(active, it) },
-                )
-            }
+            RequestCard(
+                request = active,
+                maxBodyHeight = availableBodyHeight,
+                compactMode = isCompactHeight,
+                queuePosition = if (requests.size > 1) "${safeIndex + 1}/${requests.size}" else null,
+                onPrevQueue = if (requests.size > 1) ({
+                    val prev = (safeIndex - 1 + requests.size) % requests.size
+                    activeRequestId = requests[prev].requestId
+                }) else null,
+                onNextQueue = if (requests.size > 1) ({
+                    val next = (safeIndex + 1) % requests.size
+                    activeRequestId = requests[next].requestId
+                }) else null,
+                onOpenArtifact = onOpenArtifact,
+                onConfigureDelegation = onConfigureDelegation,
+                onDecision = { onDecision(active, it) },
+            )
         }
     }
 }
@@ -325,7 +327,9 @@ fun RequestCard(
     onPrevQueue: (() -> Unit)? = null,
     onNextQueue: (() -> Unit)? = null,
     onOpenArtifact: ((ChatArtifact) -> Unit)? = null,
+    maxBodyHeight: Dp? = null,
     compactMode: Boolean = false,
+    onConfigureDelegation: ((PendingRequest.Delegation) -> Unit)? = null,
     onDecision: (Decision) -> Unit,
 ) {
     var denying by remember(request.requestId) { mutableStateOf(false) }
@@ -373,8 +377,9 @@ fun RequestCard(
         Text(request.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink,
             maxLines = if (compactMode) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         val hasSchemaForm = request is PendingRequest.Elicitation && request.schemaFields.isNotEmpty()
+        val bodyMaxHeight = maxBodyHeight ?: if (request is PendingRequest.UserInput || hasSchemaForm || (request is PendingRequest.ToolApproval && request.isExitPlanMode)) 360.dp else 260.dp
         Column(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().heightIn(max = bodyMaxHeight).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(if (compactMode) 4.dp else 8.dp),
         ) {
             when (request) {
@@ -511,6 +516,10 @@ fun RequestCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         TagPill(request.target.label, fg = agentAccent(request.target), bg = agentTint(request.target))
+                        if (request.inheritsParent) TagPill("继承父会话", fg = G.accent, bg = G.accentContainer)
+                        request.providerId?.let { id ->
+                            TagPill(if (id.isEmpty()) "官方服务商" else "服务商：$id", fg = G.inkMuted, bg = G.surfaceSubtle)
+                        }
                         if (!request.resumeSessionId.isNullOrBlank()) {
                             TagPill("续跑子代理", fg = G.accent, bg = G.accentContainer)
                         }
@@ -553,7 +562,7 @@ fun RequestCard(
                 SecondaryPillButton("返回", onClick = { denying = false })
             }
         } else {
-            DecisionButtonsRow(request = request, onDecision = onDecision, onOpenDeny = { denying = true })
+            DecisionButtonsRow(request = request, onDecision = onDecision, onOpenDeny = { denying = true }, onConfigureDelegation = onConfigureDelegation)
         }
     }
 }
@@ -602,6 +611,7 @@ private fun DecisionButtonsRow(
     request: PendingRequest,
     onDecision: (Decision) -> Unit,
     onOpenDeny: () -> Unit,
+    onConfigureDelegation: ((PendingRequest.Delegation) -> Unit)?,
 ) {
     val scopes = remember(request) { approvalScopeOptions(request) }
     var reviewing by remember(request) { mutableStateOf(false) }
@@ -647,6 +657,7 @@ private fun DecisionButtonsRow(
             }
             is PendingRequest.Delegation -> {
                 PrimaryPillButton("允许委派", onClick = { onDecision(Decision.Allow) })
+                if (onConfigureDelegation != null) SecondaryPillButton("调整 Agent / 模型", onClick = { onConfigureDelegation(request) })
                 SecondaryPillButton("本会话允许", onClick = { onDecision(Decision.AllowForSession) })
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }

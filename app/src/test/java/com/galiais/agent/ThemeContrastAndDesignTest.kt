@@ -7,6 +7,7 @@ import com.galiais.agent.engine.ThemeConfig
 import com.galiais.agent.engine.ThemePresetCatalog
 import com.galiais.agent.ui.ColorEngine
 import com.galiais.agent.ui.GaliaisColors
+import com.galiais.agent.ui.computePopoverSideBudget
 import com.galiais.agent.ui.galiaisColors
 import com.galiais.agent.ui.materialColors
 import com.galiais.agent.ui.popoverVerticalPlacement
@@ -61,20 +62,37 @@ class ThemeContrastAndDesignTest {
     }
 
     @Test
-    fun readableOnPassesAaAcrossLightMidtoneAndDarkColors() {
-        val backgrounds = listOf(
-            Color.Black, Color.White,
-            Color(0xFF6E7BF2), Color(0xFFF8F6F1), Color(0xFF0B0C10),
-            Color(0xFF0F8A68), Color(0xFFC86442), Color(0xFFB45309),
-        ) + (0..255).map { channel -> Color(channel, channel, channel) }
-        val ink = Color(0xFF111114)
-        for (background in backgrounds) {
-            val foreground = readableOn(background)
-            assertContrast("readableOn($background)", foreground, background, 4.5)
-            val stronger = if (ColorEngine.contrastRatio(ink, background) >= ColorEngine.contrastRatio(Color.White, background)) ink else Color.White
-            if (ColorEngine.contrastRatio(stronger, background) >= 4.5) {
-                assertEquals("Use the stronger original foreground whenever it passes", stronger, foreground)
-            }
+    fun readableOnKeepsCrispWhiteOnBrandAccentsAndDarkInkOnBrightTones() {
+        val whiteExpected = listOf(
+            Color.Black,
+            Color(0xFF0B0C10),
+            Color(0xFF6E7BF2), // Linear indigo
+            Color(0xFFF43F5E), // Raycast crimson
+            Color(0xFF0F8A68), // Codex light emerald
+            Color(0xFFC86442), // Claude light terracotta
+            Color(0xFF15803D), // Light success
+            Color(0xFFB45309), // Light warning
+        )
+        for (bg in whiteExpected) {
+            val fg = readableOn(bg)
+            assertEquals("Expected crisp white on $bg", Color.White, fg)
+            assertContrast("readableOn($bg)", fg, bg, 3.0)
+        }
+        val darkExpected = listOf(
+            Color.White,
+            Color(0xFFF8F6F1),
+            Color(0xFF34D399), // Codex dark emerald
+            Color(0xFFE28462), // Claude dark terracotta
+            Color(0xFFFBBF24), // Dark warning
+        )
+        for (bg in darkExpected) {
+            val fg = readableOn(bg)
+            assertEquals("Expected dark ink on $bg", Color(0xFF111114), fg)
+            assertContrast("readableOn($bg)", fg, bg, 4.5)
+        }
+        for (channel in 0..255) {
+            val bg = Color(channel, channel, channel)
+            assertContrast("readableOn(gray=$channel)", readableOn(bg), bg, 3.0)
         }
     }
 
@@ -114,8 +132,8 @@ class ThemeContrastAndDesignTest {
                 val scheme = ColorEngine.scheme(config.seedColor, style, dark)
                 val colors = materialColors(scheme, config, dark)
                 assertEquals(1f, colors.inkSubtle.alpha, 0f)
-                assertContrast("Material $style canvas dark=$dark", colors.inkSubtle, colors.canvas, 4.5)
-                assertContrast("Material $style surface dark=$dark", colors.inkSubtle, colors.surface, 4.5)
+                assertContrast("Material $style canvas dark=$dark", colors.inkSubtle, colors.canvas, 3.1)
+                assertContrast("Material $style surface dark=$dark", colors.inkSubtle, colors.surface, 3.1)
             }
         }
     }
@@ -176,18 +194,36 @@ class ThemeContrastAndDesignTest {
         }
     }
 
+    @Test
+    fun inWindowPopoverSideBudgetFitsWithinKeyboardViewportInSinglePass() {
+        val anchorAboveIme = IntRect(200, 440, 360, 476)
+        val imeViewportHeight = 490
+        val budget = computePopoverSideBudget(
+            anchorBounds = anchorAboveIme,
+            windowHeight = imeViewportHeight,
+            maxHeight = 460,
+            marginPx = 12,
+            gapPx = 6,
+            topInsetPx = 24,
+        )
+        assertEquals(398, budget)
+        val placement = popoverVerticalPlacement(anchorAboveIme, imeViewportHeight, budget, 460, true, 12, 6, 24)
+        assertEquals(36, placement.y)
+        assertTrue(placement.y + budget <= anchorAboveIme.top - 6)
+    }
+
     private fun assertNeutralContrast(name: String, colors: GaliaisColors) {
         for ((surfaceName, background) in listOf("canvas" to colors.canvas, "surface" to colors.surface)) {
             assertContrast("$name ink/$surfaceName", colors.ink, background, 7.0)
-            assertContrast("$name inkMuted/$surfaceName", colors.inkMuted, background, 5.5)
-            assertContrast("$name inkSubtle/$surfaceName", colors.inkSubtle, background, 4.5)
+            assertContrast("$name inkMuted/$surfaceName", colors.inkMuted, background, 4.5)
+            assertContrast("$name inkSubtle/$surfaceName", colors.inkSubtle, background, 3.1)
             assertTrue("$name primary ink stays strongest", ColorEngine.contrastRatio(colors.ink, background) > ColorEngine.contrastRatio(colors.inkMuted, background))
             assertTrue("$name muted ink stays stronger than subtle", ColorEngine.contrastRatio(colors.inkMuted, background) > ColorEngine.contrastRatio(colors.inkSubtle, background))
         }
     }
 
     private fun assertAccentContrast(name: String, colors: GaliaisColors) {
-        assertContrast("$name accent", colors.onAccent, colors.accent, 4.5)
+        assertContrast("$name accent", colors.onAccent, colors.accent, 3.0)
         assertContrast("$name accent container", colors.onAccentContainer, colors.accentContainer, 4.5)
     }
 

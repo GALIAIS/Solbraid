@@ -12,7 +12,12 @@ import com.galiais.agent.engine.STREAM_SPEED_BALANCED
 import com.galiais.agent.engine.STREAM_SPEED_FAST
 import com.galiais.agent.engine.STREAM_SPEED_GENTLE
 import com.galiais.agent.ui.STREAM_ANIMATION_OPTIONS
+import com.galiais.agent.ui.STREAM_PENDING_FILE_LINK_URL
+import com.galiais.agent.ui.STREAM_PENDING_IMAGE_URL
+import com.galiais.agent.ui.STREAM_PENDING_WEB_LINK_URL
 import com.galiais.agent.ui.StreamRevealProgressRegistry
+import com.galiais.agent.ui.StreamingHeightStabilizerState
+import com.galiais.agent.ui.advancePacedRevealIndex
 import com.galiais.agent.ui.computePacerStep
 import com.galiais.agent.ui.repairStreamingMarkdownTail
 import com.galiais.agent.ui.safeCharBoundary
@@ -129,6 +134,165 @@ class StreamingOutputTest {
         // 普通无序列表 `* item` 不被误判为粗体
         val bullet = "* 第一项\n* 第二项"
         assertEquals(bullet, repairStreamingMarkdownTail(bullet))
+    }
+
+    @Test
+    fun repairStreamingMarkdownTailStabilizesPendingLinksImagesAndInlineMath() {
+        // 未闭合本地文件地址链接在闭合 `)` 到达前替换为短哨兵，避免百字符路径展开后再骤缩抖动
+        assertEquals(
+            "修改了 [ChatScreen.kt]($STREAM_PENDING_FILE_LINK_URL)",
+            repairStreamingMarkdownTail("修改了 [ChatScreen.kt](file:///home/agent/workspace/Solbraid/app/src/main/java/com/galiais/agent/ui/ChatScreen.kt#L1620"),
+        )
+        assertEquals(
+            "修改了 [ChatScreen.kt]($STREAM_PENDING_FILE_LINK_URL)",
+            repairStreamingMarkdownTail("修改了 [ChatScreen.kt]("),
+        )
+        // 标签内嵌行内代码反引号的链接也能精准识别并同步闭合外层粗体
+        assertEquals(
+            "重点查看 **[`Markdown.kt`]($STREAM_PENDING_FILE_LINK_URL)**",
+            repairStreamingMarkdownTail("重点查看 **[`Markdown.kt`](file:///home/agent/workspace/Solbraid/Markdown.kt"),
+        )
+        // 未闭合网页链接（含早期 scheme 前缀与嵌套括号 URL）正确识别为网页哨兵
+        assertEquals(
+            "参考 [文档]($STREAM_PENDING_WEB_LINK_URL)",
+            repairStreamingMarkdownTail("参考 [文档](h"),
+        )
+        assertEquals(
+            "参考 [文档]($STREAM_PENDING_WEB_LINK_URL)",
+            repairStreamingMarkdownTail("参考 [文档](https://en.wikipedia.org/wiki/Compose_(Android)/overview"),
+        )
+        assertEquals(
+            "参考 [文档]($STREAM_PENDING_WEB_LINK_URL)",
+            repairStreamingMarkdownTail("参考 [文档](https://example.com/guide \"See (a"),
+        )
+        assertEquals(
+            "参考 [文档](https://example.com/guide \"See (a)\")",
+            repairStreamingMarkdownTail("参考 [文档](https://example.com/guide \"See (a)\")"),
+        )
+        // 带空格的普通括号注释不是合法 Markdown 链接目的地，不得误吞再突然吐出
+        assertEquals(
+            "参考 [Note](this is plain prose",
+            repairStreamingMarkdownTail("参考 [Note](this is plain prose"),
+        )
+        // 同行前一个已完成链接保持原样，仅修复末尾未闭合链接
+        assertEquals(
+            "见 [A](https://a.com) 和 [B]($STREAM_PENDING_FILE_LINK_URL)",
+            repairStreamingMarkdownTail("见 [A](https://a.com) 和 [B](file:///home/agent/b.kt#L9"),
+        )
+        // 未闭合尖括号自动链接提前闭合，避免 `<` 闪现再缩短
+        assertEquals(
+            "访问 <https://developer.android.com/compose>",
+            repairStreamingMarkdownTail("访问 <https://developer.android.com/compose"),
+        )
+        // 未闭合 `<antArtifact ...` 起始标签暂隐裸属性，避免多行属性闪现后坍缩为产物卡；已打开产物正文不被破坏
+        assertEquals(
+            "生成图表：\n",
+            repairStreamingMarkdownTail("生成图表：\n<antArtifact identifier=\"c1\" type=\"text/html\" title=\"面板"),
+        )
+        val openArtifact = "<antArtifact identifier=\"c1\" type=\"text/html\">const x = arr[0](foo"
+        assertEquals(openArtifact, repairStreamingMarkdownTail(openArtifact))
+        // 未闭合图片地址替换为图片哨兵
+        assertEquals(
+            "截图：![效果预览]($STREAM_PENDING_IMAGE_URL)",
+            repairStreamingMarkdownTail("截图：![效果预览](file:///sdcard/Download/long_preview_screenshot"),
+        )
+        // 行内代码与围栏代码块中的类链接文本绝不被误改
+        assertEquals(
+            "示例 `[Code](file:///tmp/a.kt`",
+            repairStreamingMarkdownTail("示例 `[Code](file:///tmp/a.kt"),
+        )
+        val fenced = "```markdown\n[Keep](file:///home/agent/raw"
+        assertEquals("$fenced\n```", repairStreamingMarkdownTail(fenced))
+        // 未闭合行内公式 `\(` 自动闭合（含刚打出闭合 `\` 一半时的边界），避免原始 LaTeX 闪现
+        assertEquals("满足 \\(a^2 + b^2\\)", repairStreamingMarkdownTail("满足 \\(a^2 + b^2"))
+        assertEquals("满足 \\(a^2 + b^2\\)", repairStreamingMarkdownTail("满足 \\(a^2 + b^2\\"))
+        assertEquals("满足 ", repairStreamingMarkdownTail("满足 \\("))
+    }
+
+    @Test
+    fun incrementalStreamingFileLinkNeverExpandsRawAddressOrCollapsesOnClose() {
+        val full = "已修复 [ChatScreen.kt](file:///home/agent/workspace/Solbraid/app/src/main/java/com/galiais/agent/ui/ChatScreen.kt#L1620-L1636) 中的抖动"
+        val parser = org.commonmark.parser.Parser.builder().build()
+        fun renderedPlainText(md: String): String {
+            val sb = StringBuilder()
+            fun walk(n: org.commonmark.node.Node) {
+                when (n) {
+                    is org.commonmark.node.Text -> sb.append(n.literal)
+                    is org.commonmark.node.Code -> sb.append(n.literal)
+                    else -> {
+                        var child = n.firstChild
+                        while (child != null) {
+                            walk(child)
+                            child = child.next
+                        }
+                    }
+                }
+            }
+            walk(parser.parse(md))
+            return sb.toString()
+        }
+        val destStart = full.indexOf("file:///")
+        val closeParen = full.indexOf(')')
+        val expectedAtLink = "已修复 ChatScreen.kt"
+        for (endIdx in destStart..(closeParen + 1)) {
+            val prefix = full.substring(0, endIdx)
+            val repaired = repairStreamingMarkdownTail(prefix)
+            val visible = renderedPlainText(repaired)
+            assertEquals("Rendered text drifted at prefix len=$endIdx: '$repaired'", expectedAtLink, visible)
+            assertFalse("Raw URL leaked at prefix len=$endIdx: '$visible'", visible.contains("file://"))
+        }
+    }
+
+    @Test
+    fun advancePacedRevealIndexSkipsHiddenLinkDestinationsWithoutStalling() {
+        val line = "查看 [ChatScreen.kt](file:///home/agent/workspace/Solbraid/app/src/main/java/com/galiais/agent/ui/ChatScreen.kt#L1620) 中的改动"
+        val destStart = line.indexOf("file:///")
+        val afterCloseParen = line.indexOf(')') + 1
+
+        // 指针刚触及 `](` 边界或跨入已缓冲完整链接的 URL 目的地时，单帧直接跨过整段不可见地址
+        assertEquals(afterCloseParen, advancePacedRevealIndex(line, cur = destStart - 2, step = 1))
+        assertEquals(afterCloseParen, advancePacedRevealIndex(line, cur = destStart - 2, step = 3))
+
+        // 指针跨入尚未传完的未闭合链接目的地时，立即吸收已缓冲地址字符避免虚高 backlog
+        val partial = "查看 [ChatScreen.kt](file:///home/agent/workspace/Solbraid/app/src/main/java"
+        val partialDestStart = partial.indexOf("file:///")
+        assertEquals(partial.length, advancePacedRevealIndex(partial, cur = partialDestStart - 1, step = 2))
+
+        // 带空格的普通括号注释绝不误跳
+        val plainParen = "参考 [Note](this is plain parenthetical prose) 说明"
+        val plainStart = plainParen.indexOf("this is")
+        assertEquals(plainStart + 2, advancePacedRevealIndex(plainParen, cur = plainStart - 1, step = 3))
+
+        // 围栏代码块与行内代码内的 `[x](long_args)` 正常逐字推进，绝不误跳
+        val codeBlock = "```kotlin\nval r = items[0](veryLongArgumentOne, veryLongArgumentTwo)\n```"
+        val argIdx = codeBlock.indexOf("veryLong")
+        assertEquals(argIdx + 2, advancePacedRevealIndex(codeBlock, cur = argIdx - 1, step = 3))
+
+        val inlineCode = "写法 `[Tag](file:///very/long/example/path)` 说明"
+        val inlineIdx = inlineCode.indexOf("file:///")
+        assertEquals(inlineIdx + 2, advancePacedRevealIndex(inlineCode, cur = inlineIdx - 1, step = 3))
+    }
+
+    @Test
+    fun heightStabilizerClampsTransientStreamingShrinkAndResetsSafely() {
+        val stabilizer = StreamingHeightStabilizerState()
+        // 流式增长单调抬升
+        assertEquals(120, stabilizer.stabilize(120, maxWidthPx = 1000, streaming = true, resetKey = "m1", maxShrinkClampPx = 300))
+        assertEquals(260, stabilizer.stabilize(260, maxWidthPx = 1000, streaming = true, resetKey = "m1", maxShrinkClampPx = 300))
+        // 瞬时渲染缩短（在防抖阈值内）维持高水位，消除向上回弹
+        assertEquals(260, stabilizer.stabilize(150, maxWidthPx = 1000, streaming = true, resetKey = "m1", maxShrinkClampPx = 300))
+        // 继续增长超过高水位时正常抬升
+        assertEquals(310, stabilizer.stabilize(310, maxWidthPx = 1000, streaming = true, resetKey = "m1", maxShrinkClampPx = 300))
+        // 超过防抖阈值的极端全量缩减自动释放，避免遗留巨大空白
+        assertEquals(40, stabilizer.stabilize(40, maxWidthPx = 1000, streaming = true, resetKey = "m1", maxShrinkClampPx = 200))
+        // 屏幕宽度变化（旋转/分屏）立即重置高水位
+        assertEquals(240, stabilizer.stabilize(240, maxWidthPx = 1000, streaming = true, resetKey = "m1", maxShrinkClampPx = 300))
+        assertEquals(160, stabilizer.stabilize(160, maxWidthPx = 1400, streaming = true, resetKey = "m1", maxShrinkClampPx = 300))
+        // 切换消息 resetKey 立即重置
+        assertEquals(90, stabilizer.stabilize(90, maxWidthPx = 1400, streaming = true, resetKey = "m2", maxShrinkClampPx = 300))
+        // 流式结束立即回归真实高度，无尾部残留空白
+        assertEquals(180, stabilizer.stabilize(180, maxWidthPx = 1400, streaming = true, resetKey = "m2", maxShrinkClampPx = 300))
+        assertEquals(110, stabilizer.stabilize(110, maxWidthPx = 1400, streaming = false, resetKey = "m2", maxShrinkClampPx = 300))
     }
 
     @Test

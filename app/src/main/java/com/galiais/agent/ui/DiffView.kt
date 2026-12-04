@@ -69,12 +69,15 @@ fun DiffView(
     modifier: Modifier = Modifier,
     inlineCompact: Boolean = false,
 ) {
-    val indexed by produceState<IndexedDiff?>(null, change.diff) {
+    val syncIndexed = remember(change.diff) {
+        if (change.diff.length <= 16_000) indexDiff(change.diff) else null
+    }
+    val indexed = syncIndexed ?: produceState<IndexedDiff?>(null, change.diff) {
         value = withContext(Dispatchers.Default) {
             val jobContext = currentCoroutineContext()
             indexDiff(change.diff) { jobContext.ensureActive() }
         }
-    }
+    }.value
     val parsed = indexed?.takeIf { it.source == change.diff }
     if (parsed == null) {
         Text("正在整理文件差异…", color = G.inkMuted, modifier = modifier.padding(12.dp))
@@ -247,70 +250,77 @@ fun DiffView(
             val numColWidth = (numDigits * 7.2f + 10f).dp
             val gutterDividerOffset = 3.dp + numColWidth * 2
             val dividerColor = G.border.copy(alpha = 0.65f)
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (expanded) 460.dp else 240.dp).padding(vertical = 4.dp)) {
-                items(visibleCount) { row ->
-                    val line = remember(parsed, row) { parsed[row] }
-                    val (bg, fg, stripe) = when (line.kind) {
-                        '+' -> Triple(addedBg, addedInk, G.success)
-                        '-' -> Triple(removedBg, removedInk, G.danger)
-                        '@' -> Triple(hunkBg, hunkInk, G.accent)
-                        else -> Triple(Color.Transparent, G.ink, Color.Transparent)
-                    }
-                    // 使用 drawBehind 绘制左侧状态色条与动态宽度的行号分隔线，消除逐行 IntrinsicSize.Min 双次测量卡顿。
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(bg)
-                            .drawBehind {
-                                if (stripe != Color.Transparent) {
-                                    drawRect(color = stripe, size = Size(3.dp.toPx(), size.height))
-                                }
-                                drawRect(
-                                    color = dividerColor,
-                                    topLeft = Offset(gutterDividerOffset.toPx(), 0f),
-                                    size = Size(0.75.dp.toPx(), size.height),
-                                )
+            val renderDiffRow: @Composable (Int) -> Unit = { row ->
+                val line = remember(parsed, row) { parsed[row] }
+                val (bg, fg, stripe) = when (line.kind) {
+                    '+' -> Triple(addedBg, addedInk, G.success)
+                    '-' -> Triple(removedBg, removedInk, G.danger)
+                    '@' -> Triple(hunkBg, hunkInk, G.accent)
+                    else -> Triple(Color.Transparent, G.ink, Color.Transparent)
+                }
+                // 使用 drawBehind 绘制左侧状态色条与动态宽度的行号分隔线，消除逐行 IntrinsicSize.Min 双次测量卡顿。
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(bg)
+                        .drawBehind {
+                            if (stripe != Color.Transparent) {
+                                drawRect(color = stripe, size = Size(3.dp.toPx(), size.height))
                             }
-                            .padding(start = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            line.oldNumber?.toString() ?: "",
-                            fontFamily = Mono,
-                            fontSize = D.codeSize(10f),
-                            color = G.inkSubtle,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            modifier = Modifier.width(numColWidth).padding(horizontal = 3.dp, vertical = 1.dp),
-                        )
-                        Text(
-                            line.newNumber?.toString() ?: "",
-                            fontFamily = Mono,
-                            fontSize = D.codeSize(10f),
-                            color = G.inkSubtle,
-                            textAlign = TextAlign.End,
-                            maxLines = 1,
-                            modifier = Modifier.width(numColWidth).padding(end = 5.dp, top = 1.dp, bottom = 1.dp),
-                        )
-                        val marker = when (line.kind) {
-                            '+' -> "+"
-                            '-' -> "-"
-                            ' ' -> " "
-                            else -> ""
+                            drawRect(
+                                color = dividerColor,
+                                topLeft = Offset(gutterDividerOffset.toPx(), 0f),
+                                size = Size(0.75.dp.toPx(), size.height),
+                            )
                         }
-                        if (line.text.length > 8_000) {
-                            CodeContent(androidx.compose.ui.text.AnnotatedString(marker + line.text, androidx.compose.ui.text.SpanStyle(color = fg)),
-                                modifier = Modifier.weight(1f), baseSize = 11.5f, contentPadding = 4.dp, softWrap = true)
-                        } else Text(
-                            marker + line.text,
-                            fontFamily = Mono,
-                            fontSize = D.codeSize(11.5f),
-                            lineHeight = D.codeSize(16.5f),
-                            color = fg,
-                            softWrap = false,
-                            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 7.75.dp, end = 14.dp, top = 1.dp, bottom = 1.dp),
-                        )
+                        .padding(start = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        line.oldNumber?.toString() ?: "",
+                        fontFamily = Mono,
+                        fontSize = D.codeSize(10f),
+                        color = G.inkSubtle,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        modifier = Modifier.width(numColWidth).padding(horizontal = 3.dp, vertical = 1.dp),
+                    )
+                    Text(
+                        line.newNumber?.toString() ?: "",
+                        fontFamily = Mono,
+                        fontSize = D.codeSize(10f),
+                        color = G.inkSubtle,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        modifier = Modifier.width(numColWidth).padding(end = 5.dp, top = 1.dp, bottom = 1.dp),
+                    )
+                    val marker = when (line.kind) {
+                        '+' -> "+"
+                        '-' -> "-"
+                        ' ' -> " "
+                        else -> ""
                     }
+                    if (line.text.length > 8_000) {
+                        CodeContent(androidx.compose.ui.text.AnnotatedString(marker + line.text, androidx.compose.ui.text.SpanStyle(color = fg)),
+                            modifier = Modifier.weight(1f), baseSize = 11.5f, contentPadding = 4.dp, softWrap = true)
+                    } else Text(
+                        marker + line.text,
+                        fontFamily = Mono,
+                        fontSize = D.codeSize(11.5f),
+                        lineHeight = D.codeSize(16.5f),
+                        color = fg,
+                        softWrap = false,
+                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = 7.75.dp, end = 14.dp, top = 1.dp, bottom = 1.dp),
+                    )
+                }
+            }
+            if (visibleCount <= 32) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                    for (row in 0 until visibleCount) renderDiffRow(row)
+                }
+            } else {
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (expanded) 460.dp else 240.dp).padding(vertical = 4.dp)) {
+                    items(visibleCount) { row -> renderDiffRow(row) }
                 }
             }
             if (parsed.size > initialLimit) {

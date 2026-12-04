@@ -133,7 +133,24 @@ fun GaliaisApp(app: GaliaisApplication) {
     val openConversation: (ConversationKey) -> Unit = { key ->
         // 触发跳转的同时立即开始拉取历史消息，与转场并行完成，最大限度降低进入聊天页时的空白等待与闪烁。
         if (app.runtime.snapshot.value.ready) app.conversations.open(key)
-        safeNavigate("chat/${key.route}")
+        val route = "chat/${key.route}"
+        val currentEntry = navigation.currentBackStackEntry
+        val currentKey = currentEntry?.takeIf { it.destination.route == "chat/{engine}/{id}" }?.arguments?.let { args ->
+            val engine = args.getString("engine")
+            val id = args.getString("id")
+            if (engine != null && id != null) ConversationKey(EngineKind.of(engine), ConversationKey.decodeRouteId(id)) else null
+        }
+        if (currentKey != key && !navigation.popBackStack(route, inclusive = false)) {
+            val currentParent = currentKey?.let { app.conversations.state(it)?.summary?.parent }
+            val targetParent = app.conversations.state(key)?.summary?.parent
+            navigation.navigate(route) {
+                launchSingleTop = true
+                // 子→父（父页不在栈中）或兄弟切换替换当前页，父→子则保留父页。
+                if (currentParent != null && (key == currentParent || targetParent == currentParent)) {
+                    popUpTo(currentEntry.destination.id) { inclusive = true }
+                }
+            }
+        }
     }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val pendingSharedUris by app.fileManager.pendingSharedUris.collectAsState()
@@ -196,7 +213,7 @@ fun GaliaisApp(app: GaliaisApplication) {
         LocalPluginNavigator provides openPluginFullPage,
         LocalBottomChromeInset provides bottomChromeInset,
     ) {
-    Box(Modifier.fillMaxSize().background(G.canvas)) {
+    InWindowPopoverHost(Modifier.fillMaxSize().background(G.canvas)) {
         NavHost(
             navController = navigation,
             startDestination = "home",
@@ -598,18 +615,95 @@ fun GaliaisApp(app: GaliaisApplication) {
             currentRoute = currentLogicalRoute,
             cwd = settings.defaultCwd,
         )
+        val pendingSelfBuild by app.mobileUse.pendingSelfBuildInstall.collectAsState()
+        pendingSelfBuild?.takeIf {
+            it.phase == com.galiais.agent.engine.mobile.DeferredInstallPhase.WAITING_FOR_IDLE ||
+                it.phase == com.galiais.agent.engine.mobile.DeferredInstallPhase.SETTLING
+        }?.let { pending ->
+            val settling = pending.phase == com.galiais.agent.engine.mobile.DeferredInstallPhase.SETTLING
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .fillMaxWidth(),
+                shape = D.shape(14.dp),
+                color = G.surface,
+                border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.42f)),
+                shadowElevation = if (G.dark) 0.dp else 4.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        GaliaisIcons.Download,
+                        contentDescription = null,
+                        tint = G.accent,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        when {
+                            settling && pending.requireConfirmation -> "回复已结束，即将弹出安装确认…"
+                            settling -> "回复已结束，即将自动安装并重启…"
+                            pending.requireConfirmation -> "新版本 APK 已就绪，回复结束后确认安装"
+                            else -> "新版本 APK 已就绪，回复结束后自动安装"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = G.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!settling) {
+                        TagPill(
+                            text = "立即安装",
+                            fg = G.accent,
+                            bg = G.accentContainer,
+                            onClick = { app.mobileUse.triggerPendingSelfBuildInstallNow(pending.id) },
+                        )
+                    }
+                    TagPill(
+                        text = "取消",
+                        fg = G.inkMuted,
+                        bg = G.surfaceSubtle,
+                        onClick = { app.mobileUse.cancelPendingSelfBuildInstall("已取消待执行的自动安装", pending.id) },
+                    )
+                }
+            }
+        }
         val mobileApproval by app.mobileUse.pendingApproval.collectAsState()
         mobileApproval?.let { request ->
+            val isSelfBuildInstall = request.action == com.galiais.agent.engine.mobile.SELF_BUILD_INSTALL_APPROVAL_ACTION
+            val isSelfBuildRollback = request.action == "回滚应用"
             GaliaisAlertDialog(
-                title = "确认手机操作",
-                confirmText = "允许本次",
-                dismissText = "拒绝",
+                title = when {
+                    isSelfBuildInstall -> "安装自编译 APK"
+                    isSelfBuildRollback -> "回滚应用版本"
+                    else -> "确认手机操作"
+                },
+                confirmText = when {
+                    isSelfBuildInstall -> "立即安装并重启"
+                    isSelfBuildRollback -> "确认回滚"
+                    else -> "允许本次"
+                },
+                dismissText = if (isSelfBuildInstall) "暂不安装" else "拒绝",
                 onConfirm = { app.mobileUse.resolveApproval(request.id, true) },
                 onDismissRequest = { app.mobileUse.resolveApproval(request.id, false) },
             ) {
-                Text("${request.action} · ${request.packageName}", color = G.ink)
+                Text("${request.action} · ${request.packageName}", color = G.ink, fontWeight = FontWeight.Medium)
                 Text(request.details, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                Text(if (request.returnToApp) "确认后请在 30 秒内返回目标应用。授权仅限本次操作。" else "授权仅限本次操作。", color = G.inkMuted)
+                Text(
+                    when {
+                        isSelfBuildInstall -> "确认后将自动校验签名并交由看门狗安装重启；若暂不安装，已编译的 APK 会保留在磁盘。"
+                        isSelfBuildRollback -> "确认后将覆盖安装上一稳定版本并重启应用。"
+                        request.returnToApp -> "确认后请在 30 秒内返回目标应用。授权仅限本次操作。"
+                        else -> "授权仅限本次操作。"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = G.inkSubtle,
+                )
             }
         }
         val pcApproval by app.computerUse.pendingApproval.collectAsState()

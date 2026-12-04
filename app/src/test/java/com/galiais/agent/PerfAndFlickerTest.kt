@@ -3,12 +3,14 @@ package com.galiais.agent
 import com.galiais.agent.engine.FileDiff
 import com.galiais.agent.engine.ItemStatus
 import com.galiais.agent.engine.TimelineItem
+import com.galiais.agent.ui.SyntaxHighlight
 import com.galiais.agent.ui.TurnBlockIncrementalCache
 import com.galiais.agent.ui.diffStats
 import com.galiais.agent.ui.firstChangedNewLine
 import com.galiais.agent.ui.reasoningPreview
 import com.galiais.agent.ui.splitMarkdownVirtualChunks
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -124,5 +126,25 @@ class PerfAndFlickerTest {
         )
         assertEquals("第零步\n\n第一步\n\n第二步", r.summaryText)
         assertSame(r.summaryText, r.summaryText)
+    }
+
+    @Test
+    fun turnBlockPrecomputesVirtualChunksAndSyntaxHighlightSupportsSyncCachePeek() {
+        val longReply = ("这是一段较长的回复正文，用于验证 TurnBlock 增量缓存直接保留切分结果。\n\n").repeat(80)
+        val cache = TurnBlockIncrementalCache()
+        val items = listOf(
+            TimelineItem.UserMessage("u-long", "生成长文"),
+            TimelineItem.AgentMessage("a-long", longReply, streaming = false),
+        )
+        val first = cache.group(items, emptyMap(), running = false)
+        val second = cache.group(items, emptyMap(), running = false)
+        assertTrue(first.single().finalMessageChunks.size >= 2)
+        assertSame(first.single().finalMessageChunks, second.single().finalMessageChunks)
+
+        val sampleCode = "fun demo(x: Int): Int {\n    return x * 2\n}"
+        val highlighted = SyntaxHighlight.highlight(sampleCode, "kotlin")
+        val cached = SyntaxHighlight.peekCached(sampleCode, "kotlin")
+        assertNotNull(cached)
+        assertSame(highlighted, cached)
     }
 }

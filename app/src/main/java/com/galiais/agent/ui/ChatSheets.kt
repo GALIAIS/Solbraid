@@ -185,6 +185,8 @@ fun SessionInfoSheet(
     onViewDiffs: (() -> Unit)? = null,
     onViewArtifacts: (() -> Unit)? = null,
     onSearchMessages: (() -> Unit)? = null,
+    onDelegations: (() -> Unit)? = null,
+    delegationSubtitle: String? = null,
     pluginActions: List<com.galiais.agent.engine.HostPluginUiSlot> = emptyList(),
     onPluginAction: (com.galiais.agent.engine.HostPluginUiSlot) -> Unit = {},
     onDismiss: () -> Unit,
@@ -219,8 +221,16 @@ fun SessionInfoSheet(
                 )
             }
 
-            if (onSearchMessages != null || onViewDiffs != null || onViewArtifacts != null || pluginActions.isNotEmpty()) {
+            if (onSearchMessages != null || onViewDiffs != null || onViewArtifacts != null || onDelegations != null || pluginActions.isNotEmpty()) {
                 CrispCard(padding = PaddingValues(0.dp)) {
+                    onDelegations?.let { show ->
+                        SheetActionRow(
+                            GaliaisIcons.Bot,
+                            "子代理与委派配置",
+                            delegationSubtitle ?: "进入子会话、查看历史、调整 Agent 与模型",
+                            onClick = { onDismiss(); show() },
+                        )
+                    }
                     onSearchMessages?.let { search ->
                         SheetActionRow(GaliaisIcons.Search, "会话内搜索消息", "查找已加载消息与执行记录", onClick = { onDismiss(); search() })
                     }
@@ -893,7 +903,7 @@ fun ModelPickerSheet(
                 .imePadding()
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = D.space(22.dp)),
-            verticalArrangement = Arrangement.spacedBy(D.space(4.dp)),
+            verticalArrangement = Arrangement.spacedBy(if (D.cardStyle == "grouped_expressive") 2.dp else 0.dp),
         ) {
             item(contentType = "model_picker_header") {
                 Column(
@@ -1081,7 +1091,10 @@ fun ModelPickerSheet(
             }
             if (filtered.isEmpty()) {
                 item(contentType = "empty_models") {
-                    CrispCard(padding = PaddingValues(14.dp)) {
+                    CrispCard(
+                        modifier = if (activeProvider == null) Modifier.padding(top = D.space(8.dp)) else Modifier,
+                        padding = PaddingValues(14.dp),
+                    ) {
                         Text(
                             when {
                                 filter.isNotBlank() -> "未找到匹配的模型"
@@ -1101,7 +1114,15 @@ fun ModelPickerSheet(
                     activeProvider != null && index == 0 -> CardGroupPos.FIRST
                     else -> CardGroupPos.MIDDLE
                 }
-                CrispCard(padding = PaddingValues(0.dp), groupPosition = position) {
+                val grouped = D.cardStyle == "grouped_expressive"
+                CrispCard(
+                    modifier = if (!grouped && position != CardGroupPos.SINGLE && position != CardGroupPos.FIRST) Modifier.padding(top = 0.dp) else Modifier,
+                    padding = PaddingValues(0.dp),
+                    groupPosition = position,
+                ) {
+                    if (!grouped && (position == CardGroupPos.MIDDLE || position == CardGroupPos.LAST)) {
+                        Hairline(Modifier.padding(start = 14.dp))
+                    }
                     ModelOptionRow(
                         title = opt.label,
                         subtitle = opt.description.ifBlank { if (opt.id != opt.label) opt.id else "" },
@@ -1114,7 +1135,7 @@ fun ModelPickerSheet(
         }
     }
     targetProvider?.let { target ->
-        val validModel = targetModel.isNotBlank() && (!com.galiais.agent.engine.MANAGED_PROVIDER_ID.matches(target.id) || targetModel.trim() in target.models)
+        val validModel = targetModel.isNotBlank()
         GaliaisAlertDialog(title = "切换到${target.name}", confirmText = "切换", confirmEnabled = validModel,
             onDismissRequest = { targetProvider = null }, onConfirm = {
                 onSelectProvider(target.id, targetModel.trim())
