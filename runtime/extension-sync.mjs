@@ -641,9 +641,9 @@ description: Solbraid Host 插件微内核开发与自进化升级指南（Phase
 6. **工作台热覆写**：调用 \`solbraid_studio_override\`（\`list | read | apply | rollback | reset\`）安全升级离线渲染器。
 7. **一键回滚**：\`solbraid_plugin_snapshots\` + \`solbraid_plugin_rollback\`（覆写内置插件可传 \`restoreBuiltin: true\`）。
 8. **本机 APK 源码级自迭代（方案 1）**：当改动涉及 Kotlin/Compose 底层引擎或宿主内核时，调用 \`solbraid_self_build\`：
-   - \`action: "status"\` 检测 ARM64 JDK 17 / Android SDK / 原生 \`aapt2\` 与首帧健康心跳；
-   - \`action: "build"\` 在手机端跑单测并构建单 ABI (\`arm64-v8a\`) APK；
-   - \`action: "apply"\`（须用户明确确认 \`confirmInstall: true\`）移交独立 Root 启动看门狗，备份旧版 \`last-known-good.apk\`，安装并验证 20s 首帧心跳，崩溃自动回滚。
+   - \`action: "status"\` 检测 ARM64 JDK 17 / Android SDK / 原生 \`aapt2\`、安装确认策略（\`installConfirmMode\`）与首帧健康心跳；
+   - \`action: "build_and_apply"\`（推荐）：一步完成单测 + 单 ABI (\`arm64-v8a\`) 增量编译与签名校验，并自动按用户配置的 \`installConfirmMode\` 执行安装——\`auto\` 模式会在本轮 Agent 回复完整结束后自动触发看门狗安装并重启（不会中途打断会话），\`dialog\` 模式会在回复结束后弹出应用内一键确认弹窗，\`manual\` 模式保留产物等待手动安装；收到 \`deferredUntilTurnIdle: true\` 后请直接完成步骤更新与简洁总结回复，**严禁反问用户打字回复“构建”或“确认安装”**。
+   - \`action: "build"\` 仅本地编译不安装；\`action: "apply"\` 安装指定 APK（默认保留 \`last-known-good.apk\` 备份与 20s 首帧心跳看门狗崩溃自动回滚）。
 
 ## 2. 安全边界与隔离执行层
 - 7 个 \`kind: "core"\` 核心服务严格锁定，严禁覆写或停用。

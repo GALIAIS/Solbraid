@@ -5,6 +5,7 @@ import {fileURLToPath} from "node:url";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {resolveCliInstallation, bundledCliInstallation, cliPathDirectories} from "./cli-components.mjs";
+import {readDownloadNetwork, downloadEnvironment} from "./download-network.mjs";
 
 /**
  * 虚拟机内常驻多路复用守护器（galiais-mux）：
@@ -89,9 +90,15 @@ async function runDaemon(channel) {
 
   const cwd = fs.existsSync(path.join(HOME, "workspace")) ? path.join(HOME, "workspace") : process.cwd();
   const cliPath = [...await cliPathDirectories(), process.env.PATH || ""].join(":");
+  const netCfg = await readDownloadNetwork(HOME).catch(() => null);
+  const netEnv = netCfg ? downloadEnvironment(netCfg, process.env) : {};
+  const childEnv = {...process.env, ...netEnv, PATH: cliPath, DISABLE_AUTOUPDATER: "1"};
+  for (const [k, v] of Object.entries(childEnv)) {
+    if (v === undefined) delete childEnv[k];
+  }
   const child = spawn(spec.cmd, spec.args, {
     cwd,
-    env: {...process.env, PATH: cliPath, DISABLE_AUTOUPDATER: "1"},
+    env: childEnv,
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });

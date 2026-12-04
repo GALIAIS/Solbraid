@@ -8,7 +8,7 @@ import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {agyFailureMessage, agyToolDetails} from "../runtime/tool-details.mjs";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
-import {AcpStreamStallError} from "../runtime/acp-driver.mjs";
+import {AcpStreamStallError, computeStallTimeoutMs} from "../runtime/acp-driver.mjs";
 import {parsePlanSteps} from "../runtime/plan-progress.mjs";
 
 export async function testStreamCompletion() {
@@ -25,7 +25,7 @@ export async function testStreamCompletion() {
     const settingsGate = new Promise(resolve => { releaseSettings = resolve; });
     const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
       fs, path, process, HOME: home, spawn, createInterface,
-      setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError,
+      setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError, computeStallTimeoutMs,
       agyFailureMessage, agyToolDetails, agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
       writeAgyCustomSettings: () => settingsGate,
     });

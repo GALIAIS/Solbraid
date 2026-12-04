@@ -88,6 +88,15 @@ class VmNetworkBroker(context: Context, existingName: String? = null) : AutoClos
                         (socketType == OsConstants.SOCK_DGRAM && protocol == OsConstants.IPPROTO_UDP)) { "不支持的网络协议" }
                     val descriptor = Os.socket(domain, type, protocol)
                     created = descriptor
+                    if (socketType == OsConstants.SOCK_STREAM) {
+                        // 主动开启 TCP Keep-Alive（15s 探测），防止移动 NAT/VPN 在深度思考静默期 50~60s 切断长连接
+                        runCatching { Os.setsockoptInt(descriptor, OsConstants.SOL_SOCKET, OsConstants.SO_KEEPALIVE, 1) }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            runCatching { Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, 4 /* TCP_KEEPIDLE */, 15) }
+                            runCatching { Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, 5 /* TCP_KEEPINTVL */, 10) }
+                            runCatching { Os.setsockoptInt(descriptor, OsConstants.IPPROTO_TCP, 6 /* TCP_KEEPCNT */, 6) }
+                        }
+                    }
                     client.setFileDescriptorsForSend(arrayOf(descriptor))
                     respond(client, 0)
                 }

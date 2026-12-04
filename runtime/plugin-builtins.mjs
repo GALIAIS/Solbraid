@@ -60,6 +60,14 @@ export function registerBuiltinHostPlugins(kernel, coreRefs) {
       serviceName: "worktree",
       impl: coreRefs.worktreeMgr,
     },
+    {
+      id: "solbraid.plugin.agy-hidden-router",
+      name: "Antigravity 隐藏模型路由",
+      description: "通过本地 Cloud Code 路由网关解锁 Antigravity 隐藏官方模型（Gemini 4 Argon/Hydrogen/Carbon/Neon、Claude Opus/Sonnet 5.5 Thinking）。",
+      serviceName: "agyHiddenRouter",
+      kind: "builtin",
+      impl: coreRefs.agyHiddenRouter || {getConfig: () => ({enabled: true})},
+    },
   ];
 
   for (const spec of coreSpecs) {
@@ -73,7 +81,7 @@ export function registerBuiltinHostPlugins(kernel, coreRefs) {
         version: "1.0.0",
         description: spec.description,
         author: "Solbraid Core",
-        kind: "core",
+        kind: spec.kind || "core",
         capabilities: {
           required: isAgentCore ? ["services.provide", "agent.driver"] : ["services.provide"],
           optional: [],

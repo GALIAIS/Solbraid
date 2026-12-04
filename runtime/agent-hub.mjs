@@ -13,9 +13,11 @@ import {createAgentConfigStore} from "./agent-config.mjs";
 import {
   AcpDriver,
   AcpStreamStallError,
+  computeStallTimeoutMs,
   normalizeAcpMetaToolName,
   isAcpMetaToolName,
   isAgyModelCatalogError,
+  isHttp2OrStreamEofError,
   isSocketPermissionOrNetworkBlocked,
   isSoftNetworkReply,
   isRetryableAcpError,
@@ -45,6 +47,22 @@ import {persistSessionImages, promptWithSessionImages} from "./session-images.mj
 import {PluginKernel, startPluginControlServer} from "./plugin-kernel.mjs";
 import {registerBuiltinHostPlugins} from "./plugin-builtins.mjs";
 import {normalizeDownloadNetwork, saveDownloadNetwork, downloadEnvironment, githubDownloadUrl, redactNetworkText} from "./download-network.mjs";
+import {
+  readAntigravitySessionTelemetry,
+  readCodexSessionTelemetry,
+  readClaudeSessionTelemetry,
+  reconcileSessionTelemetryToLedger,
+} from "./session-telemetry.mjs";
+import {
+  AccountPoolStore,
+  fetchAntigravityLiveQuota,
+  normalizeRateLimitWindow,
+} from "./account-pool.mjs";
+import {
+  AgyHiddenModelRouter,
+  AGY_HIDDEN_OFFICIAL_MODELS,
+  AGY_HIDDEN_PLUGIN_ID,
+} from "./agy-hidden-router.mjs";
 
 const execFileAsync = promisify(execFile);
 const HOME = process.env.HOME || "/home/agent";
@@ -1058,6 +1076,16 @@ async function logoutAuth(agentId) {
   return {ok: true};
 }
 
+const sessionForceHttp1 = new Map();
+
+function applyGoHttp1FallbackEnv(env, forceHttp1) {
+  if (!forceHttp1 || !env || typeof env !== "object") return env;
+  const cur = String(env.GODEBUG || "").trim();
+  if (/(?:^|,)http2client=/.test(cur)) return env;
+  env.GODEBUG = cur ? `${cur},http2client=0` : "http2client=0";
+  return env;
+}
+
 async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = null, launchOverrides = null) {
   const id = manifest.id;
   const key = `${id}:${sessionId}`;
@@ -1065,7 +1093,8 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
   const userEnv = await envSsh.loadEffectiveUserEnv(cwd, process.env.PATH || "").catch(() => ({}));
   const effectiveKey = extraApiKey ?? sessionApiKeys.get(key) ?? null;
   const effectiveKeyHash = effectiveKey ? createHash("sha256").update(String(effectiveKey)).digest("hex").slice(0, 16) : "";
-  const launchOpts = launchOverrides || {};
+  const forceHttp1 = id === "antigravity" && !providerInfo?.id && (launchOverrides?.forceHttp1 !== false || sessionForceHttp1.get(key) === true);
+  const launchOpts = {...(launchOverrides || {}), ...(forceHttp1 ? {forceHttp1: true} : {})};
   const envKey = JSON.stringify([providerInfo || null, gatewayConfig, manifest.protocol, manifest.launch, userEnv, effectiveKeyHash, launchOpts]);
   if (existing && !existing.closed && (existing._envKey === envKey || existing.pending?.size > 0 || existing.activeProcs?.size > 0)) {
     existing.lastActivity = Date.now();
@@ -1073,11 +1102,18 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
   }
   stopSessionDriver(key);
   if (drivers.size >= 8) throw new Error("同时运行的外部 Agent 会话已达 8 个，请先停止空闲 Agent");
-  const env = baseEnv(manifest, providerInfo, networkConfig, userEnv, effectiveKey, sessionId);
+  const env = applyGoHttp1FallbackEnv(baseEnv(manifest, providerInfo, networkConfig, userEnv, effectiveKey, sessionId), forceHttp1);
   let effectiveManifest = manifest;
   let agyLogFile = null;
   const useAgyStreamJson = id === "antigravity" && (launchOpts.transport === "stream-json" || Boolean(providerInfo?.id));
   if (id === "antigravity" && !useAgyStreamJson) {
+    if (!providerInfo?.id) {
+      if (isHiddenRouterEnabled()) {
+        await agyHiddenRouter.ensureStarted().catch(() => null);
+      } else {
+        await agyHiddenRouter.stop().catch(() => {});
+      }
+    }
     const baseArgs = Array.isArray(manifest?.launch?.args) ? [...manifest.launch.args] : ["acp"];
     const logDir = path.join(HOME, ".gemini", "antigravity-cli", "log");
     await fs.mkdir(logDir, {recursive: true}).catch(() => {});
@@ -1360,6 +1396,7 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
   drv._envKey = envKey;
   drv._sessionId = sessionId;
   drv._agyLogFile = agyLogFile;
+  drv._forceHttp1 = forceHttp1;
   drivers.set(key, drv);
   return drv;
 }
@@ -1459,7 +1496,28 @@ const devTools = createDevToolsHub({
 });
 
 const pluginKernel = new PluginKernel({home: HOME, onNotify: notify});
+const accountPoolStore = new AccountPoolStore({home: HOME});
+const agyHiddenRouter = new AgyHiddenModelRouter({home: HOME});
 let pluginControlServer = null;
+
+function isHiddenRouterEnabled() {
+  const pluginSnap = pluginKernel.snapshot?.()?.plugins?.find?.(p => p.id === AGY_HIDDEN_PLUGIN_ID);
+  if (pluginSnap && pluginSnap.enabled === false) return false;
+  return Boolean(agyHiddenRouter.getConfig().enabled);
+}
+
+function mergeHiddenModelsIntoRawList(rawList) {
+  const base = Array.isArray(rawList) ? [...rawList] : [];
+  if (!isHiddenRouterEnabled()) return base;
+  const existingIds = new Set(base.map(m => String(m?.modelId || m?.id || "").trim().toLowerCase()));
+  for (const hm of AGY_HIDDEN_OFFICIAL_MODELS) {
+    if (!existingIds.has(hm.id.toLowerCase())) {
+      base.push({modelId: hm.id, name: hm.name, hiddenOfficial: true, badge: hm.badge});
+    }
+  }
+  return base;
+}
+
 registerBuiltinHostPlugins(pluginKernel, {
   agentRuntime: {
     listManifests: () => [...manifests.keys()],
@@ -1475,6 +1533,7 @@ registerBuiltinHostPlugins(pluginKernel, {
   devTools,
   envSsh,
   worktreeMgr,
+  agyHiddenRouter,
 });
 
 const DELEGATE_MCP_SCRIPT = "/opt/galiais-codex/android/delegate-mcp.mjs";
@@ -1510,13 +1569,16 @@ async function startHubDelegateServer() {
         reply({ok: false, text: "Invalid delegation request"});
         return;
       }
-      const targetAgent = typeof req.targetAgent === "string" && /^[a-z0-9_-]{1,48}$/.test(req.targetAgent.trim().toLowerCase())
-        ? req.targetAgent.trim().toLowerCase()
-        : "codex";
+      const rawTarget = typeof req.targetAgent === "string" ? req.targetAgent.trim().toLowerCase() : "";
+      if ((req.targetAgent != null && typeof req.targetAgent !== "string") || (rawTarget && !/^[a-z0-9_-]{1,48}$/.test(rawTarget))) {
+        reply({ok: false, text: "Invalid agent_id"});
+        return;
+      }
+      const targetAgent = rawTarget === "inherit" || rawTarget === "self" ? "" : rawTarget;
       const delegateParams = {
         agentId: ctx.agentId,
         sessionId: ctx.sessionId,
-        targetAgent,
+        ...(targetAgent ? {targetAgent} : {}),
         task: req.task,
         cwd: ctx.cwd,
         ...(typeof req.description === "string" && req.description.trim() ? {description: req.description.trim().slice(0, 120)} : {}),
@@ -1995,7 +2057,7 @@ class AgyStreamJsonDriver {
       let lastProgressAt = Date.now();
       let stalledError = null;
       let timedOutError = null;
-      const stallTimeoutMs = 120_000;
+      const stallTimeoutMs = typeof computeStallTimeoutMs === "function" ? computeStallTimeoutMs(effort) : 300_000;
       const killChild = () => {
         try {
           if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
@@ -2113,7 +2175,11 @@ class AgyStreamJsonDriver {
         }
       });
       child.stderr.setEncoding("utf8");
-      child.stderr.on("data", d => { stderrTail = (stderrTail + d).slice(-4096); });
+      child.stderr.on("data", d => {
+        const s = String(d || "");
+        if (/retrying|attempt|http_helpers|streamGenerateContent/i.test(s)) lastProgressAt = Date.now();
+        stderrTail = (stderrTail + s).slice(-4096);
+      });
       child.once("error", err => {
         if (settled) return;
         settled = true;
@@ -2134,11 +2200,13 @@ class AgyStreamJsonDriver {
         this.activeProcs.delete(child);
         if (timedOutError) {
           timedOutError.promptStarted = receivedStep;
+          if (convId) timedOutError.remoteSessionId = convId;
           reject(timedOutError);
           return;
         }
         if (stalledError) {
           stalledError.promptStarted = receivedStep;
+          if (convId) stalledError.remoteSessionId = convId;
           reject(stalledError);
           return;
         }
@@ -2154,6 +2222,7 @@ class AgyStreamJsonDriver {
             : agyFailureMessage(resultError, stderrTail, exitCode ?? exitSignal));
           const error = new Error(detail.slice(-400) || `Antigravity Stream-JSON 退出（${exitCode ?? exitSignal}）`);
           error.promptStarted = receivedStep;
+          if (convId) error.remoteSessionId = convId;
           if (remoteSessionId && !receivedStep && !fullText && missingNativeConversation(detail) && !isAgyModelCatalogError(detail)) {
             error.code = "AGY_CONVERSATION_NOT_FOUND";
           }
@@ -2207,7 +2276,9 @@ async function queryAgyCatalog(extraApiKey = null) {
   } catch (err) {
     rawModels = stripAnsi(err.stdout || err.stderr || err.message || "").slice(0, 600);
   }
-  const groupedModels = groupAgyModelsList(models);
+  const mergedRawModels = mergeHiddenModelsIntoRawList(models);
+  if (mergedRawModels.length) cachedAgyRawModels = mergedRawModels;
+  const groupedModels = groupAgyModelsList(mergedRawModels);
   const agents = [];
   try {
     const {stdout} = await execFileAsync(bin, ["agents"], {timeout: 12_000, maxBuffer: 256 * 1024, env});
@@ -2760,7 +2831,7 @@ function sleepCancellable(turn, delayMs) {
   });
 }
 
-function startAgyLogMonitor(logFile, onInternalRetry) {
+function startAgyLogMonitor(logFile, onInternalRetry, onActivity = null) {
   if (!logFile || typeof onInternalRetry !== "function") return {stop() {}};
   let stopped = false;
   let offset = 0;
@@ -2790,11 +2861,17 @@ function startAgyLogMonitor(logFile, onInternalRetry) {
       const combined = remainder + chunk;
       const lines = combined.split(/\r?\n/);
       remainder = lines.pop() || "";
+      let sawActivity = false;
       for (const line of lines) {
         if (stopped) break;
         const parsed = parseAgyInternalRetryLine(line);
-        if (parsed) onInternalRetry(parsed);
+        if (parsed) {
+          onInternalRetry(parsed);
+        } else if (!sawActivity && /(?:llm_monitor\.go|cascade_manager\.go|streamGenerateContent)/i.test(line) && !/(?:fetchAvailableModels|loadCodeAssist|reconcile)/i.test(line)) {
+          sawActivity = true;
+        }
       }
+      if (sawActivity && !stopped && typeof onActivity === "function") onActivity();
     } catch {}
     finally { polling = false; }
   };
@@ -2872,7 +2949,12 @@ async function dispatchRequest(method, params = {}) {
             }
             throw new Error(`未知工具链控制动作：${action}`);
           },
-          onHostInstallApk: apkPath => askClient("selfBuild/installApk", {apkPath}),
+          onHostInstallApk: (apkPath, opts = {}) => askClient("selfBuild/installApk", {
+            apkPath,
+            requireConfirmation: opts?.requireConfirmation === true,
+            details: String(opts?.details || ""),
+            deferUntilIdle: opts?.deferUntilIdle === true,
+          }),
           onHostStatus: () => askClient("selfBuild/hostStatus", {}),
           onHostRollbackRequest: () => askClient("selfBuild/requestRollback", {}),
         };
@@ -2921,6 +3003,7 @@ async function dispatchRequest(method, params = {}) {
 
     case "network/configure": {
       await updateNetworkConfig(params.network || params);
+      sessionForceHttp1.clear();
       wakeNetworkWaiters();
       return {ok: true};
     }
@@ -3122,11 +3205,16 @@ async function dispatchRequest(method, params = {}) {
           drv._modelCatalogLoaded = createdModelCount > 0 || createdModelCfgCount > 0;
           if (createdModelCount > 0) {
             if (m.id === "antigravity") {
-              cachedAgyRawModels = created.models.availableModels;
-              availableModels = groupAgyModelsList(created.models.availableModels);
+              const merged = mergeHiddenModelsIntoRawList(created.models.availableModels);
+              cachedAgyRawModels = merged;
+              availableModels = groupAgyModelsList(merged);
             } else {
               availableModels = created.models.availableModels;
             }
+          } else if (m.id === "antigravity" && isHiddenRouterEnabled()) {
+            const merged = mergeHiddenModelsIntoRawList(cachedAgyRawModels);
+            cachedAgyRawModels = merged;
+            availableModels = groupAgyModelsList(merged);
           }
           const rawCurrentModel = created?.models?.currentModelId || null;
           if (Array.isArray(created?.modes?.availableModes)) availableModes = created.modes.availableModes;
@@ -3255,6 +3343,54 @@ async function dispatchRequest(method, params = {}) {
       const messages = page ? record.messages.slice(page.start, page.end) : record.messages;
       if (params.cursor != null && page) return historyResponse(owner, {session: {messages}, nextCursor: page.nextCursor});
       let brainPlans = [];
+      let telemetrySummary = null;
+      if (agentId === "antigravity" && (record.remoteSessionId || record.id)) {
+        const reconciled = await reconcileSessionTelemetryToLedger({
+          agentId: "antigravity",
+          sessionId: record.remoteSessionId || record.id,
+          localRecord: record,
+          home: HOME,
+          recordUsageEvent: usageLedger.recordUsageEvent,
+        }).catch(() => null);
+        if (reconciled?.telemetry) {
+          telemetrySummary = {
+            contextUsed: reconciled.telemetry.contextUsed || 0,
+            contextWindow: reconciled.telemetry.contextWindow || 0,
+            totalInputTokens: reconciled.telemetry.totalInputTokens || 0,
+            totalOutputTokens: reconciled.telemetry.totalOutputTokens || 0,
+            totalTokens: reconciled.telemetry.totalTokens || 0,
+            stepCount: reconciled.telemetry.stepCount || 0,
+          };
+          let dirty = false;
+          if (telemetrySummary.contextUsed > 0 && (!record.lastContextUsed || telemetrySummary.contextUsed > record.lastContextUsed)) {
+            record.lastContextUsed = telemetrySummary.contextUsed;
+            dirty = true;
+          }
+          if (telemetrySummary.contextWindow > 0 && !record.lastContextWindow) {
+            record.lastContextWindow = telemetrySummary.contextWindow;
+            dirty = true;
+          }
+          if (dirty) await saveSession(record).catch(() => {});
+        }
+      }
+      if (!record.lastContextUsed) {
+        const ledgerSum = await usageLedger.queryUsageSummary({period: "all", view: "sessions", sessionId: record.id}).catch(() => null);
+        const sessRow = Array.isArray(ledgerSum?.bySession) ? ledgerSum.bySession.find(s => s?.id === record.id) : null;
+        if (sessRow && sessRow.maxContextUsed > 0) {
+          record.lastContextUsed = sessRow.maxContextUsed;
+          if (!record.lastContextWindow) {
+            record.lastContextWindow = sessRow.contextWindow > 0 ? sessRow.contextWindow : inferModelContextWindow(record.model, Boolean(record.providerId));
+          }
+          telemetrySummary = telemetrySummary || {
+            contextUsed: record.lastContextUsed,
+            contextWindow: record.lastContextWindow || 0,
+            totalInputTokens: sessRow.inputTokens || 0,
+            totalOutputTokens: sessRow.outputTokens || 0,
+            totalTokens: sessRow.totalTokens || 0,
+            stepCount: sessRow.requests || 0,
+          };
+        }
+      }
       if (agentId === "antigravity" && record.remoteSessionId) {
         const existingPaths = new Set(
           (record.messages || []).filter(msg => msg.role === "plan" && msg.filePath).map(msg => msg.filePath),
@@ -3271,6 +3407,7 @@ async function dispatchRequest(method, params = {}) {
           driverAvailable: Boolean(m),
           running: activeTurns.has(`${agentId}:${record.id}`),
           brainPlans,
+          ...(telemetrySummary ? {telemetry: telemetrySummary} : {}),
         },
       };
       if (record.firstPromptPreview) refreshNativeTitle(record, m);
@@ -3533,7 +3670,7 @@ async function dispatchRequest(method, params = {}) {
                         kind: "acp-update",
                         update: {sessionUpdate: "focus_update", focus: `连接已重建，正在继续生成（第 ${attempt}/${maxRetries} 次重试）…`},
                       });
-                      if (!isAgyStreamJson && record.remoteSessionId && record.remoteSessionId === lastAttemptRemoteId && lastAttemptHadAccepted) {
+                      if (record.remoteSessionId && record.remoteSessionId === lastAttemptRemoteId && lastAttemptHadAccepted) {
                         activePromptText = "上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求，无需重复已完成步骤。";
                         includeImages = false;
                       } else if (record.pendingContextBridge) {
@@ -3559,21 +3696,38 @@ async function dispatchRequest(method, params = {}) {
                         if (turn.cancelled) return;
                         const reasonLabel = formatAcpNetworkReason(info.reason);
                         const focusMsg = `网络波动（${reasonLabel}），Antigravity 正在重试（第 ${info.attempt} 次）…`;
+                        // 对齐 Antigravity 本体（machine_generate.go / cascade_manager.go）单步重试语义：
+                        // 当前步因流中断（unexpected EOF 等）触发内部重试时，丢弃本次未完成的半截思考缓冲，避免多次重试叠加成无限推理墙。
                         if (turn.currentThought && !turn.currentThought.completedAtMs) {
-                          turn.currentThought.completedAtMs = Date.now();
+                          const abortedThought = turn.currentThought;
                           turn.currentThought = null;
+                          const thIdx = turn.thoughts.lastIndexOf(abortedThought);
+                          if (thIdx >= 0) turn.thoughts.splice(thIdx, 1);
+                          const tlIdx = turn.timelineOrder.findIndex(e => e.type === "thought" && e.ref === abortedThought);
+                          if (tlIdx >= 0) turn.timelineOrder.splice(tlIdx, 1);
                         }
-                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "thought-reset", focus: focusMsg});
-                        // 若底层连续失败 3 次（或后台网络受限 EPERM 连续 2 次），熔断挂起重试并转入网络恢复等待，
-                        // 避免锁屏期间死等 10+ 分钟，或离线冷启导致 0 模型目录触发 unknown model key 崩溃
-                        if (!internalCircuitError && (info.attempt >= 3 || (info.isSocketPermissionError && info.attempt >= 2))) {
+                        notify("agent/event", {agentId: m.id, sessionId: record.id, kind: "thought-reset", discardPartial: true, attempt: info.attempt, focus: focusMsg});
+                        const isStreamEof = info.isStreamEof || isHttp2OrStreamEofError(info.reason);
+                        const isHttp2Eof = !drv?._forceHttp1 && isStreamEof;
+                        // 锁屏/后台网络受限（EPERM/ECONNABORTED）2 次即快速熔断进入网络恢复等待；
+                        // 流式 EOF 连续 3 次（或内部重试达 4 次仍无法完成当前步）时立即熔断重建干净进程连接，杜绝在死连接上长时间卡死。
+                        if (!internalCircuitError && (
+                          (info.isSocketPermissionError && info.attempt >= 2) ||
+                          (isStreamEof && info.attempt >= 3) ||
+                          info.attempt >= 4
+                        )) {
                           internalCircuitError = new Error(info.reason || "网络连续重试失败");
                           internalCircuitError.code = "ACP_INTERNAL_RETRY_LOOP";
                           internalCircuitError.retryable = true;
                           internalCircuitError.needsNetworkWait = Boolean(info.isSocketPermissionError);
+                          internalCircuitError.needsHttp1Fallback = Boolean(isHttp2Eof || isStreamEof);
                           drv?.cancel?.(record.remoteSessionId).catch(() => {});
                           rejectInternalCircuit?.(internalCircuitError);
+                        } else {
+                          drv?.touchPromptWatchers?.(record.remoteSessionId);
                         }
+                      }, () => {
+                        if (!turn.cancelled) drv?.touchPromptWatchers?.(record.remoteSessionId);
                       })
                       : {stop() {}};
                     if (isAgyStreamJson) {
@@ -3607,7 +3761,7 @@ async function dispatchRequest(method, params = {}) {
                         }
                       }
                       const res = await Promise.race([
-                        drv.prompt(record.remoteSessionId, blocks, {stallTimeoutMs: 120_000}),
+                        drv.prompt(record.remoteSessionId, blocks, {stallTimeoutMs: computeStallTimeoutMs(record.effort)}),
                         circuitPromise,
                       ]);
                       stopReason = res?.stopReason || "end_turn";
@@ -3620,7 +3774,7 @@ async function dispatchRequest(method, params = {}) {
                       break;
                     }
                     const softErr = isSoftNetworkReply(replyText);
-                    const silentEmpty = stopReason === "end_turn" && !replyText.trim() && turn.toolMap.size === 0 && turn.planMap.size === 0;
+                    const silentEmpty = stopReason === "end_turn" && !replyText.trim() && turn.toolMap.size === 0 && turn.planMap.size === 0 && !(turn.planSteps?.length > 0);
                     if (softErr || silentEmpty) {
                       const err = new Error(softErr ? replyText.trim() : "服务端未返回任何内容，连接可能已中断");
                       err.retryable = true;
@@ -3639,7 +3793,10 @@ async function dispatchRequest(method, params = {}) {
                       replyText = isSoftNetworkReply(turn.text) ? "" : turn.text;
                       break;
                     }
-                    const streamStarted = isAgyStreamJson && (turn.serverAccepted || attemptErr.promptStarted);
+                    if (attemptErr?.remoteSessionId && !record.remoteSessionId) {
+                      record.remoteSessionId = String(attemptErr.remoteSessionId);
+                    }
+                    const streamStarted = isAgyStreamJson && (turn.serverAccepted || attemptErr.promptStarted) && (!record.remoteSessionId || (turn.text.trim().length > 0 && !isSoftNetworkReply(turn.text)));
                     const canRetry = attempt < maxRetries && !streamStarted && isRetryableAcpError(attemptErr);
                     if (!canRetry) {
                       if (attemptErr?.isSoftNetwork || attemptErr?.code === "ACP_INTERNAL_RETRY_LOOP" || attemptErr?.code === "ACP_MODEL_CATALOG_UNAVAILABLE" || isAgyModelCatalogError(attemptErr?.message)) {
@@ -3647,6 +3804,12 @@ async function dispatchRequest(method, params = {}) {
                         throw new Error(`网络连接异常（${reasonLabel}），已自动重试 ${attempt} 次仍失败，请检查网络或代理后重试`);
                       }
                       throw attemptErr;
+                    }
+                    // 若官方 Antigravity 遭遇 HTTP/2 / unexpected EOF 流中断，切至 HTTP/1.1 兼容模式（GODEBUG=http2client=0）避开 VPN/NAT 长连接断流
+                    const switchToHttp1 = m.id === "antigravity" && !params.provider?.id && !sessionForceHttp1.get(key) && isHttp2OrStreamEofError(attemptErr);
+                    if (switchToHttp1) {
+                      sessionForceHttp1.set(key, true);
+                      if (sessionForceHttp1.size > 128) sessionForceHttp1.delete(sessionForceHttp1.keys().next().value);
                     }
                     // 记录自动重试前失败的那次直连请求，避免用量中心漏掉重试消耗
                     if (!params.provider?.id) {
@@ -3671,7 +3834,7 @@ async function dispatchRequest(method, params = {}) {
                     turn.stepOutChars = 0;
                     turn.stepThoughtChars = 0;
                     turn.awaitingNextStepStart = false;
-                    lastAttemptHadAccepted = Boolean(turn.serverAccepted);
+                    lastAttemptHadAccepted = Boolean(turn.serverAccepted && !isSoftNetworkReply(turn.text));
                     const hadTools = turn.toolMap.size > 0;
                     if (turn.currentThought && !turn.currentThought.completedAtMs) {
                       turn.currentThought.completedAtMs = Date.now();
@@ -3683,12 +3846,14 @@ async function dispatchRequest(method, params = {}) {
                       turn.timelineOrder = turn.timelineOrder.filter(entry => entry.type !== "thought");
                     }
                     const needsNetworkWait = m.id === "antigravity" && !params.provider?.id && isSocketPermissionOrNetworkBlocked(attemptErr);
-                    const delayMs = computeRetryDelayMs(attempt);
+                    const delayMs = switchToHttp1 ? 1200 : computeRetryDelayMs(attempt);
                     const reasonLabel = formatAcpNetworkReason(attemptErr.message);
                     const delaySec = Math.max(1, Math.round(delayMs / 1000));
                     const retryFocus = needsNetworkWait
                       ? `${reasonLabel}，等待锁屏解除或网络恢复后自动重连（第 ${attempt + 1}/${maxRetries} 次）…`
-                      : `${reasonLabel}，${delaySec}秒后重建连接并重试（第 ${attempt + 1}/${maxRetries} 次）…`;
+                      : switchToHttp1
+                        ? `${reasonLabel}，切换至 HTTP/1.1 兼容模式重建连接（第 ${attempt + 1}/${maxRetries} 次）…`
+                        : `${reasonLabel}，${delaySec}秒后重建连接并重试（第 ${attempt + 1}/${maxRetries} 次）…`;
                     notify("agent/event", {
                       agentId: m.id,
                       sessionId: record.id,
@@ -3738,22 +3903,54 @@ async function dispatchRequest(method, params = {}) {
                   }
                 }
               } else {
-                if (!drv || drv.closed) {
-                  drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
+                const cliMaxRetries = 3;
+                for (let cliAttempt = 0; cliAttempt <= cliMaxRetries; cliAttempt++) {
+                  try {
+                    if (!drv || drv.closed) {
+                      drv = await getDriver(m, record.cwd, params.provider || null, record.id, params.apiKey || null, promptLaunchOpts || null);
+                    }
+                    let effectivePrompt = promptTextForDriver;
+                    if (record.messages.length <= 1) {
+                      const skillIndex = await extSync.buildSkillsPromptIndex(m.id, record.cwd).catch(() => "");
+                      if (skillIndex) effectivePrompt = `${skillIndex}\n\n${promptTextForDriver}`;
+                    }
+                    const res = await drv.prompt(record.id, effectivePrompt, {
+                      cwd: record.cwd,
+                      model: record.model,
+                      remoteSessionId: record.remoteSessionId,
+                    });
+                    replyText = res.text || "";
+                    stopReason = res.stopReason || "end_turn";
+                    if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
+                    break;
+                  } catch (cliErr) {
+                    if (turn.cancelled || cliAttempt >= cliMaxRetries || turn.text.trim().length > 0 || !isRetryableAcpError(cliErr)) {
+                      throw cliErr;
+                    }
+                    const reasonLabel = formatAcpNetworkReason(cliErr.message);
+                    const delayMs = computeRetryDelayMs(cliAttempt);
+                    notify("agent/event", {
+                      agentId: m.id,
+                      sessionId: record.id,
+                      kind: "turn-retry",
+                      attempt: cliAttempt + 1,
+                      maxAttempts: cliMaxRetries,
+                      delayMs,
+                      reason: reasonLabel,
+                      focus: `${reasonLabel}，${Math.max(1, Math.round(delayMs / 1000))}秒后自动重试（第 ${cliAttempt + 1}/${cliMaxRetries} 次）…`,
+                      clearPartialThought: true,
+                      discardSoftReply: true,
+                    });
+                    stopSessionDriver(key);
+                    drv = null;
+                    const keepGoing = await sleepCancellable(turn, delayMs);
+                    if (!keepGoing || turn.cancelled) {
+                      stopReason = "cancelled";
+                      replyText = "";
+                      break;
+                    }
+                  }
                 }
-                let effectivePrompt = promptTextForDriver;
-                if (record.messages.length <= 1) {
-                  const skillIndex = await extSync.buildSkillsPromptIndex(m.id, record.cwd).catch(() => "");
-                  if (skillIndex) effectivePrompt = `${skillIndex}\n\n${promptTextForDriver}`;
-                }
-                const res = await drv.prompt(record.id, effectivePrompt, {
-                  cwd: record.cwd,
-                  model: record.model,
-                  remoteSessionId: record.remoteSessionId,
-                });
-                replyText = res.text || "";
-                stopReason = res.stopReason || "end_turn";
-                if (res.remoteSessionId) record.remoteSessionId = res.remoteSessionId;
               }
             }
           }
@@ -3918,52 +4115,74 @@ async function dispatchRequest(method, params = {}) {
           // 直连账号（未经过本地 provider-gateway）在此按观测到的逐次 LLM 步骤精确守恒拆分入账，避免多步回合被压成 1 条
           if (!params.provider?.id) {
             const isTurnCancelled = Boolean(turn.cancelled || stopReason === "cancelled");
-            const stepRows = buildPerStepUsageRecords({
-              steps: turn.llmSteps,
-              inTok,
-              outTok,
-              cacheRead,
-              cacheWrite,
-              reasoning,
-              usageStart: turn.initialContextUsed ?? 0,
-              turnStartMs,
-              doneAt,
-              apiDurationMs,
-              ttftMs,
-              genMs,
-              streamed: turn.firstTokenAt > 0,
-              hasExactUsage,
-              contextUsed: record.lastContextUsed || (inTok + outTok),
-              contextWindow: effectiveWindow || 0,
-            });
-            for (let si = 0; si < stepRows.length; si++) {
-              const row = stepRows[si];
-              const isLastCancelled = isTurnCancelled && si === stepRows.length - 1;
-              void usageLedger.recordUsageEvent({
-                t: row.t,
-                agent: m.id,
-                providerId: `official_${m.id}`,
-                providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
-                model: record.model || m.id,
-                in: row.in,
-                out: row.out,
-                cacheRead: row.cacheRead,
-                cacheWrite: row.cacheWrite,
-                reasoning: row.reasoning,
-                inNormalized: true,
-                ms: row.ms,
-                ttftMs: row.ttftMs,
-                genMs: row.genMs,
-                streamed: row.streamed,
-                exact: row.exact,
-                contextUsed: row.contextUsed,
-                contextWindow: row.contextWindow,
-                status: isLastCancelled ? 499 : 200,
-                err: isLastCancelled ? "用户中断" : "",
-                billingKind: "plan",
-                sessionId: record.id,
-                source: "direct",
+            let dbReconciledCount = 0;
+            if (m.id === "antigravity" && record.remoteSessionId) {
+              const reconciled = await reconcileSessionTelemetryToLedger({
+                agentId: "antigravity",
+                sessionId: record.remoteSessionId,
+                localRecord: record,
+                home: HOME,
+                recordUsageEvent: usageLedger.recordUsageEvent,
+              }).catch(() => null);
+              if (reconciled?.telemetry?.stepCount > 0) {
+                dbReconciledCount = reconciled.telemetry.stepCount;
+                if (reconciled.telemetry.contextUsed > 0) {
+                  record.lastContextUsed = Math.max(record.lastContextUsed || 0, reconciled.telemetry.contextUsed);
+                }
+                if (reconciled.telemetry.contextWindow > 0 && !record.lastContextWindow) {
+                  record.lastContextWindow = reconciled.telemetry.contextWindow;
+                }
+              }
+            }
+            if (dbReconciledCount === 0) {
+              const stepRows = buildPerStepUsageRecords({
+                steps: turn.llmSteps,
+                inTok,
+                outTok,
+                cacheRead,
+                cacheWrite,
+                reasoning,
+                usageStart: turn.initialContextUsed ?? 0,
+                turnStartMs,
+                doneAt,
+                apiDurationMs,
+                ttftMs,
+                genMs,
+                streamed: turn.firstTokenAt > 0,
+                hasExactUsage,
+                contextUsed: record.lastContextUsed || (inTok + outTok),
+                contextWindow: effectiveWindow || 0,
               });
+              for (let si = 0; si < stepRows.length; si++) {
+                const row = stepRows[si];
+                const isLastCancelled = isTurnCancelled && si === stepRows.length - 1;
+                void usageLedger.recordUsageEvent({
+                  t: row.t,
+                  agent: m.id,
+                  providerId: `official_${m.id}`,
+                  providerName: m.id === "antigravity" ? "Google 官方" : `${m.name} 官方`,
+                  model: record.model || m.id,
+                  in: row.in,
+                  out: row.out,
+                  cacheRead: row.cacheRead,
+                  cacheWrite: row.cacheWrite,
+                  reasoning: row.reasoning,
+                  inNormalized: true,
+                  ms: row.ms,
+                  ttftMs: row.ttftMs,
+                  genMs: row.genMs,
+                  streamed: row.streamed,
+                  exact: row.exact,
+                  contextUsed: row.contextUsed,
+                  contextWindow: row.contextWindow,
+                  status: isLastCancelled ? 499 : 200,
+                  err: isLastCancelled ? "用户中断" : "",
+                  billingKind: "plan",
+                  sessionId: record.id,
+                  source: "direct",
+                  dedupeKey: `${m.id}:${record.id}:turn:${turnId}:step:${si}`,
+                });
+              }
             }
           }
           const turnDiff = await devTools.captureGitDiff(record.cwd);
@@ -4539,6 +4758,135 @@ async function dispatchRequest(method, params = {}) {
       return {ok: true};
     case "usage/clear":
       return await usageLedger.clearUsageLedger(params);
+    case "sessions/telemetry": {
+      const agentId = String(params.agentId || "").trim().toLowerCase();
+      const sessionId = String(params.sessionId || "").trim();
+      if (!agentId || !sessionId) throw new Error("缺少 agentId 或 sessionId");
+      const localRecord = agentId === "antigravity"
+        ? await loadStoredSession("antigravity", sessionId).catch(() => null)
+        : {id: sessionId, model: params.model || "", providerId: params.providerId || null};
+      const reconciled = await reconcileSessionTelemetryToLedger({
+        agentId,
+        sessionId: localRecord?.remoteSessionId || sessionId,
+        localRecord,
+        home: HOME,
+        recordUsageEvent: params.reconcile !== false ? usageLedger.recordUsageEvent : null,
+      }).catch(() => null);
+      let telemetry = reconciled?.telemetry || null;
+      if (telemetry?.rateLimits) {
+        const normQuota = normalizeRateLimitWindow(telemetry.rateLimits, `${agentId}-telemetry`);
+        if (normQuota) accountPoolStore.saveQuotaSnapshot(agentId, normQuota);
+      }
+      if (!telemetry || !telemetry.contextUsed) {
+        const ledgerSum = await usageLedger.queryUsageSummary({period: "all", view: "sessions", sessionId}).catch(() => null);
+        const sessRow = Array.isArray(ledgerSum?.bySession) ? ledgerSum.bySession.find(s => s?.id === sessionId) : null;
+        if (sessRow && sessRow.maxContextUsed > 0) {
+          telemetry = {
+            agentId,
+            sessionId,
+            model: params.model || (Array.isArray(sessRow.models) ? sessRow.models[0] : "") || "",
+            contextUsed: sessRow.maxContextUsed,
+            contextWindow: sessRow.contextWindow || inferModelContextWindow(params.model || "", Boolean(params.providerId)),
+            totalInputTokens: sessRow.inputTokens || 0,
+            totalOutputTokens: sessRow.outputTokens || 0,
+            cachedInputTokens: sessRow.cacheReadTokens || 0,
+            cacheWriteTokens: sessRow.cacheWriteTokens || 0,
+            reasoningTokens: sessRow.reasoningTokens || 0,
+            totalTokens: sessRow.totalTokens || 0,
+            stepCount: sessRow.requests || 0,
+          };
+        }
+      }
+      return {telemetry: telemetry || null};
+    }
+    case "accounts/list": {
+      if (params?.agentId) {
+        return {pool: accountPoolStore.reconcileAgent(params.agentId)};
+      }
+      return {pools: accountPoolStore.listAll()};
+    }
+    case "accounts/prepareAdd":
+      return {pool: accountPoolStore.prepareAdd(params.agentId, params)};
+    case "accounts/completeAdd":
+      return accountPoolStore.completeAdd(params.agentId, params);
+    case "accounts/rollbackAdd":
+      return accountPoolStore.rollbackAdd(params.agentId);
+    case "accounts/switch": {
+      const targetAgent = String(params.agentId || "").trim().toLowerCase();
+      if ([...activeTurns.keys()].some(k => k.startsWith(`${targetAgent}:`))) {
+        throw new Error("当前 Agent 有正在执行的会话，请先等待完成或停止后再切换账号");
+      }
+      const res = accountPoolStore.switchAccount(targetAgent, params.key);
+      stopDriver(targetAgent);
+      return res;
+    }
+    case "accounts/update":
+      return {pool: accountPoolStore.updateAccount(params.agentId, params.key, params)};
+    case "accounts/remove":
+      return {pool: accountPoolStore.removeAccount(params.agentId, params.key)};
+    case "accounts/quotaRefresh": {
+      const targets = params?.agentId ? [String(params.agentId).toLowerCase()] : ["antigravity", "claude", "codex"];
+      const quotas = {};
+      const now = Date.now();
+      const allRecords = await usageLedger.readAllUsageRecords(now - 7 * 24 * 3600_000).catch(() => []);
+      for (const ag of targets) {
+        const pool = accountPoolStore.reconcileAgent(ag);
+        const activeAcc = pool.accounts.find(a => a.key === pool.activeKey) || null;
+        let liveQuota = activeAcc?.quota || null;
+        if (ag === "antigravity") {
+          liveQuota = (await agyHiddenRouter.fetchLiveQuotaFromLs().catch(() => null))
+            || fetchAntigravityLiveQuota({
+              agyBin: antigravityInstallation.binary,
+              env: baseEnv(manifests.get("antigravity") || null, null),
+            })
+            || liveQuota;
+        }
+        const fiveHourSince = now - 5 * 3600_000;
+        let fiveHourTokens = 0, fiveHourReqs = 0, weeklyTokens = 0, weeklyReqs = 0;
+        for (const r of allRecords) {
+          if (r.agent !== ag || r.source !== "direct") continue;
+          const tok = (r.in || 0) + (r.out || 0);
+          weeklyTokens += tok;
+          weeklyReqs++;
+          if (r.t >= fiveHourSince) {
+            fiveHourTokens += tok;
+            fiveHourReqs++;
+          }
+        }
+        const mergedQuota = {
+          ...(liveQuota || {source: "ledger-window", updatedAt: new Date().toISOString()}),
+          fiveHourTokens,
+          fiveHourRequests: fiveHourReqs,
+          weeklyTokens,
+          weeklyRequests: weeklyReqs,
+        };
+        accountPoolStore.saveQuotaSnapshot(ag, mergedQuota);
+        quotas[ag] = mergedQuota;
+      }
+      return {quotas, pools: accountPoolStore.listAll()};
+    }
+    case "agyRouter/getConfig": {
+      if (isHiddenRouterEnabled()) {
+        await agyHiddenRouter.ensureStarted().catch(() => null);
+      }
+      return {
+        config: agyHiddenRouter.getConfig(),
+        recentRoutes: agyHiddenRouter.routeLedger.slice(0, 30),
+      };
+    }
+    case "agyRouter/updateConfig": {
+      const updated = agyHiddenRouter.updateConfig(params || {});
+      if (updated.enabled) {
+        await agyHiddenRouter.ensureStarted().catch(() => null);
+      } else {
+        await agyHiddenRouter.stop().catch(() => {});
+      }
+      stopDriver("antigravity");
+      return {
+        config: agyHiddenRouter.getConfig(),
+        recentRoutes: agyHiddenRouter.routeLedger.slice(0, 30),
+      };
+    }
     case "latex/status":
       return await devTools.latexStatus();
     case "latex/compile":
@@ -4788,12 +5136,30 @@ async function dispatchRequest(method, params = {}) {
       return await pluginKernel.manageSelfBuild({...(params || {}), action: "bootstrap", source: "ui"});
     case "selfBuild/build":
       return await pluginKernel.manageSelfBuild({...(params || {}), action: "build", source: "ui"});
+    case "selfBuild/buildAndApply":
+      return await pluginKernel.manageSelfBuild({
+        ...(params || {}),
+        action: "build_and_apply",
+        source: "ui",
+        confirmInstall: true,
+        onHostInstallApk: (apkPath, opts = {}) => askClient("selfBuild/installApk", {
+          apkPath,
+          requireConfirmation: opts?.requireConfirmation === true,
+          details: String(opts?.details || ""),
+          deferUntilIdle: opts?.deferUntilIdle === true,
+        }),
+      });
     case "selfBuild/apply":
       return await pluginKernel.manageSelfBuild({
         ...(params || {}),
         action: "apply",
         source: "ui",
-        onHostInstallApk: apkPath => askClient("selfBuild/installApk", {apkPath}),
+        onHostInstallApk: (apkPath, opts = {}) => askClient("selfBuild/installApk", {
+          apkPath,
+          requireConfirmation: opts?.requireConfirmation === true,
+          details: String(opts?.details || ""),
+          deferUntilIdle: opts?.deferUntilIdle === true,
+        }),
       });
     case "selfBuild/rollback":
       return await pluginKernel.manageSelfBuild({...(params || {}), action: "rollback", source: "ui",

@@ -56,12 +56,26 @@ export function isAcpMetaToolName(title) {
 
 export class AcpStreamStallError extends Error {
   constructor(stallTimeoutMs) {
-    const sec = Math.max(1, Math.round((Number(stallTimeoutMs) || 120_000) / 1000));
+    const sec = Math.max(1, Math.round((Number(stallTimeoutMs) || 300_000) / 1000));
     super(`模型响应超过 ${sec} 秒无输出，连接可能已中断`);
     this.name = "AcpStreamStallError";
     this.code = "ACP_STREAM_STALL";
     this.retryable = true;
   }
+}
+
+export function computeStallTimeoutMs(effort = "") {
+  const e = String(effort || "").trim().toLowerCase();
+  if (e === "high" || e === "xhigh" || e === "max" || e === "ultra") return 360_000;
+  return 300_000;
+}
+
+export function isHttp2OrStreamEofError(errorOrMessage) {
+  if (!errorOrMessage) return false;
+  if (typeof errorOrMessage === "object" && errorOrMessage.needsHttp1Fallback === true) return true;
+  const msg = String(typeof errorOrMessage === "string" ? errorOrMessage : (errorOrMessage.message || errorOrMessage)).trim();
+  if (!msg) return false;
+  return /unexpected\s+eof|\beof\b|stream\s+reading\s+error|http2:|RST_STREAM|GOAWAY|PROTOCOL_ERROR|ENHANCE_YOUR_CALM|INTERNAL_ERROR|stream\s+(?:closed|disconnected|aborted|reset|interrupted)|premature\s+close|UND_ERR_SOCKET|socket\s+hang\s+up|connection\s+reset\s+by\s+peer|ECONNRESET|use\s+of\s+closed\s+network\s+connection/i.test(msg);
 }
 
 export function isAgyModelCatalogError(text) {
@@ -78,7 +92,7 @@ export function isSocketPermissionOrNetworkBlocked(errorOrMessage) {
   const msg = String(typeof errorOrMessage === "string" ? errorOrMessage : (errorOrMessage.message || errorOrMessage)).trim();
   if (!msg) return false;
   if (isAgyModelCatalogError(msg)) return true;
-  return /operation\s+not\s+permitted|\bEPERM\b|software\s+caused\s+connection\s+abort|\bECONNABORTED\b|\bENETUNREACH\b|\bEHOSTUNREACH\b|\bEAI_AGAIN\b|\bENOTFOUND\b|lookup\s+[^\s]+:\s*no\s+such\s+host/i.test(msg);
+  return /operation\s+not\s+permitted|\bEPERM\b|software\s+caused\s+connection\s+abort|\bECONNABORTED\b|\bENETUNREACH\b|\bEHOSTUNREACH\b|network\s+is\s+unreachable|no\s+route\s+to\s+host|\bEAI_AGAIN\b|\bENOTFOUND\b|lookup\s+[^\s]+:\s*no\s+such\s+host/i.test(msg);
 }
 
 export function isSoftNetworkReply(text) {
@@ -89,7 +103,7 @@ export function isSoftNetworkReply(text) {
       /please\s+try\s+again|try\s+again\s+later/i.test(clean)) {
     return true;
   }
-  if (/^(?:⚠\s*)?(?:network\s+(?:error|issue)|connection\s+(?:reset|aborted|refused|closed|lost|error)|stream\s+reading\s+error|unexpected\s+eof|service\s+unavailable|bad\s+gateway|gateway\s+timeout)/i.test(clean)) {
+  if (/^(?:⚠\s*)?(?:network\s+(?:error|issue)|connection\s+(?:reset|aborted|refused|closed|lost|error)|stream\s+(?:reading\s+error|disconnected|closed)|unexpected\s+eof|service\s+unavailable|bad\s+gateway|gateway\s+timeout)/i.test(clean)) {
     return true;
   }
   // Antigravity 在锁屏/后台断网期间冷启动会丢失内存模型表，并将以下单行错误以软回复形式输出；
@@ -109,11 +123,11 @@ export function isRetryableAcpError(errorOrMessage) {
   }
   const msg = String(typeof errorOrMessage === "string" ? errorOrMessage : (errorOrMessage.message || errorOrMessage)).trim();
   if (!msg) return false;
-  if (/not\s+logged\s+in|unauthenticated|unauthorized|\b401\b|\b403\b|invalid\s+api\s+key|用户中断|cancelled|canceled|会话已停止|会话已删除|invalid\s+argument|context\s+length|token\s+limit|prompt\s+is\s+too\s+long/i.test(msg)) {
+  if (/not\s+logged\s+in|unauthenticated|unauthorized|\b401\b|\b403\b|invalid\s+api\s+key|用户中断|cancelled|canceled|会话已停止|会话已删除|invalid\s+argument|context\s+length|token\s+limit|prompt\s+is\s+too\s+long|insufficient_quota|credit\s+balance/i.test(msg)) {
     return false;
   }
   if (isAgyModelCatalogError(msg)) return true;
-  return /ACP_STREAM_STALL|ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|unexpected\s+eof|\beof\b|socket\s+hang\s+up|software\s+caused\s+connection\s+abort|write:\s*operation\s+not\s+permitted|i\/o\s+timeout|context\s+deadline\s+exceeded|deadline\s+exceeded|broken\s+pipe|ACP\s*请求超时|已退出|进程未运行|stream\s+reading\s+error|network\s+issue|temporarily\s+unavailable|overloaded|resource\s+exhausted|\b429\b|\b500\b|\b502\b|\b503\b|\b504\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout|响应超过\s*\d+\s*秒无输出|连接可能已中断/i.test(msg);
+  return /ACP_STREAM_STALL|ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ENOTFOUND|ENETUNREACH|EHOSTUNREACH|network\s+is\s+unreachable|no\s+route\s+to\s+host|unexpected\s+eof|\beof\b|socket\s+hang\s+up|software\s+caused\s+connection\s+abort|write:\s*operation\s+not\s+permitted|operation\s+not\s+permitted|i\/o\s+timeout|tls\s+handshake\s+timeout|context\s+deadline\s+exceeded|deadline\s+exceeded|broken\s+pipe|use\s+of\s+closed\s+network\s+connection|connection\s+reset\s+by\s+peer|http2:|RST_STREAM|GOAWAY|PROTOCOL_ERROR|ENHANCE_YOUR_CALM|UND_ERR_(?:SOCKET|BODY_TIMEOUT|HEADERS_TIMEOUT|CONNECT_TIMEOUT)|premature\s+close|fetch\s+failed|error\s+sending\s+request|empty\s+reply\s+from\s+server|ACP\s*请求超时|已退出|进程未运行|stream\s+(?:reading\s+error|disconnected|closed|aborted|reset|interrupted)|network\s+(?:issue|error)|temporarily\s+unavailable|overloaded|resource\s+exhausted|\b429\b|\b500\b|\b502\b|\b503\b|\b504\b|\b529\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout|响应超过\s*\d+\s*秒无输出|连接可能已中断/i.test(msg);
 }
 
 export function formatAcpNetworkReason(raw) {
@@ -122,17 +136,20 @@ export function formatAcpNetworkReason(raw) {
   if (isAgyModelCatalogError(s)) return "后台断网导致模型配置未加载";
   if (/operation\s+not\s+permitted/i.test(s)) return "后台网络受限";
   if (/software\s+caused\s+connection\s+abort|ECONNABORTED/i.test(s)) return "网络连接被系统中断";
-  if (/unexpected\s+eof|\beof\b|stream\s+reading\s+error/i.test(s)) return "流式连接意外断开";
-  if (/ECONNRESET|socket\s+hang\s+up|broken\s+pipe/i.test(s)) return "远端重置连接";
-  if (/i\/o\s+timeout|deadline\s+exceeded|ETIMEDOUT|超时/i.test(s)) return "连接超时";
+  if (/http2:|RST_STREAM|GOAWAY|PROTOCOL_ERROR|ENHANCE_YOUR_CALM/i.test(s)) return "HTTP/2 流连接中断";
+  if (/unexpected\s+eof|\beof\b|stream\s+(?:reading\s+error|disconnected|closed)|UND_ERR_SOCKET|premature\s+close/i.test(s)) return "流式连接意外断开";
+  if (/ECONNRESET|socket\s+hang\s+up|broken\s+pipe|connection\s+reset/i.test(s)) return "远端重置连接";
+  if (/tls\s+handshake\s+timeout/i.test(s)) return "TLS 握手超时";
+  if (/i\/o\s+timeout|deadline\s+exceeded|ETIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT|超时/i.test(s)) return "连接超时";
   if (/ENOTFOUND|EAI_AGAIN|lookup\s+/i.test(s)) return "DNS 解析失败";
+  if (/ENETUNREACH|EHOSTUNREACH|network\s+is\s+unreachable|no\s+route\s+to\s+host/i.test(s)) return "网络不可达";
   if (/ACP_STREAM_STALL|无输出/i.test(s)) return "响应长时间无输出";
-  if (/\b429\b|rate\s*limit|resource\s+exhausted|overloaded/i.test(s)) return "服务端限流或繁忙";
+  if (/\b429\b|\b529\b|rate\s*limit|resource\s+exhausted|overloaded/i.test(s)) return "服务端限流或繁忙";
   if (/\b50[0234]\b|unavailable|bad\s+gateway/i.test(s)) return "服务端暂时不可用";
   return "网络波动";
 }
 
-const AGY_INTERNAL_RETRY_RE = /run\.go:\d+\]\s*Run:\s*attempt\s+(\d+)\s+failed\s*\((.+?)\),\s*retrying\s+in\s+([0-9.]+[a-z]+)/i;
+const AGY_INTERNAL_RETRY_RE = /(?:[a-zA-Z0-9_.-]+\.go:\d+\]\s*)?Run:\s*attempt\s+(\d+)\s+failed\s*\((.+?)\),\s*retrying\s+in\s+([0-9.]+(?:ms|µs|us|ns|s|m|h)+)/i;
 
 export function parseAgyInternalRetryLine(line) {
   const m = AGY_INTERNAL_RETRY_RE.exec(String(line || ""));
@@ -140,8 +157,9 @@ export function parseAgyInternalRetryLine(line) {
   const attempt = Number(m[1]) || 1;
   const reason = m[2].trim();
   const retryIn = m[3].trim();
-  const isSocketPermissionError = /operation\s+not\s+permitted|software\s+caused\s+connection\s+abort/i.test(reason);
-  return {attempt, reason, retryIn, isSocketPermissionError};
+  const isSocketPermissionError = /operation\s+not\s+permitted|software\s+caused\s+connection\s+abort|network\s+is\s+unreachable|no\s+route\s+to\s+host|no\s+such\s+host|\bEPERM\b|\bECONNABORTED\b|\bENETUNREACH\b|\bEHOSTUNREACH\b/i.test(reason);
+  const isStreamEof = isHttp2OrStreamEofError(reason);
+  return {attempt, reason, retryIn, isSocketPermissionError, isStreamEof};
 }
 
 export function computeRetryDelayMs(attemptIndex, baseDelays = [2000, 5000, 10000], jitterMs = 600) {
@@ -444,6 +462,7 @@ export class AcpDriver {
 
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", chunk => {
+      this.lastActivity = Date.now();
       this.stderrTail = (this.stderrTail + chunk).slice(-8192);
     });
     child.stdin.once("error", error => { this.failAll(error); this.close(); });
@@ -866,7 +885,7 @@ export class AcpDriver {
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 0;
     const stallTimeoutMs = options.stallTimeoutMs === 0
       ? 0
-      : (Number(options.stallTimeoutMs) > 0 ? Number(options.stallTimeoutMs) : 120_000);
+      : (Number(options.stallTimeoutMs) > 0 ? Number(options.stallTimeoutMs) : 300_000);
     const id = ++this.seq;
     return await new Promise((resolve, reject) => {
       const timer = timeoutMs > 0 ? setTimeout(() => {
@@ -917,9 +936,35 @@ export class AcpDriver {
     });
   }
 
-  async cancel(sessionId) {
+  async cancel(sessionId, {graceMs = 2500, recycleOnHang = false} = {}) {
     if (!this.child || this.closed) return;
     try { this.notify("session/cancel", {sessionId}); } catch {}
+    // 对齐原生生命周期（如 interruptClaudeTurn）：若 agy acp 在收到 session/cancel 后陷入内部退避睡眠未回传 session/prompt 响应，
+    // 在 graceMs 后后台兜底结束仍挂起的 prompt 请求，杜绝无限卡在推理状态。
+    const targetSession = String(sessionId || "");
+    const matchingPromptIds = [];
+    for (const [id, watcher] of this.promptWatchers.entries()) {
+      if (!targetSession || !watcher.sessionId || watcher.sessionId === targetSession) {
+        matchingPromptIds.push(id);
+      }
+    }
+    if (!matchingPromptIds.length || graceMs <= 0) return;
+    const timer = setTimeout(() => {
+      let forced = false;
+      for (const id of matchingPromptIds) {
+        const entry = this.pending.get(id);
+        if (!entry) continue;
+        this.pending.delete(id);
+        if (entry.timer) clearTimeout(entry.timer);
+        this.clearPromptWatcher(id);
+        forced = true;
+        entry.resolve({stopReason: "cancelled"});
+      }
+      if (forced && recycleOnHang && !this.closed) {
+        this.close();
+      }
+    }, graceMs);
+    timer.unref?.();
   }
 
   async setMode(sessionId, modeId) {
