@@ -1,0 +1,327 @@
+package com.galiais.agent.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.galiais.agent.GaliaisApplication
+import com.galiais.agent.engine.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+/** 仅在子会话（需返回父会话）或当前会话存在运行中子代理时显示顶部上下文条，普通空闲对话不常驻占屏。 */
+internal fun shouldShowDelegationNavigationBar(parent: ConversationKey?, activeRunsCount: Int): Boolean =
+    parent != null || activeRunsCount > 0
+
+/** 全局默认、会话覆盖和单次审批共用同一编辑器；保存不修改已运行的子代理。 */
+@Composable
+internal fun DelegationConfigSheet(
+    app: GaliaisApplication,
+    title: String,
+    initial: DelegationOverride,
+    parent: ConversationState? = null,
+    request: PendingRequest.Delegation? = null,
+    snapshot: DelegationApprovalSnapshot? = null,
+    onDismiss: () -> Unit,
+    onSave: (DelegationOverride, Boolean) -> Unit,
+) {
+    val settings by app.settings.state.collectAsState()
+    val runtime by app.runtime.snapshot.collectAsState()
+    val plugins by app.extensions.hostPlugins.collectAsState()
+    val hubStatuses by app.conversations.hub.statuses.collectAsState()
+    val pending by app.conversations.requests.collectAsState()
+    val available = remember(plugins, runtime, hubStatuses) { app.conversations.delegation.availableEngines() }
+    var agentId by rememberSaveable(request?.engine?.id, request?.requestId, parent?.summary?.key?.route) { mutableStateOf(initial.agentId) }
+    var providerId by rememberSaveable(request?.engine?.id, request?.requestId, parent?.summary?.key?.route) { mutableStateOf(initial.providerId) }
+    var model by rememberSaveable(request?.engine?.id, request?.requestId, parent?.summary?.key?.route) { mutableStateOf(initial.model.orEmpty()) }
+    var effort by rememberSaveable(request?.engine?.id, request?.requestId, parent?.summary?.key?.route) { mutableStateOf(initial.effort) }
+    var saveForSession by rememberSaveable(request?.engine?.id, request?.requestId, parent?.summary?.key?.route) { mutableStateOf(false) }
+    val resuming = request?.resumeSessionId != null
+    val from = parent?.summary?.key?.engine ?: request?.engine ?: EngineKind.CODEX
+    val cwd = request?.cwd ?: parent?.summary?.cwd ?: settings.defaultCwd
+    val draft = DelegationOverride(agentId, providerId, model.takeIf { it.isNotBlank() }, effort).normalized()
+    val preview = snapshot?.edited(draft) ?: resolveDelegationLaunchConfig(
+        from, parent, settings, cwd,
+        explicitTarget = agentId?.let(EngineKind::of), explicitProviderId = providerId,
+        explicitModel = draft.model, explicitEffort = effort, applyUserDefaults = false,
+    )
+    val target = preview.target
+    val hasTargetContext = parent != null || agentId != null
+    var refresh by remember { mutableIntStateOf(0) }
+    var models by remember(target, preview.providerId, runtime.ready, refresh) { mutableStateOf<List<ModelOption>>(emptyList()) }
+    var loading by remember(target, preview.providerId, runtime.ready, refresh) { mutableStateOf(true) }
+    var catalogError by remember(target, preview.providerId, runtime.ready, refresh) { mutableStateOf<String?>(null) }
+    LaunchedEffect(hasTargetContext, target, preview.providerId, runtime.ready, settings.providers, refresh) {
+        catalogError = null
+        models = emptyList()
+        loading = hasTargetContext
+        if (!hasTargetContext) return@LaunchedEffect
+        try {
+            models = app.conversations.modelsForEngine(target, preview.providerId)
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) { catalogError = error.message ?: "模型列表读取失败" }
+        finally { loading = false }
+    }
+    val capability = models.selectedModel(preview.model)
+    val efforts = capability?.reasoningEfforts() ?: REASONING_EFFORT_VALUES
+    val providerError = if (hasTargetContext) validateDelegationProvider(settings, target, preview.providerId) else null
+    val effortError = if (!loading && preview.effort != null && capability != null && preview.effort !in efforts)
+        "实际推理强度 ${preview.effort} 不受所选模型支持，请重新选择" else null
+    val modelError = if (model.trim().length > 120) "模型 ID 不能超过 120 个字符" else null
+    val unavailable = hasTargetContext && available.none { it == target }
+    val stillPending = request == null || pending.any { it.engine == request.engine && it.requestId == request.requestId }
+    LaunchedEffect(stillPending) { if (!stillPending) onDismiss() }
+    GaliaisSheetScaffold(
+        title = title, onDismiss = onDismiss,
+        footer = {
+            PrimaryPillButton(if (request == null) "保存配置" else "按此配置允许", onClick = { onSave(draft, saveForSession) },
+                enabled = stillPending && !unavailable && providerError == null && effortError == null && modelError == null,
+                modifier = Modifier.fillMaxWidth())
+        },
+    ) {
+            Text(
+                if (resuming) "续跑保留子会话上下文，不能切换 Agent 或服务商；可调整模型和推理强度。"
+                else "未指定的参数继承父会话；跨 Agent 时使用目标默认配置。会话配置整组替换全局默认，单次指定再覆盖所选配置。仅影响新的委派。",
+                style = MaterialTheme.typography.bodySmall, color = G.inkMuted,
+            )
+            SectionLabel("Agent")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!resuming) SelectableChip("继承父会话", agentId == null, onClick = {
+                    agentId = null; providerId = null; model = ""; effort = null
+                }, role = Role.RadioButton)
+                available.forEach { engine ->
+                    SelectableChip(engine.label, agentId == engine.id, onClick = {
+                        if (agentId != engine.id) { agentId = engine.id; providerId = null; model = ""; effort = null }
+                    }, enabled = !resuming || engine == request.target, role = Role.RadioButton)
+                }
+            }
+            if (unavailable) Text("所选 Agent 不可用：$agentId，请重新选择。", color = G.danger, style = MaterialTheme.typography.bodySmall)
+            SectionLabel("服务商")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val choices = listOf(null to "继承 / 目标默认", "" to "官方服务商") + settings.allSelectableProviders()
+                    .filter { it.enabled && (!hasTargetContext || it.supportsDelegationAgent(target.id)) }.map { it.id to it.name }
+                choices.forEach { (id, label) ->
+                    SelectableChip(label, providerId == id, onClick = {
+                        if (providerId != id) { providerId = id; model = ""; effort = null }
+                    }, enabled = !resuming || id == request.providerId, role = Role.RadioButton)
+                }
+            }
+            SectionLabel("模型")
+            OutlinedTextField(
+                value = model, onValueChange = { model = it; effort = null },
+                isError = modelError != null,
+                label = { Text("模型 ID（留空继承 / 目标默认）") }, singleLine = true,
+                shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
+            )
+            if (hasTargetContext) {
+                if (loading) Text("正在读取模型…", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+                else if (models.isEmpty()) {
+                    Text(catalogError ?: "暂无模型列表；可手动输入模型 ID，实际能力在启动时校验。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+                    SecondaryPillButton("刷新模型", onClick = { refresh++ })
+                }
+                val matches = models.filter { model.isBlank() || it.id.contains(model, true) || it.label.contains(model, true) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    matches.take(12).forEach { option ->
+                        SelectableChip(option.label, model == option.id, onClick = { model = option.id; effort = null }, role = Role.RadioButton)
+                    }
+                }
+                if (matches.size > 12) Text("输入模型名称筛选其余 ${matches.size - 12} 项。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+            } else Text("选择 Agent 后可读取模型列表；也可留空，按实际父会话继承。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+            SectionLabel("推理强度")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SelectableChip("继承 / 自动", effort == null, onClick = { effort = null }, role = Role.RadioButton)
+                efforts.forEach { value ->
+                    SelectableChip(effortLabel(value), effort == value, onClick = { effort = value }, role = Role.RadioButton)
+                }
+            }
+            if (hasTargetContext) {
+                val route = listOfNotNull(
+                    preview.target.label,
+                    preview.providerId?.let { if (it.isEmpty()) "官方服务商" else settings.provider(it)?.name ?: "服务商不可用" },
+                    preview.model ?: "引擎默认模型",
+                    preview.effort?.let(::effortLabel) ?: "模型默认强度",
+                ).joinToString(" · ")
+                Text("实际执行：$route", style = MaterialTheme.typography.bodySmall, color = G.ink)
+            } else Text(formatDelegationRouteSummary(draft, settings), style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            listOfNotNull(providerError, effortError, modelError).forEach { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+            if (request != null) {
+                Text("工作目录：$cwd", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                if (target == EngineKind.CLAUDE) Text(
+                    "允许即信任此工作目录。Claude 项目配置和钩子可能执行命令；仅批准你信任的项目。",
+                    style = MaterialTheme.typography.bodySmall, color = G.warning,
+                )
+                if (!resuming) SettingsToggleRow("记为本会话配置", "本次连接内有效；仅记住路由，不自动批准后续请求。", saveForSession, { saveForSession = it })
+            }
+            if (!resuming) SecondaryPillButton("全部继承父会话", onClick = { agentId = null; providerId = null; model = ""; effort = null })
+    }
+}
+
+@Composable
+fun DelegationApprovalSheet(app: GaliaisApplication, request: PendingRequest.Delegation, onDismiss: () -> Unit) {
+    val snapshot = app.conversations.delegation.approvalSnapshot(request)
+    if (snapshot == null) {
+        LaunchedEffect(request) { onDismiss() }
+        return
+    }
+    DelegationConfigSheet(
+        app, "调整子代理并批准", DelegationOverride(request.target.id, request.providerId, request.model, request.effort),
+        parent = snapshot.parent, request = request, snapshot = snapshot, onDismiss = onDismiss,
+    ) { override, save ->
+        app.conversations.resolve(request, Decision.AllowDelegation(
+            target = override.agentId?.let(EngineKind::of),
+            providerId = override.providerId, model = override.model, effort = override.effort,
+            saveAsSessionOverride = save,
+        ))
+        onDismiss()
+    }
+}
+
+/** 仅在子会话返回父会话或存在运行中子代理时显示的轻量上下文导航条；进入子会话不重启正在执行的轮次。 */
+@Composable
+fun DelegationNavigationBar(
+    parent: ConversationKey?,
+    runs: List<ActiveDelegationInfo>,
+    summary: String,
+    onOpenParent: (ConversationKey) -> Unit,
+    onManage: () -> Unit,
+) {
+    val awaiting = parent == null && runs.any { it.awaitingApproval }
+    val stripBg = when {
+        awaiting -> G.warningTint
+        D.material -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> G.surfaceSubtle
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Surface(color = stripBg, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 38.dp)
+                    .clickable(role = Role.Button) { if (parent != null) onOpenParent(parent) else onManage() }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (parent == null) {
+                    if (awaiting) {
+                        Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.warning, modifier = Modifier.size(13.5.dp))
+                    } else if (runs.isNotEmpty()) {
+                        PulsingDot(G.accent, size = 6.dp)
+                    }
+                }
+                Text(
+                    text = if (parent != null) "← 返回父会话" else "子代理${if (runs.isNotEmpty()) " · ${runs.size} 运行中" else ""}",
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (awaiting) G.warning else G.accent,
+                )
+                val trailingText = when {
+                    parent != null -> parent.engine.label
+                    awaiting -> "有子代理等待确认 →"
+                    else -> summary
+                }
+                if (trailingText.isNotBlank()) {
+                    Text(
+                        text = trailingText,
+                        modifier = Modifier.widthIn(max = 180.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.End,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (awaiting) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (awaiting) G.warning else G.inkMuted,
+                    )
+                }
+            }
+        }
+        Hairline()
+    }
+}
+
+@Composable
+fun DelegationsSheet(
+    app: GaliaisApplication,
+    parentKey: ConversationKey,
+    onOpenConversation: (ConversationKey) -> Unit,
+    onOpenNative: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val settings by app.settings.state.collectAsState()
+    val all by app.conversations.conversations.collectAsState()
+    val active by app.conversations.delegation.activeDelegations.collectAsState()
+    val overrides by app.conversations.delegation.sessionOverrides.collectAsState()
+    val parent = all[parentKey]
+    val runs = active.filter { it.parent == parentKey }
+    val children = all.values.filter { it.summary.parent == parentKey && runs.none { run -> run.child == it.summary.key } }
+        .sortedByDescending { it.summary.updatedAt }
+    var edit by remember(parentKey) { mutableStateOf(false) }
+    val now by produceState(System.currentTimeMillis(), runs.isNotEmpty()) {
+        while (runs.isNotEmpty()) { value = System.currentTimeMillis(); delay(1000) }
+    }
+    if (edit) {
+        DelegationConfigSheet(app, "本会话子代理配置", overrides[parentKey] ?: settings.delegationDefaults(), parent,
+            onDismiss = { edit = false }, onSave = { override, _ ->
+                app.conversations.delegation.setSessionOverride(parentKey, override); edit = false
+            })
+        return
+    }
+    GaliaisSheet(onDismissRequest = onDismiss) {
+        LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Text("子代理", style = MaterialTheme.typography.titleLarge, color = G.ink)
+                Text("可随时进入运行中的子会话查看进度、处理审批，再返回父会话。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            }
+            if (parent?.summary?.parent == null) item {
+                CrispCard {
+                    Text(if (overrides.containsKey(parentKey)) "本会话配置" else "跟随全局默认", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text(formatDelegationRouteSummary(overrides[parentKey], settings, parentKey.engine, parent?.model), style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryPillButton("选择 Agent / 模型", onClick = { edit = true })
+                        if (overrides.containsKey(parentKey)) SecondaryPillButton("跟随全局默认", onClick = { app.conversations.delegation.setSessionOverride(parentKey, null) })
+                    }
+                }
+            }
+            if (!settings.delegationEnabled) item { Text("委派已关闭，可在「工作区与会话」设置中启用。", color = G.warning, style = MaterialTheme.typography.bodySmall) }
+            if (runs.isNotEmpty()) item { SectionLabel("运行中 · ${runs.size}") }
+            items(runs, key = { "run-${it.itemId}" }) { run ->
+                CrispCard {
+                    Text(run.description ?: run.task.take(100), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text(listOfNotNull(run.target.label, run.model, run.effort, formatDelegationDuration(now - run.startedAtMs)).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(run.liveActivity ?: "正在处理任务", style = MaterialTheme.typography.bodySmall, color = if (run.awaitingApproval) G.warning else G.ink)
+                    Text("工具 ${run.toolCount} · 文件 ${run.fileEditCount}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryPillButton(if (run.awaitingApproval) "进入并处理审批" else if (run.child == null) "正在创建…" else "进入子会话",
+                            enabled = run.child != null, onClick = { run.child?.let { onDismiss(); onOpenConversation(it) } })
+                        SecondaryPillButton("取消此任务", danger = true, onClick = { app.conversations.cancelDelegation(parentKey, run.itemId) })
+                    }
+                }
+            }
+            if (children.isNotEmpty()) item { SectionLabel("子会话记录 · ${children.size}") }
+            items(children, key = { "child-${it.summary.key.route}" }) { child ->
+                CrispCard(onClick = { onDismiss(); onOpenConversation(child.summary.key) }) {
+                    Text(child.summary.title, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text(listOfNotNull(child.summary.key.engine.label, child.model, if (child.running) "运行中" else "查看记录 →").joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                }
+            }
+            if (runs.isEmpty() && children.isEmpty()) item {
+                Text("尚无委派记录。让 Agent 将独立子任务交给子代理后，进度会出现在这里。", color = G.inkMuted, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (parentKey.engine == EngineKind.CLAUDE) item { SecondaryPillButton("Claude 原生子代理记录", onClick = { onDismiss(); onOpenNative() }) }
+            item { SecondaryPillButton("关闭", onClick = onDismiss) }
+        }
+    }
+}
