@@ -40,9 +40,12 @@ import {
   formatAcpNetworkReason,
   parseAgyInternalRetryLine,
   filterDuplicateAcpMcpServers,
+  computeStallTimeoutMs,
+  isHttp2OrStreamEofError,
   computeUnifiedDiff,
   buildPerStepUsageRecords,
 } from "../runtime/acp-driver.mjs";
+import {createStreamIdleHeartbeat} from "../runtime/provider-connection.mjs";
 import {CliBridgeDriver} from "../runtime/cli-bridge-driver.mjs";
 import {createDevToolsHub} from "../runtime/dev-tools-hub.mjs";
 import {PluginKernel, validatePluginManifest, negotiateCapabilities, validateSduiTree, startPluginControlServer} from "../runtime/plugin-kernel.mjs";
@@ -824,6 +827,35 @@ async function testDevToolsAndDelegateMcp() {
   }) + "\n");
   const badResume = await waitMcp(6);
   assert.ok(badResume.error && /Invalid resume_session_id/.test(badResume.error.message));
+
+  // 省略 Agent / inherit / self 必须交由父会话解析，不能偷偷路由到 Codex。
+  assert.deepEqual(listRes.result.tools.find(t => t.name === "delegate_to_agent").inputSchema.required, ["task"]);
+  let nextId = 20;
+  for (const agent_id of [undefined, "inherit", " SELF ", ""]) {
+    const id = nextId++;
+    mcp.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method: "tools/call",
+      params: {name: "delegate_to_agent", arguments: {agent_id, task: "Inherited route", effort: "ultra"}}}) + "\n");
+    const result = await waitMcp(id);
+    assert.equal(result.result.isError, false);
+    assert.equal(capturedCalls.at(-1).targetAgent, "");
+    assert.equal(capturedCalls.at(-1).effort, "ultra");
+  }
+  const codexId = nextId++;
+  mcp.stdin.write(JSON.stringify({jsonrpc: "2.0", id: codexId, method: "tools/call",
+    params: {name: "delegate_to_codex", arguments: {task: "Explicit convenience route", model: "test-model", effort: "none"}}}) + "\n");
+  await waitMcp(codexId);
+  assert.equal(capturedCalls.at(-1).targetAgent, "codex");
+  assert.equal(capturedCalls.at(-1).model, "test-model");
+  assert.equal(capturedCalls.at(-1).effort, "none");
+  const validCallCount = capturedCalls.length;
+  for (const agent_id of [42, {}, "../bad", "a".repeat(49)]) {
+    const id = nextId++;
+    mcp.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method: "tools/call",
+      params: {name: "delegate_to_agent", arguments: {agent_id, task: "Must not forward"}}}) + "\n");
+    const result = await waitMcp(id);
+    assert.match(result.error.message, /Invalid agent_id/);
+    assert.equal(capturedCalls.length, validCallCount);
+  }
 
   // 验证无默认委派超时源码契约（delegate-mcp / agent-hub / DelegationCoordinator）
   const delMcpSrc = fs.readFileSync(path.join(rootDir, "runtime", "delegate-mcp.mjs"), "utf8");
@@ -2810,9 +2842,56 @@ async function testClaudeFixesAndSelfBuildDefaultOff() {
     await assert.rejects(() => k2.manageSelfBuild({action: "bootstrap", source: "agent"}), /用户手动触发/);
     await assert.rejects(() => k2.manageSelfBuild({action: "rollback", source: "agent", confirmRollback: true}), /用户手动触发/);
 
-    // 允许 Agent 安装但缺少 confirmInstall=true 仍拦截
+    // 允许 Agent 安装但缺少 confirmInstall=true 仍拦截（默认 installConfirmMode=dialog）
     await k2.saveSelfBuildConfig({allowAgentApply: true});
+    assert.equal((await k2.getSelfBuildConfig()).installConfirmMode, "dialog");
     await assert.rejects(() => k2.manageSelfBuild({action: "apply", source: "agent", apkPath: "/tmp/a.apk", confirmInstall: false}), /confirmInstall: true/);
+
+    // 显式开启 auto 模式后，apply 免 confirmInstall 拦截并直接转发给宿主安装校验（requireConfirmation=false）
+    await k2.saveSelfBuildConfig({installConfirmMode: "auto"});
+    assert.equal((await k2.getSelfBuildConfig()).installConfirmMode, "auto");
+    const fakeApk = path.join(sbHome, "candidate.apk");
+    fs.writeFileSync(fakeApk, "apk-bytes");
+    let capturedOpts = null;
+    const autoApplied = await k2.manageSelfBuild({
+      action: "apply",
+      source: "agent",
+      apkPath: fakeApk,
+      confirmInstall: false,
+      onHostInstallApk: async (apk, opts) => { capturedOpts = {apk, opts}; return {ok: true, mode: "watchdog"}; },
+    });
+    assert.equal(autoApplied.ok, true);
+    assert.equal(capturedOpts?.opts?.requireConfirmation, false);
+
+    // dialog 模式下传入 confirmInstall=true 应向宿主传递 requireConfirmation=true 且 agent 来源传递 deferUntilIdle=true
+    await k2.saveSelfBuildConfig({installConfirmMode: "dialog"});
+    capturedOpts = null;
+    await k2.manageSelfBuild({
+      action: "apply",
+      source: "agent",
+      apkPath: fakeApk,
+      confirmInstall: true,
+      onHostInstallApk: async (apk, opts) => { capturedOpts = {apk, opts}; return {ok: true, deferred: true}; },
+    });
+    assert.equal(capturedOpts?.opts?.requireConfirmation, true);
+    assert.equal(capturedOpts?.opts?.deferUntilIdle, true);
+
+    // ui 来源手动点击安装不应延迟等待 Agent 空闲
+    capturedOpts = null;
+    await k2.manageSelfBuild({
+      action: "apply",
+      source: "ui",
+      apkPath: fakeApk,
+      confirmInstall: true,
+      onHostInstallApk: async (apk, opts) => { capturedOpts = {apk, opts}; return {ok: true, mode: "watchdog"}; },
+    });
+    assert.equal(capturedOpts?.opts?.deferUntilIdle, false);
+
+    // build_and_apply 与 Gradle 热守护进程契约检查
+    const mcpSrc = fs.readFileSync(path.join(rootDir, "runtime", "plugin-mcp.mjs"), "utf8");
+    assert.ok(mcpSrc.includes('"build_and_apply"'), "solbraid_self_build MCP schema must support build_and_apply");
+    const selfBuildScript = fs.readFileSync(path.join(rootDir, "runtime", "self-build-apk.sh"), "utf8");
+    assert.ok(selfBuildScript.includes("org.gradle.daemon.idletimeout=300000"), "self-build-apk.sh must enable auto-expiring Gradle daemon");
   } finally {
     fs.rmSync(sbHome, {recursive: true, force: true});
   }
@@ -2874,14 +2953,23 @@ async function testAntigravityResilienceAndWatchdog() {
   assert.equal(formatAcpNetworkReason("write udp 198.18.0.1->1.1.1.1:53: write: operation not permitted"), "后台网络受限");
   assert.equal(formatAcpNetworkReason("stream reading error: unexpected EOF"), "流式连接意外断开");
 
-  // 3. 解析真实 agy 底层重试日志行
+  // 3. 解析真实 agy 底层重试日志行（覆盖 run.go 与 1.5.21+ machine_generate.go 等全部源文件前缀）
   const p1 = parseAgyInternalRetryLine("I1125 14:50:13.644948 4826 run.go:308] Run: attempt 2 failed (stream reading error: unexpected EOF), retrying in 5.783761838s");
   assert.equal(p1?.attempt, 2);
   assert.equal(p1?.reason, "stream reading error: unexpected EOF");
   assert.equal(p1?.isSocketPermissionError, false);
+  assert.equal(p1?.isStreamEof, true);
   const p2 = parseAgyInternalRetryLine("I1125 13:37:44.231986 3823 run.go:308] Run: attempt 3 failed (request failed: write: operation not permitted), retrying in 8s");
   assert.equal(p2?.attempt, 3);
   assert.equal(p2?.isSocketPermissionError, true);
+  const p3 = parseAgyInternalRetryLine("I1204 03:02:00.163467     335 machine_generate.go:596] Run: attempt 1 failed (stream reading error: unexpected EOF), retrying in 4s");
+  assert.equal(p3?.attempt, 1);
+  assert.equal(p3?.reason, "stream reading error: unexpected EOF");
+  assert.equal(p3?.retryIn, "4s");
+  assert.equal(p3?.isStreamEof, true);
+  const p4 = parseAgyInternalRetryLine("I1204 03:03:34.509245     335 machine_generate.go:596] Run: attempt 2 failed (stream reading error: unexpected EOF), retrying in 7.657393677s");
+  assert.equal(p4?.attempt, 2);
+  assert.equal(p4?.isStreamEof, true);
 
   // 4. 去重 Antigravity 全局 mcp_config.json 已注册的 MCP 服务
   const deduped = filterDuplicateAcpMcpServers(
@@ -2974,7 +3062,50 @@ async function testAntigravityResilienceAndWatchdog() {
     busyDrv.close();
   }
 
-  // 7. agent-hub 关键桌面级抗断网与去重契约校验
+  // 7. agent-hub / gateway / guest-mux / claude-host 全链路抗网络波动与 HTTP/1.1 回退契约校验
+  assert.equal(computeStallTimeoutMs(null), 300_000);
+  assert.equal(computeStallTimeoutMs("medium"), 300_000);
+  assert.equal(computeStallTimeoutMs("high"), 360_000);
+  assert.equal(computeStallTimeoutMs("xhigh"), 360_000);
+  assert.equal(computeStallTimeoutMs("ultra"), 360_000);
+
+  assert.equal(isHttp2OrStreamEofError("stream reading error: unexpected EOF"), true);
+  assert.equal(isHttp2OrStreamEofError("http2: client connection lost"), true);
+  assert.equal(isHttp2OrStreamEofError("received GOAWAY frame ENHANCE_YOUR_CALM"), true);
+  assert.equal(isHttp2OrStreamEofError("RST_STREAM error"), true);
+  assert.equal(isHttp2OrStreamEofError("UND_ERR_SOCKET premature close"), true);
+  assert.equal(isHttp2OrStreamEofError("operation not permitted"), false);
+  assert.equal(isHttp2OrStreamEofError("HTTP 401 unauthorized"), false);
+
+  assert.equal(isRetryableAcpError(new Error("http2: received GOAWAY")), true);
+  assert.equal(isRetryableAcpError(new Error("TLS handshake timeout")), true);
+  assert.equal(isRetryableAcpError(new Error("UND_ERR_HEADERS_TIMEOUT")), true);
+  assert.equal(isRetryableAcpError(new Error("HTTP 529 overloaded")), true);
+  assert.equal(isRetryableAcpError(new Error("connect: network is unreachable")), true);
+  assert.equal(formatAcpNetworkReason("http2: received GOAWAY"), "HTTP/2 流连接中断");
+  assert.equal(formatAcpNetworkReason("HTTP 529 overloaded"), "服务端限流或繁忙");
+
+  // 8. SSE 空闲心跳边界安全测试：绝不在半截 SSE 帧中间插入心跳，仅在完整 \n\n 边界后写入
+  {
+    const chunks = [];
+    const mockRes = {
+      headersSent: true,
+      writableEnded: false,
+      destroyed: false,
+      once() {},
+      off() {},
+      write(chunk) { chunks.push(chunk); return true; },
+    };
+    const hb = createStreamIdleHeartbeat(mockRes, {intervalMs: 40, payload: ": keepalive\n\n"});
+    hb.touch("data: {\"partial\":");
+    await new Promise(r => setTimeout(r, 95));
+    assert.equal(chunks.length, 0, "Heartbeat must NOT inject inside an incomplete SSE frame");
+    hb.touch("1}\n\n");
+    await new Promise(r => setTimeout(r, 95));
+    hb.stop();
+    assert.ok(chunks.length >= 1 && chunks.every(c => c === ": keepalive\n\n"), "Heartbeat must fire after clean SSE frame boundary");
+  }
+
   const hubSrc = fs.readFileSync(path.join(rootDir, "runtime", "agent-hub.mjs"), "utf8");
   assert.ok(hubSrc.includes('"--disable-telemetry"'), "agent-hub must disable agy telemetry spam");
   assert.ok(hubSrc.includes('"--gemini-dir"'), "agent-hub must pass absolute --gemini-dir to agy acp");
@@ -2982,6 +3113,24 @@ async function testAntigravityResilienceAndWatchdog() {
   assert.ok(hubSrc.includes("startAgyLogMonitor"), "agent-hub must monitor agy internal retry loops");
   assert.ok(hubSrc.includes("filterDuplicateAcpMcpServers"), "agent-hub must deduplicate Antigravity global MCP servers");
   assert.ok(hubSrc.includes('kind: "turn-retry"'), "agent-hub must notify turn-retry on transient network failures");
+  assert.ok(hubSrc.includes("sessionForceHttp1"), "agent-hub must track sticky HTTP/1.1 fallback per session");
+  assert.ok(hubSrc.includes("http2client=0"), "agent-hub must support Go GODEBUG=http2client=0 fallback on HTTP/2 EOF");
+  assert.ok(hubSrc.includes("touchPromptWatchers"), "agent-hub must reset stall watchdogs on live agy log activity");
+
+  const gwSrc = fs.readFileSync(path.join(rootDir, "runtime", "provider-gateway.mjs"), "utf8");
+  assert.ok(gwSrc.includes("server.requestTimeout = 0"), "provider-gateway must disable Node 5-min requestTimeout");
+  assert.ok(gwSrc.includes("server.headersTimeout = 0"), "provider-gateway must disable Node headersTimeout");
+  assert.ok(gwSrc.includes("tuneUpstreamSocket"), "provider-gateway must enable TCP keepalive on upstream sockets");
+  assert.ok(gwSrc.includes("directHttpFetch"), "provider-gateway must use directHttpFetch with keepalive & preferIpv4");
+  assert.ok(gwSrc.includes("createStreamIdleHeartbeat"), "provider-gateway must send SSE keepalive heartbeats");
+  assert.ok(gwSrc.includes('"network/reset"'), "provider-gateway must expose network/reset RPC");
+
+  const muxSrc = fs.readFileSync(path.join(rootDir, "runtime", "guest-mux.mjs"), "utf8");
+  assert.ok(muxSrc.includes("readDownloadNetwork") && muxSrc.includes("downloadEnvironment"), "guest-mux must inject download-network proxy env into all daemons");
+
+  const claudeHostSrc = fs.readFileSync(path.join(rootDir, "runtime", "claude-host.mjs"), "utf8");
+  assert.ok(claudeHostSrc.includes("readDownloadNetwork") && claudeHostSrc.includes("downloadEnvironment"), "claude-host must apply download-network proxy env");
+  assert.ok(claudeHostSrc.includes("API_TIMEOUT_MS") && claudeHostSrc.includes("CLAUDE_CODE_MAX_RETRIES"), "claude-host must configure safe default timeout and retries");
 }
 
 async function testDiffCompactCacheAndPerStepUsage() {
@@ -4438,6 +4587,15 @@ async function testThreeAgentProtocolParity() {
     "agy/doctor",
     "agy/authLogout",
     "agy/authenticate",
+    "sessions/telemetry",
+    "accounts/list",
+    "accounts/prepareAdd",
+    "accounts/completeAdd",
+    "accounts/rollbackAdd",
+    "accounts/switch",
+    "accounts/quotaRefresh",
+    "agyRouter/getConfig",
+    "agyRouter/updateConfig",
   ]) {
     assert.ok(hubSrc.includes(`case "${method}":`), `agent-hub missing RPC ${method}`);
   }
@@ -4461,6 +4619,131 @@ async function testThreeAgentProtocolParity() {
     assert.ok(blocks[0].resource.text.includes("answer = 42"));
   } finally {
     fs.rmSync(tmpRoot, {recursive: true, force: true});
+  }
+}
+
+async function testAccountPoolHiddenRouterAndSessionTelemetry() {
+  const {AccountPoolStore, normalizeRateLimitWindow} = await import(pathToFileURL(path.join(rootDir, "runtime", "account-pool.mjs")).href);
+  const {AgyHiddenModelRouter, resolveHiddenModelSpec} = await import(pathToFileURL(path.join(rootDir, "runtime", "agy-hidden-router.mjs")).href);
+  const {readCodexSessionTelemetry, readClaudeSessionTelemetry, reconcileSessionTelemetryToLedger} = await import(pathToFileURL(path.join(rootDir, "runtime", "session-telemetry.mjs")).href);
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "galiais-acct-router-"));
+  try {
+    // 1. AccountPoolStore multi-account switch & anti-cross-account check
+    const store = new AccountPoolStore({home: tmpHome});
+    const agyAuthDir = path.join(tmpHome, ".gemini", "antigravity");
+    fs.mkdirSync(agyAuthDir, {recursive: true});
+    fs.writeFileSync(path.join(agyAuthDir, "oauth_creds.json"), JSON.stringify({
+      email: "alice@example.com",
+      refresh_token: "rt_alice_123456",
+      access_token: "at_alice_1",
+    }), "utf8");
+    const rec1 = store.reconcileAgent("antigravity");
+    assert.equal(rec1.activeKey, "alice@example.com");
+    assert.equal(rec1.accounts.length, 1);
+
+    // Prepare add expecting bob@example.com, but live has wrong email -> anti-cross-account block
+    store.prepareAdd("antigravity", {expectedEmail: "bob@example.com", clearLive: true});
+    assert.equal(fs.existsSync(path.join(agyAuthDir, "oauth_creds.json")), false);
+    fs.writeFileSync(path.join(agyAuthDir, "oauth_creds.json"), JSON.stringify({
+      email: "charlie@example.com",
+      refresh_token: "rt_charlie_999",
+    }), "utf8");
+    const blocked = store.completeAdd("antigravity");
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.crossAccountBlocked, true);
+
+    // Rollback restores Alice
+    const rolled = store.rollbackAdd("antigravity");
+    assert.equal(rolled.ok, true);
+    assert.equal(rolled.pool.live.email, "alice@example.com");
+
+    // Add Bob properly and switch back and forth
+    store.prepareAdd("antigravity", {expectedEmail: "bob@example.com", clearLive: true});
+    fs.writeFileSync(path.join(agyAuthDir, "oauth_creds.json"), JSON.stringify({
+      email: "bob@example.com",
+      refresh_token: "rt_bob_777",
+    }), "utf8");
+    const addedBob = store.completeAdd("antigravity", {alias: "Bob Work"});
+    assert.equal(addedBob.ok, true);
+    assert.equal(addedBob.pool.activeKey, "bob@example.com");
+    assert.equal(addedBob.pool.accounts.length, 2);
+
+    const switchedAlice = store.switchAccount("antigravity", "alice@example.com");
+    assert.equal(switchedAlice.ok, true);
+    assert.equal(switchedAlice.pool.live.email, "alice@example.com");
+
+    // 2. AgyHiddenModelRouter spec resolution & body adaptation
+    assert.equal(resolveHiddenModelSpec("gemini-4-argon")?.placeholderId, "MODEL_PLACEHOLDER_M29");
+    assert.equal(resolveHiddenModelSpec("claude-opus-5-5-thinking")?.placeholderId, "MODEL_PLACEHOLDER_M47");
+    const router = new AgyHiddenModelRouter({home: tmpHome});
+    const adapted = router._adaptGenerateBody(Buffer.from(JSON.stringify({
+      model: "gemini-4-argon",
+      request: {model: "gemini-4-argon", generationConfig: {thinkingConfig: {thinkingBudget: 16384}}},
+    })), router.getConfig());
+    const adaptedJson = JSON.parse(adapted.buf.toString("utf8"));
+    assert.equal(adaptedJson.model, "MODEL_PLACEHOLDER_M29");
+    assert.equal(adaptedJson.request.model, "MODEL_PLACEHOLDER_M29");
+    assert.equal(adaptedJson.request.generationConfig.thinkingConfig.includeThoughts, true);
+    assert.equal(adaptedJson.request.generationConfig.thinkingConfig.thinkingLevel, "high");
+    assert.equal(adaptedJson.request.generationConfig.thinkingConfig.thinkingBudget, undefined);
+
+    // 3. Codex & Claude session telemetry restoration + dedupe reconciliation
+    const codexSessDir = path.join(tmpHome, ".codex", "sessions", "2026", "12", "04");
+    fs.mkdirSync(codexSessDir, {recursive: true});
+    const codexSid = "019c0000-1111-7222-8333-444455556666";
+    fs.writeFileSync(path.join(codexSessDir, `rollout-2026-12-04-${codexSid}.jsonl`), [
+      JSON.stringify({timestamp: "2026-12-04T03:00:00Z", type: "turn_context", payload: {model: "gpt-5.4"}}),
+      JSON.stringify({
+        timestamp: "2026-12-04T03:00:05Z",
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            model_context_window: 272000,
+            last_token_usage: {input_tokens: 12000, cached_input_tokens: 8000, output_tokens: 500, reasoning_output_tokens: 200, total_tokens: 12500},
+            total_token_usage: {input_tokens: 12000, cached_input_tokens: 8000, output_tokens: 500, reasoning_output_tokens: 200, total_tokens: 12500},
+          },
+          rate_limits: {primary: {used_percent: 24, resets_at: "2026-12-04T08:00:00Z"}, secondary: {used_percent: 12}},
+        },
+      }),
+    ].join("\n") + "\n", "utf8");
+    const codexTelem = await readCodexSessionTelemetry(codexSid, {home: tmpHome});
+    assert.equal(codexTelem.contextUsed, 12500);
+    assert.equal(codexTelem.contextWindow, 272000);
+    assert.equal(codexTelem.stepCount, 1);
+    const normRl = normalizeRateLimitWindow(codexTelem.rateLimits, "codex");
+    assert.equal(normRl.fiveHourUsedPercent, 24);
+    assert.equal(normRl.weeklyUsedPercent, 12);
+
+    const claudeProjDir = path.join(tmpHome, ".claude", "projects", "test-ws");
+    fs.mkdirSync(claudeProjDir, {recursive: true});
+    const claudeSid = "claude-sess-998877";
+    fs.writeFileSync(path.join(claudeProjDir, `${claudeSid}.jsonl`), [
+      JSON.stringify({
+        timestamp: "2026-12-04T03:01:00Z",
+        message: {
+          id: "msg_01ABC",
+          role: "assistant",
+          model: "claude-sonnet-4-6",
+          usage: {input_tokens: 2000, cache_read_input_tokens: 10000, cache_creation_input_tokens: 500, output_tokens: 600},
+        },
+      }),
+    ].join("\n") + "\n", "utf8");
+    const claudeTelem = await readClaudeSessionTelemetry(claudeSid, {home: tmpHome});
+    assert.equal(claudeTelem.contextUsed, 13100);
+    assert.equal(claudeTelem.stepCount, 1);
+    const recorded = [];
+    await reconcileSessionTelemetryToLedger({
+      agentId: "claude",
+      sessionId: claudeSid,
+      home: tmpHome,
+      recordUsageEvent: ev => { recorded.push(ev); },
+    });
+    assert.equal(recorded.length, 1);
+    assert.equal(recorded[0].dedupeKey, `claude:${claudeSid}:msg:msg_01ABC`);
+  } finally {
+    fs.rmSync(tmpHome, {recursive: true, force: true});
   }
 }
 
@@ -4504,6 +4787,7 @@ await test14AuditIssuesRegression();
 await testClaudeFixesAndSelfBuildDefaultOff();
 await testEditAndResendRuntimeContracts();
 await testThreeAgentProtocolParity();
+await testAccountPoolHiddenRouterAndSessionTelemetry();
 const {testLongTurnLifecycle} = await import("./test-long-turn-lifecycle.mjs");
 await testLongTurnLifecycle();
 console.log("ALL_SELF_TESTS_PASSED");

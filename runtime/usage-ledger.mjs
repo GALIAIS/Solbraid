@@ -1,4 +1,4 @@
-// Solbraid 用量账本引擎（对齐 Magpie internal/usage）：
+// Solbraid 用量账本引擎：
 // 以只追加 JSONL (~/.galiais/usage/ledger.jsonl) 记录网关与直连 CLI 的 Token、缓存、思维链、TTFT、吞吐率与估算费用，
 // 支持 12 周热力图、多维筛选（周期/日期/Agent/服务商/模型/仅异常/关键词）、明细追踪、CSV 导出与按维度清空。
 import fs from "node:fs/promises";
@@ -36,9 +36,9 @@ async function withCrossProcessLedgerLock(fn) {
 
 // 常见主流模型参考单价（USD / 1M tokens）：[input, output, cacheRead, cacheWriteRatio]
 const MODEL_PRICES = [
-  [/claude-opus-5|claude-opus-4-6|claude-opus-4-5/i, [5, 25, 0.5, 1.25]],
+  [/claude-opus-5|claude-opus-4-6|claude-opus-4-5|MODEL_PLACEHOLDER_M47/i, [5, 25, 0.5, 1.25]],
   [/claude-opus-4/i, [15, 75, 1.5, 1.25]],
-  [/claude-sonnet-5|claude-sonnet-4-6|claude-sonnet-4-5|claude-sonnet-4/i, [3, 15, 0.3, 1.25]],
+  [/claude-sonnet-5|claude-sonnet-4-6|claude-sonnet-4-5|claude-sonnet-4|MODEL_PLACEHOLDER_M35/i, [3, 15, 0.3, 1.25]],
   [/claude-haiku-4-5/i, [1, 5, 0.1, 1.25]],
   [/claude-3-5-haiku/i, [0.8, 4, 0.08, 1.25]],
   [/gpt-6/i, [2.5, 10, 0.25, 1.0]],
@@ -49,11 +49,11 @@ const MODEL_PRICES = [
   [/gpt-4o-mini/i, [0.15, 0.6, 0.075, 1.0]],
   [/gpt-4\.1-mini/i, [0.4, 1.6, 0.1, 1.0]],
   [/gpt-4\.1/i, [2.0, 8.0, 0.5, 1.0]],
-  [/gpt-oss/i, [0.25, 1.0, 0.05, 1.0]],
+  [/gpt-oss|MODEL_OPENAI_GPT_OSS/i, [0.25, 1.0, 0.05, 1.0]],
   [/gpt-4o|o3|o1/i, [2.5, 10, 0.25, 1.0]],
   [/gemini-.*flash-lite/i, [0.1, 0.4, 0.025, 1.0]],
-  [/gemini-.*flash/i, [0.3, 2.5, 0.075, 1.0]],
-  [/gemini-4|gemini-pro|gemini-2\.5-pro|gemini-3/i, [1.25, 10, 0.3125, 1.0]],
+  [/gemini-.*flash|MODEL_PLACEHOLDER_M36/i, [0.3, 2.5, 0.075, 1.0]],
+  [/gemini-4|gemini-pro|gemini-2\.5-pro|gemini-3|MODEL_PLACEHOLDER_M29|MODEL_PLACEHOLDER_M37|MODEL_PLACEHOLDER_M26/i, [1.25, 10, 0.3125, 1.0]],
   [/deepseek-reasoner|deepseek-r1|deepseek-v4-pro/i, [0.55, 2.19, 0.14, 1.0]],
   [/deepseek/i, [0.27, 1.1, 0.07, 1.0]],
   [/kimi|moonshot/i, [0.6, 2.5, 0.15, 1.0]],
@@ -114,8 +114,18 @@ function resolveGenMs(entry) {
 }
 
 let appendTail = Promise.resolve();
+const recordedDedupeKeys = new Set();
 
 export function recordUsageEvent(entry) {
+  const dedupeKey = entry.dedupeKey ? String(entry.dedupeKey).slice(0, 140) : "";
+  if (dedupeKey) {
+    if (recordedDedupeKeys.has(dedupeKey)) return Promise.resolve();
+    recordedDedupeKeys.add(dedupeKey);
+    if (recordedDedupeKeys.size > 15000) {
+      const first = recordedDedupeKeys.values().next().value;
+      if (first) recordedDedupeKeys.delete(first);
+    }
+  }
   const cacheRead = Math.max(0, Math.round(Number(entry.cacheRead || 0)));
   const cacheWrite = Math.max(0, Math.round(Number(entry.cacheWrite || 0)));
   const rawIn = Math.max(0, Math.round(Number(entry.in || 0)));
@@ -166,6 +176,7 @@ export function recordUsageEvent(entry) {
     contextWindow: Math.max(0, Math.round(Number(entry.contextWindow || 0))),
     source: entry.source ? String(entry.source) : (String(entry.providerId || "").startsWith("official_") ? "direct" : "gateway"),
     keyIdx: Number.isInteger(entry.keyIdx) ? entry.keyIdx : 0,
+    ...(dedupeKey ? {dedupeKey} : {}),
   };
   const write = appendTail.then(() => withCrossProcessLedgerLock(() =>
     fs.appendFile(LEDGER_FILE, JSON.stringify(rec) + "\n", {encoding: "utf8", mode: 0o600})
@@ -218,10 +229,16 @@ async function* usageRecords(sinceMs = 0) {
     // 固定读取边界，本次查询不追赶其他进程新追加的记录。
     const stream = file.createReadStream({encoding: "utf8", end: size - 1, autoClose: false});
     const lines = createInterface({input: stream, crlfDelay: Infinity});
+    const seenDedupeKeys = new Set();
     try {
       for await (const line of lines) {
         let record;
         try { record = JSON.parse(line); } catch { continue; }
+        if (record?.dedupeKey) {
+          recordedDedupeKeys.add(record.dedupeKey);
+          if (seenDedupeKeys.has(record.dedupeKey)) continue;
+          seenDedupeKeys.add(record.dedupeKey);
+        }
         if (record && typeof record.t === "number" && record.t >= sinceMs) yield normalizeUsageRecord(record);
       }
     } finally { lines.close(); stream.destroy(); }

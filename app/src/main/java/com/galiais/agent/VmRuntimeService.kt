@@ -686,18 +686,30 @@ class VmRuntimeService : Service() {
         return future
     }
 
+    private val wakeLockRenewRunnable = object : Runnable {
+        override fun run() {
+            if (destroyed.get() || !activeTurnRunning || state != "ready") return
+            try {
+                turnWakeLock?.acquire(20 * 60 * 1000L)
+            } catch (_: Exception) {}
+            main.postDelayed(this, 15 * 60 * 1000L)
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun setActiveTurnRunning(active: Boolean) {
         main.post {
             if (destroyed.get()) return@post
             activeTurnRunning = active
+            main.removeCallbacks(wakeLockRenewRunnable)
             if (active && state == "ready") {
                 try {
                     val wl = turnWakeLock ?: getSystemService(PowerManager::class.java)
                         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:active-turn")
                         .also { it.setReferenceCounted(false); turnWakeLock = it }
-                    // 单次上限 25 分钟，防止异常泄露；任务活跃期间保护后台网络不被 Android Doze/netd 阻断（EPERM）
-                    wl.acquire(25 * 60 * 1000L)
+                    // 单次租约 20 分钟并每 15 分钟自动续期，防止超长任务超过 25 分钟后掉锁被 Android Doze/netd 拦截（EPERM/EOF）
+                    wl.acquire(20 * 60 * 1000L)
+                    main.postDelayed(wakeLockRenewRunnable, 15 * 60 * 1000L)
                 } catch (_: Exception) {}
                 try {
                     val wifi = turnWifiLock ?: applicationContext.getSystemService(WifiManager::class.java)?.let { wm ->
@@ -956,6 +968,7 @@ class VmRuntimeService : Service() {
             return
         }
         wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+        main.removeCallbacks(wakeLockRenewRunnable)
         turnWakeLock?.let { if (it.isHeld) it.release() }; turnWakeLock = null
         try { turnWifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         turnWifiLock = null
@@ -1101,6 +1114,7 @@ class VmRuntimeService : Service() {
     override fun onDestroy() {
         destroyed.set(true)
         wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+        main.removeCallbacks(wakeLockRenewRunnable)
         turnWakeLock?.let { if (it.isHeld) it.release() }; turnWakeLock = null
         try { turnWifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         turnWifiLock = null

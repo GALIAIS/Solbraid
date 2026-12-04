@@ -483,6 +483,7 @@ sealed interface TimelineItem {
         val model: String? = null,
         val effort: String? = null,
         val resumed: Boolean = false,
+        val inheritsParent: Boolean = false,
         val startedAtMs: Long? = null,
         val durationMs: Long? = null,
         val toolCount: Int = 0,
@@ -736,9 +737,11 @@ sealed interface PendingRequest {
         val task: String,
         val cwd: String?,
         val description: String? = null,
+        val providerId: String? = null,
         val model: String? = null,
         val effort: String? = null,
         val resumeSessionId: String? = null,
+        val inheritsParent: Boolean = false,
     ) : PendingRequest {
         override val title: String
             get() = description?.takeIf { it.isNotBlank() }?.let { "委派给 ${target.label} · $it" }
@@ -752,6 +755,15 @@ sealed interface Decision {
     data object Allow : Decision
     /** 本会话同类操作不再询问（Codex: acceptForSession / scope=session）。 */
     data object AllowForSession : Decision
+    /** 用户在委派审批卡中指定/调整子代理目标引擎、服务商、模型与推理强度后放行。 */
+    data class AllowDelegation(
+        val target: EngineKind?,
+        val providerId: String? = null,
+        val model: String? = null,
+        val effort: String? = null,
+        val forSession: Boolean = false,
+        val saveAsSessionOverride: Boolean = false,
+    ) : Decision
     /** 允许并应用引擎建议的规则（Codex: execpolicy/network / Claude: updatedPermissions）。 */
     data class AllowWithRule(
         val execPolicy: List<String>? = null,
@@ -874,23 +886,26 @@ internal data class ConversationOptions(
     val model: String?, val effort: String?, val approvalPolicy: String?, val approvalsReviewer: String?,
     val reasoningSummary: String?, val permissionMode: String, val serviceTier: String?,
     val collaborationMode: String?, val fastMode: Boolean?, val webSearch: String?,
+    val parent: ConversationKey? = null,
 ) {
     fun applyTo(state: ConversationState) = state.copy(model = model, effort = effort, approvalPolicy = approvalPolicy,
         approvalsReviewer = approvalsReviewer, reasoningSummary = reasoningSummary, permissionMode = permissionMode,
-        serviceTier = serviceTier, collaborationMode = collaborationMode, fastMode = fastMode, webSearch = webSearch)
+        serviceTier = serviceTier, collaborationMode = collaborationMode, fastMode = fastMode, webSearch = webSearch,
+        // 旧版本未保存父子关系，不能因此抹掉引擎返回的原生关系；也不恢复自引用。
+        summary = state.summary.copy(parent = parent?.takeUnless { it == state.summary.key } ?: state.summary.parent))
 
-    fun toJson() = jsonOf("version" to 1, "model" to model, "effort" to effort, "approvalPolicy" to approvalPolicy,
+    fun toJson() = jsonOf("version" to 2, "model" to model, "effort" to effort, "approvalPolicy" to approvalPolicy,
         "approvalsReviewer" to approvalsReviewer, "reasoningSummary" to reasoningSummary, "permissionMode" to permissionMode,
         "serviceTier" to serviceTier, "collaborationMode" to collaborationMode, "fastMode" to fastMode,
-        "webSearch" to webSearch)
+        "webSearch" to webSearch, "parent" to parent?.let { jsonOf("engine" to it.engine.id, "id" to it.id) })
 
     companion object {
         fun from(state: ConversationState) = ConversationOptions(state.model, state.effort, state.approvalPolicy,
             state.approvalsReviewer, state.reasoningSummary, state.permissionMode, state.serviceTier,
-            state.collaborationMode, state.fastMode, state.webSearch)
+            state.collaborationMode, state.fastMode, state.webSearch, state.summary.parent)
 
         fun fromJson(data: JSONObject): ConversationOptions {
-            require(data.optInt("version") == 1) { "会话设置版本不受支持" }
+            require(data.optInt("version") in 1..2) { "会话设置版本不受支持" }
             fun text(name: String, limit: Int = 256): String? {
                 val value = data.opt(name)
                 if (value == null || value == JSONObject.NULL) return null
@@ -905,9 +920,18 @@ internal data class ConversationOptions(
             val fast = data.opt("fastMode").takeUnless { it == JSONObject.NULL }
             require(fast == null || fast is Boolean) { "会话快速模式设置无效" }
             val permission = text("permissionMode", 64) ?: "default"
+            val parentValue = data.opt("parent")
+            val parent = if (parentValue == null || parentValue == JSONObject.NULL) null else {
+                require(parentValue is JSONObject) { "父会话设置格式无效" }
+                val engine = parentValue.opt("engine")
+                val id = parentValue.opt("id")
+                require(engine is String && engine.matches(Regex("[a-z0-9][a-z0-9_-]{0,63}"))) { "父会话引擎无效" }
+                require(id is String && id.isNotBlank() && id.length <= 1024 && id.none { it.isISOControl() }) { "父会话 ID 无效" }
+                ConversationKey(EngineKind.of(engine), id)
+            }
             return ConversationOptions(text("model"), text("effort", 40), policy, reviewer, summary,
                 permission, text("serviceTier"), mode, fast,
-                search)
+                search, parent)
         }
     }
 }

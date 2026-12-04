@@ -111,4 +111,25 @@ class PlanProgressTest {
         assertNull(tracker.update("failure", "", null, "failed"))
         assertNull(tracker.update("failure", "", input, "completed"))
     }
+
+    @Test fun primaryRunningStepIndexAllowsAtMostOneSpinnerAcrossConcurrentSteps() {
+        val steps = listOf(
+            PlanStep("Step 1", "completed"),
+            PlanStep("Step 2", "in_progress"),
+            PlanStep("Step 3", "in_progress"),
+            PlanStep("Step 4", "pending"),
+        )
+        assertEquals(1, steps.primaryRunningStepIndex(executing = true))
+        assertEquals(-1, steps.primaryRunningStepIndex(executing = false))
+        assertEquals(-1, listOf(PlanStep("Done", "completed")).primaryRunningStepIndex(executing = true))
+    }
+
+    @Test fun planHeaderSpinnerOnlyShowsWhenCollapsedAndActivelyRunning() {
+        val active = listOf(PlanStep("A", "completed"), PlanStep("B", "in_progress"))
+        assertTrue(shouldShowPlanHeaderSpinner(active, executing = true, archived = false, expanded = false))
+        assertFalse(shouldShowPlanHeaderSpinner(active, executing = true, archived = false, expanded = true))
+        assertFalse(shouldShowPlanHeaderSpinner(active, executing = false, archived = false, expanded = false))
+        assertFalse(shouldShowPlanHeaderSpinner(active, executing = true, archived = true, expanded = false))
+        assertFalse(shouldShowPlanHeaderSpinner(listOf(PlanStep("A", "completed")), executing = true, archived = false, expanded = false))
+    }
 }

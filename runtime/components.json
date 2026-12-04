@@ -48,10 +48,6 @@
           "xz-utils": "5.6.1+really5.4.5-1ubuntu0.4"
         }
       },
-      "libbin_provider_core.so": {
-        "version": "0.1.4731",
-        "revision": "a4f5e1954b3bf98554c164fa19c167cee65979db"
-      },
       "libbin_codex.so": {
         "engine": "codex",
         "url": "https://github.com/openai/codex/releases/download/rust-v{version}/codex-aarch64-unknown-linux-musl.tar.gz",
@@ -178,7 +174,6 @@
     "claude-host.mjs",
     "delegate-mcp.mjs",
     "provider-gateway.mjs",
-    "provider-core.mjs",
     "provider-endpoints.mjs",
     "provider-request-options.mjs",
     "provider-response-format.mjs",
@@ -219,17 +214,14 @@
     "guest-mux.mjs",
     "agent-model-options.mjs",
     "agent-config.mjs",
+    "session-telemetry.mjs",
+    "account-pool.mjs",
+    "agy-hidden-router.mjs",
     "vendor-smol-toml.cjs",
     "vendor-smol-toml.LICENSE"
   ],
   "native": {
     "arm64-v8a": [
-      {
-        "name": "libbin_provider_core.so",
-        "size": 101515390,
-        "sha256": "cdba89c46d6f9c2bd90e0b6ae663fcfd9713bc8802dfe343cbcdf7b1a99665ba",
-        "source": "offline"
-      },
       {
         "name": "libbin_antigravity.so",
         "size": 256660144,
@@ -320,12 +312,6 @@
         "name": "libbin_qemu_x86_64.so",
         "size": 11789976,
         "sha256": "994328e6a9422b717cb2b45aab0dea6ea1b547f9d369aabde9685e4d8b4782cd",
-        "source": "offline"
-      },
-      {
-        "name": "libbin_provider_core.so",
-        "size": 109691006,
-        "sha256": "62f9dd1fb82851db1485ed8363b2c0fe2b54ad027dae356d3810e37b736cd33c",
         "source": "offline"
       },
       {

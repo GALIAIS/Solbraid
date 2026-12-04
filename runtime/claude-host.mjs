@@ -7,9 +7,11 @@ import {promisify} from "node:util";
 import {loadMcpServersForClaude} from "./extension-sync.mjs";
 import {loadEffectiveUserEnv} from "./env-ssh-hub.mjs";
 import {applyClaudeProviderEnv, resolveCliInstallation, bundledCliInstallation} from "./cli-components.mjs";
+import {readDownloadNetwork, downloadEnvironment} from "./download-network.mjs";
 import {captureFileCheckpoint, resolveSafeHomePath} from "./safe-file-io.mjs";
 import {historyWindow, historyResponse, readHistoryChunk} from "./session-history.mjs";
 import {interruptClaudeTurn} from "./claude-turn-lifecycle.mjs";
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(500);
 let installation = await resolveCliInstallation("claude");
 let sdkDirectory = installation.sdkDirectory;
 let executable = installation.binary;
@@ -190,9 +192,11 @@ async function delegationBridge(session) {
       buffer = "";
       const reply = value=>{if (!connection.destroyed) connection.end(JSON.stringify(value)+"\n");};
       if (request.token !== token || typeof request.task !== "string" || !request.task.trim() || request.task.length > 100000) {reply({ok:false,text:"Invalid delegation request"});return;}
-      const targetAgent = typeof request.targetAgent === "string" && /^[a-z0-9_-]{1,48}$/.test(request.targetAgent.trim().toLowerCase()) ? request.targetAgent.trim().toLowerCase() : "codex";
+      const rawTarget = typeof request.targetAgent === "string" ? request.targetAgent.trim().toLowerCase() : "";
+      if ((request.targetAgent != null && typeof request.targetAgent !== "string") || (rawTarget && !/^[a-z0-9_-]{1,48}$/.test(rawTarget))) {reply({ok:false,text:"Invalid agent_id"});return;}
+      const targetAgent = rawTarget === "inherit" || rawTarget === "self" ? "" : rawTarget;
       const details = {
-        targetAgent,
+        ...(targetAgent ? {targetAgent} : {}),
         task:request.task,
         cwd:session.cwd,
         ...(typeof request.description === "string" && request.description.trim() ? {description:request.description.trim().slice(0,120)} : {}),
@@ -266,7 +270,14 @@ async function openSession(params) {
   if (opening.has(id)) throw new Error("Claude Code 会话正在连接中，请稍候");
   const cwd = await directory(params.cwd);
   const userEnv = await loadEffectiveUserEnv(cwd, process.env.PATH || "").catch(() => ({}));
-  const env = {...process.env, ...userEnv, DISABLE_AUTOUPDATER: "1"};
+  const netCfg = await readDownloadNetwork(process.env.HOME || "/home/agent").catch(() => null);
+  const netEnv = netCfg ? downloadEnvironment(netCfg, {...process.env, ...userEnv}) : {};
+  const env = {...process.env, ...userEnv, ...netEnv, DISABLE_AUTOUPDATER: "1"};
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete env[k];
+  }
+  if (!env.API_TIMEOUT_MS) env.API_TIMEOUT_MS = "600000";
+  if (!env.CLAUDE_CODE_MAX_RETRIES) env.CLAUDE_CODE_MAX_RETRIES = "5";
   applyClaudeProviderEnv(env, params, id);
   if (params.customProvider === true && params.model !== undefined) {
     const customModel = env.ANTHROPIC_MODEL;

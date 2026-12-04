@@ -84,6 +84,20 @@ fun PlanStep.displayState(executing: Boolean): PlanStepDisplayState = when (norm
     else -> PlanStepDisplayState.PENDING
 }
 
+/** 返回任务时间轨中唯一应显示运行转圈动画的步骤下标（同一时刻至多 1 个步骤转圈，避免多步并行时出现多个转圈）。 */
+fun List<PlanStep>.primaryRunningStepIndex(executing: Boolean): Int {
+    if (!executing) return -1
+    return indexOfFirst { normalizePlanStepStatus(it.status) == "in_progress" }
+}
+
+/** 仅在任务轨折叠且执行中时显示头部转圈；展开时由列表内唯一活动步骤转圈，避免头部与步骤同时双转圈。 */
+fun shouldShowPlanHeaderSpinner(
+    steps: List<PlanStep>,
+    executing: Boolean,
+    archived: Boolean,
+    expanded: Boolean,
+): Boolean = !archived && !expanded && steps.primaryRunningStepIndex(executing) >= 0
+
 val CLAUDE_PLAN_TOOLS = setOf("TodoWrite", "TaskCreate", "TaskUpdate", "TaskList")
 
 /** ACP completion updates can omit both the original title and input. */
