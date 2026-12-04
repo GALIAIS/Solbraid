@@ -11,7 +11,7 @@ const enabled = Boolean(socketPath && token);
 
 const MAX_TASK_CHARS = 100_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
-const ALLOWED_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+const ALLOWED_EFFORTS = new Set(["inherit", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
 const optionalSubagentProperties = {
   description: {
@@ -20,12 +20,12 @@ const optionalSubagentProperties = {
   },
   model: {
     type: "string",
-    description: "可选：为本次子代理指定模型 ID（留空则沿用目标 Agent 默认模型）",
+    description: "可选：模型 ID；省略时继承父会话或用户配置，跨引擎时用目标默认，续跑时保留子会话模型",
   },
   effort: {
     type: "string",
-    enum: ["low", "medium", "high", "xhigh", "max"],
-    description: "可选：为本次子代理指定推理强度（low / medium / high / xhigh / max）",
+    enum: ["inherit", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+    description: "可选：推理强度，必须受所选模型支持；省略或 inherit 遵循继承配置",
   },
   resume_session_id: {
     type: "string",
@@ -36,13 +36,13 @@ const optionalSubagentProperties = {
 const tools = [
   {
     name: "delegate_to_agent",
-    description: "把一个独立、边界清晰的子任务委派给指定的本地 Agent（如 codex、claude、antigravity；支持同引擎隔离派生与多子代理并行执行，无总时长限制）。可指定简洁标题、模型、推理强度，或通过 resume_session_id 复用已有子代理上下文。",
+    description: "把一个独立、边界清晰的子任务委派给子代理在当前工作区完成并返回结果（支持多子代理并行、无总时长限制）。省略 agent_id 或传 \"inherit\" 时默认继承当前父会话的 Agent、模型与推理强度（或沿用用户设置的默认子代理）；也可显式指定 codex、claude、antigravity 与 model/effort，或用 resume_session_id 续跑已有子代理。",
     inputSchema: {
       type: "object",
       properties: {
         agent_id: {
           type: "string",
-          description: "目标 Agent 标识，例如 codex、claude、antigravity",
+          description: "可选：目标 Agent 标识（如 codex、claude、antigravity；留空或传 inherit 则默认继承父会话 Agent 与模型）",
         },
         task: {
           type: "string",
@@ -50,7 +50,7 @@ const tools = [
         },
         ...optionalSubagentProperties,
       },
-      required: ["agent_id", "task"],
+      required: ["task"],
       additionalProperties: false,
     },
   },
@@ -75,10 +75,12 @@ function send(packet) { process.stdout.write(JSON.stringify(packet) + "\n"); }
 const rawTimeoutEnv = Number(process.env.GALIAIS_DELEGATE_TIMEOUT_MS);
 const DELEGATE_TIMEOUT_MS = Number.isFinite(rawTimeoutEnv) && rawTimeoutEnv > 0 ? Math.max(1_000, rawTimeoutEnv) : 0;
 
-function optionalCleanString(raw, maxLen) {
-  if (typeof raw !== "string") return undefined;
-  const clean = raw.trim();
-  return clean ? clean.slice(0, maxLen) : undefined;
+function optionalCleanString(raw, maxLen, field) {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string" || raw.trim().length > maxLen) {
+    throw Object.assign(new Error(`Invalid ${field}`), {code: -32602});
+  }
+  return raw.trim() || undefined;
 }
 
 function delegate(payload) {
@@ -129,17 +131,22 @@ async function handle(message) {
         throw Object.assign(new Error("Unknown tool"), {code: -32602});
       }
       const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
-      const targetAgent = name === "delegate_to_agent" ? String(args.agent_id ?? "").trim().toLowerCase() : "codex";
-      const task = args.task;
-      if (!targetAgent || !/^[a-z0-9_-]{1,48}$/.test(targetAgent)) throw Object.assign(new Error("Invalid agent_id"), {code: -32602});
-      if (typeof task !== "string" || !task.trim() || task.length > MAX_TASK_CHARS) throw Object.assign(new Error("Invalid task"), {code: -32602});
-      const description = optionalCleanString(args.description, 120);
-      const model = optionalCleanString(args.model, 120);
-      const rawEffort = optionalCleanString(args.effort, 16)?.toLowerCase();
-      if (rawEffort !== undefined && !ALLOWED_EFFORTS.has(rawEffort)) {
-        throw Object.assign(new Error("Invalid effort: expected low, medium, high, xhigh, or max"), {code: -32602});
+      if (name === "delegate_to_agent" && args.agent_id != null &&
+          (typeof args.agent_id !== "string" || args.agent_id.trim().length > 48)) {
+        throw Object.assign(new Error("Invalid agent_id"), {code: -32602});
       }
-      const resumeSessionId = optionalCleanString(args.resume_session_id, 128);
+      const rawAgentId = name === "delegate_to_agent" ? optionalCleanString(args.agent_id, 48, "agent_id")?.toLowerCase() : "codex";
+      const targetAgent = (!rawAgentId || rawAgentId === "inherit" || rawAgentId === "self") ? "" : rawAgentId;
+      const task = args.task;
+      if (targetAgent && !/^[a-z0-9_-]{1,48}$/.test(targetAgent)) throw Object.assign(new Error("Invalid agent_id"), {code: -32602});
+      if (typeof task !== "string" || !task.trim() || task.length > MAX_TASK_CHARS) throw Object.assign(new Error("Invalid task"), {code: -32602});
+      const description = optionalCleanString(args.description, 120, "description");
+      const model = optionalCleanString(args.model, 120, "model");
+      const rawEffort = optionalCleanString(args.effort, 16, "effort")?.toLowerCase();
+      if (rawEffort !== undefined && !ALLOWED_EFFORTS.has(rawEffort)) {
+        throw Object.assign(new Error("Invalid effort: expected " + [...ALLOWED_EFFORTS].join(", ")), {code: -32602});
+      }
+      const resumeSessionId = optionalCleanString(args.resume_session_id, 128, "resume_session_id");
       if (resumeSessionId !== undefined && !/^[a-zA-Z0-9._-]{1,128}$/.test(resumeSessionId)) {
         throw Object.assign(new Error("Invalid resume_session_id"), {code: -32602});
       }

@@ -134,7 +134,9 @@ class DelegationCoordinatorTest {
     fun normalizationCleansEffortAndDescriptionStrings() {
         assertEquals("max", normalizeDelegationEffort("  MAX "))
         assertEquals("xhigh", normalizeDelegationEffort("xHigh"))
-        assertNull(normalizeDelegationEffort("ultra"))
+        assertEquals("ultra", normalizeDelegationEffort("ultra"))
+        assertNull(normalizeDelegationEffort("inherit"))
+        assertNull(normalizeDelegationEffort("extreme"))
         assertNull(normalizeDelegationEffort("   "))
         assertEquals("审查 API 改动", cleanDelegationText("  审查\n  API\t改动  ", 120))
         assertEquals("12345", cleanDelegationText("123456789", 5))
