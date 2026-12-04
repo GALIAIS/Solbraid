@@ -5,6 +5,7 @@ import tls from "node:tls";
 import net, {isIP} from "node:net";
 import path from "node:path";
 import {Readable} from "node:stream";
+import zlib from "node:zlib";
 import {randomBytes, timingSafeEqual} from "node:crypto";
 import {
   responsesToChatRequest, responsesToAnthropicRequest, responsesToGeminiRequest,
@@ -17,14 +18,87 @@ import {recordUsageEvent} from "./usage-ledger.mjs";
 import {readDownloadNetwork} from "./download-network.mjs";
 import {applyGatewayEffort} from "./agent-model-options.mjs";
 import {expandSessionImageReferences} from "./session-images.mjs";
-import {providerService, providerCatalog, managedProviderId, managedRoute, closeProviderService} from "./provider-core.mjs";
 import {providerApiRoot, normalizeProviderEndpoint, detectProviderEndpoint} from "./provider-endpoints.mjs";
 import {prepareProviderRequest, validateRequestOptions} from "./provider-request-options.mjs";
-import {keepProviderConnectionAlive, canRetryProviderResponse, startProviderStream, providerErrorMessage} from "./provider-connection.mjs";
+import {keepProviderConnectionAlive, canRetryProviderResponse, startProviderStream, createStreamIdleHeartbeat, providerErrorMessage} from "./provider-connection.mjs";
 import {matchResponseTransport} from "./provider-response-format.mjs";
 import {restoreGeminiRequestSignatures, protectGeminiResponse} from "./gemini-signatures.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
+net.setDefaultAutoSelectFamilyAttemptTimeout?.(500);
+
+function createUpstreamAgents() {
+  const opts = {keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 64, maxFreeSockets: 16, timeout: 0};
+  return {http: new http.Agent(opts), https: new https.Agent(opts)};
+}
+
+let upstreamAgents = createUpstreamAgents();
+
+function resetUpstreamAgents() {
+  const prev = upstreamAgents;
+  upstreamAgents = createUpstreamAgents();
+  cachedNetConfig = null;
+  cachedNetConfigAt = 0;
+  try { prev.http.destroy(); } catch {}
+  try { prev.https.destroy(); } catch {}
+}
+
+function tuneUpstreamSocket(sock) {
+  if (!sock || sock.destroyed) return;
+  try { sock.setKeepAlive(true, 15_000); } catch {}
+  try { sock.setNoDelay(true); } catch {}
+}
+
+function decodeNodeResponseStream(res, respHeaders) {
+  const enc = String(res.headers["content-encoding"] || "").trim().toLowerCase();
+  if (enc === "gzip" || enc === "x-gzip") {
+    respHeaders.delete("content-encoding");
+    respHeaders.delete("content-length");
+    return res.pipe(zlib.createGunzip());
+  }
+  if (enc === "br") {
+    respHeaders.delete("content-encoding");
+    respHeaders.delete("content-length");
+    return res.pipe(zlib.createBrotliDecompress());
+  }
+  if (enc === "deflate") {
+    respHeaders.delete("content-encoding");
+    respHeaders.delete("content-length");
+    return res.pipe(zlib.createInflate());
+  }
+  return res;
+}
+
+function normalizeUpstreamTransportError(err) {
+  if (!err || typeof err !== "object") return err;
+  const code = String(err.code || "");
+  const msg = String(err.message || "");
+  if (code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE" || code === "HPE_INVALID_EOF_STATE" || /socket hang up|premature close/i.test(msg)) {
+    const wrapped = new TypeError("fetch failed", {cause: Object.assign(new Error(msg || "other side closed"), {code: "UND_ERR_SOCKET"})});
+    wrapped.code = code || "UND_ERR_SOCKET";
+    return wrapped;
+  }
+  return err;
+}
+
+function isRetryablePreHeaderError(err) {
+  if (!err || err.name === "AbortError") return false;
+  const codes = new Set(["ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "EAI_AGAIN", "ENOTFOUND", "ENETUNREACH", "EHOSTUNREACH", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT", "ERR_STREAM_PREMATURE_CLOSE"]);
+  const cur = [err.code, err.cause?.code, err.cause?.cause?.code].filter(Boolean);
+  if (cur.some(c => codes.has(String(c)))) return true;
+  return /socket hang up|other side closed|unexpected eof|connection reset|ECONNRESET|ETIMEDOUT|EAI_AGAIN|EPIPE/i.test(String(err.message || ""));
+}
+
+function sleepAbortable(ms, signal) {
+  if (!ms || ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason || Object.assign(new Error("Aborted"), {name: "AbortError"})); return; }
+    const onAbort = () => { clearTimeout(t); reject(signal?.reason || Object.assign(new Error("Aborted"), {name: "AbortError"})); };
+    const t = setTimeout(() => { signal?.removeEventListener?.("abort", onAbort); resolve(); }, ms);
+    t.unref?.();
+    signal?.addEventListener?.("abort", onAbort, {once: true});
+  });
+}
 
 const MAX_RPC = 8 * 1024 * 1024;
 const MAX_HTTP = 32 * 1024 * 1024;
@@ -347,7 +421,7 @@ async function openSocks5Tunnel(proxyUrl, targetHost, targetPort, signal) {
     if (signal?.aborted) { onAbort(); return; }
     signal?.addEventListener?.("abort", onAbort, {once: true});
     s.once("error", onErr);
-    s.once("connect", () => { cleanup(); resolve(s); });
+    s.once("connect", () => { tuneUpstreamSocket(s); cleanup(); resolve(s); });
   });
   try {
     const user = proxyUrl.username ? decodeURIComponent(proxyUrl.username) : "";
@@ -419,6 +493,7 @@ async function openHttpConnectTunnel(proxyUrl, targetHost, targetPort, signal) {
         return;
       }
       if (head && head.length > 0) socket.unshift(head);
+      tuneUpstreamSocket(socket);
       finish(null, socket);
     });
     req.on("error", err => finish(err));
@@ -506,11 +581,17 @@ async function proxiedFetch(urlStr, init, proxyRaw) {
       }
       const noBody = status === 204 || status === 205 || status === 304 || method === "HEAD";
       if (noBody) res.resume();
-      const onAbortStream = () => { res.destroy(signal?.reason || Object.assign(new Error("Aborted"), {name: "AbortError"})); };
+      const bodyStream = noBody ? null : decodeNodeResponseStream(res, respHeaders);
+      const onAbortStream = () => {
+        const reason = signal?.reason || Object.assign(new Error("Aborted"), {name: "AbortError"});
+        res.destroy(reason);
+        if (bodyStream && bodyStream !== res) bodyStream.destroy(reason);
+      };
       signal?.addEventListener?.("abort", onAbortStream, {once: true});
       res.once("close", () => signal?.removeEventListener?.("abort", onAbortStream));
-      resolve(new Response(noBody ? null : Readable.toWeb(res), {status, statusText: res.statusMessage || "", headers: respHeaders}));
+      resolve(new Response(bodyStream ? Readable.toWeb(bodyStream) : null, {status, statusText: res.statusMessage || "", headers: respHeaders}));
     });
+    req.once("socket", tuneUpstreamSocket);
     const onAbortReq = () => {
       if (settled) return;
       settled = true;
@@ -522,14 +603,91 @@ async function proxiedFetch(urlStr, init, proxyRaw) {
       signal?.removeEventListener?.("abort", onAbortReq);
       if (settled) return;
       settled = true;
-      reject(err);
+      reject(normalizeUpstreamTransportError(err));
     });
     if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);
     req.end();
   });
 }
 
-/** 安全上游请求：支持 HTTP/HTTPS/SOCKS5 代理隧道，禁止跨源/降级/内网重定向（防 SSRF 与鉴权头泄露）。 */
+async function directHttpFetch(urlStr, init, netCfg, freshSocket = false) {
+  const target = new URL(urlStr);
+  const isHttps = target.protocol === "https:";
+  const method = String(init.method || "GET").toUpperCase();
+  const headers = {...(init.headers || {})};
+  const bodyBuf = init.body == null ? null : (Buffer.isBuffer(init.body) ? init.body : Buffer.from(String(init.body), "utf8"));
+  if (bodyBuf && !Object.keys(headers).some(k => k.toLowerCase() === "content-length")) {
+    headers["Content-Length"] = String(bodyBuf.length);
+  }
+  const signal = init.signal;
+  if (signal?.aborted) throw (signal.reason || Object.assign(new Error("Aborted"), {name: "AbortError"}));
+  const reqMod = isHttps ? https : http;
+  const reqOpts = {
+    method,
+    hostname: target.hostname,
+    port: Number(target.port) || (isHttps ? 443 : 80),
+    path: `${target.pathname}${target.search}`,
+    headers,
+    agent: freshSocket ? false : (isHttps ? upstreamAgents.https : upstreamAgents.http),
+    ...(netCfg?.preferIpv4 ? {family: 4} : {}),
+  };
+  try {
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const req = reqMod.request(reqOpts, res => {
+        signal?.removeEventListener?.("abort", onAbortReq);
+        if (settled) return;
+        settled = true;
+        const status = res.statusCode || 502;
+        const respHeaders = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (Array.isArray(v)) {
+            for (const item of v) respHeaders.append(k, item);
+          } else if (v !== undefined) {
+            respHeaders.set(k, String(v));
+          }
+        }
+        const noBody = status === 204 || status === 205 || status === 304 || method === "HEAD";
+        if (noBody) res.resume();
+        const bodyStream = noBody ? null : decodeNodeResponseStream(res, respHeaders);
+        const onAbortStream = () => {
+          const reason = signal?.reason || Object.assign(new Error("Aborted"), {name: "AbortError"});
+          res.destroy(reason);
+          if (bodyStream && bodyStream !== res) bodyStream.destroy(reason);
+        };
+        signal?.addEventListener?.("abort", onAbortStream, {once: true});
+        res.once("close", () => signal?.removeEventListener?.("abort", onAbortStream));
+        resolve(new Response(bodyStream ? Readable.toWeb(bodyStream) : null, {status, statusText: res.statusMessage || "", headers: respHeaders}));
+      });
+      req.once("socket", tuneUpstreamSocket);
+      const onAbortReq = () => {
+        if (settled) return;
+        settled = true;
+        req.destroy();
+        reject(signal?.reason || Object.assign(new Error("Aborted"), {name: "AbortError"}));
+      };
+      signal?.addEventListener?.("abort", onAbortReq, {once: true});
+      req.once("error", err => {
+        signal?.removeEventListener?.("abort", onAbortReq);
+        if (settled) return;
+        settled = true;
+        const normalized = normalizeUpstreamTransportError(err);
+        if (req.reusedSocket) normalized._reusedSocket = true;
+        reject(normalized);
+      });
+      if (bodyBuf && bodyBuf.length > 0) req.write(bodyBuf);
+      req.end();
+    });
+  } catch (err) {
+    // RFC 9110: 复用长连接在服务端刚关闭时出现 reset/EOF，立即透明新建连接重发一次
+    if (err?._reusedSocket && !freshSocket && !signal?.aborted) {
+      return await directHttpFetch(urlStr, init, netCfg, true);
+    }
+    throw err;
+  }
+}
+
+/** 安全上游请求：支持 HTTP/HTTPS/SOCKS5 代理隧道、TCP Keep-Alive、陈旧连接自愈与远端瞬时断连重试，禁止跨源/降级/内网重定向。 */
 async function safeFetch(url, init = {}, maxRedirects = 3) {
   const netCfg = await syncGatewayProxyEnv();
   let currentUrl = String(url);
@@ -539,9 +697,19 @@ async function safeFetch(url, init = {}, maxRedirects = 3) {
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const parsedNow = new URL(currentUrl);
     const proxyUrl = resolveEffectiveProxyUrl(parsedNow, netCfg);
-    const resp = proxyUrl
-      ? await proxiedFetch(currentUrl, {...init, headers}, proxyUrl)
-      : await fetch(currentUrl, {...init, headers, redirect: "manual"});
+    const remoteMaxRetries = isPrivateHost(parsedNow.hostname) ? 0 : 2;
+    let resp;
+    for (let netAttempt = 0; netAttempt <= remoteMaxRetries; netAttempt++) {
+      try {
+        resp = proxyUrl
+          ? await proxiedFetch(currentUrl, {...init, headers}, proxyUrl)
+          : await directHttpFetch(currentUrl, {...init, headers}, netCfg, netAttempt > 0);
+        break;
+      } catch (err) {
+        if (netAttempt >= remoteMaxRetries || init.signal?.aborted || !isRetryablePreHeaderError(err)) throw err;
+        await sleepAbortable(netAttempt === 0 ? 1200 : 3000, init.signal);
+      }
+    }
     if (resp.status >= 300 && resp.status < 400) {
       const loc = resp.headers.get("location");
       resp.body?.cancel?.().catch(() => {});
@@ -964,7 +1132,7 @@ async function fetchWithKeyPoolRaw(provider, url, payloadObj, extraHeaders, sign
     let activeAuth = preferredAuth;
     try {
       let resp = await safeFetch(url, {method, headers: makeHeaders(key, activeAuth), ...(hasBody ? {body: bodyJson} : {}), signal});
-      // Magpie RetryOneAuth：第三方 Anthropic 兼容端点常只认 Bearer 或只认 x-api-key，401/403 自动切换一次
+      // 鉴权兜底重试：第三方 Anthropic 兼容端点常只认 Bearer 或只认 x-api-key，401/403 自动切换一次
       if (isAnthropic && provider.anthropicAuthFallback && (resp.status === 401 || resp.status === 403) && key && activeAuth !== "none") {
         resp.body?.cancel?.().catch(() => {});
         const alt = activeAuth === "x-api-key" ? "bearer" : "x-api-key";
@@ -1170,11 +1338,14 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
     } catch {}
   };
   let streamErr = null;
+  const idleHeartbeat = ct.includes("text/event-stream") ? createStreamIdleHeartbeat(res, {payload: "\n\n"}) : null;
   try {
     for await (const chunk of upstream.body) {
       if (!usage._firstChunkAt) usage._firstChunkAt = Date.now();
       res.write(chunk);
-      const text = tail + dec.decode(chunk, {stream: true});
+      const decoded = dec.decode(chunk, {stream: true});
+      idleHeartbeat?.touch(decoded);
+      const text = tail + decoded;
       const lines = text.split("\n");
       tail = lines.pop() || "";
       for (const line of lines) sniffLine(line);
@@ -1186,6 +1357,7 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
     streamErr = err;
     throw err;
   } finally {
+    idleHeartbeat?.stop();
     const aborted = Boolean(res.destroyed || streamErr?.name === "AbortError");
     const status = streamErr ? (aborted ? 499 : 502) : (res.destroyed && !res.writableEnded ? 499 : upstream.status);
     const errText = streamErr ? (aborted ? "用户中断或连接取消" : providerErrorMessage(streamErr)) : (status === 499 ? "客户端断开连接" : "");
@@ -1194,15 +1366,25 @@ async function passthroughWithUsage(upstream, res, meta, allowFailover = false) 
   }
 }
 
-/** 统一保护所有协议转换流：无论成功、客户端中止(499)还是上游断流(502)，都精确记且仅记一条账本记录。 */
+/** 统一保护所有协议转换流：无论成功、客户端中止(499)还是上游断流(502)，都精确记且仅记一条账本记录，并在深度思考静默期维持 SSE 心跳。 */
 async function runPipeWithUsage(meta, usage, startedAt, res, signal, pipeFn) {
   let pipeErr = null;
+  const idleHeartbeat = usage?.streamed ? createStreamIdleHeartbeat(res, {payload: "\n\n"}) : null;
+  const origWrite = idleHeartbeat ? res.write.bind(res) : null;
+  if (idleHeartbeat && origWrite) {
+    res.write = (chunk, ...rest) => {
+      idleHeartbeat.touch(typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : "\n\n");
+      return origWrite(chunk, ...rest);
+    };
+  }
   try {
     await pipeFn();
   } catch (err) {
     pipeErr = err;
     throw err;
   } finally {
+    idleHeartbeat?.stop();
+    if (origWrite) res.write = origWrite;
     const aborted = Boolean(signal?.aborted || res.destroyed || pipeErr?.name === "AbortError");
     const status = pipeErr ? (aborted ? 499 : 502) : (aborted && !res.writableEnded ? 499 : 200);
     const errText = pipeErr ? (aborted ? "用户中断或连接取消" : providerErrorMessage(pipeErr)) : (status === 499 ? "客户端断开连接" : "");
@@ -1287,19 +1469,13 @@ function setSessionRouteAffinity(gid, sessionId, providerId) {
   }
 }
 
-async function routingProvider(id) {
-  if (!managedProviderId(id)) return providers.get(id);
-  const entry = await managedRoute(id);
-  return entry && normalizeProvider(entry);
-}
-
-async function resolveRouteCandidates(targetId, requestedModel, sessionId = "") {
+function resolveRouteCandidates(targetId, requestedModel, sessionId = "") {
   if (targetId.startsWith("group_")) {
     const gid = targetId.slice("group_".length);
     const group = routingGroups.get(gid);
     if (!group || !group.targets.length) return [];
-    let ordered = (await Promise.all(group.targets
-      .map(async t => ({provider: await routingProvider(t.providerId), model: t.model, weight: Math.max(1, Math.min(100, Number(t.weight) || 1))}))))
+    let ordered = group.targets
+      .map(t => ({provider: providers.get(t.providerId), model: t.model, weight: Math.max(1, Math.min(100, Number(t.weight) || 1))}))
       .filter(x => x.provider && x.provider.enabled);
     if (!ordered.length) return [];
     if (group.strategy === "round_robin" && ordered.length > 1) {
@@ -1335,7 +1511,7 @@ async function resolveRouteCandidates(targetId, requestedModel, sessionId = "") 
       };
     });
   }
-  const p = await routingProvider(targetId);
+  const p = providers.get(targetId);
   return (p && p.enabled) ? [{provider: p, model: requestedModel, fromGroup: false, groupId: ""}] : [];
 }
 
@@ -1835,11 +2011,11 @@ async function handleHttp(req, res) {
   if (req.method === "GET") {
     const cleanPath = subPath.replace(/^\/(v1|v1beta)(?=\/)/, "");
     if (cleanPath === "/models") {
-      const cands = await resolveRouteCandidates(targetId, null, urlSessionId);
+      const cands = resolveRouteCandidates(targetId, null, urlSessionId);
       if (!cands.length) { sendError(res, route, 404, "该服务商或路由组已删除或未同步"); return; }
       const models = targetId.startsWith("group_")
         ? ["auto", ...new Set(cands.map(c => c.model).filter(Boolean))]
-        : managedProviderId(targetId) ? cands[0].provider.models : await fetchModels(cands[0].provider);
+        : await fetchModels(cands[0].provider);
       res.writeHead(200, {"Content-Type": "application/json"});
       res.end(JSON.stringify(route === "gemini"
         ? {models: models.map(id => ({name: "models/" + id, displayName: id, supportedGenerationMethods: ["generateContent", "streamGenerateContent"]}))}
@@ -1867,7 +2043,7 @@ async function handleHttp(req, res) {
   const inferredSessionId = (route === "openai-responses" && nativeThread) || urlSessionId
     || String(req.headers["x-solbraid-session-id"] || req.headers["session_id"] || "")
     || (typeof body?.prompt_cache_key === "string" ? body.prompt_cache_key : "");
-  const candidates = await resolveRouteCandidates(targetId, initialRequestedModel, inferredSessionId);
+  const candidates = resolveRouteCandidates(targetId, initialRequestedModel, inferredSessionId);
   if (!candidates.length) { sendError(res, ingress, 404, "该服务商或路由组已删除、已停用或未同步，请在服务商设置中检查"); return; }
 
   const controller = new AbortController();
@@ -1880,14 +2056,7 @@ async function handleHttp(req, res) {
       const requestedModel = picked.model || initialRequestedModel || "";
       const desiredProto = route === "openai-responses" ? "openai_responses" : route === "anthropic" ? "anthropic_messages" : route === "gemini" ? "google_gemini" : "openai_chat";
       const targetProto = resolveNativeTarget(picked.provider, desiredProto).protocol;
-      const managed = managedProviderId(picked.provider.id);
-      const mappedModel = managed && picked.provider.models.includes(requestedModel)
-        ? requestedModel : resolveMappedModel(picked.provider, requestedModel, targetProto);
-      if (managed && mappedModel && !picked.provider.models.includes(mappedModel)) {
-        if (allowFailover) continue;
-        sendError(res, ingress, 400, "该模型不属于所选服务商，请重新选择模型");
-        return;
-      }
+      const mappedModel = resolveMappedModel(picked.provider, requestedModel, targetProto);
       const effectiveBody = (route !== "gemini" && mappedModel) ? {...body, model: mappedModel} : body;
       const reqMetaExtra = {
         allowFailover,
@@ -2142,6 +2311,11 @@ async function dispatch(method, params) {
       if (res.headersSent) res.destroy();
       else sendError(res, req.url?.startsWith("/anthropic/") ? "anthropic" : "openai", 502, error.message);
     }); });
+    // 禁用 Node 默认 5 分钟 requestTimeout 与 5 秒短 keepAliveTimeout，防止长流式思考被强断或回环复连竞态 EOF
+    server.requestTimeout = 0;
+    server.headersTimeout = 0;
+    server.timeout = 0;
+    server.keepAliveTimeout = 65_000;
     await new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", resolve);
@@ -2151,6 +2325,10 @@ async function dispatch(method, params) {
     return {port, token: localToken, protocols: [...PROTOCOLS]};
   }
   if (!initialized) throw new Error("Provider gateway not initialized");
+  if (method === "network/reset") {
+    resetUpstreamAgents();
+    return {ok: true};
+  }
   if (method === "providers/codexRoute") {
     if (!isThreadId(params.threadId)) throw new Error("Codex 线程标识无效");
     const route = (await readCodexRoutes()).records[params.threadId];
@@ -2159,11 +2337,6 @@ async function dispatch(method, params) {
   }
   if (method === "providers/setCodexRoute") return await changeCodexRoute(params);
   if (method === "providers/removeCodexRoute") return await changeCodexRoute(params, true);
-  if (method === "providers/manage") {
-    const {port, admin} = await providerService();
-    return {port, password: admin};
-  }
-  if (method === "providers/catalog") return {providers: [...(await providerCatalog(true)).values()]};
   if (method === "providers/sync") {
     const list = Array.isArray(params.providers) ? params.providers : [];
     const next = new Map();
@@ -2269,7 +2442,8 @@ async function dispatch(method, params) {
 function shutdown() {
   if (closing) return;
   closing = true;
-  closeProviderService();
+  try { upstreamAgents.http.destroy(); } catch {}
+  try { upstreamAgents.https.destroy(); } catch {}
   providers.clear();
   routingGroups.clear();
   server?.close();

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -30,11 +31,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -229,6 +230,8 @@ fun ProviderEditorDialog(
     var statusText by remember { mutableStateOf<String?>(null) }
     var statusError by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>?>(null) }
+    var lastRemoteCatalog by remember(initial) { mutableStateOf<List<String>>(emptyList()) }
+    var managingSelectedModels by remember { mutableStateOf(false) }
     var detectedSetup by remember(initial) { mutableStateOf<Triple<String, CustomProvider, org.json.JSONObject>?>(null) }
     val suggestedProtocol = remember(baseUrl, protocol, customProtocolId, autoDetectProtocol) {
         if (customProtocolId.startsWith("plugin:") || autoDetectProtocol) null
@@ -351,27 +354,73 @@ fun ProviderEditorDialog(
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    if (initial == null) "添加自定义服务商" else "编辑服务商",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = G.ink,
-                    modifier = Modifier.weight(1f),
-                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (initial == null) "添加自定义服务商" else "编辑服务商",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = G.ink,
+                    )
+                    Text(
+                        if (initial == null) "选择常用预设或自定义端点与协议" else formatProviderHost(initial.baseUrl),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = G.inkSubtle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                IconButton(onClick = { if (!busy) onDismiss() }) {
+                    Icon(GaliaisIcons.Close, contentDescription = "关闭", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                }
             }
+            Hairline()
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(max = 560.dp)
+                    .heightIn(max = 580.dp)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                OutlinedTextField(
+                if (initial == null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("常用预设模板", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(PROVIDER_QUICK_PRESETS, key = { it.id }) { preset ->
+                                val active = baseUrl.trim().trimEnd('/').equals(preset.baseUrl.trimEnd('/'), ignoreCase = true)
+                                SelectableChip(
+                                    text = preset.label,
+                                    selected = active,
+                                    onClick = {
+                                        name = preset.name
+                                        baseUrl = preset.baseUrl
+                                        protocol = preset.protocol
+                                        autoDetectProtocol = false
+                                        customProtocolId = ""
+                                        authMode = preset.authMode
+                                        authManuallySelected = true
+                                        detectedSetup = null
+                                        responsesUrl = ""; chatUrl = ""; anthropicUrl = ""; geminiUrl = ""
+                                        if (models.isEmpty() && preset.starterModels.isNotEmpty()) {
+                                            models.addAll(preset.starterModels)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 卡片 1：基础连接与认证
+                CrispCard(padding = PaddingValues(13.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                        Text("基础连接与鉴权", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                        OutlinedTextField(
                     value = name,
                     onValueChange = { name = it.take(80); nameEdited = true },
                     label = { Text("服务商名称") },
@@ -580,14 +629,19 @@ fun ProviderEditorDialog(
                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             if (apiKey.isNotEmpty()) {
-                                TextButton(
+                                IconButton(
                                     onClick = { showKey = !showKey },
                                     modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).semantics {
                                         role = Role.Button
                                         contentDescription = if (showKey) "隐藏 API Key" else "显示 API Key"
                                     },
                                 ) {
-                                    Text(if (showKey) "隐藏" else "显示", style = MaterialTheme.typography.labelSmall, color = G.accent)
+                                    Icon(
+                                        if (showKey) GaliaisIcons.EyeOff else GaliaisIcons.Eye,
+                                        contentDescription = null,
+                                        tint = G.inkMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
                                 }
                             }
                         },
@@ -607,13 +661,31 @@ fun ProviderEditorDialog(
                         }
                     }
                 }
+                    }
+                }
 
-                Text("模型列表（${models.size}）", style = MaterialTheme.typography.labelLarge, color = G.ink)
+                // 卡片 2：模型列表与在线检测
+                CrispCard(padding = PaddingValues(13.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("已启用模型（${models.size}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
+                            if (models.isNotEmpty() || lastRemoteCatalog.isNotEmpty()) {
+                                TagPill(
+                                    text = if (lastRemoteCatalog.isNotEmpty()) "选择模型 (${models.size}/${lastRemoteCatalog.size})" else "管理已选 (${models.size})",
+                                    fg = G.accent,
+                                    bg = G.accentContainer,
+                                    onClick = { managingSelectedModels = true },
+                                )
+                            }
+                            if (models.size >= 2) {
+                                TagPill("清空", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = { models.clear() })
+                            }
+                        }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = newModel,
                         onValueChange = { newModel = it; modelInputError = null },
-                        label = { Text("添加模型 ID") },
+                        label = { Text("手动添加模型 ID") },
                         isError = modelInputError != null,
                         supportingText = if (modelInputError != null) { { Text(modelInputError.orEmpty(), color = G.danger) } } else null,
                         singleLine = true,
@@ -649,24 +721,44 @@ fun ProviderEditorDialog(
                     }
                 }
 
-                if (models.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        models.forEach { m ->
-                            Surface(
-                                shape = D.shape(999.dp),
-                                color = G.surfaceSubtle,
-                                border = BorderStroke(0.75.dp, G.border),
-                            ) {
+                if (models.isEmpty()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = D.shape(9.dp),
+                        color = G.surfaceSubtle,
+                        border = BorderStroke(0.5.dp, G.border),
+                    ) {
+                        Text(
+                            "尚未选择模型。点击下方「拉取并选择模型」从服务商按需勾选需要的模型，或手动添加模型 ID。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = G.inkMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        )
+                    }
+                } else {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(D.shape(10.dp))
+                            .clickable(role = Role.Button) { managingSelectedModels = true },
+                        shape = D.shape(10.dp),
+                        color = G.surfaceSubtle,
+                        border = BorderStroke(0.75.dp, G.border),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            val previewModels = models.take(4)
+                            previewModels.forEach { m ->
                                 Row(
-                                    modifier = Modifier
-                                        .widthIn(max = 320.dp)
-                                        .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Text(
                                         m,
-                                        modifier = Modifier.weight(1f, fill = false),
+                                        modifier = Modifier.weight(1f),
                                         fontFamily = Mono,
                                         fontSize = 11.5.sp,
                                         color = G.ink,
@@ -675,13 +767,33 @@ fun ProviderEditorDialog(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
+                                            .size(22.dp)
                                             .clip(CircleShape)
                                             .clickable(role = Role.Button) { models.remove(m) },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(GaliaisIcons.Close, contentDescription = "移除模型 $m", tint = G.inkMuted, modifier = Modifier.size(12.dp))
+                                        Icon(GaliaisIcons.Close, contentDescription = "移除模型 $m", tint = G.inkMuted, modifier = Modifier.size(11.dp))
                                     }
+                                }
+                            }
+                            if (models.size > previewModels.size) {
+                                Hairline(Modifier.padding(vertical = 2.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        "另有 ${models.size - previewModels.size} 个已选模型（共 ${models.size} 个）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = G.accent,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                    Text(
+                                        "点击管理 / 勾选 →",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = G.accent,
+                                    )
                                 }
                             }
                         }
@@ -690,7 +802,7 @@ fun ProviderEditorDialog(
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton(
-                        text = "检测并获取模型",
+                        text = "拉取并选择模型",
                         enabled = runtime.ready && !busy && baseUrl.isNotBlank(),
                         onClick = {
                             busy = true; statusText = null
@@ -713,8 +825,9 @@ fun ProviderEditorDialog(
                                         statusText = "连接正常（${ms}ms），未获取到模型列表，可手动填写模型 ID"
                                         statusError = false
                                     } else {
+                                        lastRemoteCatalog = list
                                         fetchedModels = list
-                                        statusText = "${prepared.protocol.shortLabel} · 已获取 ${list.size} 个模型 · ${ms}ms"
+                                        statusText = "${prepared.protocol.shortLabel} - 已拉取 ${list.size} 个可用模型 (${ms}ms)，请按需勾选"
                                         statusError = false
                                     }
                                 } catch (error: Exception) { statusText = "连接失败：${error.message}"; statusError = true }
@@ -759,9 +872,30 @@ fun ProviderEditorDialog(
                         Text(it, style = MaterialTheme.typography.bodySmall, color = if (isError) G.danger else G.success, modifier = Modifier.padding(10.dp))
                     }
                 }
+                    }
+                }
 
-                Collapsible(
-                    title = if (modelMapText.isNotBlank()) "模型别名映射（已配 ${parseModelMap(modelMapText).size} 条）" else "模型别名映射（可选）",
+                // 卡片 3：默认绑定 Agent
+                CrispCard(padding = PaddingValues(13.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("设为默认服务商", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                        AgentRouteBindingRow(
+                            isCodex = setCodexDefault,
+                            isClaude = setClaudeDefault,
+                            isAgy = setAgyDefault,
+                            onToggleCodex = { setCodexDefault = !setCodexDefault },
+                            onToggleClaude = { setClaudeDefault = !setClaudeDefault },
+                            onToggleAgy = { setAgyDefault = !setAgyDefault },
+                        )
+                    }
+                }
+
+                val mapCount = remember(modelMapText) { parseModelMap(modelMapText).size }
+                ProviderAccordionCard(
+                    title = "模型别名映射",
+                    subtitle = "将客户端请求的模型名自动改写为上游模型（支持 * 通配符）",
+                    badge = if (mapCount > 0) "已配 $mapCount 条" else null,
+                    icon = GaliaisIcons.SwapHoriz,
                     initiallyOpen = modelMapText.isNotBlank(),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -797,8 +931,11 @@ fun ProviderEditorDialog(
                     if (protocol == ProviderProtocol.ANTHROPIC_MESSAGES) "" else anthropicUrl,
                     if (protocol == ProviderProtocol.GOOGLE_GEMINI) "" else geminiUrl,
                 ).count { it.isNotBlank() }
-                Collapsible(
-                    title = if (extraEndpointCount > 0) "多协议直通端点（已配 $extraEndpointCount 个）" else "多协议直通端点（可选）",
+                ProviderAccordionCard(
+                    title = "多协议直通端点",
+                    subtitle = "留空则由主协议自动翻译；服务商提供独立端点时可填写",
+                    badge = if (extraEndpointCount > 0) "已配 $extraEndpointCount 个" else null,
+                    icon = GaliaisIcons.Link,
                     initiallyOpen = false,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -823,8 +960,12 @@ fun ProviderEditorDialog(
                 }
 
                 val hasAdvancedCustom = backupKeys.isNotEmpty() || headersText.isNotBlank() || queryText.isNotBlank() || extraBodyJson.isNotBlank() || billingKind.isNotBlank()
-                Collapsible(
+                val advBadgeCount = listOf(backupKeys.isNotEmpty(), billingKind.isNotBlank(), extraBodyJson.isNotBlank(), headersText.isNotBlank(), queryText.isNotBlank()).count { it }
+                ProviderAccordionCard(
                     title = "多 Key 池 · 计费与请求定制",
+                    subtitle = "备用 Key 轮换、用量计费倍率、默认请求体与请求头",
+                    badge = if (advBadgeCount > 0) "已配 $advBadgeCount 项" else null,
+                    icon = GaliaisIcons.Gear,
                     initiallyOpen = hasAdvancedCustom,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -857,7 +998,7 @@ fun ProviderEditorDialog(
                                                     )
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(44.dp)
+                                                            .size(24.dp)
                                                             .clip(CircleShape)
                                                             .semantics { contentDescription = "移除备用密钥" }
                                                             .clickable(role = Role.Button) { backupKeys.removeAt(idx) },
@@ -945,17 +1086,21 @@ fun ProviderEditorDialog(
                         )
                     }
                 }
-
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectableChip("设为 Codex 默认", selected = setCodexDefault, onClick = { setCodexDefault = !setCodexDefault })
-                    SelectableChip("设为 Claude Code 默认", selected = setClaudeDefault, onClick = { setClaudeDefault = !setClaudeDefault })
-                    SelectableChip("设为 Antigravity 默认", selected = setAgyDefault, onClick = { setAgyDefault = !setAgyDefault })
-                }
             }
 
             Hairline()
+            validationSummary?.let { errSummary ->
+                Text(
+                    errSummary.lineSequence().firstOrNull().orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = G.danger,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+                )
+            }
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 SecondaryPillButton("取消", onClick = onDismiss, enabled = !busy)
@@ -991,13 +1136,22 @@ fun ProviderEditorDialog(
         }
     }
 
-    fetchedModels?.let { remote ->
-        RemoteModelPickerDialog(remote, existing = models.toSet(), onDismiss = { fetchedModels = null }) { chosen ->
-            for (model in chosen) {
-                val (updated, added) = addUniqueModelId(models, model)
-                if (added) models.add(updated.last())
-            }
+    val activeModelPickerCatalog = fetchedModels ?: if (managingSelectedModels) (lastRemoteCatalog + models).distinct() else null
+    activeModelPickerCatalog?.let { remote ->
+        RemoteModelPickerDialog(
+            remote = remote,
+            existing = models.toSet(),
+            onDismiss = {
+                fetchedModels = null
+                managingSelectedModels = false
+            },
+        ) { chosen ->
+            val remoteSet = remote.map { it.trim() }.toHashSet()
+            val manualKept = models.filterNot { it.trim() in remoteSet }
+            models.clear()
+            models.addAll((manualKept + chosen).distinct())
             fetchedModels = null
+            managingSelectedModels = false
         }
     }
 }
@@ -1006,26 +1160,31 @@ fun ProviderEditorDialog(
 internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>, onDismiss: () -> Unit, onConfirm: (List<String>) -> Unit) {
     val uniqueRemote = remember(remote) { remote.map { it.trim() }.filter { it.isNotEmpty() }.distinct() }
     var query by remember { mutableStateOf("") }
+    var selectedOnly by remember { mutableStateOf(false) }
     val selected = remember(uniqueRemote) {
         mutableStateListOf<String>().apply {
             addAll(existing.map { it.trim() }.filter { it in uniqueRemote }.distinct())
         }
     }
-    val filtered = remember(uniqueRemote, query) {
+    val filtered = remember(uniqueRemote, query, selectedOnly, selected.size) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) uniqueRemote else uniqueRemote.filter { it.lowercase().contains(q) }
+        val base = if (selectedOnly) uniqueRemote.filter { it in selected } else uniqueRemote
+        if (q.isEmpty()) base else base.filter { it.lowercase().contains(q) }
+    }
+    val dynamicFamilies = remember(uniqueRemote) {
+        inferRemoteModelFamilies(uniqueRemote).ifEmpty { listOf("gpt", "claude", "gemini", "deepseek", "qwen") }
     }
     GaliaisSheetScaffold(
-        title = "选择远端模型",
-        subtitle = "已选 ${selected.size} / 共 ${uniqueRemote.size} 个模型",
+        title = "选择与管理模型",
+        subtitle = "已勾选 ${selected.size} / 共 ${uniqueRemote.size} 个模型（仅保存勾选的模型）",
         onDismiss = onDismiss,
         scrollable = false,
         footer = {
             SecondaryPillButton("取消", onClick = onDismiss)
             PrimaryPillButton(
-                text = "添加所选 (${selected.size})",
+                text = "保存所选 (${selected.size})",
                 modifier = Modifier.weight(1f),
-                enabled = selected.isNotEmpty(),
+                enabled = true,
                 onClick = { onConfirm(selected.toList()) },
             )
         },
@@ -1033,14 +1192,21 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
         SearchBar(
             value = query,
             onValueChange = { query = it },
-            placeholder = "按模型 ID 或系列筛选…",
+            placeholder = "按模型 ID 或系列搜索…",
         )
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            items(listOf("gpt", "claude", "gemini", "deepseek", "qwen")) { family ->
+            item {
+                SelectableChip(
+                    text = "仅看已选 (${selected.size})",
+                    selected = selectedOnly,
+                    onClick = { selectedOnly = !selectedOnly },
+                )
+            }
+            items(dynamicFamilies) { family ->
                 SelectableChip(
                     text = family,
                     selected = query.equals(family, ignoreCase = true),
@@ -1048,41 +1214,48 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
                 )
             }
             item {
-                TagPill("全选当前", fg = G.accent, bg = G.accentContainer, onClick = {
+                TagPill("全选筛选结果", fg = G.accent, bg = G.accentContainer, onClick = {
                     val existingSelection = selected.toHashSet()
                     selected.addAll(filtered.filterNot(existingSelection::contains))
                 })
             }
             if (selected.isNotEmpty()) {
                 item {
-                    TagPill("清空", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { selected.clear() })
+                    TagPill("取消全选", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = { selected.clear() })
                 }
             }
         }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             items(filtered, key = { it }) { id ->
                 val checked = id in selected
+                val alreadyAdded = id in existing
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(D.shape(8.dp))
+                        .clip(D.shape(9.dp))
+                        .background(if (checked) G.accentContainer.copy(alpha = if (G.dark) 0.25f else 0.45f) else G.surfaceSubtle.copy(alpha = 0.35f))
                         .toggleable(checked, role = Role.Checkbox) { if (it) selected.add(id) else selected.remove(id) }
-                        .padding(vertical = 4.dp, horizontal = 2.dp),
+                        .padding(vertical = 6.dp, horizontal = 8.dp),
                 ) {
                     GaliaisCheckbox(checked)
                     Text(
                         id,
                         fontFamily = Mono,
                         style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
                         color = G.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+                    if (alreadyAdded) {
+                        TagPill("已有", fg = G.inkSubtle, bg = G.surface)
+                    }
                 }
             }
         }

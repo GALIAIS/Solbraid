@@ -80,7 +80,7 @@ import com.galiais.agent.engine.selectedModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-private data class ProviderTestResult(val ok: Boolean, val latencyMs: Int?, val message: String)
+internal data class ProviderTestResult(val ok: Boolean, val latencyMs: Int?, val message: String)
 
 private val claudeAliases = listOf(
     ModelOption("sonnet", "Sonnet（别名）"),
@@ -88,7 +88,7 @@ private val claudeAliases = listOf(
     ModelOption("haiku", "Haiku（别名）"),
 )
 
-/** 服务商中心（融合 Magpie 多协议端点、密钥池故障转移与跨服务商路由组）。 */
+/** 服务商中心（支持多协议端点、密钥池故障转移与跨服务商路由组）。 */
 @Composable
 fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBack: () -> Unit) {
     val runtime by app.runtime.snapshot.collectAsState()
@@ -101,15 +101,6 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     var activeTab by rememberSaveable { mutableStateOf("providers") } // "providers" | "groups"
-    var centerSection by rememberSaveable { mutableStateOf<String?>(null) }
-    val section = centerSection
-    if (section != null && runtime.ready) {
-        ProviderCenter(app, section) {
-            centerSection = null
-            app.conversations.launchOperation("刷新服务商目录失败") { app.conversations.refreshProviderCatalog() }
-        }
-        return
-    }
     var editingProvider by remember { mutableStateOf<CustomProvider?>(null) }
     var addingProvider by remember { mutableStateOf(false) }
     var deletingProvider by remember { mutableStateOf<CustomProvider?>(null) }
@@ -121,8 +112,9 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     var importError by remember { mutableStateOf<String?>(null) }
     var fetchedPicker by remember { mutableStateOf<Pair<CustomProvider, List<String>>?>(null) }
     val testStatus = remember { mutableStateMapOf<String, ProviderTestResult>() }
-    val testing = remember { mutableStateMapOf<String, Boolean>() }
+    val busyActions = remember { mutableStateMapOf<String, String>() }
     val healthMap = remember { mutableStateMapOf<String, ProviderHealthSnapshot>() }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     fun refreshHealth() {
         if (!runtime.ready) {
@@ -192,23 +184,44 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             }
         }
 
-        if (runtime.ready) {
-            CrispCard {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PrimaryPillButton("服务商与账号", onClick = { centerSection = "providers" })
-                    SecondaryPillButton("登录插件", onClick = { centerSection = "plugins" })
-                    SecondaryPillButton("路由策略", onClick = { centerSection = "groups" })
-                }
+        val allProvidersList = settings.providers
+        val resolveRouteLabel: (String?, String) -> Pair<String, Boolean> = { pid, officialLabel ->
+            if (pid.isNullOrBlank()) officialLabel to false
+            else {
+                val p = settings.provider(pid)
+                val g = settings.routingGroups.firstOrNull { it.virtualProviderId == pid }
+                (g?.name ?: p?.name ?: "已删除") to true
             }
         }
+        if (allProvidersList.isNotEmpty() || settings.routingGroups.isNotEmpty()) {
+            val (codexLbl, codexCustom) = resolveRouteLabel(settings.codexProviderId, "OpenAI 官方")
+            val (claudeLbl, claudeCustom) = resolveRouteLabel(settings.claudeProviderId, "Anthropic 官方")
+            val (agyLbl, agyCustom) = resolveRouteLabel(settings.agentProviders["antigravity"], "Antigravity 官方")
+            ActiveProviderRoutingOverview(
+                codexLabel = codexLbl,
+                codexCustom = codexCustom,
+                claudeLabel = claudeLbl,
+                claudeCustom = claudeCustom,
+                agyLabel = agyLbl,
+                agyCustom = agyCustom,
+            )
+        }
+
         SegmentedPillBar(
             options = listOf(
-                "providers" to "服务商 (${settings.providers.size + settings.accountProviders.size})",
+                "providers" to "服务商 (${allProvidersList.size})",
                 "groups" to "路由组 (${settings.routingGroups.size})",
             ),
             selected = activeTab,
             onSelect = { activeTab = it },
         )
+        if (activeTab == "providers" && allProvidersList.size >= 4) {
+            SearchBar(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = "搜索服务商名称、域名、协议或模型…",
+            )
+        }
 
         Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 260.dp)) {
             Crossfade(targetState = activeTab, animationSpec = tween(120), label = "providersTab") { currentTab ->
@@ -229,353 +242,153 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     val isCodex = settings.codexProviderId == vid
                     val isClaude = settings.claudeProviderId == vid
                     val isAgy = settings.agentProviders["antigravity"] == vid
-                    var groupMenu by remember(group.id) { mutableStateOf(false) }
-                    CrispCard(padding = PaddingValues(0.dp)) {
-                        Column(
-                            Modifier.fillMaxWidth().clickable { editingGroup = group }.padding(D.space(14.dp)),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(group.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                TagPill(group.strategyLabel(), fg = G.accent, bg = G.accentContainer)
-                                Box {
-                                    IconButton(onClick = { groupMenu = true }, modifier = Modifier.size(32.dp)) {
-                                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
-                                    }
-                                    GaliaisDropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
-                                        Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            GaliaisMenuRow(title = "编辑路由组", onClick = { groupMenu = false; editingGroup = group })
-                                            GaliaisMenuRow(title = "删除路由组", tintOverride = G.danger, onClick = { groupMenu = false; deletingGroup = group })
-                                        }
-                                    }
-                                }
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                group.targets.forEachIndexed { idx, t ->
-                                    val p = settings.provider(t.providerId)
-                                    val pName = p?.name ?: t.providerId
-                                    val missingKey = p != null && p.authMode != ProviderAuthMode.NONE && !p.hasApiKey
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(
-                                            "${idx + 1}. $pName · ${t.model}",
-                                            fontFamily = Mono,
-                                            fontSize = 11.5.sp,
-                                            color = if (p == null || !p.enabled) G.inkSubtle else G.inkMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (group.strategy == "round_robin") {
-                                            TagPill("${t.weight}x", fg = G.inkMuted, bg = G.surfaceSubtle)
-                                        }
-                                        val missingPluginProto = p != null && p.customProtocolId.startsWith("plugin:") &&
-                                            p.customProtocolId.lowercase() !in activePluginProtocols
-                                        when {
-                                            p == null -> TagPill("已删除", fg = G.danger, bg = G.dangerTint)
-                                            !p.enabled -> TagPill("已停用", fg = G.warning, bg = G.warningTint)
-                                            missingPluginProto -> TagPill("插件协议未加载", fg = G.warning, bg = G.warningTint)
-                                            missingKey -> TagPill("缺密钥", fg = G.warning, bg = G.warningTint)
-                                        }
-                                    }
-                                }
-                            }
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TagPill(if (isCodex) "Codex 默认" else "设为 Codex", fg = if (isCodex) G.codex else G.inkMuted, bg = if (isCodex) G.codexTint else G.surfaceSubtle, border = if (isCodex) G.codex.copy(alpha = 0.4f) else G.border, onClick = {
-                                    app.settings.setCodexProvider(if (isCodex) null else vid)
-                                })
-                                TagPill(if (isClaude) "Claude 默认" else "设为 Claude", fg = if (isClaude) G.claude else G.inkMuted, bg = if (isClaude) G.claudeTint else G.surfaceSubtle, border = if (isClaude) G.claude.copy(alpha = 0.4f) else G.border, onClick = {
-                                    app.settings.setClaudeProvider(if (isClaude) null else vid)
-                                })
-                                TagPill(if (isAgy) "Antigravity 默认" else "设为 Antigravity", fg = if (isAgy) G.accent else G.inkMuted, bg = if (isAgy) G.accentContainer else G.surfaceSubtle, border = if (isAgy) G.accent.copy(alpha = 0.4f) else G.border, onClick = {
-                                    app.settings.setAgentProvider("antigravity", if (isAgy) null else vid)
-                                })
-                            }
-                        }
-                    }
+                    RoutingGroupListCard(
+                        group = group,
+                        resolveProvider = settings::provider,
+                        activePluginProtocols = activePluginProtocols,
+                        isCodex = isCodex,
+                        isClaude = isClaude,
+                        isAgy = isAgy,
+                        onEdit = { editingGroup = group },
+                        onDelete = { deletingGroup = group },
+                        onToggleCodex = {
+                            app.settings.setCodexProvider(if (isCodex) null else vid)
+                            app.conversations.notify(if (isCodex) "Codex 已切回 OpenAI 官方" else "Codex 默认路由已设为「${group.name}」")
+                        },
+                        onToggleClaude = {
+                            app.settings.setClaudeProvider(if (isClaude) null else vid)
+                            app.conversations.notify(if (isClaude) "Claude Code 已切回 Anthropic 官方" else "Claude Code 默认路由已设为「${group.name}」")
+                        },
+                        onToggleAgy = {
+                            app.settings.setAgentProvider("antigravity", if (isAgy) null else vid)
+                            app.conversations.notify(if (isAgy) "Antigravity 已切回官方配置" else "Antigravity 默认路由已设为「${group.name}」")
+                        },
+                    )
                 }
             }
-        } else if (settings.providers.isEmpty() && settings.accountProviders.isEmpty()) {
+        } else if (settings.providers.isEmpty()) {
             EmptyStateView(
                 icon = GaliaisIcons.Plug,
                 title = "尚未添加服务商",
-                description = "配置 API 地址、模型和密钥。",
+                description = "配置自定义 API 端点、模型与密钥，支持 OpenAI / Anthropic / Gemini 及插件协议。",
                 actionLabel = "添加服务商",
                 onAction = { addingProvider = true },
             )
         } else {
-            settings.accountProviders.forEach { provider ->
-                CrispCard {
-                    Text(provider.name, style = MaterialTheme.typography.titleSmall, color = G.ink)
-                    Text("${provider.models.size} 个模型", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    if (runtime.ready) SecondaryPillButton("管理", onClick = { centerSection = "providers" })
+            val filteredProviders = remember(settings.providers, searchQuery) {
+                settings.providers.filter { matchesProviderQuery(it, searchQuery) }
+            }
+            if (filteredProviders.isEmpty()) {
+                CrispCard(background = G.surfaceSubtle) {
+                    Text("未找到与「${searchQuery.trim()}」匹配的服务商。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
-            settings.providers.forEachIndexed { pIdx, provider ->
-                val isCodexDefault = settings.codexProviderId == provider.id
-                val isClaudeDefault = settings.claudeProviderId == provider.id
-                val isAgyDefault = settings.agentProviders["antigravity"] == provider.id
-                val busy = testing[provider.id] == true
-                val status = testStatus[provider.id]
-                val health = healthMap[provider.id]
-                var menuOpen by remember(provider.id) { mutableStateOf(false) }
+            if (filteredProviders.isNotEmpty()) {
+                SectionLabel("自定义服务商（${filteredProviders.size}）")
+                filteredProviders.forEach { provider ->
+                    val pIdx = settings.providers.indexOfFirst { it.id == provider.id }
+                    val isCodexDefault = settings.codexProviderId == provider.id
+                    val isClaudeDefault = settings.claudeProviderId == provider.id
+                    val isAgyDefault = settings.agentProviders["antigravity"] == provider.id
+                    val busyAction = busyActions[provider.id]
 
-                fun runFetchModels() {
-                    if (!runtime.ready || busy) return
-                    testing[provider.id] = true
-                    scope.launch {
-                        try {
-                            val res = app.conversations.testProvider(provider, null)
-                            val ms = res.optInt("latencyMs")
-                            val count = res.optInt("modelCount")
-                            val remoteArr = res.optJSONArray("models")
-                            val remoteList = buildList {
-                                if (remoteArr != null) {
-                                    for (i in 0 until remoteArr.length()) {
-                                        val m = remoteArr.optString(i).trim()
-                                        if (m.isNotEmpty()) add(m)
+                    fun runFetchModels() {
+                        if (!runtime.ready || busyAction != null) return
+                        busyActions[provider.id] = "fetch"
+                        scope.launch {
+                            try {
+                                val res = app.conversations.testProvider(provider, null)
+                                val ms = res.optInt("latencyMs")
+                                val count = res.optInt("modelCount")
+                                val remoteArr = res.optJSONArray("models")
+                                val remoteList = buildList {
+                                    if (remoteArr != null) {
+                                        for (i in 0 until remoteArr.length()) {
+                                            val m = remoteArr.optString(i).trim()
+                                            if (m.isNotEmpty()) add(m)
+                                        }
                                     }
                                 }
+                                testStatus[provider.id] = ProviderTestResult(true, ms, "已获取 $count 个模型 · $ms ms")
+                                if (remoteList.isNotEmpty()) fetchedPicker = provider to remoteList
+                            } catch (e: Exception) {
+                                testStatus[provider.id] = ProviderTestResult(false, null, "连接失败：${e.message}")
+                            } finally {
+                                busyActions.remove(provider.id)
                             }
-                            testStatus[provider.id] = ProviderTestResult(true, ms, "已获取 $count 个模型 · $ms ms")
-                            if (remoteList.isNotEmpty()) {
-                                fetchedPicker = provider to remoteList
-                            }
-                        } catch (e: Exception) {
-                            testStatus[provider.id] = ProviderTestResult(false, null, "连接失败：${e.message}")
-                        } finally {
-                            testing[provider.id] = false
                         }
                     }
-                }
 
-                fun runPingProvider() {
-                    if (!runtime.ready || busy) return
-                    testing[provider.id] = true
-                    scope.launch {
-                        try {
-                            val res = app.conversations.pingProvider(provider, null)
-                            val ttft = res.optInt("ttftMs")
-                            val ms = res.optInt("latencyMs")
-                            val m = res.optString("mappedModel").ifBlank { res.optString("model") }
-                            val prev = res.optString("preview")
-                            testStatus[provider.id] = ProviderTestResult(true, ms, "实测成功（$m）· TTFT ${ttft}ms / 总 ${ms}ms" + if (prev.isNotBlank()) " · 「$prev」" else "")
-                        } catch (e: Exception) {
-                            testStatus[provider.id] = ProviderTestResult(false, null, "推理实测失败：${e.message}")
-                        } finally {
-                            testing[provider.id] = false
-                            refreshHealth()
+                    fun runPingProvider() {
+                        if (!runtime.ready || busyAction != null) return
+                        busyActions[provider.id] = "ping"
+                        scope.launch {
+                            try {
+                                val res = app.conversations.pingProvider(provider, null)
+                                val ttft = res.optInt("ttftMs")
+                                val ms = res.optInt("latencyMs")
+                                val m = res.optString("mappedModel").ifBlank { res.optString("model") }
+                                val prev = res.optString("preview")
+                                testStatus[provider.id] = ProviderTestResult(true, ms, "实测成功（$m）· TTFT ${ttft}ms / 总 ${ms}ms" + if (prev.isNotBlank()) " · 「$prev」" else "")
+                            } catch (e: Exception) {
+                                testStatus[provider.id] = ProviderTestResult(false, null, "推理实测失败：${e.message}")
+                            } finally {
+                                busyActions.remove(provider.id)
+                                refreshHealth()
+                            }
                         }
                     }
-                }
 
-                CrispCard(padding = PaddingValues(0.dp)) {
-                    Column(
-                        Modifier.fillMaxWidth().clickable { editingProvider = provider }.padding(D.space(14.dp)),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                provider.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (provider.enabled) G.ink else G.inkSubtle,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            GaliaisSwitch(checked = provider.enabled, onCheckedChange = { on ->
-                                app.conversations.saveProvider(provider.copy(enabled = on), null)
-                            })
-                            Box {
-                                IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                                    Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
-                                }
-                                GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                    Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        GaliaisMenuRow(title = "编辑服务商", onClick = { menuOpen = false; editingProvider = provider })
-                                        if (runtime.ready && !busy) {
-                                            GaliaisMenuRow(title = "拉取远端模型", onClick = { menuOpen = false; runFetchModels() })
-                                            GaliaisMenuRow(title = "实测推理 Ping", onClick = { menuOpen = false; runPingProvider() })
-                                        }
-                                        if (settings.providers.size > 1 && pIdx > 0) {
-                                            GaliaisMenuRow(title = "上移", onClick = { menuOpen = false; app.conversations.moveProvider(provider.id, -1) })
-                                        }
-                                        if (settings.providers.size > 1 && pIdx < settings.providers.lastIndex) {
-                                            GaliaisMenuRow(title = "下移", onClick = { menuOpen = false; app.conversations.moveProvider(provider.id, +1) })
-                                        }
-                                        GaliaisMenuRow(
-                                            title = "复制副本",
-                                            onClick = {
-                                                menuOpen = false
-                                                val copyName = ("${provider.name} 副本").take(80)
-                                                val clone = provider.copy(id = newProviderId(), name = copyName)
-                                                val keys = app.settings.providerApiKeys(provider.id)
-                                                app.conversations.saveProvider(clone, apiKey = keys.firstOrNull(), apiKeysPool = keys)
-                                                app.conversations.notify("已复制为「$copyName」")
-                                            },
-                                        )
-                                        if (runtime.ready && (provider.keyPoolCount > 1 || health?.hasCoolingKeys == true)) {
-                                            GaliaisMenuRow(
-                                                title = "重置密钥冷却",
-                                                onClick = {
-                                                    menuOpen = false
-                                                    scope.launch {
-                                                        runCatching { app.conversations.resetProviderCooldowns(provider.id) }
-                                                            .onSuccess {
-                                                                app.conversations.notify("已重置「${provider.name}」密钥冷却状态")
-                                                                refreshHealth()
-                                                            }
-                                                            .onFailure { app.conversations.notify("重置失败：${it.message}") }
-                                                    }
-                                                },
-                                            )
-                                        }
-                                        GaliaisMenuRow(
-                                            title = "删除服务商",
-                                            tintOverride = G.danger,
-                                            onClick = { menuOpen = false; deletingProvider = provider },
-                                        )
+                    CustomProviderListCard(
+                        provider = provider,
+                        index = pIdx,
+                        totalCount = settings.providers.size,
+                        isCodex = isCodexDefault,
+                        isClaude = isClaudeDefault,
+                        isAgy = isAgyDefault,
+                        activePluginProtocols = activePluginProtocols,
+                        runtimeReady = runtime.ready,
+                        busyAction = busyAction,
+                        status = testStatus[provider.id],
+                        health = healthMap[provider.id],
+                        onEdit = { editingProvider = provider },
+                        onToggleEnabled = { on -> app.conversations.saveProvider(provider.copy(enabled = on), null) },
+                        onFetchModels = ::runFetchModels,
+                        onPing = ::runPingProvider,
+                        onMoveUp = { app.conversations.moveProvider(provider.id, -1) },
+                        onMoveDown = { app.conversations.moveProvider(provider.id, +1) },
+                        onDuplicate = {
+                            val copyName = ("${provider.name} 副本").take(80)
+                            val clone = provider.copy(id = newProviderId(), name = copyName)
+                            val keys = app.settings.providerApiKeys(provider.id)
+                            app.conversations.saveProvider(clone, apiKey = keys.firstOrNull(), apiKeysPool = keys)
+                            app.conversations.notify("已复制为「$copyName」")
+                        },
+                        onResetCooldowns = {
+                            scope.launch {
+                                runCatching { app.conversations.resetProviderCooldowns(provider.id) }
+                                    .onSuccess {
+                                        app.conversations.notify("已恢复「${provider.name}」冷却密钥")
+                                        refreshHealth()
                                     }
-                                }
+                                    .onFailure { app.conversations.notify("恢复失败：${it.message}") }
                             }
-                        }
-                        Text(provider.baseUrl, fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            TagPill(provider.supportedProtocolsSummary(), fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
-                            if (!provider.enabled) {
-                                TagPill("已停用", fg = G.inkSubtle, bg = G.surfaceSubtle)
-                            }
-                            val missingPluginProto = provider.customProtocolId.startsWith("plugin:") &&
-                                provider.customProtocolId.lowercase() !in activePluginProtocols
-                            if (missingPluginProto) {
-                                TagPill("插件协议未加载", fg = G.warning, bg = G.warningTint)
-                            }
-                            provider.billingLabel().takeIf { it.isNotBlank() }?.let { b ->
-                                TagPill(b, fg = if (provider.billingKind == "plan") G.accent else if (provider.billingKind == "free") G.success else G.inkMuted, bg = G.surfaceSubtle)
-                            }
-                            if (provider.billingKind !in setOf("plan", "free") && provider.priceRate != 1.0) {
-                                TagPill("${provider.priceRate}x", fg = G.warning, bg = G.warningTint)
-                            }
-                            status?.latencyMs?.takeIf { status.ok }?.let { ms ->
-                                val (fg, bg) = when {
-                                    ms < 1500 -> G.success to G.successTint
-                                    ms < 3500 -> G.warning to G.warningTint
-                                    else -> G.danger to G.dangerTint
-                                }
-                                TagPill("${ms}ms", fg = fg, bg = bg)
-                            }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val (keyLabel, keyColor) = when {
-                                provider.authMode == ProviderAuthMode.NONE -> "无需密钥" to G.inkSubtle
-                                provider.keyPoolCount > 1 -> "${provider.keyPoolCount} 密钥轮换" to G.success
-                                provider.hasApiKey -> "已保存密钥" to G.success
-                                else -> "未设置密钥" to G.warning
-                            }
-                            Text("${provider.models.size} 模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                            Text("·", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
-                            Text(keyLabel, style = MaterialTheme.typography.labelSmall, color = keyColor)
-                            if (provider.modelMap.isNotEmpty()) {
-                                Text("· 映射 ${provider.modelMap.size} 条", style = MaterialTheme.typography.labelSmall, color = G.claude)
-                            }
-                        }
-                        if (health?.hasCoolingKeys == true) {
-                            Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        "${health.coolingCount}/${maxOf(1, health.keyCount)} 个密钥冷却中（剩余约 ${health.maxCooldownSec}s）",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = G.warning,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TagPill(
-                                        text = "立即恢复",
-                                        fg = G.warning,
-                                        bg = G.surface,
-                                        onClick = {
-                                            scope.launch {
-                                                runCatching { app.conversations.resetProviderCooldowns(provider.id) }
-                                                    .onSuccess {
-                                                        app.conversations.notify("已恢复「${provider.name}」冷却密钥")
-                                                        refreshHealth()
-                                                    }
-                                                    .onFailure { app.conversations.notify("恢复失败：${it.message}") }
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TagPill(
-                                text = if (isCodexDefault) "Codex 默认" else "设为 Codex",
-                                fg = if (isCodexDefault) G.codex else G.inkMuted,
-                                bg = if (isCodexDefault) G.codexTint else G.surfaceSubtle,
-                                border = if (isCodexDefault) G.codex.copy(alpha = 0.4f) else G.border,
-                                onClick = {
-                                    app.settings.setCodexProvider(if (isCodexDefault) null else provider.id)
-                                    app.conversations.notify(if (isCodexDefault) "Codex 已切回 OpenAI 官方" else "Codex 默认服务商已设为「${provider.name}」")
-                                },
-                            )
-                            TagPill(
-                                text = if (isClaudeDefault) "Claude 默认" else "设为 Claude",
-                                fg = if (isClaudeDefault) G.claude else G.inkMuted,
-                                bg = if (isClaudeDefault) G.claudeTint else G.surfaceSubtle,
-                                border = if (isClaudeDefault) G.claude.copy(alpha = 0.4f) else G.border,
-                                onClick = {
-                                    app.settings.setClaudeProvider(if (isClaudeDefault) null else provider.id)
-                                    app.conversations.notify(if (isClaudeDefault) "Claude Code 已切回 Anthropic 官方" else "Claude Code 默认服务商已设为「${provider.name}」")
-                                },
-                            )
-                            TagPill(
-                                text = if (isAgyDefault) "Antigravity 默认" else "设为 Antigravity",
-                                fg = if (isAgyDefault) G.accent else G.inkMuted,
-                                bg = if (isAgyDefault) G.accentContainer else G.surfaceSubtle,
-                                border = if (isAgyDefault) G.accent.copy(alpha = 0.4f) else G.border,
-                                onClick = {
-                                    app.settings.setAgentProvider("antigravity", if (isAgyDefault) null else provider.id)
-                                    app.conversations.notify(if (isAgyDefault) "Antigravity 已切回官方配置" else "Antigravity 默认服务商已设为「${provider.name}」")
-                                },
-                            )
-                        }
-                        if (provider.models.isNotEmpty()) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                provider.models.take(4).forEach { m ->
-                                    TagPill(m, fg = G.inkMuted, bg = G.surfaceSubtle)
-                                }
-                                if (provider.models.size > 4) TagPill("+${provider.models.size - 4}", fg = G.inkSubtle, bg = G.surfaceSubtle)
-                            }
-                        }
-                        status?.let { res ->
-                            val (fg, bg) = when {
-                                !res.ok -> G.danger to G.dangerTint
-                                (res.latencyMs ?: 0) >= 3500 -> G.warning to G.warningTint
-                                else -> G.success to G.successTint
-                            }
-                            Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = bg) {
-                                Text(res.message, style = MaterialTheme.typography.labelSmall, color = fg, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
-                            }
-                        }
-                        if (runtime.ready) {
-                            Hairline(Modifier.padding(top = 2.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CompactActionButton(
-                                    text = if (busy) "检测中…" else "拉取模型",
-                                    enabled = !busy,
-                                    onClick = ::runFetchModels,
-                                )
-                                CompactActionButton(
-                                    text = "实测 Ping",
-                                    enabled = !busy,
-                                    onClick = ::runPingProvider,
-                                )
-                            }
-                        }
-                    }
+                        },
+                        onDelete = { deletingProvider = provider },
+                        onDismissStatus = { testStatus.remove(provider.id) },
+                        onToggleCodex = {
+                            app.settings.setCodexProvider(if (isCodexDefault) null else provider.id)
+                            app.conversations.notify(if (isCodexDefault) "Codex 已切回 OpenAI 官方" else "Codex 默认服务商已设为「${provider.name}」")
+                        },
+                        onToggleClaude = {
+                            app.settings.setClaudeProvider(if (isClaudeDefault) null else provider.id)
+                            app.conversations.notify(if (isClaudeDefault) "Claude Code 已切回 Anthropic 官方" else "Claude Code 默认服务商已设为「${provider.name}」")
+                        },
+                        onToggleAgy = {
+                            app.settings.setAgentProvider("antigravity", if (isAgyDefault) null else provider.id)
+                            app.conversations.notify(if (isAgyDefault) "Antigravity 已切回官方配置" else "Antigravity 默认服务商已设为「${provider.name}」")
+                        },
+                    )
                 }
             }
         }
@@ -594,7 +407,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
 
     if (addingGroup || editingGroup != null) {
         RoutingGroupEditorDialog(
-            providers = settings.providers + settings.accountProviders,
+            providers = settings.providers,
             initial = editingGroup,
             onDismiss = { addingGroup = false; editingGroup = null },
             onSave = { group ->
@@ -665,10 +478,12 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             existing = targetProvider.models.toSet(),
             onDismiss = { fetchedPicker = null },
             onConfirm = { chosen ->
-                val merged = (targetProvider.models + chosen).distinct()
+                val remoteSet = remoteModels.map { it.trim() }.toHashSet()
+                val manualKept = targetProvider.models.filterNot { it.trim() in remoteSet }
+                val merged = (manualKept + chosen).distinct()
                 runCatching {
                     app.conversations.saveProvider(targetProvider.copy(models = merged), null)
-                    app.conversations.notify("已将 ${chosen.size} 个模型保存到「${targetProvider.name}」")
+                    app.conversations.notify("已保存 ${merged.size} 个所选模型到「${targetProvider.name}」")
                 }.onFailure {
                     app.conversations.notify("保存模型失败：${it.message}")
                 }
@@ -724,99 +539,159 @@ private fun RoutingGroupEditorDialog(
             )
         },
     ) {
-        OutlinedTextField(value = name, onValueChange = { name = it.take(60) }, label = { Text("路由组名称（如：主力编程高可用）") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-        AgentOptionChips(
-            title = "调度策略",
-            options = listOf("failover" to "主备故障转移", "round_robin" to "轮询均衡", "cheapest" to "最低费率"),
-            selected = strategy,
-            onSelect = { if (it != null) strategy = it },
-        )
-        Text(
-            when (strategy) {
-                "round_robin" -> "按节点权重轮询分发请求，点下方节点权重标签可循环切换 1x–5x。"
-                "cheapest" -> "优先路由到免费、订阅套餐与低倍率节点，故障时自动回退下一节点。"
-                else -> "按列表顺序请求服务商。遇到限流或服务端错误时尝试下一个。"
-            },
-            style = MaterialTheme.typography.labelSmall,
-            color = G.inkMuted,
-        )
-        if (providers.isEmpty()) {
-            Text("请先在「服务商」页添加至少 1 个服务商。", style = MaterialTheme.typography.bodySmall, color = G.warning)
-        } else {
-            Text("选择服务商与目标模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                providers.forEach { p ->
-                    val chipLabel = if (!p.enabled) "${p.name}(已停用)" else p.name
-                    SelectableChip(chipLabel, selected = pickProviderId == p.id, onClick = {
-                        pickProviderId = p.id
-                        pickModel = p.models.firstOrNull() ?: ""
-                    })
-                }
+        CrispCard(padding = PaddingValues(13.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(60) },
+                    label = { Text("路由组名称（如：主力编程高可用）") },
+                    singleLine = true,
+                    shape = D.fieldShape,
+                    colors = galiaisTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("调度策略", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                SegmentedPillBar(
+                    options = listOf("failover" to "主备故障转移", "round_robin" to "轮询均衡", "cheapest" to "最低费率"),
+                    selected = strategy,
+                    onSelect = { strategy = it },
+                )
+                Text(
+                    when (strategy) {
+                        "round_robin" -> "按节点权重轮询分发请求，点下方权重标签可循环切换 1x–5x。"
+                        "cheapest" -> "优先路由到免费、订阅套餐与低倍率节点，故障时自动回退下一节点。"
+                        else -> "按列表顺序依次请求，遇到限流或服务端异常时自动故障转移到下一节点。"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = G.inkMuted,
+                )
             }
-            if (pickedProvider != null && (!pickedProvider.enabled || (pickedProvider.authMode != ProviderAuthMode.NONE && !pickedProvider.hasApiKey))) {
-                Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
-                    Text(
-                        if (!pickedProvider.enabled) "提示：「${pickedProvider.name}」当前已停用，请求会被路由组跳过。"
-                        else "提示：「${pickedProvider.name}」尚未设置 API Key，请求可能会鉴权失败。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = G.warning,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    )
-                }
-            }
-            if (pickedProvider != null && pickedProvider.models.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    pickedProvider.models.take(12).forEach { m ->
-                        SelectableChip(m, selected = pickModel == m, onClick = { pickModel = m })
+        }
+
+        CrispCard(padding = PaddingValues(13.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("添加目标节点", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                if (providers.isEmpty()) {
+                    Text("请先在「服务商」页添加至少 1 个服务商。", style = MaterialTheme.typography.bodySmall, color = G.warning)
+                } else {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        providers.forEach { p ->
+                            val chipLabel = if (!p.enabled) "${p.name}(已停用)" else p.name
+                            SelectableChip(chipLabel, selected = pickProviderId == p.id, onClick = {
+                                pickProviderId = p.id
+                                pickModel = p.models.firstOrNull() ?: ""
+                            })
+                        }
+                    }
+                    if (pickedProvider != null && (!pickedProvider.enabled || (pickedProvider.authMode != ProviderAuthMode.NONE && !pickedProvider.hasApiKey))) {
+                        Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
+                            Text(
+                                if (!pickedProvider.enabled) "提示：「${pickedProvider.name}」当前已停用，请求会被路由组跳过。"
+                                else "提示：「${pickedProvider.name}」尚未设置 API Key，请求可能会鉴权失败。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = G.warning,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    if (pickedProvider != null && pickedProvider.models.isNotEmpty()) {
+                        ModelPickerRow(
+                            label = "从服务商已启用模型中选择",
+                            current = pickModel.ifBlank { null },
+                            options = pickedProvider.models.map { ModelOption(it, it) },
+                            allowDefault = false,
+                        ) { selected ->
+                            if (selected != null) pickModel = selected
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = pickModel,
+                            onValueChange = { pickModel = it.trim() },
+                            label = { Text("目标模型 ID") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            modifier = Modifier.weight(1f),
+                        )
+                        PrimaryPillButton("加入", enabled = pickProviderId.isNotBlank() && pickModel.isNotBlank(), onClick = {
+                            targets = targets + RoutingTarget(pickProviderId, pickModel.trim(), weight = 1)
+                        })
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = pickModel, onValueChange = { pickModel = it.trim() }, label = { Text("目标模型 ID") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.weight(1f))
-                SecondaryPillButton("加入", enabled = pickProviderId.isNotBlank() && pickModel.isNotBlank(), onClick = {
-                    targets = targets + RoutingTarget(pickProviderId, pickModel.trim(), weight = 1)
-                })
-            }
         }
+
         if (targets.isNotEmpty()) {
-            Text("已编排节点（${targets.size}）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                targets.forEachIndexed { idx, t ->
-                    val p = providers.firstOrNull { it.id == t.providerId }
-                    val pName = p?.name ?: t.providerId
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(
-                            "${idx + 1}. $pName / ${t.model}",
-                            fontFamily = Mono,
-                            fontSize = 11.5.sp,
-                            color = if (p == null || !p.enabled) G.inkSubtle else G.ink,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        if (strategy == "round_robin") {
-                            TagPill("${t.weight}x", fg = G.accent, bg = G.accentContainer, onClick = {
-                                val nextWeight = if (t.weight >= 5) 1 else t.weight + 1
-                                targets = targets.mapIndexed { i, item -> if (i == idx) item.copy(weight = nextWeight) else item }
-                            })
+            CrispCard(padding = PaddingValues(13.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("已编排节点序列（${targets.size}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                    targets.forEachIndexed { idx, t ->
+                        val p = providers.firstOrNull { it.id == t.providerId }
+                        val pName = p?.name ?: t.providerId
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = D.shape(9.dp),
+                            color = G.surfaceSubtle,
+                            border = BorderStroke(0.5.dp, G.border),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    "${idx + 1}",
+                                    fontFamily = Mono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = G.accent,
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(pName, style = MaterialTheme.typography.labelMedium, color = if (p == null || !p.enabled) G.inkSubtle else G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(t.model, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (strategy == "round_robin") {
+                                    TagPill("${t.weight}x", fg = G.accent, bg = G.accentContainer, onClick = {
+                                        val nextWeight = if (t.weight >= 5) 1 else t.weight + 1
+                                        targets = targets.mapIndexed { i, item -> if (i == idx) item.copy(weight = nextWeight) else item }
+                                    })
+                                }
+                                if (idx > 0) {
+                                    IconButton(
+                                        onClick = {
+                                            val list = targets.toMutableList()
+                                            val cur = list.removeAt(idx)
+                                            list.add(idx - 1, cur)
+                                            targets = list
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(GaliaisIcons.ArrowUp, contentDescription = "上移", tint = G.inkMuted, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                                if (idx < targets.lastIndex) {
+                                    IconButton(
+                                        onClick = {
+                                            val list = targets.toMutableList()
+                                            val cur = list.removeAt(idx)
+                                            list.add(idx + 1, cur)
+                                            targets = list
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(GaliaisIcons.ArrowDown, contentDescription = "下移", tint = G.inkMuted, modifier = Modifier.size(14.dp))
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { targets = targets.filterIndexed { i, _ -> i != idx } },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(GaliaisIcons.Trash, contentDescription = "移除", tint = G.danger, modifier = Modifier.size(14.dp))
+                                }
+                            }
                         }
-                        if (idx > 0) {
-                            TagPill("↑", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = {
-                                val list = targets.toMutableList()
-                                val cur = list.removeAt(idx)
-                                list.add(idx - 1, cur)
-                                targets = list
-                            })
-                        }
-                        if (idx < targets.lastIndex) {
-                            TagPill("↓", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = {
-                                val list = targets.toMutableList()
-                                val cur = list.removeAt(idx)
-                                list.add(idx + 1, cur)
-                                targets = list
-                            })
-                        }
-                        TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = { targets = targets.filterIndexed { i, _ -> i != idx } })
                     }
                 }
             }
@@ -901,6 +776,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
         CrispCard { CliUpdateControls(app, "codex") }
         AgentConfigurationEntry(app, "codex")
         ProviderModelEffortsCard(app, "codex")
+        AgentMultiAccountPoolCard(app = app, agentId = "codex")
         SectionLabel("模型与接入方式")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1388,6 +1264,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
         }
         CrispCard { CliUpdateControls(app, "claude") }
         AgentConfigurationEntry(app, "claude")
+        AgentMultiAccountPoolCard(app = app, agentId = "claude", refreshTrigger = refreshTick, onAccountChanged = { refreshTick++ })
         ProviderModelEffortsCard(app, "claude")
         SectionLabel("模型与接入方式")
         CrispCard {

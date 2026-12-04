@@ -42,7 +42,6 @@ data class SettingsState(
     val antigravityTransport: String = "acp",
     val artifactsModeEnabled: Boolean = true,
     val providers: List<CustomProvider> = emptyList(),
-    val accountProviders: List<CustomProvider> = emptyList(),
     val routingGroups: List<RoutingGroup> = emptyList(),
     /** Codex 审批策略：on-request（按需询问）、untrusted（严格询问）或 never（完全访问）。 */
     val approvalPolicy: String = "on-request",
@@ -59,6 +58,14 @@ data class SettingsState(
     val collapsedProjects: Set<String> = emptySet(),
     val trustedProjects: Set<String> = emptySet(),
     val delegationEnabled: Boolean = true,
+    /** 默认子代理目标 Agent ID：null 表示默认继承父会话 Agent。 */
+    val delegationDefaultAgent: String? = null,
+    /** 默认子代理自定义服务商 ID：null 表示继承/自动匹配，"" 表示强制使用官方内置服务商。 */
+    val delegationDefaultProviderId: String? = null,
+    /** 默认子代理模型 ID：null 表示默认继承父会话模型（跨引擎时使用目标引擎默认模型）。 */
+    val delegationDefaultModel: String? = null,
+    /** 默认子代理推理强度：null 表示继承父会话推理强度。 */
+    val delegationDefaultEffort: String? = null,
     /** 对话交互体验与常规编辑器/渲染设置。 */
     val autoScroll: Boolean = true,
     val expandThinking: Boolean = false,
@@ -117,7 +124,6 @@ data class SettingsState(
     val effectiveRuntimeMode: String get() = runtimeMode ?: RUNTIME_MODE_ROOT
     fun provider(id: String?): CustomProvider? = id?.let { target ->
         providers.firstOrNull { it.id == target }
-            ?: accountProviders.firstOrNull { it.id == target }
             ?: routingGroups.firstOrNull { it.virtualProviderId == target }?.let { g ->
                 CustomProvider(
                     id = g.virtualProviderId,
@@ -130,7 +136,7 @@ data class SettingsState(
                 )
             }
     }
-    fun allSelectableProviders(): List<CustomProvider> = providers.filter { it.enabled } + accountProviders +
+    fun allSelectableProviders(): List<CustomProvider> = providers.filter { it.enabled } +
         routingGroups.filter { it.targets.isNotEmpty() }.mapNotNull { provider(it.virtualProviderId) }
     fun defaultProviderIdFor(agent: EngineKind): String? = when (agent.id) {
         "codex" -> codexProviderId
@@ -279,6 +285,8 @@ data class SelfBuildConfig(
     val enabled: Boolean = false,
     val allowAgentBuild: Boolean = false,
     val allowAgentApply: Boolean = false,
+    /** Agent 触发安装时的确认方式：dialog（应用内一键弹窗确认，免打字回复）| auto（单测与签名通过后全自动安装）| manual（须显式确认或手动安装）。 */
+    val installConfirmMode: String = SELF_BUILD_CONFIRM_DIALOG,
     val runUnitTests: Boolean = true,
     val watchdogEnabled: Boolean = true,
     val watchdogTimeoutSec: Int = 20,
@@ -309,6 +317,7 @@ data class SelfBuildConfig(
         require(targetAbis in SELF_BUILD_ABIS) { "请选择有效的目标 ABI" }
         require(variant in SELF_BUILD_VARIANTS) { "请选择有效的构建变体" }
         require(gradleHeapMb in SELF_BUILD_HEAP_OPTIONS) { "请选择有效的 Gradle 内存档位" }
+        require(installConfirmMode in SELF_BUILD_CONFIRM_MODES) { "请选择有效的安装确认方式" }
         require(watchdogTimeoutSec in 10..120) { "看门狗心跳超时需在 10 到 120 秒之间" }
         val cleanExtra = customGradleArgs.trim()
         require(cleanExtra.length <= 512) { "附加 Gradle 参数不能超过 512 字符" }
@@ -332,6 +341,7 @@ data class SelfBuildConfig(
         .put("enabled", enabled)
         .put("allowAgentBuild", allowAgentBuild)
         .put("allowAgentApply", allowAgentApply)
+        .put("installConfirmMode", installConfirmMode)
         .put("runUnitTests", runUnitTests)
         .put("watchdogEnabled", watchdogEnabled)
         .put("watchdogTimeoutSec", watchdogTimeoutSec)
@@ -354,6 +364,8 @@ data class SelfBuildConfig(
                     enabled = obj.optBoolean("enabled", false),
                     allowAgentBuild = obj.optBoolean("allowAgentBuild", false),
                     allowAgentApply = obj.optBoolean("allowAgentApply", false),
+                    installConfirmMode = obj.optString("installConfirmMode", SELF_BUILD_CONFIRM_DIALOG)
+                        .takeIf { it in SELF_BUILD_CONFIRM_MODES } ?: SELF_BUILD_CONFIRM_DIALOG,
                     runUnitTests = obj.optBoolean("runUnitTests", true),
                     watchdogEnabled = obj.optBoolean("watchdogEnabled", true),
                     watchdogTimeoutSec = obj.optInt("watchdogTimeoutSec", 20).coerceIn(10, 120),
@@ -377,6 +389,10 @@ data class SelfBuildConfig(
 val SELF_BUILD_ABIS = setOf("arm64-v8a", "arm64-v8a,x86_64")
 val SELF_BUILD_VARIANTS = setOf("debug", "release")
 val SELF_BUILD_HEAP_OPTIONS = setOf(2048, 3072, 4096, 6144)
+const val SELF_BUILD_CONFIRM_DIALOG = "dialog"
+const val SELF_BUILD_CONFIRM_AUTO = "auto"
+const val SELF_BUILD_CONFIRM_MANUAL = "manual"
+val SELF_BUILD_CONFIRM_MODES = setOf(SELF_BUILD_CONFIRM_DIALOG, SELF_BUILD_CONFIRM_AUTO, SELF_BUILD_CONFIRM_MANUAL)
 
 /** 读取 Android 系统当前网络 HTTP 代理（无需额外权限）。 */
 fun detectSystemProxy(context: Context): String? {
@@ -437,7 +453,6 @@ val ANTIGRAVITY_EFFORTS = setOf("low", "medium", "high", "xhigh", "max")
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("galiais-settings", Context.MODE_PRIVATE)
     private val providerKeyCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
-    private var catalogCache: Pair<String?, List<CustomProvider>> = null to emptyList()
     private val stateFlow = MutableStateFlow(run {
         if (prefs.contains("codex.sandbox")) {
             // 旧“只读”选项实际使用严格审批，迁移时保留该行为。
@@ -521,8 +536,7 @@ class AppSettings(context: Context) {
     private fun load(): SettingsState {
         val providers = loadProviders()
         val routingGroups = loadRoutingGroups()
-        val accountProviders = loadProviderCatalog()
-        val ids = providers.map { it.id }.toSet() + accountProviders.map { it.id } + routingGroups.map { it.virtualProviderId }
+        val ids = providers.map { it.id }.toSet() + routingGroups.map { it.virtualProviderId }
         val customAgents = loadCustomAgents()
         val defaultCwd = prefs.getString("defaultCwd", DEFAULT_WORKSPACE)!!
         return SettingsState(
@@ -550,7 +564,6 @@ class AppSettings(context: Context) {
             antigravityTransport = prefs.getString("antigravity.transport", "acp")?.takeIf { it in setOf("acp", "stream-json") } ?: "acp",
             artifactsModeEnabled = prefs.getBoolean("chat.artifactsMode", true),
             providers = providers,
-            accountProviders = accountProviders,
             routingGroups = routingGroups,
             approvalPolicy = prefs.getString("codex.approvalPolicy", "on-request")?.takeIf { it in CODEX_APPROVAL_POLICIES } ?: "on-request",
             approvalsReviewer = prefs.getString("codex.approvalsReviewer", "user")?.takeIf { it in CODEX_APPROVAL_REVIEWERS } ?: "user",
@@ -566,6 +579,12 @@ class AppSettings(context: Context) {
                 setOf(DEFAULT_WORKSPACE)
             },
             delegationEnabled = prefs.getBoolean("delegation.enabled", true),
+            delegationDefaultAgent = prefs.getString("delegation.defaultAgent", null)?.trim()?.takeIf { it.isNotEmpty() },
+            delegationDefaultProviderId = if (prefs.contains("delegation.defaultProviderId")) {
+                prefs.getString("delegation.defaultProviderId", null)
+            } else null,
+            delegationDefaultModel = prefs.getString("delegation.defaultModel", null)?.trim()?.takeIf { it.isNotEmpty() },
+            delegationDefaultEffort = prefs.getString("delegation.defaultEffort", null)?.trim()?.takeIf { it.isNotEmpty() },
             autoScroll = prefs.getBoolean("chat.autoScroll", true),
             expandThinking = prefs.getBoolean("chat.expandThinking", false),
             showTokenUsage = prefs.getBoolean("chat.showTokenUsage", true),
@@ -769,6 +788,21 @@ class AppSettings(context: Context) {
         stateFlow.value = stateFlow.value.copy(collapsedProjects = next)
     }
     fun setDelegationEnabled(value: Boolean) = edit { putBoolean("delegation.enabled", value) }
+    fun setDelegationDefaults(
+        agentId: String?,
+        providerId: String? = null,
+        model: String? = null,
+        effort: String? = null,
+    ) = edit {
+        val cleanAgent = agentId?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "inherit" }
+        val cleanModel = model?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanEffort = effort?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "inherit" }
+        if (cleanAgent == null) remove("delegation.defaultAgent") else putString("delegation.defaultAgent", cleanAgent)
+        if (providerId == null) remove("delegation.defaultProviderId") else putString("delegation.defaultProviderId", providerId)
+        if (cleanModel == null) remove("delegation.defaultModel") else putString("delegation.defaultModel", cleanModel)
+        if (cleanEffort == null) remove("delegation.defaultEffort") else putString("delegation.defaultEffort", cleanEffort)
+    }
+    fun resetDelegationDefaults() = setDelegationDefaults(null, null, null, null)
     fun setAutoScroll(value: Boolean) = edit { putBoolean("chat.autoScroll", value) }
     fun setExpandThinking(value: Boolean) = edit { putBoolean("chat.expandThinking", value) }
     fun setShowTokenUsage(value: Boolean) = edit { putBoolean("chat.showTokenUsage", value) }
@@ -904,7 +938,6 @@ class AppSettings(context: Context) {
     fun untrust(project: String) = edit { putStringSet("claude.trusted", stateFlow.value.trustedProjects - project) }
 
     fun saveProvider(provider: CustomProvider, apiKey: String? = null, clearKey: Boolean = false, apiKeysPool: List<String>? = null) {
-        require(!MANAGED_PROVIDER_ID.matches(provider.id)) { "该标识由服务商中心管理" }
         require(provider.name.isNotBlank() && provider.name.length <= 80) { "请填写服务商名称（不超过 80 字）" }
         require(Regex("^[a-z0-9_-]{1,64}$", RegexOption.IGNORE_CASE).matches(provider.id)) { "服务商标识无效" }
         val normalizedUrl = validateProviderBaseUrl(provider.baseUrl)
@@ -956,27 +989,6 @@ class AppSettings(context: Context) {
             }
         }
     }
-
-    private fun loadProviderCatalog(): List<CustomProvider> {
-        val raw = prefs.getString(providerCatalogKey(), null)
-        if (catalogCache.first != raw) {
-            val parsed = try { parseProviderCatalog(JSONArray(raw ?: "[]")) }
-            catch (e: org.json.JSONException) { android.util.Log.w("GALIAIS", "读取服务商目录缓存失败", e); emptyList() }
-            catch (e: IllegalArgumentException) { android.util.Log.w("GALIAIS", "服务商目录缓存无效", e); emptyList() }
-            catalogCache = raw to parsed
-        }
-        return catalogCache.second
-    }
-
-    fun saveProviderCatalog(encoded: String, providers: List<CustomProvider>) {
-        val key = providerCatalogKey()
-        if (prefs.getString(key, null) == encoded) return
-        catalogCache = encoded to providers
-        edit { putString(key, encoded) }
-    }
-
-    private fun providerCatalogKey() = "providers.catalog." + (prefs.getString("runtime.mode", null) ?: RUNTIME_MODE_ROOT)
-    fun hasProviderCatalog(): Boolean = prefs.contains(providerCatalogKey())
 
     fun moveProvider(id: String, delta: Int) {
         val list = stateFlow.value.providers.toMutableList()
