@@ -144,9 +144,9 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
         append(installedAgents.take(3).joinToString("、") { it.name })
     }
 
-    val configuredProviders = settings.providers + settings.accountProviders
+    val configuredProviders = settings.providers
     val providersSummary = if (configuredProviders.isEmpty() && settings.routingGroups.isEmpty()) {
-        "API 服务商、订阅账号与路由组"
+        "自定义 API 服务商与多节点路由组"
     } else {
         val enabledCnt = configuredProviders.count { it.enabled }
         val names = configuredProviders.filter { it.enabled }.take(3).joinToString("、") { it.name }
@@ -234,13 +234,13 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                     searching = !searching
                     if (!searching) searchQuery = ""
                 },
-                modifier = Modifier.size(44.dp),
+                modifier = Modifier.size(40.dp),
             ) {
                 Icon(
                     if (searching) GaliaisIcons.Close else GaliaisIcons.Search,
                     contentDescription = if (searching) "关闭设置搜索" else "搜索设置",
-                    tint = G.ink,
-                    modifier = Modifier.size(20.dp),
+                    tint = if (searching) G.accent else G.inkMuted,
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -249,7 +249,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 placeholder = "搜索设置项，如 主题、MCP、服务商、Root…",
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             )
         }
         HeaderProgressSlot(runtime.busy)
@@ -307,11 +307,22 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/about" -> GaliaisIcons.Info
                                 else -> GaliaisIcons.Gear
                             }
+                            val (iconTint, iconBg) = when (entry.route) {
+                                "settings/general", "settings/agents", "settings/env" -> G.accent to G.accentContainer
+                                "settings/theme", "settings/extensions", "settings/toolchains" -> G.artifact to G.artifactTint
+                                "settings/providers", "tab/ssh" -> G.codex to G.codexTint
+                                "settings/usage" -> G.success to G.successTint
+                                "settings/mobileuse" -> if (mobileStatus.emergencyStopped) G.danger to G.dangerTint else if (mu.enabled) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
+                                "settings/computeruse" -> if (pcEmergencyStop) G.danger to G.dangerTint else if (pcHosts.isNotEmpty()) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
+                                "settings/selfbuild" -> if (sb.enabled) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
+                                else -> G.inkMuted to G.surfaceSubtle
+                            }
                             SettingsNavRow(
                                 icon = icon,
                                 title = entry.title,
-                                subtitle = subtitle,
-                                badge = entry.section,
+                                subtitle = "${entry.section} · $subtitle",
+                                iconTint = iconTint,
+                                iconBg = iconBg,
                                 onClick = { onNavigate(entry.route) },
                             )
                             if (index < searchResults.lastIndex) Hairline(Modifier.padding(start = 66.dp))

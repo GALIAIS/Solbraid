@@ -17,10 +17,12 @@ import com.galiais.agent.engine.AppSettings
 import com.galiais.agent.engine.RUNTIME_MODE_PROOT
 import com.galiais.agent.engine.RuntimeClient
 import com.galiais.agent.engine.fs.UnifiedFileRepository
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -39,6 +41,8 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+const val SELF_BUILD_INSTALL_APPROVAL_ACTION = "安装自编译 APK"
+
 /**
  * Solbraid 双模式 Mobile-Use 手机操控引擎（chroot/Root 与 PRoot/无障碍统一接口）：
  * - chroot / Root 模式：复用常驻 `RootFsDaemon`（零重复 fork su），直接驱动 screencap / uiautomator / input / am / dumpsys；
@@ -50,9 +54,32 @@ class MobileUseEngine(
     private val runtime: RuntimeClient,
     private val settings: AppSettings,
     private val fileManager: UnifiedFileRepository,
+    private val agentBusyFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    private val onNotify: (String) -> Unit = {},
 ) {
     private val opMutex = Mutex()
     private val selfUpdateMutex = Mutex()
+    private val selfBuildScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val selfBuildCoordinator = SelfBuildInstallCoordinator(
+        scope = selfBuildScope,
+        agentBusyFlow = agentBusyFlow,
+        settleDelayMs = 2_000L,
+        executeInstall = { pending ->
+            executeVerifiedStagedApk(
+                staged = File(pending.stagedApkPath),
+                guestApkPath = pending.guestApkPath,
+                requireConfirmation = pending.requireConfirmation,
+                details = pending.details,
+            )
+        },
+        onNotify = onNotify,
+    )
+    val pendingSelfBuildInstall: StateFlow<PendingSelfBuildInstall?> = selfBuildCoordinator.pendingInstall
+
+    fun triggerPendingSelfBuildInstallNow(id: String? = null): Boolean = selfBuildCoordinator.installNow(id)
+
+    fun cancelPendingSelfBuildInstall(reason: String? = null, id: String? = null): Boolean =
+        selfBuildCoordinator.cancel(reason = reason, id = id)
     private val emergencyStoppedFlag = AtomicBoolean(false)
     private val actionCounter = AtomicInteger(0)
     private val stopGeneration = AtomicInteger(0)
@@ -167,13 +194,13 @@ class MobileUseEngine(
         if (approvalFlow.value?.id == id) approvalDecision?.complete(allow)
     }
 
-    private suspend fun requestUserConfirmation(request: Approval) {
+    private suspend fun requestUserConfirmation(request: Approval, timeoutMs: Long = 120_000L) {
         val decision = CompletableDeferred<Boolean>()
         approvalDecision = decision
         approvalFlow.value = request
         guardUi.showActive("等待操作确认，请打开 Solbraid", showPill = config.showOverlayPill, autoHideDelayMs = 0L, isApproval = true)
         try {
-            val allowed = withTimeoutOrNull(120_000) { decision.await() }
+            val allowed = withTimeoutOrNull(timeoutMs) { decision.await() }
             check(allowed == true) { if (allowed == null) "操作确认已超时" else "用户拒绝了本次操作" }
         } finally {
             approvalFlow.value = null
@@ -1418,6 +1445,7 @@ class MobileUseEngine(
     }
 
     suspend fun rollbackSelfBuildApk(requireConfirmation: Boolean = false): JSONObject = withContext(Dispatchers.IO) {
+        selfBuildCoordinator.cancel()
         selfUpdateMutex.withLock {
             check(settings.state.value.selfBuild.enabled) { "本机 APK 自构建已关闭" }
             check(runtimeMode != RUNTIME_MODE_PROOT) { "版本回滚需要 Root 权限" }
@@ -1436,39 +1464,129 @@ class MobileUseEngine(
         }
     }
 
-    /** 在宿主校验包名与签名后，按运行模式交给 Root 看门狗或系统安装器。 */
-    suspend fun installSelfBuildApk(guestApkPath: String): JSONObject = withContext(Dispatchers.IO) {
+    /** 在宿主校验包名与签名后，按策略立即或等待全部 Agent 回复结束后交给 Root 看门狗或系统安装器。 */
+    suspend fun installSelfBuildApk(
+        guestApkPath: String,
+        requireConfirmation: Boolean = false,
+        details: String? = null,
+        deferUntilIdle: Boolean = false,
+    ): JSONObject = withContext(Dispatchers.IO) {
+        val cfg = settings.state.value.selfBuild
+        check(cfg.enabled) { "本机 APK 自构建已关闭" }
+        val clean = guestApkPath.trim()
+        require(clean.startsWith("/") && clean.endsWith(".apk") && !clean.contains("..")) { "无效的 APK 路径：$clean" }
+        val root = activeLinuxRootDir().canonicalFile
+        val src = File(root, clean.removePrefix("/")).canonicalFile
+        check(src.path.startsWith(root.path + File.separator) && src.isFile) { "未在本地运行环境中找到 APK 文件：$clean" }
+        val stageDir = File(app.cacheDir, "self-build-apks").apply { mkdirs() }
+        val staged = File(stageDir, "solbraid-${UUID.randomUUID()}.apk")
+        var handedOff = false
+        try {
+            src.copyTo(staged)
+            verifyStagedSelfBuildApk(staged)
+            val resolvedDetails = details?.takeIf { it.isNotBlank() } ?: buildDefaultSelfBuildDetails(clean, src.length(), cfg)
+            if (deferUntilIdle && agentBusyFlow.value) {
+                val pending = PendingSelfBuildInstall(
+                    id = UUID.randomUUID().toString(),
+                    guestApkPath = clean,
+                    stagedApkPath = staged.absolutePath,
+                    fileName = File(clean).name,
+                    requireConfirmation = requireConfirmation,
+                    details = resolvedDetails,
+                    phase = DeferredInstallPhase.WAITING_FOR_IDLE,
+                )
+                handedOff = true
+                selfBuildCoordinator.schedule(pending)
+                return@withContext JSONObject()
+                    .put("ok", true)
+                    .put("deferred", true)
+                    .put("deferredUntilTurnIdle", true)
+                    .put("requireConfirmation", requireConfirmation)
+                    .put("apkPath", clean)
+                    .put("stagedPath", staged.absolutePath)
+                    .put(
+                        "message",
+                        if (requireConfirmation) {
+                            "已编译并通过签名校验，将在本轮回复结束后弹出安装确认窗口；请正常完成本轮总结回复。"
+                        } else {
+                            "已编译并通过签名校验，将在本轮回复结束后自动触发看门狗安装并重启；请正常完成本轮总结回复。"
+                        },
+                    )
+            }
+            selfBuildCoordinator.cancel()
+            handedOff = true
+            return@withContext executeVerifiedStagedApk(
+                staged = staged,
+                guestApkPath = clean,
+                requireConfirmation = requireConfirmation,
+                details = resolvedDetails,
+            )
+        } catch (error: Exception) {
+            if (!handedOff) staged.delete()
+            throw error
+        }
+    }
+
+    private fun verifyStagedSelfBuildApk(staged: File) {
+        val pm = app.packageManager
+        val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(staged.absolutePath, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(staged.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        } ?: error("无法解析候选 APK，请重新构建")
+        check(candidate.packageName == app.packageName) { "候选 APK 包名不匹配" }
+        val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        }
+        val installedSigners = installed.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+        val candidateSigners = candidate.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+        check(installedSigners.isNotEmpty() && installedSigners == candidateSigners) {
+            "APK 签名与已安装版本不匹配。请使用原签名密钥重新构建。"
+        }
+    }
+
+    private fun buildDefaultSelfBuildDetails(guestApkPath: String, byteSize: Long, cfg: com.galiais.agent.engine.SelfBuildConfig): String = buildString {
+        append(File(guestApkPath).name)
+        val mb = byteSize / (1024.0 * 1024.0)
+        append("（%.1f MB）".format(mb))
+        append('\n')
+        if (cfg.watchdogEnabled) {
+            append("已启用首帧心跳看门狗（${cfg.watchdogTimeoutSec}s），启动异常将自动回滚。")
+        } else {
+            append("注意：看门狗已关闭，安装将重启应用。")
+        }
+    }
+
+    private suspend fun executeVerifiedStagedApk(
+        staged: File,
+        guestApkPath: String,
+        requireConfirmation: Boolean,
+        details: String?,
+    ): JSONObject = withContext(Dispatchers.IO) {
         selfUpdateMutex.withLock {
             val cfg = settings.state.value.selfBuild
             check(cfg.enabled) { "本机 APK 自构建已关闭" }
-            val clean = guestApkPath.trim()
-            require(clean.startsWith("/") && clean.endsWith(".apk") && !clean.contains("..")) { "无效的 APK 路径：$clean" }
-            val root = activeLinuxRootDir().canonicalFile
-            val src = File(root, clean.removePrefix("/")).canonicalFile
-            check(src.path.startsWith(root.path + File.separator) && src.isFile) { "未在本地运行环境中找到 APK 文件：$clean" }
-            val stageDir = File(app.cacheDir, "self-build-apks").apply { mkdirs() }
-            val staged = File(stageDir, "solbraid-${UUID.randomUUID()}.apk")
+            check(staged.isFile) { "待安装 APK 暂存文件已失效，请重新触发安装" }
             var handedOff = false
             try {
-                src.copyTo(staged)
-                val pm = app.packageManager
-                val candidate = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageArchiveInfo(staged.absolutePath, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageArchiveInfo(staged.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
-                } ?: error("无法解析候选 APK，请重新构建")
-                check(candidate.packageName == app.packageName) { "候选 APK 包名不匹配" }
-                val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(app.packageName, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-                }
-                val installedSigners = installed.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
-                val candidateSigners = candidate.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
-                check(installedSigners.isNotEmpty() && installedSigners == candidateSigners) {
-                    "APK 签名与已安装版本不匹配。请使用原签名密钥重新构建。"
+                if (requireConfirmation) {
+                    val resolvedDetails = details?.takeIf { it.isNotBlank() } ?: buildDefaultSelfBuildDetails(guestApkPath, staged.length(), cfg)
+                    opMutex.withLock {
+                        requestUserConfirmation(
+                            Approval(
+                                id = UUID.randomUUID().toString(),
+                                action = SELF_BUILD_INSTALL_APPROVAL_ACTION,
+                                packageName = app.packageName,
+                                details = resolvedDetails,
+                                returnToApp = false,
+                            ),
+                            timeoutMs = 180_000L,
+                        )
+                    }
                 }
                 if (runtimeMode != RUNTIME_MODE_PROOT) {
                     val script = selfUpdateWatchdog()
@@ -1490,7 +1608,7 @@ class MobileUseEngine(
                     handedOff = true
                 }
                 JSONObject().put("ok", true).put("mode", "android_system_installer")
-                    .put("apkPath", clean).put("stagedPath", staged.absolutePath)
+                    .put("apkPath", guestApkPath).put("stagedPath", staged.absolutePath)
                     .put("message", "已调起系统安装器，请确认更新")
             } catch (error: Exception) {
                 if (!handedOff) staged.delete()

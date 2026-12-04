@@ -29,12 +29,23 @@ import com.galiais.agent.BuildConfig
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.R
 import com.galiais.agent.engine.DEFAULT_WORKSPACE
+import com.galiais.agent.engine.delegationDefaults
+import com.galiais.agent.engine.formatDelegationRouteSummary
 
 /** 工作区与会话设置子页面。 */
 @Composable
 fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBack: () -> Unit) {
     val settings by app.settings.state.collectAsState()
     var cwdDraft by remember(settings.defaultCwd) { mutableStateOf(settings.defaultCwd) }
+    var showDelegationConfig by remember { mutableStateOf(false) }
+    if (showDelegationConfig) DelegationConfigSheet(
+        app, "默认子代理配置", settings.delegationDefaults(),
+        onDismiss = { showDelegationConfig = false },
+        onSave = { override, _ ->
+            app.settings.setDelegationDefaults(override.agentId, override.providerId, override.model, override.effort)
+            showDelegationConfig = false
+        },
+    )
 
     SubPageScaffold(title = "工作区与会话", onBack = onBack, snackbar = snackbar) {
         SectionLabel("默认工作区")
@@ -74,9 +85,15 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         CrispCard {
             SettingsToggleRow(
                 title = "允许跨 Agent 委派",
-                subtitle = "允许 Agent 创建子会话处理任务，每次委派需确认。",
+                subtitle = "允许创建独立子会话；遵循会话授权，未信任的 Claude 工作目录仍需确认。",
                 checked = settings.delegationEnabled,
                 onCheckedChange = app.settings::setDelegationEnabled,
+            )
+            SettingsNavRow(
+                icon = GaliaisIcons.GitBranch,
+                title = "默认子代理 Agent / 模型",
+                subtitle = formatDelegationRouteSummary(null, settings),
+                onClick = { showDelegationConfig = true },
             )
         }
 
