@@ -52,7 +52,7 @@ enum class ProviderAuthMode(val id: String, val label: String) {
     }
 }
 
-/** 融合 Magpie 多协议端点、密钥池故障转移、计费与费率倍数的统一服务商配置。 */
+/** 支持多协议端点、密钥池故障转移、计费与费率倍数的统一服务商配置。 */
 data class CustomProvider(
     val id: String,
     val name: String,
@@ -76,7 +76,6 @@ data class CustomProvider(
     val enabled: Boolean = true,
     val customProtocolId: String = "",
     val modelEfforts: Map<String, List<String>> = emptyMap(),
-    val catalogOptions: List<ModelOption> = emptyList(),
     val autoDetectProtocol: Boolean = false,
     val requestOptions: ProviderRequestOptions = ProviderRequestOptions(),
 ) {
@@ -87,10 +86,9 @@ data class CustomProvider(
         ProviderProtocol.ANTHROPIC_MESSAGES -> listOf("low", "medium", "high", "max")
         ProviderProtocol.GOOGLE_GEMINI -> listOf("low", "medium", "high")
     }
-    /** Managed catalogs remain authoritative; manual models may inherit native capabilities. */
+    /** Manual models may inherit native capabilities from the reported catalog. */
     fun configuredModels(catalog: List<ModelOption> = emptyList()): List<ModelOption> =
-        if (catalogOptions.isNotEmpty()) catalogOptions.map { modelOption(it.id, catalogOptions) }
-        else models.map { modelOption(it, catalog) }
+        models.map { modelOption(it, catalog) }
 
     fun modelOption(model: String, catalog: List<ModelOption> = emptyList()): ModelOption {
         val target = modelMap[model] ?: model
@@ -220,7 +218,7 @@ data class CustomProvider(
     }
 }
 
-/** Magpie 风格跨服务商路由组：按故障转移 / 轮询 / 最低费率自动调度多个服务商与模型。 */
+/** 跨服务商路由组：按故障转移 / 轮询 / 最低费率自动调度多个服务商与模型。 */
 data class RoutingTarget(
     val providerId: String,
     val model: String,
@@ -332,22 +330,6 @@ fun validateOptionalEndpointUrl(raw: String): String {
 }
 
 fun newProviderId(): String = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
-
-internal val MANAGED_PROVIDER_ID = Regex("mp_[0-9a-f]{32}")
-
-internal fun parseProviderCatalog(entries: JSONArray): List<CustomProvider> =
-    (0 until entries.length()).map { index ->
-        val entry = entries.getJSONObject(index)
-        val id = entry.getString("id")
-        require(MANAGED_PROVIDER_ID.matches(id)) { "服务商目录标识无效" }
-        val models = entry.getJSONArray("models")
-        val options = entry.arr("options").objects().map { opt ->
-            ModelOption(opt.getString("id"), opt.getString("label"), efforts = opt.arr("efforts").strings(),
-                contextWindow = opt.optLong("context").takeIf { it > 0L })
-        }
-        CustomProvider(id, entry.getString("name"), ProviderProtocol.OPENAI_RESPONSES, "http://127.0.0.1",
-            ProviderAuthMode.NONE, (0 until models.length()).map(models::getString).distinct(), catalogOptions = options)
-    }
 
 /** 导出服务商与路由组为便携 JSON（默认不含明文 API Key，确保安全分享与备份）。 */
 fun exportProvidersBundleJson(providers: List<CustomProvider>, groups: List<RoutingGroup>): String =

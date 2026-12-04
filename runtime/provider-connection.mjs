@@ -37,11 +37,57 @@ export function startProviderStream(res, status = 200, headers = {}) {
   if (!res.headersSent) res.writeHead(status, {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache", ...headers});
 }
 
+// Keep an already-open SSE response alive during silent upstream reasoning pauses
+// without ever splitting an in-flight SSE data line.
+export function createStreamIdleHeartbeat(res, {intervalMs = PROVIDER_HEARTBEAT_MS, payload = "\n\n"} = {}) {
+  let atBoundary = true;
+  let tail = "";
+  let timer = null;
+  let stopped = false;
+  const reset = () => {
+    if (timer) clearTimeout(timer);
+    if (stopped || res.destroyed || res.writableEnded) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped || res.destroyed || res.writableEnded) return;
+      if (res.headersSent && atBoundary) {
+        try { res.write(payload); } catch { stop(); return; }
+      }
+      reset();
+    }, intervalMs);
+    timer.unref?.();
+  };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    res.off("close", stop);
+    res.off("finish", stop);
+  };
+  res.once("close", stop);
+  res.once("finish", stop);
+  reset();
+  return {
+    touch(chunkText = "\n\n") {
+      if (stopped) return;
+      if (typeof chunkText === "string" && chunkText.length > 0) {
+        tail = (tail + chunkText).slice(-4);
+        atBoundary = tail.endsWith("\n\n") || tail.endsWith("\r\n\r\n");
+      }
+      reset();
+    },
+    stop,
+  };
+}
+
 export function providerErrorMessage(error) {
   const descriptions = {
     UND_ERR_CONNECT_TIMEOUT: "连接上游超时", UND_ERR_HEADERS_TIMEOUT: "等待上游响应头超时",
     UND_ERR_BODY_TIMEOUT: "读取上游响应超时", UND_ERR_SOCKET: "上游连接提前关闭",
-    ECONNRESET: "上游连接被重置", ECONNREFUSED: "上游拒绝连接",
+    ECONNRESET: "上游连接被重置", ECONNREFUSED: "上游拒绝连接", ECONNABORTED: "网络连接被中断",
+    EPIPE: "上游管道提前关闭", ENETUNREACH: "网络不可达", EHOSTUNREACH: "无法路由到上游主机",
+    ERR_STREAM_PREMATURE_CLOSE: "流式连接提前关闭", HPE_INVALID_EOF_STATE: "上游响应提前结束",
     ENOTFOUND: "无法解析上游域名", EAI_AGAIN: "上游域名解析暂时失败",
     ETIMEDOUT: "连接上游超时", CERT_HAS_EXPIRED: "上游 TLS 证书已过期",
     UNABLE_TO_VERIFY_LEAF_SIGNATURE: "无法验证上游 TLS 证书",

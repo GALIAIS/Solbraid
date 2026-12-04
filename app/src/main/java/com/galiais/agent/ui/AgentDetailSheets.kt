@@ -385,9 +385,19 @@ fun UniversalAgentDetailScreen(
                         }
                     }
                 }
+                AgentMultiAccountPoolCard(
+                    app = app,
+                    agentId = agentId,
+                    refreshTrigger = refreshTick,
+                    onAccountChanged = { refreshTick++ },
+                )
             }
 
             if (agentId == "antigravity") {
+                AgyHiddenModelRouterCard(
+                    app = app,
+                    onChanged = { refreshTick++ },
+                )
                 SectionLabel("执行权限与推理强度")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

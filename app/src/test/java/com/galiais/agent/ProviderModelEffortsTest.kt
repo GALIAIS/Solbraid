@@ -66,18 +66,6 @@ class ProviderModelEffortsTest {
         assertEquals(listOf("max", "ultra"), restored.modelOption(reported.id, listOf(reported)).efforts)
     }
 
-    @Test fun managedCatalogKeepsItsOwnModelsAndCapabilities() {
-        val managed = reported.copy(id = "managed-model", label = "Managed model", efforts = listOf("high"),
-            defaultEffort = "high", contextWindow = 200_000L)
-        val custom = provider().copy(catalogOptions = listOf(managed))
-        assertEquals(listOf(managed), custom.configuredModels(listOf(reported)))
-    }
-
-    @Test fun managedCatalogDoesNotEnableUnreportedReasoning() {
-        val managed = reported.copy(efforts = emptyList(), defaultEffort = null)
-        assertEquals(listOf(managed), provider().copy(catalogOptions = listOf(managed)).configuredModels(listOf(reported)))
-    }
-
     @Test fun manualModelListUsesNativeCapabilitiesWithoutAddingModels() {
         val custom = provider().copy(models = listOf("s2a-model"), modelMap = mapOf("s2a-model" to reported.id))
         val result = custom.configuredModels(listOf(reported, reported.copy(id = "unconfigured")))
@@ -85,13 +73,10 @@ class ProviderModelEffortsTest {
         assertEquals(reported.efforts, result.single().efforts)
     }
 
-    @Test fun mappedOverridesApplyToManualAndManagedCatalogs() {
+    @Test fun mappedOverridesApplyToManualModels() {
         val alias = reported.copy(id = "alias", resolvedModel = reported.id)
         val custom = provider().copy(models = listOf(alias.id), modelMap = mapOf(alias.id to reported.id),
             modelEfforts = mapOf(reported.id to listOf("max")))
         assertEquals(listOf("max"), custom.configuredModels(listOf(reported)).single().efforts)
-        val managed = custom.copy(catalogOptions = listOf(alias)).configuredModels().single()
-        assertEquals(listOf("max"), managed.efforts)
-        assertNull(managed.defaultEffort)
     }
 }

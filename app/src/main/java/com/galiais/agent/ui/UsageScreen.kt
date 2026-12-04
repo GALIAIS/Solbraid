@@ -454,6 +454,7 @@ fun UsageScreen(
     var error by remember(query) { mutableStateOf<String?>(null) }
     var loading by remember(query) { mutableStateOf(runtime.ready) }
     var codexLimits by remember { mutableStateOf<List<RateLimitSummary>>(emptyList()) }
+    var agentQuotasJson by remember { mutableStateOf<JSONObject?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     var inspectRow by remember { mutableStateOf<UsageRequestRow?>(null) }
     var topMenuOpen by remember { mutableStateOf(false) }
@@ -506,6 +507,9 @@ fun UsageScreen(
         try { codexLimits = app.conversations.codex.rateLimits() }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { codexLimits = emptyList() }
+        try { agentQuotasJson = app.conversations.hub.refreshAccountQuotas().optJSONObject("quotas") }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) {}
     }
     val data = result ?: emptyUsage
     val liveSessions = if (mainTab == "sessions" || mainTab == "context") {
@@ -661,6 +665,7 @@ fun UsageScreen(
                         "overview" -> usageOverview(
                             totals = data.totals,
                             codexLimits = codexLimits,
+                            agentQuotas = agentQuotasJson,
                             heatmap = data.heatmap,
                             daily = data.daily,
                             filterDay = filterDay,
@@ -795,6 +800,7 @@ fun UsageScreen(
 private fun LazyListScope.usageOverview(
     totals: UsageTotals,
     codexLimits: List<RateLimitSummary>,
+    agentQuotas: JSONObject?,
     heatmap: List<UsageHeatmapCell>,
     daily: List<UsageGroupRow>,
     filterDay: String?,
@@ -914,23 +920,62 @@ private fun LazyListScope.usageOverview(
             }
         }
     }
-    if (codexLimits.isNotEmpty()) {
+    if (agentQuotas != null || codexLimits.isNotEmpty()) {
         item {
-            SectionLabel("Codex 官方订阅配额")
+            SectionLabel("三 Agent 实时额度与窗口消耗")
             CrispCard {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    codexLimits.forEach { rl ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    listOf(
+                        Triple("antigravity", "Antigravity", G.accent),
+                        Triple("claude", "Claude Code", G.claude),
+                        Triple("codex", "Codex", G.codex),
+                    ).forEachIndexed { idx, (agId, agLabel, agColor) ->
+                        if (idx > 0) Hairline()
+                        val q = agentQuotas?.optJSONObject(agId)
+                        val fivePct = if (q != null && q.has("fiveHourUsedPercent") && !q.isNull("fiveHourUsedPercent")) q.optInt("fiveHourUsedPercent", -1) else -1
+                        val weekPct = if (q != null && q.has("weeklyUsedPercent") && !q.isNull("weeklyUsedPercent")) q.optInt("weeklyUsedPercent", -1) else -1
+                        val fiveTok = q?.optLong("fiveHourTokens", 0L) ?: 0L
+                        val fiveReq = q?.optInt("fiveHourRequests", 0) ?: 0
+                        val weekTok = q?.optLong("weeklyTokens", 0L) ?: 0L
+                        val weekReq = q?.optInt("weeklyRequests", 0) ?: 0
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(rl.label, style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
-                                Text("${rl.usedPercent}%" + (rl.resetsAt?.let { " · 重置 $it" } ?: ""), fontFamily = Mono, fontSize = 11.5.sp, color = if (rl.usedPercent >= 85) G.danger else G.inkMuted)
+                                Text(agLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                                Text(
+                                    "5h: ${fmtCompactTokens(fiveTok)} ($fiveReq 次) | 7d: ${fmtCompactTokens(weekTok)} ($weekReq 次)",
+                                    fontFamily = Mono,
+                                    fontSize = 11.sp,
+                                    color = G.inkMuted,
+                                )
                             }
-                            LinearProgressIndicator(
-                                progress = { (rl.usedPercent / 100f).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
-                                color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else G.codex,
-                                trackColor = G.surfaceSubtle,
-                            )
+                            if (agId == "codex" && codexLimits.isNotEmpty()) {
+                                codexLimits.forEach { rl ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                            Text("${rl.usedPercent}%" + (rl.resetsAt?.let { " - 重置 $it" } ?: ""), fontFamily = Mono, fontSize = 11.sp, color = if (rl.usedPercent >= 85) G.danger else G.inkMuted)
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { (rl.usedPercent / 100f).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                            color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else agColor,
+                                            trackColor = G.surfaceSubtle,
+                                        )
+                                    }
+                                }
+                            } else if (fivePct >= 0 || weekPct >= 0) {
+                                val pct = if (fivePct >= 0) fivePct else weekPct
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (fivePct >= 0) "5h 实时配额已用" else "周配额已用", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    Text("$pct% (剩余 ${100 - pct}%)", fontFamily = Mono, fontSize = 11.sp, color = if (pct >= 85) G.danger else G.inkMuted)
+                                }
+                                LinearProgressIndicator(
+                                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                    color = if (pct >= 85) G.danger else if (pct >= 65) G.warning else agColor,
+                                    trackColor = G.surfaceSubtle,
+                                )
+                            }
                         }
                     }
                 }
