@@ -2444,6 +2444,7 @@ export class PluginKernel {
       enabled: false,
       allowAgentBuild: false,
       allowAgentApply: false,
+      installConfirmMode: "dialog",
       runUnitTests: true,
       watchdogEnabled: true,
       watchdogTimeoutSec: 20,
@@ -2466,8 +2467,10 @@ export class PluginKernel {
     };
     const allowedAbis = new Set(["arm64-v8a", "arm64-v8a,x86_64"]);
     const allowedHeap = new Set([2048, 3072, 4096, 6144]);
+    const allowedConfirm = new Set(["dialog", "auto", "manual"]);
     const abis = allowedAbis.has(String(merged.targetAbis || "")) ? String(merged.targetAbis) : "arm64-v8a";
     const variant = merged.variant === "release" ? "release" : "debug";
+    const installConfirmMode = allowedConfirm.has(String(merged.installConfirmMode || "")) ? String(merged.installConfirmMode) : "dialog";
     const heapRaw = Number(merged.gradleHeapMb);
     const gradleHeapMb = allowedHeap.has(heapRaw) ? heapRaw : 4096;
     const timeoutRaw = Number(merged.watchdogTimeoutSec);
@@ -2488,6 +2491,7 @@ export class PluginKernel {
       enabled: merged.enabled === true,
       allowAgentBuild: merged.allowAgentBuild === true,
       allowAgentApply: merged.allowAgentApply === true,
+      installConfirmMode,
       runUnitTests: merged.runUnitTests !== false,
       watchdogEnabled: merged.watchdogEnabled !== false,
       watchdogTimeoutSec,
@@ -2635,10 +2639,7 @@ export class PluginKernel {
       };
     }
 
-    if (act === "build") {
-      if (source === "agent" && !cfg.allowAgentBuild) {
-        throw new Error("当前未允许 Agent 触发本机 APK 编译，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发本地编译」");
-      }
+    const runLocalBuild = async () => {
       if (process.platform === "win32") throw new Error("self-build-apk.sh 仅在 Android 端 Linux 容器内执行");
       const args = [scriptPath, "build", "--variant", effectiveVariant, "--abis", effectiveAbis];
       if (effectiveRepo) args.push("--repo", effectiveRepo);
@@ -2655,18 +2656,13 @@ export class PluginKernel {
       return {
         ...meta,
         durationMs: Date.now() - started,
+        installConfirmMode: cfg.installConfirmMode,
         outputTail: (text + "\n" + String(stderr || "")).trim().slice(-2400),
       };
-    }
+    };
 
-    if (act === "apply") {
-      if (source === "agent" && !cfg.allowAgentApply) {
-        throw new Error("当前未允许 Agent 触发本机 APK 安装，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发看门狗安装」");
-      }
-      if (confirmInstall !== true) {
-        throw new Error("安全护栏：安装新 APK 将重启 Solbraid 并中断当前会话，请由用户明确确认后传入 confirmInstall: true");
-      }
-      const cleanApk = String(apkPath || "").trim();
+    const runHostApply = async (targetApkPath, {requireConfirmation = false, details = "", deferUntilIdle = false} = {}) => {
+      const cleanApk = String(targetApkPath || "").trim();
       if (!cleanApk || !cleanApk.endsWith(".apk")) throw new Error("必须提供有效的 .apk 文件路径");
       const realApk = await fs.realpath(cleanApk).catch(() => null);
       if (!realApk) throw new Error(`候选 APK 不存在：${cleanApk}`);
@@ -2674,7 +2670,91 @@ export class PluginKernel {
       if (!st?.isFile()) throw new Error(`候选路径不是有效文件：${cleanApk}`);
       if (process.platform === "win32") throw new Error("自动启动看门狗安装仅支持 Android Root 环境");
       if (typeof onHostInstallApk !== "function") throw new Error("Android 安装服务未连接，请重新连接应用");
-      return await onHostInstallApk(realApk);
+      return await onHostInstallApk(realApk, {requireConfirmation, details, deferUntilIdle});
+    };
+
+    if (act === "build") {
+      if (source === "agent" && !cfg.allowAgentBuild) {
+        throw new Error("当前未允许 Agent 触发本机 APK 编译，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发本地编译」");
+      }
+      return await runLocalBuild();
+    }
+
+    if (act === "build_and_apply") {
+      if (source === "agent" && !cfg.allowAgentBuild) {
+        throw new Error("当前未允许 Agent 触发本机 APK 编译，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发本地编译」");
+      }
+      const buildRes = await runLocalBuild();
+      if (source === "agent" && !cfg.allowAgentApply) {
+        return {
+          ...buildRes,
+          applied: false,
+          message: "本地编译已完成；当前未允许 Agent 触发安装，产物已保留，可在设置页手动安装。",
+        };
+      }
+      if (source === "agent" && cfg.installConfirmMode === "manual" && confirmInstall !== true) {
+        return {
+          ...buildRes,
+          applied: false,
+          awaitingManualInstall: true,
+          message: "本地编译已完成；当前安装确认策略为「仅手动确认」，产物已保留，请确认后再安装。",
+        };
+      }
+      const sizeMb = buildRes.size ? `${(Number(buildRes.size) / (1024 * 1024)).toFixed(1)} MB` : "";
+      const durSec = Math.max(1, Math.round((buildRes.durationMs || 0) / 1000));
+      const summaryLine = [path.basename(String(buildRes.apkPath || "app.apk")), sizeMb, `编译 ${durSec}s`].filter(Boolean).join(" · ");
+      const watchdogHint = cfg.watchdogEnabled
+        ? `已启用首帧心跳看门狗（${cfg.watchdogTimeoutSec}s），若启动异常将自动回滚上一稳定版本。`
+        : "注意：当前看门狗已关闭，安装将重启应用。";
+      const requireConfirmation = source === "agent" && cfg.installConfirmMode === "dialog";
+      const deferUntilIdle = source === "agent";
+      try {
+        const applyRes = await runHostApply(buildRes.apkPath, {
+          requireConfirmation,
+          details: `${summaryLine}\n${watchdogHint}`,
+          deferUntilIdle,
+        });
+        const isDeferred = applyRes?.deferred === true || applyRes?.deferredUntilTurnIdle === true;
+        return {
+          ...buildRes,
+          applied: !isDeferred,
+          deferredUntilTurnIdle: isDeferred,
+          applyResult: applyRes,
+          message: applyRes?.message || (isDeferred
+            ? "已编译并通过签名校验，将在本轮回复结束后自动触发看门狗安装并重启；请直接完成本轮总结回复。"
+            : "已编译并通过校验，正在安装并重启 Solbraid…"),
+        };
+      } catch (applyErr) {
+        const msg = String(applyErr?.message || applyErr || "");
+        if (requireConfirmation && (msg.includes("拒绝") || msg.includes("超时"))) {
+          return {
+            ...buildRes,
+            applied: false,
+            userDeclined: true,
+            message: `本地编译已完成（APK 已保留），${msg}`,
+          };
+        }
+        throw applyErr;
+      }
+    }
+
+    if (act === "apply") {
+      if (source === "agent" && !cfg.allowAgentApply) {
+        throw new Error("当前未允许 Agent 触发本机 APK 安装，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发看门狗安装」");
+      }
+      if (cfg.installConfirmMode !== "auto" && confirmInstall !== true) {
+        throw new Error("安全护栏：安装新 APK 将重启 Solbraid 并中断当前会话，请由用户明确确认后传入 confirmInstall: true");
+      }
+      const requireConfirmation = source === "agent" && cfg.installConfirmMode === "dialog";
+      const deferUntilIdle = source === "agent";
+      const watchdogHint = cfg.watchdogEnabled
+        ? `已启用首帧心跳看门狗（${cfg.watchdogTimeoutSec}s），若启动异常将自动回滚上一稳定版本。`
+        : "注意：当前看门狗已关闭，安装将重启应用。";
+      return await runHostApply(apkPath, {
+        requireConfirmation,
+        details: `${path.basename(String(apkPath || "app.apk"))}\n${watchdogHint}`,
+        deferUntilIdle,
+      });
     }
 
     if (act === "rollback") {

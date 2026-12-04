@@ -81,7 +81,7 @@ hydrate_offline_assets() {
     done
     if [ -n "$native_src" ] && [ "$abi" = "arm64-v8a" ]; then
         mkdir -p "$repo/downloads/offline/arm64-v8a"
-        for so in libbin_antigravity.so libpayload_tools.so libbin_claude.so libbin_codex_code_mode_host.so libbin_codex.so libbin_provider_core.so libbin_node.so libbin_rg.so libpayload_npm.so libpayload_rootfs.so; do
+        for so in libbin_antigravity.so libpayload_tools.so libbin_claude.so libbin_codex_code_mode_host.so libbin_codex.so libbin_node.so libbin_rg.so libpayload_npm.so libpayload_rootfs.so; do
             if [ ! -f "$repo/downloads/offline/arm64-v8a/$so" ] && [ -f "$native_src/$so" ]; then
                 ln -sf "$native_src/$so" "$repo/downloads/offline/arm64-v8a/$so"
             fi
@@ -340,11 +340,18 @@ cmd_build() {
     if [ "$heap_mb" -gt 8192 ]; then heap_mb=8192; fi
 
     local gradle_args=(
-        "--no-daemon"
+        "--parallel"
+        "--build-cache"
         "-PsolbraidAbis=$abis"
         "-PsolbraidSigningProperties=$SIGNING_PROPERTIES"
         "-Dorg.gradle.jvmargs=-Xmx${heap_mb}m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
     )
+    if [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" = "1" ]; then
+        gradle_args=("--no-daemon" "${gradle_args[@]}")
+    else
+        # 复用热 Gradle 守护进程以将连续增量构建从 ~55s 缩短至 ~15s，并在 5 分钟空闲后自动退出释放内存
+        gradle_args+=("--daemon" "-Dorg.gradle.daemon.idletimeout=300000")
+    fi
     if [ -n "$aapt2_bin" ]; then
         gradle_args+=("-Pandroid.aapt2FromMavenOverride=$aapt2_bin")
     fi

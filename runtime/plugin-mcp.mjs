@@ -203,15 +203,15 @@ const TOOLS = [
   },
   {
     name: "solbraid_self_build",
-    description: "本机纯本地 ARM64 APK 自迭代流水线（默认关闭，须用户在「设置 → 本机 APK 自迭代」启用并放行对应 Agent 权限）：检测工具链与启动心跳（action=status）、执行本地编译（action=build）、或经用户确认后触发看门狗安装（action=apply, confirmInstall=true）。",
+    description: "本机纯本地 ARM64 APK 自迭代流水线（须在「设置 → 本机 APK 自迭代」启用并放行权限）：status 检测工具链与心跳；build 仅本地编译；build_and_apply 一步完成单测+编译与签名校验，并按用户配置的安装确认策略（全自动 / 应用内一键弹窗 / 手动）在当前 Agent 回复完整结束后自动触发看门狗安装或弹出确认窗，避免中途强杀导致「Agent 已停止」；apply 安装指定 APK。",
     inputSchema: {
       type: "object",
       properties: {
-        action: {type: "string", enum: ["status", "build", "apply"], description: "操作类型"},
+        action: {type: "string", enum: ["status", "build", "build_and_apply", "apply"], description: "操作类型（推荐 build_and_apply 一步完成编译与按策略安装）"},
         repoDir: {type: "string", description: "可选；覆盖配置中的 Solbraid 源码仓库目录"},
         variant: {type: "string", enum: ["debug", "release"], description: "可选；覆盖配置中的构建变体（debug 或 release）"},
         apkPath: {type: "string", description: "action=apply 时的候选 APK 路径"},
-        confirmInstall: {type: "boolean", description: "action=apply 必须显式为 true（安装将重启 App，须用户明确授权）"},
+        confirmInstall: {type: "boolean", description: "action=apply 在非 auto 模式下需传 true；build_and_apply 会自动遵循设置中的弹窗一键确认/全自动策略"},
       },
       required: ["action"],
       additionalProperties: false,

@@ -153,10 +153,39 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         Hairline()
                         SettingsToggleRow(
                             title = "允许 Agent 触发看门狗安装 APK",
-                            subtitle = "高风险开关（默认关闭）。即使开启，Agent 仍必须显式传入 confirmInstall=true 才能触发安装并重启应用。",
+                            subtitle = "开启后 Agent 可调用 build_and_apply 一步完成编译与安装，并遵循下方「安装确认策略」。",
                             checked = saved.allowAgentApply,
                             onCheckedChange = { persistAndSync(saved.copy(allowAgentApply = it)) },
                         )
+                        AnimatedExpandable(expanded = saved.allowAgentApply) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("Agent 安装确认策略", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                                SegmentedPillBar(
+                                    options = listOf(
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_DIALOG to "弹窗一键确认",
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_AUTO to "自动安装",
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_MANUAL to "仅手动确认",
+                                    ),
+                                    selected = saved.installConfirmMode,
+                                    onSelect = { persistAndSync(saved.copy(installConfirmMode = it)) },
+                                )
+                                Text(
+                                    when (saved.installConfirmMode) {
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_AUTO ->
+                                            "全自动模式：Agent 编译并通过单测与签名校验后，等待当前回复完整结束再自动移交看门狗安装重启，无需手动确认也不会中断对话。"
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_MANUAL ->
+                                            "严格模式：编译后保留 APK，需由你在对话中明确授权或在此页手动触发安装。"
+                                        else ->
+                                            "推荐模式：Agent 编译完成后自动弹出应用内确认弹窗，轻点「立即安装并重启」即可，无需打字回复。"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = G.inkMuted,
+                                )
+                            }
+                        }
                         Hairline()
                         SettingsToggleRow(
                             title = "编译前运行单元测试（testDebugUnitTest）",
@@ -417,11 +446,37 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         },
                     )
                     PrimaryPillButton(
-                        text = "开始本地编译 APK",
+                        text = "编译并安装 APK",
                         enabled = canOperate,
                         onClick = {
                             scope.launch {
-                                busyLabel = "正在手机端本地执行 Gradle 编译（通常需 2–5 分钟）…"
+                                busyLabel = "正在本地编译并通过校验后自动触发安装…"
+                                try {
+                                    val res = app.runtime.hubRequest(
+                                        "selfBuild/buildAndApply",
+                                        jsonOf("repoDir" to saved.repoDir, "variant" to saved.variant, "abis" to saved.targetAbis),
+                                        timeoutMs = 920_000,
+                                    )
+                                    lastApkPath = res.optString("apkPath").takeIf { it.isNotBlank() }
+                                    lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
+                                    val sec = (res.optLong("durationMs") / 1000L).coerceAtLeast(1)
+                                    app.conversations.notify(res.optString("message").ifBlank { "编译成功（${sec}s），正在触发安装…" })
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (e: Exception) {
+                                    app.conversations.notify("编译或安装失败：${e.message}")
+                                } finally {
+                                    busyLabel = null
+                                }
+                            }
+                        },
+                    )
+                    SecondaryPillButton(
+                        text = "仅编译 APK",
+                        enabled = canOperate,
+                        onClick = {
+                            scope.launch {
+                                busyLabel = "正在手机端本地执行 Gradle 编译…"
                                 try {
                                     val res = app.runtime.hubRequest(
                                         "selfBuild/build",
