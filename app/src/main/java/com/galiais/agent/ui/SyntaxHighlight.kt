@@ -1,6 +1,5 @@
 package com.galiais.agent.ui
 
-import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -14,7 +13,26 @@ import androidx.compose.ui.text.font.FontWeight
  */
 object SyntaxHighlight {
     private data class CacheEntry(val code: String, val lang: String, val paletteHash: Int, val styled: AnnotatedString)
-    private val cache = LruCache<Int, CacheEntry>(64)
+    private const val MAX_CACHE_ENTRIES = 192
+    private val cache = object : LinkedHashMap<Int, CacheEntry>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, CacheEntry>?): Boolean =
+            size > MAX_CACHE_ENTRIES
+    }
+
+    private fun normalizedLang(language: String?): String =
+        language?.trim()?.lowercase()?.substringBefore(' ') ?: ""
+
+    private fun cacheKey(code: String, lang: String, palHash: Int): Int =
+        ((code.hashCode() * 31 + code.length) * 31 + lang.hashCode()) * 31 + palHash
+
+    /** 零开销同步命中缓存，避免 LazyColumn 滑回已高亮代码块时再走异步帧造成高度跳动。 */
+    fun peekCached(code: String, language: String?, palette: CodePalette = CodePalettes.githubDark): AnnotatedString? {
+        if (code.length > 40_000) return AnnotatedString(code, SpanStyle(color = palette.ink))
+        val lang = normalizedLang(language)
+        val palHash = palette.hashCode()
+        val hit = synchronized(cache) { cache[cacheKey(code, lang, palHash)] } ?: return null
+        return if (hit.lang == lang && hit.paletteHash == palHash && hit.code == code) hit.styled else null
+    }
 
     private val commonKeywords = setOf(
         "fun", "val", "var", "class", "object", "interface", "enum", "sealed", "data", "private", "public", "internal", "protected",
@@ -125,10 +143,10 @@ object SyntaxHighlight {
         val keyColor = palette.key
         // 超长文本不做逐词高亮，避免主线程卡顿。
         if (code.length > 40_000) return AnnotatedString(code, SpanStyle(color = plainColor))
-        val lang = language?.trim()?.lowercase()?.substringBefore(' ') ?: ""
+        val lang = normalizedLang(language)
         val palHash = palette.hashCode()
-        val cacheKey = ((code.hashCode() * 31 + code.length) * 31 + lang.hashCode()) * 31 + palHash
-        cache.get(cacheKey)?.let { hit ->
+        val key = cacheKey(code, lang, palHash)
+        synchronized(cache) { cache[key] }?.let { hit ->
             if (hit.lang == lang && hit.paletteHash == palHash && hit.code == code) return hit.styled
         }
         val isJson = lang == "json"
@@ -200,7 +218,7 @@ object SyntaxHighlight {
                 i++
             }
         }
-        cache.put(cacheKey, CacheEntry(code, lang, palHash, result))
+        synchronized(cache) { cache[key] = CacheEntry(code, lang, palHash, result) }
         return result
     }
 }

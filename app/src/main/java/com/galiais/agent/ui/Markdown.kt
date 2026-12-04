@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -123,6 +124,11 @@ private val calloutHeaderRe = Regex("""^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTIO
 private val parsedMarkdownDocCache = LinkedHashMap<String, Node>(128, 0.75f, true)
 private var parsedMarkdownCacheChars = 0
 
+internal fun peekParsedMarkdownCache(markdown: String): Node? {
+    if (markdown.length > 64_000) return null
+    return synchronized(parsedMarkdownDocCache) { parsedMarkdownDocCache[markdown] }
+}
+
 private fun parseMarkdownCached(markdown: String, streaming: Boolean): Node {
     if (streaming || markdown.length > 64_000) return parser.parse(markdown)
     val key = markdown
@@ -183,10 +189,14 @@ private fun MarkdownContent(
 ) {
     val effectiveStreamStyle = streamStyleOverride ?: RPrefs.streamAnimationStyle
     if (streaming) {
+        val stabilizedModifier = modifier.streamingHeightStabilizer(
+            streaming = true,
+            resetKey = sourceItemId,
+        )
         val split = remember(text) { splitStreamingMarkdownBlocks(text) }
         val repairedTail = remember(split.liveTail) { repairStreamingMarkdownTail(split.liveTail) }
         if (split.frozenBlocks.isNotEmpty()) {
-            Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
+            Column(stabilizedModifier, verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
                 split.frozenBlocks.forEachIndexed { blockIdx, blockText ->
                     key(blockIdx) {
                         MarkdownBody(
@@ -217,7 +227,7 @@ private fun MarkdownContent(
         }
         MarkdownBody(
             text = repairedTail,
-            modifier = modifier,
+            modifier = stabilizedModifier,
             compact = compact,
             sourceItemId = sourceItemId,
             streaming = true,
@@ -253,7 +263,20 @@ private fun MarkdownBody(
     tailEffectKey: String = sourceItemId,
 ) {
     val prefs = RPrefs
-    val segments by rememberRetainedBackgroundValue(emptyList<MessageSegment>(), sourceItemId, text, streaming) { splitMessageSegments(sourceItemId, text, streaming) }
+    val syncSegments = remember(sourceItemId, text, streaming) {
+        when {
+            !text.contains("<antArtifact", ignoreCase = true) && !text.contains("<svg", ignoreCase = true) ->
+                listOf(MessageSegment.Text(text))
+            text.length <= 16_000 -> splitMessageSegments(sourceItemId, text, streaming)
+            else -> null
+        }
+    }
+    val segments = syncSegments ?: rememberRetainedBackgroundValue(
+        listOf(MessageSegment.Text(text)),
+        sourceItemId,
+        text,
+        streaming,
+    ) { splitMessageSegments(sourceItemId, text, streaming) }.value
     Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
         segments.forEachIndexed { segIdx, seg ->
             val isLastSegment = segIdx == segments.lastIndex
@@ -278,30 +301,65 @@ private fun MarkdownBody(
                     }
                 }
                 is MessageSegment.Text -> {
-                    val document by rememberRetainedBackgroundValue<Node?>(null, "$sourceItemId:$segIdx", seg.markdown, streaming) { parseMarkdownCached(seg.markdown, streaming) }
-                    val blocks = remember(document) { document?.children().orEmpty() }
-                    val renderBlock: @Composable (Int) -> Unit = { blockIdx ->
-                        val child = blocks[blockIdx]
-                            val isActiveTail = streaming && isLastSegment && blockIdx == blocks.lastIndex
-                            Block(
-                                node = child,
-                                compact = compact,
-                                sourceItemId = sourceItemId,
-                                streaming = streaming,
-                                overrideTextColor = overrideTextColor,
-                                onOpenArtifact = onOpenArtifact,
-                                isActiveStreamTail = isActiveTail,
-                                streamStyle = streamStyle,
-                                tailEffectKey = "$tailEffectKey:s$segIdx:b$blockIdx",
-                            )
+                    val syncDocument = remember(seg.markdown, streaming) {
+                        when {
+                            !streaming -> peekParsedMarkdownCache(seg.markdown)
+                                ?: if (seg.markdown.length <= 6_000) parseMarkdownCached(seg.markdown, false) else null
+                            seg.markdown.length <= 6_000 -> parseMarkdownCached(seg.markdown, true)
+                            else -> null
+                        }
                     }
-                    if (blocks.size > 40) {
+                    val document = syncDocument ?: rememberRetainedBackgroundValue<Node?>(
+                        null,
+                        "$sourceItemId:$segIdx",
+                        seg.markdown,
+                        streaming,
+                    ) { parseMarkdownCached(seg.markdown, streaming) }.value
+                    val blocks = remember(document) { document?.children().orEmpty() }
+                    if (document == null && seg.markdown.isNotBlank()) {
+                        Text(
+                            seg.markdown.take(2000),
+                            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                            color = overrideTextColor ?: if (compact) G.inkMuted else G.ink,
+                        )
+                    } else if (blocks.size > 40) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 600.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
-                            items(blocks.size) { renderBlock(it) }
+                            items(blocks.size) { blockIdx ->
+                                val child = blocks[blockIdx]
+                                val isActiveTail = streaming && isLastSegment && blockIdx == blocks.lastIndex
+                                OptionalSelectionContainer(!streaming) {
+                                    Block(
+                                        node = child,
+                                        compact = compact,
+                                        sourceItemId = sourceItemId,
+                                        streaming = streaming,
+                                        overrideTextColor = overrideTextColor,
+                                        onOpenArtifact = onOpenArtifact,
+                                        isActiveStreamTail = isActiveTail,
+                                        streamStyle = streamStyle,
+                                        tailEffectKey = "$tailEffectKey:s$segIdx:b$blockIdx",
+                                    )
+                                }
+                            }
                         }
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
-                            blocks.indices.forEach { renderBlock(it) }
+                        OptionalSelectionContainer(!streaming) {
+                            Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
+                                blocks.forEachIndexed { blockIdx, child ->
+                                    val isActiveTail = streaming && isLastSegment && blockIdx == blocks.lastIndex
+                                    Block(
+                                        node = child,
+                                        compact = compact,
+                                        sourceItemId = sourceItemId,
+                                        streaming = streaming,
+                                        overrideTextColor = overrideTextColor,
+                                        onOpenArtifact = onOpenArtifact,
+                                        isActiveStreamTail = isActiveTail,
+                                        streamStyle = streamStyle,
+                                        tailEffectKey = "$tailEffectKey:s$segIdx:b$blockIdx",
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -342,7 +400,9 @@ private fun Block(
     val textColor = overrideTextColor ?: if (compact) G.inkMuted else G.ink
     when (node) {
         is Paragraph -> {
-            val images = remember(node) { node.children().filterIsInstance<MdImage>() }
+            val images = remember(node) {
+                node.children().filterIsInstance<MdImage>().filter { it.destination != STREAM_PENDING_IMAGE_URL }
+            }
             val raw = remember(node) { rawParagraphText(node) }
             val hasDisplayMath = remember(raw, prefs.renderMathFormulas) { prefs.renderMathFormulas && (raw.contains("$$") || raw.contains("\\[")) }
             val mathMatches = if (hasDisplayMath) remember(raw) { displayMathBlockRe.findAll(raw).toList() } else emptyList()
@@ -352,13 +412,13 @@ private fun Block(
                         val alt = rawParagraphText(img).ifBlank { img.title.orEmpty() }
                         InlineImageCard(destination = img.destination.orEmpty(), alt = alt)
                     }
-                    val nonImgText = node.children().filterNot { it is MdImage }
+                    val nonImgText = node.children().filterNot { it is MdImage && it.destination != STREAM_PENDING_IMAGE_URL }
                     if (nonImgText.isNotEmpty()) {
                         val content = inline(node, overrideTextColor, omitImages = true)
                         if (isActiveStreamTail) {
                             StreamingTailText(content, streamStyle, textColor, bodyStyle, streaming = true, effectKey = "$tailEffectKey:imgp")
                         } else {
-                            OptionalSelectionContainer(!streaming) { Text(content, style = bodyStyle, color = textColor) }
+                            Text(content, style = bodyStyle, color = textColor)
                         }
                     }
                 }
@@ -370,11 +430,9 @@ private fun Block(
                             val before = raw.substring(cursor, m.range.first).trim()
                             if (before.isNotEmpty()) {
                                 val subDoc = remember(before) { parser.parse(before) }
-                                OptionalSelectionContainer(!streaming) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        subDoc.children().forEach { child ->
-                                            if (child is Paragraph) Text(inline(child, overrideTextColor), style = bodyStyle, color = textColor)
-                                        }
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    subDoc.children().forEach { child ->
+                                        if (child is Paragraph) Text(inline(child, overrideTextColor), style = bodyStyle, color = textColor)
                                     }
                                 }
                             }
@@ -405,20 +463,21 @@ private fun Block(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                OptionalSelectionContainer(!streaming, modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        prettyMath,
-                                        style = bodyStyle,
-                                        color = textColor,
-                                    )
-                                }
+                                Text(
+                                    prettyMath,
+                                    style = bodyStyle,
+                                    color = textColor,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 if (!compact && overrideTextColor == null && onOpenArtifact != null && !streaming) {
-                                    TagPill(
-                                        text = "公式预览",
-                                        fg = G.claude,
-                                        bg = G.claudeTint,
-                                        onClick = { onOpenArtifact(mathArt) },
-                                    )
+                                    DisableSelection {
+                                        TagPill(
+                                            text = "公式预览",
+                                            fg = G.claude,
+                                            bg = G.claudeTint,
+                                            onClick = { onOpenArtifact(mathArt) },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -429,15 +488,13 @@ private fun Block(
                         if (after.isNotEmpty()) {
                             val subDoc = remember(after) { parser.parse(after) }
                             val subChildren = remember(subDoc) { subDoc.children().filterIsInstance<Paragraph>() }
-                            OptionalSelectionContainer(!streaming) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    subChildren.forEachIndexed { sIdx, child ->
-                                        val content = inline(child, overrideTextColor)
-                                        if (isActiveStreamTail && sIdx == subChildren.lastIndex) {
-                                            StreamingTailText(content, streamStyle, textColor, bodyStyle, streaming = true, effectKey = "$tailEffectKey:ma$sIdx")
-                                        } else {
-                                            Text(content, style = bodyStyle, color = textColor)
-                                        }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                subChildren.forEachIndexed { sIdx, child ->
+                                    val content = inline(child, overrideTextColor)
+                                    if (isActiveStreamTail && sIdx == subChildren.lastIndex) {
+                                        StreamingTailText(content, streamStyle, textColor, bodyStyle, streaming = true, effectKey = "$tailEffectKey:ma$sIdx")
+                                    } else {
+                                        Text(content, style = bodyStyle, color = textColor)
                                     }
                                 }
                             }
@@ -449,7 +506,7 @@ private fun Block(
                 if (isActiveStreamTail) {
                     StreamingTailText(content, streamStyle, textColor, bodyStyle, streaming = true, effectKey = "$tailEffectKey:p")
                 } else {
-                    OptionalSelectionContainer(!streaming) { Text(content, style = bodyStyle, color = textColor) }
+                    Text(content, style = bodyStyle, color = textColor)
                 }
             }
         }
@@ -484,15 +541,13 @@ private fun Block(
                     modifier = headingMod,
                 )
             } else {
-                OptionalSelectionContainer(!streaming) {
-                    Text(
-                        content,
-                        style = headingStyle,
-                        color = headingColor,
-                        fontWeight = headingWeight,
-                        modifier = headingMod,
-                    )
-                }
+                Text(
+                    content,
+                    style = headingStyle,
+                    color = headingColor,
+                    fontWeight = headingWeight,
+                    modifier = headingMod,
+                )
             }
         }
         is FencedCodeBlock -> {
@@ -789,9 +844,7 @@ private fun ListBlock(
                             if (childIsTail) {
                                 StreamingTailText(taskText, streamStyle, taskColor, taskStyle, streaming = true, effectKey = "$tailEffectKey:li$index:t")
                             } else {
-                                OptionalSelectionContainer(!streaming) {
-                                    Text(text = taskText, style = taskStyle, color = taskColor)
-                                }
+                                Text(text = taskText, style = taskStyle, color = taskColor)
                             }
                         } else {
                             Block(
@@ -886,38 +939,43 @@ private fun TableView(table: TableBlock) {
     }
     val totalTableWidth = remember(colWidths) { colWidths.fold(0.dp) { acc, w -> acc + w } }
     Surface(shape = D.shape(12.dp), color = G.surface, border = BorderStroke(0.75.dp, G.border)) {
-        SelectionContainer {
-            Box(Modifier.horizontalScroll(rememberScrollState())) {
-            LazyColumn(Modifier.width(totalTableWidth).heightIn(max = 420.dp)) {
-                items(rows.size) { index ->
-                    val row = rows[index]
-                    val rowBg = when {
-                        index == 0 -> G.surfaceSubtle
-                        index % 2 == 0 -> G.surfaceSubtle.copy(alpha = if (G.dark) 0.28f else 0.36f)
-                        else -> G.surface
-                    }
-                    Row(Modifier.background(rowBg)) {
-                        row.children().filterIsInstance<TableCell>().forEachIndexed { colIdx, cell ->
-                            val cellWidth = colWidths.getOrElse(colIdx) { (128f * fontScale).dp }
-                            val align = when (cell.alignment) {
-                                TableCell.Alignment.CENTER -> TextAlign.Center
-                                TableCell.Alignment.RIGHT -> TextAlign.End
-                                else -> TextAlign.Start
-                            }
-                            Text(
-                                inline(cell),
-                                modifier = Modifier.width(cellWidth).padding(horizontal = 12.dp, vertical = 9.dp),
-                                style = if (cell.isHeader) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall,
-                                fontWeight = if (cell.isHeader) FontWeight.SemiBold else null,
-                                textAlign = align,
-                                color = G.ink,
-                            )
+        Box(Modifier.horizontalScroll(rememberScrollState())) {
+            val renderTableRow: @Composable (Int) -> Unit = { index ->
+                val row = rows[index]
+                val rowBg = when {
+                    index == 0 -> G.surfaceSubtle
+                    index % 2 == 0 -> G.surfaceSubtle.copy(alpha = if (G.dark) 0.28f else 0.36f)
+                    else -> G.surface
+                }
+                Row(Modifier.background(rowBg)) {
+                    row.children().filterIsInstance<TableCell>().forEachIndexed { colIdx, cell ->
+                        val cellWidth = colWidths.getOrElse(colIdx) { (128f * fontScale).dp }
+                        val align = when (cell.alignment) {
+                            TableCell.Alignment.CENTER -> TextAlign.Center
+                            TableCell.Alignment.RIGHT -> TextAlign.End
+                            else -> TextAlign.Start
                         }
+                        Text(
+                            inline(cell),
+                            modifier = Modifier.width(cellWidth).padding(horizontal = 12.dp, vertical = 9.dp),
+                            style = if (cell.isHeader) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodySmall,
+                            fontWeight = if (cell.isHeader) FontWeight.SemiBold else null,
+                            textAlign = align,
+                            color = G.ink,
+                        )
                     }
-                    if (index < rows.lastIndex) HorizontalDivider(modifier = Modifier.width(totalTableWidth), thickness = 0.5.dp, color = G.border.copy(alpha = 0.85f))
+                }
+                if (index < rows.lastIndex) HorizontalDivider(modifier = Modifier.width(totalTableWidth), thickness = 0.5.dp, color = G.border.copy(alpha = 0.85f))
+            }
+            if (rows.size <= 25) {
+                Column(Modifier.width(totalTableWidth)) {
+                    rows.indices.forEach { renderTableRow(it) }
+                }
+            } else {
+                LazyColumn(Modifier.width(totalTableWidth).heightIn(max = 420.dp)) {
+                    items(rows.size) { renderTableRow(it) }
                 }
             }
-        }
         }
     }
 }
@@ -941,7 +999,17 @@ fun CodeBlock(
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
     val palette = D.code
-    val highlighted by rememberRetainedBackgroundValue(AnnotatedString(""), Unit, code, language, palette) { SyntaxHighlight.highlight(code, language, palette) }
+    val syncHighlighted = remember(code, language, palette) {
+        SyntaxHighlight.peekCached(code, language, palette)
+            ?: if (code.length <= 6_000) SyntaxHighlight.highlight(code, language, palette) else null
+    }
+    val highlighted = syncHighlighted ?: rememberRetainedBackgroundValue(
+        AnnotatedString(code, SpanStyle(color = palette.ink)),
+        Unit,
+        code,
+        language,
+        palette,
+    ) { SyntaxHighlight.highlight(code, language, palette) }.value
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = D.codeShape,
@@ -949,6 +1017,7 @@ fun CodeBlock(
         border = BorderStroke(1.dp, if (streaming) G.accent.copy(alpha = 0.45f) else G.codeBorder),
     ) {
         Column {
+            DisableSelection {
             Row(
                 Modifier.fillMaxWidth().background(G.codeHeader).padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1001,8 +1070,10 @@ fun CodeBlock(
                     )
                 }
             }
+            }
             CodeContent(highlighted)
             if (truncationNotice != null) {
+                DisableSelection {
                 val noticeColor = remember(palette) {
                     ColorEngine.ensureTextContrast(palette.muted, palette.header, preferDarker = !palette.dark)
                 }
@@ -1018,13 +1089,16 @@ fun CodeBlock(
                         Text(
                             "查看完整内容",
                             fontSize = 11.sp,
-                            color = G.onAccent,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clip(D.shape(6.dp)).background(G.accent)
+                            color = palette.ink,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(D.shape(6.dp))
+                                .background(palette.border.copy(alpha = if (palette.dark) 0.55f else 0.45f))
                                 .clickable(role = Role.Button, onClick = onViewFull)
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                                .padding(horizontal = 9.dp, vertical = 3.5.dp),
                         )
                     }
+                }
                 }
             }
         }
@@ -1076,6 +1150,16 @@ private fun inline(
                         val url = current.destination
                         val fileTarget = parseFileLinkTarget(url)
                         when {
+                            url == STREAM_PENDING_WEB_LINK_URL -> {
+                                withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)) {
+                                    current.children().forEach(::appendBody)
+                                }
+                            }
+                            url == STREAM_PENDING_FILE_LINK_URL -> {
+                                withStyle(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)) {
+                                    current.children().forEach(::appendBody)
+                                }
+                            }
                             url.startsWith("https://") || url.startsWith("http://") -> {
                                 withLink(
                                     LinkAnnotation.Url(
@@ -1105,9 +1189,12 @@ private fun inline(
                     is HardLineBreak -> append("\n")
                     is HtmlInline -> append(current.literal)
                     is MdImage -> {
-                        if (omitImages) return
                         val alt = rawParagraphText(current).ifBlank { current.title.orEmpty() }.ifBlank { "图片" }
-                        if (imagePreview != null) withLink(LinkAnnotation.Clickable(
+                        if (current.destination == STREAM_PENDING_IMAGE_URL) {
+                            withStyle(SpanStyle(color = linkColor)) { append("[$alt]") }
+                        } else if (omitImages) {
+                            return
+                        } else if (imagePreview != null) withLink(LinkAnnotation.Clickable(
                             tag = "image:${current.destination}",
                             styles = TextLinkStyles(SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
                             linkInteractionListener = { imagePreview(MessageImage(current.destination, name = alt)) },

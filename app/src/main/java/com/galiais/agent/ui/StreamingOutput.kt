@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -54,6 +56,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.STREAM_ANIM_BLUR_SLIDE
@@ -264,10 +267,426 @@ internal fun splitStreamingMarkdownBlocks(text: String, targetFrozenBlockChars: 
     return StreamingMarkdownSplit(frozen, tail)
 }
 
+internal const val STREAM_PENDING_FILE_LINK_URL = "solbraid-pending://file-link"
+internal const val STREAM_PENDING_WEB_LINK_URL = "solbraid-pending://web-link"
+internal const val STREAM_PENDING_IMAGE_URL = "solbraid-pending://image"
+
+private enum class LinkDestStatus { COMPLETE, INCOMPLETE, INVALID }
+
+private data class LinkDestScan(
+    val status: LinkDestStatus,
+    val closeParenIdx: Int = -1,
+)
+
+private val INCOMPLETE_ARTIFACT_OPEN_RE = Regex("""<antArtifact\b[^>]*$""", RegexOption.IGNORE_CASE)
+private val INCOMPLETE_AUTOLINK_RE = Regex("""<(?:https?://|file:///|mailto:)[^\s<>]+$""", RegexOption.IGNORE_CASE)
+
+/** 扫描 URL 目的地之后的空白与可选标题（`"..."` / `'...'` / `(...)`）直至闭合 `)`。 */
+private fun scanAfterLinkDestination(text: String, start: Int, end: Int): LinkDestScan {
+    var i = start
+    var inQuote: Char? = null
+    var sawTitle = false
+    var sawSpace = false
+    while (i < end) {
+        val ch = text[i]
+        if (inQuote != null) {
+            if (ch == '\\' && i + 1 < end) {
+                i += 2
+                continue
+            }
+            if (ch == '\n' && i + 1 < end && text[i + 1] == '\n') {
+                return LinkDestScan(LinkDestStatus.INVALID)
+            }
+            if (ch == inQuote) {
+                inQuote = null
+                sawTitle = true
+            }
+            i++
+            continue
+        }
+        when (ch) {
+            ' ', '\t' -> {
+                sawSpace = true
+                i++
+            }
+            ')' -> return LinkDestScan(LinkDestStatus.COMPLETE, i)
+            '"', '\'' -> {
+                if (!sawTitle && sawSpace) {
+                    inQuote = ch
+                    i++
+                } else {
+                    return LinkDestScan(LinkDestStatus.INVALID)
+                }
+            }
+            '(' -> {
+                if (!sawTitle && sawSpace) {
+                    inQuote = ')'
+                    i++
+                } else {
+                    return LinkDestScan(LinkDestStatus.INVALID)
+                }
+            }
+            else -> return LinkDestScan(LinkDestStatus.INVALID)
+        }
+    }
+    return LinkDestScan(LinkDestStatus.INCOMPLETE)
+}
+
+/**
+ * 扫描从 `destStart`（紧随 `](` 之后）开始的 Markdown 链接目的地，区分已完成、流式未闭合与非法纯文本括号。
+ * 支持 `<...>` 尖括号目的地、URL 内平衡圆括号、可选标题及反斜杠转义，绝不误吞 `[注](this is plain prose)`。
+ */
+private fun scanLinkDestination(text: String, destStart: Int, limit: Int): LinkDestScan {
+    val end = limit.coerceAtMost(text.length)
+    var i = destStart
+    while (i < end && (text[i] == ' ' || text[i] == '\t')) i++
+    if (i >= end) return LinkDestScan(LinkDestStatus.INCOMPLETE)
+    if (text[i] == '<') {
+        i++
+        var closedAngle = false
+        while (i < end) {
+            val ch = text[i]
+            if (ch == '\\' && i + 1 < end) {
+                i += 2
+                continue
+            }
+            if (ch == '\n' || ch == '\r' || ch == '<') {
+                return LinkDestScan(LinkDestStatus.INVALID)
+            }
+            if (ch == '>') {
+                closedAngle = true
+                i++
+                break
+            }
+            i++
+        }
+        if (!closedAngle) return LinkDestScan(LinkDestStatus.INCOMPLETE)
+        return scanAfterLinkDestination(text, i, end)
+    }
+    var parenDepth = 1
+    while (i < end) {
+        val ch = text[i]
+        if (ch == '\\' && i + 1 < end) {
+            i += 2
+            continue
+        }
+        if (ch == '\n' || ch == '\r') {
+            return LinkDestScan(LinkDestStatus.INVALID)
+        }
+        when (ch) {
+            '(' -> {
+                parenDepth++
+                i++
+            }
+            ')' -> {
+                parenDepth--
+                if (parenDepth == 0) return LinkDestScan(LinkDestStatus.COMPLETE, i)
+                i++
+            }
+            ' ', '\t' -> {
+                if (parenDepth > 1) return LinkDestScan(LinkDestStatus.INVALID)
+                return scanAfterLinkDestination(text, i, end)
+            }
+            else -> i++
+        }
+    }
+    return LinkDestScan(LinkDestStatus.INCOMPLETE)
+}
+
+private fun countBacktickRun(text: String, start: Int, limit: Int): Int {
+    var i = start
+    while (i < limit && text[i] == '`') i++
+    return i - start
+}
+
+private fun isPendingWebUrlPrefix(rawDest: String): Boolean {
+    if (rawDest.isEmpty()) return false
+    val lower = rawDest.lowercase()
+    return lower.startsWith("http://") ||
+        lower.startsWith("https://") ||
+        lower.startsWith("mailto:") ||
+        "https://".startsWith(lower) ||
+        "http://".startsWith(lower)
+}
+
+/**
+ * 修复活跃段落尾部尚未传完的 Markdown 链接 / 图片目的地（如 `[ChatScreen.kt](file:///home/agent/...`），
+ * 在闭合 `)` 到达前就将其替换为零宽哨兵链接，彻底消除先展开成 3~4 行路径、闭合瞬间又骤缩成短标签引发的上下抖动。
+ */
+private fun repairTrailingPendingLink(paragraph: String): String {
+    val len = paragraph.length
+    if (len < 3) return paragraph
+    var codeFenceTicks = 0
+    val bracketStack = ArrayList<Boolean>(4) // true = image (![), false = link ([)
+    var i = 0
+    while (i < len) {
+        val ch = paragraph[i]
+        if (codeFenceTicks > 0) {
+            if (ch == '`') {
+                val run = countBacktickRun(paragraph, i, len)
+                if (run == codeFenceTicks) {
+                    codeFenceTicks = 0
+                }
+                i += run
+            } else {
+                i++
+            }
+            continue
+        }
+        if (ch == '\\' && i + 1 < len) {
+            i += 2
+            continue
+        }
+        if (ch == '`') {
+            val run = countBacktickRun(paragraph, i, len)
+            codeFenceTicks = run
+            i += run
+            continue
+        }
+        if (ch == '[') {
+            val isImage = i > 0 && paragraph[i - 1] == '!' && !(i > 1 && paragraph[i - 2] == '\\')
+            bracketStack.add(isImage)
+            i++
+            continue
+        }
+        if (ch == ']' && bracketStack.isNotEmpty()) {
+            val isImage = bracketStack.removeAt(bracketStack.lastIndex)
+            if (i + 1 < len && paragraph[i + 1] == '(') {
+                val destStart = i + 2
+                val scan = scanLinkDestination(paragraph, destStart, len)
+                when (scan.status) {
+                    LinkDestStatus.COMPLETE -> {
+                        i = scan.closeParenIdx + 1
+                        continue
+                    }
+                    LinkDestStatus.INVALID -> {
+                        i++
+                        continue
+                    }
+                    LinkDestStatus.INCOMPLETE -> {
+                        val rawDest = paragraph.substring(destStart).trimStart().removePrefix("<")
+                        val sentinel = when {
+                            isImage -> STREAM_PENDING_IMAGE_URL
+                            isPendingWebUrlPrefix(rawDest) -> STREAM_PENDING_WEB_LINK_URL
+                            else -> STREAM_PENDING_FILE_LINK_URL
+                        }
+                        return paragraph.substring(0, destStart) + sentinel + ")"
+                    }
+                }
+            }
+            i++
+            continue
+        }
+        i++
+    }
+    return paragraph
+}
+
+/**
+ * 节奏器推进边界计算：
+ * 当流式揭示指针落入 Markdown 链接/图片的不可见 `(...)` 目的地（非围栏代码块、非行内代码）时，
+ * 若闭合 `)` 已在缓冲区则单帧跨过整段隐藏 URL，若尚未到达则立即吸收已缓冲目的地字符，避免屏幕卡顿与 backlog 虚高。
+ */
+internal fun advancePacedRevealIndex(target: String, cur: Int, step: Int): Int {
+    val len = target.length
+    if (len == 0) return 0
+    val safeCur = cur.coerceIn(0, len)
+    if (step <= 0 || safeCur >= len) return safeCur
+    val candidate = safeCharBoundary(target, safeCur + step)
+
+    var inFence = false
+    var fenceMarker = ""
+    var codeFenceTicks = 0
+    val bracketStack = ArrayList<Boolean>(4)
+    var i = 0
+    var atLineStart = true
+
+    while (i < candidate) {
+        if (atLineStart) {
+            var lineEnd = target.indexOf('\n', i)
+            if (lineEnd < 0) lineEnd = len
+            val trimmed = target.substring(i, lineEnd).trim()
+            if (!inFence) {
+                when {
+                    trimmed.startsWith("```") -> {
+                        inFence = true
+                        fenceMarker = "```"
+                        codeFenceTicks = 0
+                        bracketStack.clear()
+                        i = if (lineEnd < len) lineEnd + 1 else len
+                        atLineStart = true
+                        continue
+                    }
+                    trimmed.startsWith("~~~") -> {
+                        inFence = true
+                        fenceMarker = "~~~"
+                        codeFenceTicks = 0
+                        bracketStack.clear()
+                        i = if (lineEnd < len) lineEnd + 1 else len
+                        atLineStart = true
+                        continue
+                    }
+                    trimmed.isEmpty() -> {
+                        codeFenceTicks = 0
+                        bracketStack.clear()
+                        i = if (lineEnd < len) lineEnd + 1 else len
+                        atLineStart = true
+                        continue
+                    }
+                }
+            } else {
+                if (trimmed.startsWith(fenceMarker)) {
+                    inFence = false
+                    fenceMarker = ""
+                }
+                i = if (lineEnd < len) lineEnd + 1 else len
+                atLineStart = true
+                continue
+            }
+            atLineStart = false
+        }
+
+        val ch = target[i]
+        if (ch == '\n') {
+            atLineStart = true
+            i++
+            continue
+        }
+        if (codeFenceTicks > 0) {
+            if (ch == '`') {
+                val run = countBacktickRun(target, i, len)
+                if (run == codeFenceTicks) codeFenceTicks = 0
+                i += run
+            } else {
+                i++
+            }
+            continue
+        }
+        if (ch == '\\' && i + 1 < len) {
+            i += 2
+            continue
+        }
+        if (ch == '`') {
+            val run = countBacktickRun(target, i, len)
+            codeFenceTicks = run
+            i += run
+            continue
+        }
+        if (ch == '[') {
+            val isImage = i > 0 && target[i - 1] == '!' && !(i > 1 && target[i - 2] == '\\')
+            bracketStack.add(isImage)
+            i++
+            continue
+        }
+        if (ch == ']' && bracketStack.isNotEmpty()) {
+            bracketStack.removeAt(bracketStack.lastIndex)
+            if (i + 1 < len && target[i + 1] == '(') {
+                val parenIdx = i + 1
+                val destStart = i + 2
+                val scan = scanLinkDestination(target, destStart, len)
+                when (scan.status) {
+                    LinkDestStatus.COMPLETE -> {
+                        if (candidate in parenIdx..scan.closeParenIdx) {
+                            return safeCharBoundary(target, scan.closeParenIdx + 1)
+                        }
+                        i = scan.closeParenIdx + 1
+                        continue
+                    }
+                    LinkDestStatus.INCOMPLETE -> {
+                        if (candidate >= parenIdx) {
+                            return len
+                        }
+                        break
+                    }
+                    LinkDestStatus.INVALID -> {
+                        i++
+                        continue
+                    }
+                }
+            }
+            i++
+            continue
+        }
+        i++
+    }
+    return candidate
+}
+
+/**
+ * 流式渲染高度防抖高水位状态机：
+ * 在流式输出期间锁住外层容器的测量高度高水位，吸收因公式/表格/行内标记瞬时收敛引起的短幅回缩；
+ * 当屏幕宽度变化、消息切换、流式结束或发生超大跨度重写时自动重置，避免残留底部空白。
+ */
+internal class StreamingHeightStabilizerState {
+    private var maxHeightPx: Int = 0
+    private var lastWidthPx: Int = -1
+    private var lastResetKey: Any? = null
+
+    fun stabilize(
+        measuredHeightPx: Int,
+        maxWidthPx: Int,
+        streaming: Boolean,
+        resetKey: Any?,
+        maxShrinkClampPx: Int,
+    ): Int {
+        if (!streaming) {
+            maxHeightPx = 0
+            lastWidthPx = maxWidthPx
+            lastResetKey = resetKey
+            return measuredHeightPx
+        }
+        if (resetKey != lastResetKey || (lastWidthPx >= 0 && lastWidthPx != maxWidthPx)) {
+            maxHeightPx = measuredHeightPx
+            lastWidthPx = maxWidthPx
+            lastResetKey = resetKey
+            return measuredHeightPx
+        }
+        lastWidthPx = maxWidthPx
+        lastResetKey = resetKey
+        if (measuredHeightPx >= maxHeightPx) {
+            maxHeightPx = measuredHeightPx
+            return measuredHeightPx
+        }
+        val drop = maxHeightPx - measuredHeightPx
+        return if (drop <= maxShrinkClampPx) {
+            maxHeightPx
+        } else {
+            maxHeightPx = measuredHeightPx
+            measuredHeightPx
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.streamingHeightStabilizer(
+    streaming: Boolean,
+    resetKey: Any,
+    maxShrinkClamp: Dp = 180.dp,
+): Modifier {
+    val state = remember(resetKey) { StreamingHeightStabilizerState() }
+    val maxShrinkPx = with(LocalDensity.current) { maxShrinkClamp.roundToPx() }
+    val stabilizer = remember(state, streaming, resetKey, maxShrinkPx) {
+        Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            val stabilizedHeight = state.stabilize(
+                measuredHeightPx = placeable.height,
+                maxWidthPx = constraints.maxWidth,
+                streaming = streaming,
+                resetKey = resetKey,
+                maxShrinkClampPx = maxShrinkPx,
+            ).coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(placeable.width, stabilizedHeight) {
+                placeable.placeRelative(0, 0)
+            }
+        }
+    }
+    return this.then(stabilizer)
+}
+
 /**
  * 流式活跃尾段安全补全：
- * 仅作用于正在逐字增长的 liveTail，自动闭合尚未传完的围栏代码块、块级数学公式及末尾行未闭合行内标记（`**` / `~~` / `` ` ``），
- * 消除流式期间裸 Markdown 符号闪现再瞬间重排的视觉跳动。
+ * 仅作用于正在逐字增长的 liveTail，自动闭合尚未传完的围栏代码块、块级数学公式、未闭合链接/图片目的地、
+ * 自动链接与未闭合行内标记（`**` / `~~` / `` ` `` / `\(`），消除流式期间地址展开后瞬间缩短引发的上下跳动。
  */
 internal fun repairStreamingMarkdownTail(tail: String): String {
     if (tail.isEmpty()) return tail
@@ -275,12 +694,14 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
     var fenceMarker = ""
     var inDollarMath = false
     var inBracketMath = false
+    var inArtifact = false
     var pos = 0
     val len = tail.length
     while (pos < len) {
         val nl = tail.indexOf('\n', pos)
         val end = if (nl < 0) len else nl
-        val trimmed = tail.substring(pos, end).trim()
+        val line = tail.substring(pos, end)
+        val trimmed = line.trim()
         if (!inFence) {
             when {
                 trimmed.startsWith("```") -> { inFence = true; fenceMarker = "```" }
@@ -298,6 +719,11 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
             } else if (inBracketMath && trimmed.contains("\\]")) {
                 inBracketMath = false
             }
+            if (!inArtifact && line.contains("<antArtifact", ignoreCase = true) && line.contains('>') && !line.contains("</antArtifact>", ignoreCase = true)) {
+                inArtifact = true
+            } else if (inArtifact && line.contains("</antArtifact>", ignoreCase = true)) {
+                inArtifact = false
+            }
         }
         pos = if (nl < 0) len else nl + 1
     }
@@ -311,11 +737,34 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
     if (inBracketMath) {
         return if (tail.endsWith('\n')) "$tail\\]" else "$tail\n\\]"
     }
+    if (inArtifact) {
+        return tail
+    }
+    // 0a. 若末尾正流式输出未闭合的 `<antArtifact ...` 起始标签，暂隐裸 XML 属性，待 `>` 到达后直接转为产物卡
+    val cleanTail = INCOMPLETE_ARTIFACT_OPEN_RE.find(tail)?.let { m ->
+        val before = tail.substring(0, m.range.first)
+        // 确保未处于行内反引号内
+        val lineStart = before.lastIndexOf('\n') + 1
+        if (before.substring(lineStart).count { it == '`' } % 2 == 0) before else tail
+    } ?: tail
+    if (cleanTail.isEmpty()) return cleanTail
+
+    // 0b. 优先修复当前活跃段落尾部未闭合的 Markdown 链接/图片地址，防止长文件路径/URL 先换行再坍缩
+    val paraSplit = cleanTail.lastIndexOf("\n\n")
+    val linkFixedTail = if (paraSplit >= 0) {
+        val beforePara = cleanTail.substring(0, paraSplit + 2)
+        val activePara = cleanTail.substring(paraSplit + 2)
+        val repairedPara = repairTrailingPendingLink(activePara)
+        if (repairedPara == activePara) cleanTail else beforePara + repairedPara
+    } else {
+        repairTrailingPendingLink(cleanTail)
+    }
+
     // 仅对最后一个非空行修复常见未闭合行内格式，避免影响已完成历史行
-    val lastNl = tail.lastIndexOf('\n')
-    val prefix = if (lastNl >= 0) tail.substring(0, lastNl + 1) else ""
-    val lastLine = if (lastNl >= 0) tail.substring(lastNl + 1) else tail
-    if (lastLine.isBlank()) return tail
+    val lastNl = linkFixedTail.lastIndexOf('\n')
+    val prefix = if (lastNl >= 0) linkFixedTail.substring(0, lastNl + 1) else ""
+    val lastLine = if (lastNl >= 0) linkFixedTail.substring(lastNl + 1) else linkFixedTail
+    if (lastLine.isBlank()) return linkFixedTail
     var fixed = lastLine
     // 1. 行内代码反引号（单反引号成对检查，忽略围栏行）
     val backticks = fixed.count { it == '`' }
@@ -327,13 +776,20 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
             fixed += "`"
         }
     }
-    // 若当前不在行内代码内，继续修复粗体 ** 与删除线 ~~
+    // 若当前不在行内代码内，继续修复自动链接 `<url...`、粗体 **、删除线 ~~ 与行内公式 \(...\)
     val effectiveBackticks = fixed.count { it == '`' }
     if (effectiveBackticks % 2 == 0) {
-        // 统计非行内代码区的 ** 与 ~~ 数量
+        if (INCOMPLETE_AUTOLINK_RE.containsMatchIn(fixed)) {
+            val match = INCOMPLETE_AUTOLINK_RE.find(fixed)
+            if (match != null && fixed.substring(0, match.range.first).count { it == '`' } % 2 == 0) {
+                fixed += ">"
+            }
+        }
+        // 统计非行内代码区的 **、~~ 与未闭合 \( 数量
         var inInlineCode = false
         var boldCount = 0
         var strikeCount = 0
+        var openInlineMath = 0
         var i = 0
         while (i < fixed.length) {
             val ch = fixed[i]
@@ -353,8 +809,25 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
                     i += 2
                     continue
                 }
+                if (ch == '\\' && fixed[i + 1] == '(') {
+                    openInlineMath++
+                    i += 2
+                    continue
+                }
+                if (ch == '\\' && fixed[i + 1] == ')' && openInlineMath > 0) {
+                    openInlineMath--
+                    i += 2
+                    continue
+                }
             }
             i++
+        }
+        if (openInlineMath > 0) {
+            fixed = when {
+                fixed.endsWith("\\(") -> fixed.dropLast(2)
+                fixed.endsWith("\\") -> "$fixed)"
+                else -> "$fixed\\)"
+            }
         }
         if (boldCount % 2 == 1) {
             fixed = if (fixed.endsWith("**")) fixed.dropLast(2) else "$fixed**"
@@ -363,7 +836,7 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
             fixed = if (fixed.endsWith("~~")) fixed.dropLast(2) else "$fixed~~"
         }
     }
-    return if (fixed == lastLine) tail else prefix + fixed
+    return if (fixed == lastLine) linkFixedTail else prefix + fixed
 }
 
 @Immutable
@@ -399,11 +872,13 @@ internal fun rememberPacedStreamingText(
     style: String,
     speed: String,
     globalOffset: Int = 0,
+    skipMarkdownDestinations: Boolean = true,
 ): PacedStreamState {
     val latestFullText by rememberUpdatedState(fullText)
     val latestStreaming by rememberUpdatedState(streaming)
     val latestStyle by rememberUpdatedState(style)
     val latestSpeed by rememberUpdatedState(speed)
+    val latestSkipMarkdownDestinations by rememberUpdatedState(skipMarkdownDestinations)
 
     val initialRevealed = remember(sourceId, globalOffset) {
         initialStreamReveal(fullText, streaming, StreamRevealProgressRegistry.maxRevealed(sourceId), globalOffset)
@@ -461,7 +936,11 @@ internal fun rememberPacedStreamingText(
                 finishing = false,
                 nextChar = nextChar,
             )
-            val nextLen = safeCharBoundary(target, cur + step)
+            val nextLen = if (latestSkipMarkdownDestinations) {
+                advancePacedRevealIndex(target, cur, step)
+            } else {
+                safeCharBoundary(target, cur + step)
+            }
             revealedLen = nextLen
             StreamRevealProgressRegistry.record(sourceId, globalOffset + nextLen)
         }
@@ -523,6 +1002,11 @@ internal fun StreamingTailText(
     } else if (curLen < prevLen) {
         prevLen = curLen
         while (spans.isNotEmpty() && spans.last().start >= curLen) spans.removeLast()
+        val tailSpan = spans.lastOrNull()
+        if (tailSpan != null && tailSpan.end > curLen) {
+            spans.removeLast()
+            spans.addLast(tailSpan.copy(end = curLen))
+        }
     } else if (curLen > prevLen && fadeDurationNanos > 0L) {
         val now = System.nanoTime()
         val wasEmpty = spans.isEmpty()

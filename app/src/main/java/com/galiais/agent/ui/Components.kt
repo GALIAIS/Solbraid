@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -17,10 +18,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -85,11 +89,19 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -110,7 +122,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -136,6 +153,7 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import com.galiais.agent.engine.AgentCatalog
 import com.galiais.agent.engine.EngineKind
 
@@ -521,21 +539,25 @@ fun SelectableChip(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     role: Role = Role.Tab,
+    warningAccent: Boolean = false,
 ) {
     val g = G
     val fg = when {
         D.material && selected -> g.onAccentContainer
         D.material -> g.inkMuted
         selected -> g.onAccent
+        warningAccent -> g.warning
         else -> g.ink
     }
     val bg = when {
         D.material && selected -> g.accentContainer
         D.material -> Color.Transparent
         selected -> g.accent
+        warningAccent -> g.warningTint
         else -> g.surfaceSubtle
     }
     val borderColor = when {
+        warningAccent && !selected -> g.warning.copy(alpha = 0.65f)
         selected && D.material -> g.accent.copy(alpha = 0.45f)
         selected -> g.accent
         D.material -> g.borderStrong
@@ -1414,9 +1436,293 @@ internal fun popoverVerticalPlacement(
     )
 }
 
+internal fun computePopoverSideBudget(
+    anchorBounds: IntRect,
+    windowHeight: Int,
+    maxHeight: Int,
+    marginPx: Int,
+    gapPx: Int,
+    topInsetPx: Int = 0,
+): Int {
+    val windowBottom = windowHeight.coerceAtLeast(0)
+    val top = (topInsetPx + marginPx).coerceIn(0, windowBottom)
+    val bottom = (windowBottom - marginPx).coerceIn(top, windowBottom)
+    val availableHeight = bottom - top
+    val above = (anchorBounds.top - gapPx - top).coerceIn(0, availableHeight)
+    val below = (bottom - anchorBounds.bottom - gapPx).coerceIn(0, availableHeight)
+    val largerSide = maxOf(above, below)
+    val effectiveSide = if (largerSide > 0) largerSide else availableHeight
+    return minOf(maxHeight.coerceAtLeast(0), effectiveSide)
+}
+
+private class PopoverAnchorHolder {
+    var parentCoords: LayoutCoordinates? = null
+    var lastWindowRect: IntRect? = null
+}
+
+private class InWindowPopoverEntry(
+    val id: Any,
+    val anchorHolder: PopoverAnchorHolder,
+    preferAbove: Boolean,
+    alignEnd: Boolean,
+    minWidth: Dp,
+    maxWidth: Dp,
+    contentPadding: PaddingValues,
+    maxHeight: Dp?,
+    onDismissRequest: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var preferAbove by mutableStateOf(preferAbove)
+    var alignEnd by mutableStateOf(alignEnd)
+    var minWidth by mutableStateOf(minWidth)
+    var maxWidth by mutableStateOf(maxWidth)
+    var contentPadding by mutableStateOf(contentPadding)
+    var maxHeight by mutableStateOf(maxHeight)
+    var onDismissRequest by mutableStateOf(onDismissRequest)
+    var content by mutableStateOf(content)
+    var layoutTick by mutableIntStateOf(0)
+}
+
+@Stable
+private class InWindowPopoverHostState(val windowView: android.view.View) {
+    val entries = mutableStateListOf<InWindowPopoverEntry>()
+    var hostCoords: LayoutCoordinates? = null
+    var lastHostSize: IntSize = IntSize.Zero
+    var hostLayoutTick by mutableIntStateOf(0)
+
+    fun upsert(entry: InWindowPopoverEntry) {
+        if (entries.none { it === entry }) entries.add(entry)
+    }
+
+    fun remove(entry: InWindowPopoverEntry) {
+        entries.remove(entry)
+    }
+}
+
+private val LocalInWindowPopoverHost = compositionLocalOf<InWindowPopoverHostState?> { null }
+
+/**
+ * 同窗口浮层宿主：将锚点悬浮菜单直接渲染在当前 Activity 窗口顶层，
+ * 避免独立 focusable PopupWindow 抢占窗口焦点导致软键盘瞬间收起与底部栏跳动割裂。
+ */
+@Composable
+fun InWindowPopoverHost(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val view = LocalView.current
+    val host = remember(view) { InWindowPopoverHostState(view) }
+    CompositionLocalProvider(LocalInWindowPopoverHost provides host) {
+        Box(
+            modifier = modifier.onGloballyPositioned { coords ->
+                host.hostCoords = coords
+                if (host.entries.isNotEmpty() && coords.size != host.lastHostSize) {
+                    host.lastHostSize = coords.size
+                    host.hostLayoutTick++
+                }
+            },
+        ) {
+            content()
+            if (host.entries.isNotEmpty()) {
+                val topEntry = host.entries.last()
+                BackHandler(enabled = true) { topEntry.onDismissRequest() }
+                host.entries.forEach { entry ->
+                    key(entry.id) {
+                        InWindowAnchoredPopoverLayer(host = host, entry = entry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InWindowAnchoredPopoverLayer(
+    host: InWindowPopoverHostState,
+    entry: InWindowPopoverEntry,
+) {
+    val density = LocalDensity.current
+    val gapPx = with(density) { 6.dp.roundToPx() }
+    val marginPx = with(density) { 12.dp.roundToPx() }
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
+    val requestedMaxHeight = (entry.maxHeight ?: (screenHeight * 0.62f).coerceIn(180.dp, 460.dp)).coerceAtLeast(0.dp)
+    val requestedMaxHeightPx = with(density) { requestedMaxHeight.roundToPx() }
+    val topInsetPx = WindowInsets.safeDrawing.getTop(density)
+    val bottomInsetPx = maxOf(WindowInsets.safeDrawing.getBottom(density), WindowInsets.ime.getBottom(density))
+
+    Box(Modifier.fillMaxSize()) {
+        // 透明点击屏障：拦截外部点击并立即收起浮层，既不透传误触底层按钮/消息，也不夺走输入框焦点（软键盘保持不关）。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(entry.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        entry.onDismissRequest()
+                    }
+                },
+        )
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                Box(
+                    modifier = Modifier.pointerInput(entry.id) {
+                        // 阻断浮层内部空白区域向后方透明屏障冒泡，同时不消费事件，内部点击与滚动完全正常。
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                        }
+                    },
+                ) {
+                    GaliaisAnchoredPopoverSurface(
+                        minWidth = entry.minWidth,
+                        maxWidth = entry.maxWidth,
+                        contentPadding = entry.contentPadding,
+                        maxScrollHeight = null,
+                        inPopupWindow = false,
+                        content = entry.content,
+                    )
+                }
+            },
+        ) { measurables, constraints ->
+            // 读取布局版本以响应 IME 动画或窗口尺寸变化，仅触发布局重算不触发重组。
+            entry.layoutTick
+            host.hostLayoutTick
+            val hostCoords = host.hostCoords
+            val anchorCoords = entry.anchorHolder.parentCoords
+            val windowWidth = constraints.maxWidth
+            val windowHeight = constraints.maxHeight
+            if (hostCoords == null || !hostCoords.isAttached || anchorCoords == null || !anchorCoords.isAttached ||
+                windowWidth <= 0 || windowHeight <= 0
+            ) {
+                return@Layout layout(windowWidth.coerceAtLeast(0), windowHeight.coerceAtLeast(0)) {}
+            }
+            val box = hostCoords.localBoundingBoxOf(anchorCoords, clipBounds = false)
+            val anchorBounds = IntRect(
+                left = box.left.roundToInt(),
+                top = box.top.roundToInt(),
+                right = box.right.roundToInt(),
+                bottom = box.bottom.roundToInt(),
+            )
+            val visibleBottomPx = (windowHeight - bottomInsetPx).coerceAtLeast(0)
+            val effectiveWindowHeight = minOf(windowHeight, visibleBottomPx)
+            val sideBudget = computePopoverSideBudget(
+                anchorBounds = anchorBounds,
+                windowHeight = effectiveWindowHeight,
+                maxHeight = requestedMaxHeightPx,
+                marginPx = marginPx,
+                gapPx = gapPx,
+                topInsetPx = topInsetPx,
+            ).coerceAtLeast(1)
+            val maxW = (windowWidth - 2 * marginPx).coerceAtLeast(1)
+            val placeable = measurables.first().measure(
+                constraints.copy(minWidth = 0, maxWidth = maxW, minHeight = 0, maxHeight = sideBudget),
+            )
+            val desiredX = if (entry.alignEnd) anchorBounds.right - placeable.width else anchorBounds.left
+            val maxX = (windowWidth - placeable.width - marginPx).coerceAtLeast(marginPx)
+            val x = desiredX.coerceIn(marginPx, maxX)
+            val placement = popoverVerticalPlacement(
+                anchorBounds = anchorBounds,
+                windowHeight = effectiveWindowHeight,
+                popupHeight = placeable.height,
+                maxHeight = requestedMaxHeightPx,
+                preferAbove = entry.preferAbove,
+                marginPx = marginPx,
+                gapPx = gapPx,
+                topInsetPx = topInsetPx,
+            )
+            layout(windowWidth, windowHeight) {
+                placeable.placeRelative(x, placement.y)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GaliaisAnchoredPopoverSurface(
+    minWidth: Dp,
+    maxWidth: Dp,
+    contentPadding: PaddingValues,
+    maxScrollHeight: Dp?,
+    inPopupWindow: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val g = G
+    val d = D
+    val isHardware = d.cardStyle == "hardware_tactile"
+    val topSpecular = d.cardStyle == "glass_hairline"
+    val popupBg = when (d.cardStyle) {
+        "elevated", "filled", "grouped_expressive" -> g.surfaceElevated
+        else -> g.surface
+    }
+    val specularMod = if (topSpecular) {
+        val hi = if (g.dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.92f)
+        Modifier.drawWithContent {
+            drawContent()
+            val inset = size.width * 0.10f
+            drawLine(
+                brush = Brush.horizontalGradient(listOf(Color.Transparent, hi, Color.Transparent), startX = inset, endX = size.width - inset),
+                start = Offset(inset, 0.75.dp.toPx()),
+                end = Offset(size.width - inset, 0.75.dp.toPx()),
+                strokeWidth = 1.dp.toPx(),
+            )
+        }
+    } else Modifier
+
+    val outerMod = if (isHardware) {
+        val shadowColor = if (g.dark) Color.Black.copy(alpha = 0.85f) else g.ink.copy(alpha = 0.16f)
+        Modifier
+            .then(if (inPopupWindow) Modifier.padding(horizontal = 4.dp, vertical = 4.dp) else Modifier)
+            .widthIn(min = minWidth, max = maxWidth)
+            .padding(end = 2.dp, bottom = 2.dp)
+            .drawBehind {
+                val off = 2.5.dp.toPx()
+                val cr = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                drawRoundRect(
+                    color = shadowColor,
+                    topLeft = Offset(off, off),
+                    size = size,
+                    cornerRadius = cr,
+                )
+            }
+    } else {
+        Modifier
+            .then(if (inPopupWindow) Modifier.padding(horizontal = 10.dp, vertical = 10.dp) else Modifier)
+            .widthIn(min = minWidth, max = maxWidth)
+            .shadow(
+                elevation = if (g.dark) 6.dp else 8.dp,
+                shape = d.popupShape,
+                clip = false,
+                ambientColor = softShadowAmbient(g),
+                spotColor = softShadowSpot(g),
+            )
+    }
+
+    Surface(
+        modifier = outerMod,
+        shape = d.popupShape,
+        color = popupBg,
+        border = BorderStroke(d.borderWidth, if (isHardware) g.borderStrong else g.border),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+    ) {
+        CompositionLocalProvider(LocalFlatCardContext provides true) {
+            Column(
+                modifier = specularMod
+                    .then(if (maxScrollHeight != null) Modifier.heightIn(max = maxScrollHeight) else Modifier)
+                    .verticalScroll(rememberScrollState())
+                    .padding(contentPadding),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                content = content,
+            )
+        }
+    }
+}
+
 /**
  * 紧贴锚点的主题悬浮卡（用于聊天底部 `+`、权限、模型切换与上下文用量浮窗）：
- * 消除 M3 `DropdownMenu` 默认 48dp 顶部/底部留白，精准贴合锚点 6dp，自动防越界。
+ * 优先挂载到同窗口 [InWindowPopoverHost]（切换模型/权限时不关闭软键盘、不跳动），
+ * 在独立 Dialog/BottomSheet 窗口内自动回退到原生 `Popup`。
  */
 @Composable
 fun GaliaisAnchoredPopover(
@@ -1430,9 +1736,63 @@ fun GaliaisAnchoredPopover(
     maxHeight: Dp? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val host = LocalInWindowPopoverHost.current
+    val currentView = LocalView.current
+    val useInWindow = host != null && host.windowView === currentView
+    if (useInWindow) {
+        val anchorHolder = remember { PopoverAnchorHolder() }
+        val expandedState = rememberUpdatedState(expanded)
+        val entry = remember {
+            InWindowPopoverEntry(
+                id = Any(),
+                anchorHolder = anchorHolder,
+                preferAbove = preferAbove,
+                alignEnd = alignEnd,
+                minWidth = minWidth,
+                maxWidth = maxWidth,
+                contentPadding = contentPadding,
+                maxHeight = maxHeight,
+                onDismissRequest = onDismissRequest,
+                content = content,
+            )
+        }
+        Spacer(
+            Modifier
+                .size(0.dp)
+                .onGloballyPositioned { coords ->
+                    val parent = coords.parentLayoutCoordinates
+                    anchorHolder.parentCoords = parent
+                    if (expandedState.value && parent != null && parent.isAttached) {
+                        val rootBox = host.hostCoords?.takeIf { it.isAttached }?.localBoundingBoxOf(parent, clipBounds = false)
+                        val rect = rootBox?.let {
+                            IntRect(it.left.roundToInt(), it.top.roundToInt(), it.right.roundToInt(), it.bottom.roundToInt())
+                        }
+                        if (rect != anchorHolder.lastWindowRect) {
+                            anchorHolder.lastWindowRect = rect
+                            entry.layoutTick++
+                        }
+                    }
+                },
+        )
+        if (expanded) {
+            SideEffect {
+                entry.preferAbove = preferAbove
+                entry.alignEnd = alignEnd
+                entry.minWidth = minWidth
+                entry.maxWidth = maxWidth
+                entry.contentPadding = contentPadding
+                entry.maxHeight = maxHeight
+                entry.onDismissRequest = onDismissRequest
+                entry.content = content
+            }
+            DisposableEffect(host, entry) {
+                host.upsert(entry)
+                onDispose { host.remove(entry) }
+            }
+        }
+        return
+    }
     if (!expanded) return
-    val g = G
-    val d = D
     val density = LocalDensity.current
     val gapPx = with(density) { 6.dp.roundToPx() }
     val marginPx = with(density) { 12.dp.roundToPx() }
@@ -1469,16 +1829,12 @@ fun GaliaisAnchoredPopover(
                     gapPx = gapPx,
                     topInsetPx = topInsetPx,
                 )
-                heightBudgetPx.intValue = placement.maxHeight
+                if (heightBudgetPx.intValue != placement.maxHeight) {
+                    heightBudgetPx.intValue = placement.maxHeight
+                }
                 return IntOffset(x, placement.y)
             }
         }
-    }
-    val isHardware = d.cardStyle == "hardware_tactile"
-    val topSpecular = d.cardStyle == "glass_hairline"
-    val popupBg = when (d.cardStyle) {
-        "elevated", "filled", "grouped_expressive" -> g.surfaceElevated
-        else -> g.surface
     }
     Popup(
         popupPositionProvider = provider,
@@ -1486,67 +1842,14 @@ fun GaliaisAnchoredPopover(
         properties = PopupProperties(focusable = true),
     ) {
         val resolvedMaxHeight = with(density) { heightBudgetPx.intValue.toDp() }
-        val specularMod = if (topSpecular) {
-            val hi = if (g.dark) Color.White.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.92f)
-            Modifier.drawWithContent {
-                drawContent()
-                val inset = size.width * 0.10f
-                drawLine(
-                    brush = Brush.horizontalGradient(listOf(Color.Transparent, hi, Color.Transparent), startX = inset, endX = size.width - inset),
-                    start = Offset(inset, 0.75.dp.toPx()),
-                    end = Offset(size.width - inset, 0.75.dp.toPx()),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
-        } else Modifier
-
-        val hardwareOuter = if (isHardware) {
-            val shadowColor = if (g.dark) Color.Black.copy(alpha = 0.85f) else g.ink.copy(alpha = 0.16f)
-            Modifier
-                .padding(horizontal = 4.dp, vertical = 4.dp)
-                .widthIn(min = minWidth, max = maxWidth)
-                .padding(end = 2.dp, bottom = 2.dp)
-                .drawBehind {
-                    val off = 2.5.dp.toPx()
-                    val cr = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-                    drawRoundRect(
-                        color = shadowColor,
-                        topLeft = Offset(off, off),
-                        size = size,
-                        cornerRadius = cr,
-                    )
-                }
-        } else {
-            Modifier
-                .padding(horizontal = 10.dp, vertical = 10.dp)
-                .widthIn(min = minWidth, max = maxWidth)
-                .shadow(
-                    elevation = if (g.dark) 6.dp else 8.dp,
-                    shape = d.popupShape,
-                    clip = false,
-                    ambientColor = softShadowAmbient(g),
-                    spotColor = softShadowSpot(g),
-                )
-        }
-
-        Surface(
-            modifier = Modifier.heightIn(max = resolvedMaxHeight).then(hardwareOuter),
-            shape = d.popupShape,
-            color = popupBg,
-            border = BorderStroke(d.borderWidth, if (isHardware) g.borderStrong else g.border),
-            shadowElevation = 0.dp,
-            tonalElevation = 0.dp,
-        ) {
-            CompositionLocalProvider(LocalFlatCardContext provides true) {
-                Column(
-                    modifier = specularMod
-                        .verticalScroll(rememberScrollState())
-                        .padding(contentPadding),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    content = content,
-                )
-            }
-        }
+        GaliaisAnchoredPopoverSurface(
+            minWidth = minWidth,
+            maxWidth = maxWidth,
+            contentPadding = contentPadding,
+            maxScrollHeight = resolvedMaxHeight.coerceAtLeast(120.dp),
+            inPopupWindow = true,
+            content = content,
+        )
     }
 }
 

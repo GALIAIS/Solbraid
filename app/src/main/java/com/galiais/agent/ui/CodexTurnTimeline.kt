@@ -46,7 +46,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -122,6 +121,9 @@ data class TurnBlock(
     val durationMs: Long?,
     val inProgress: Boolean,
     val questionMessages: List<TimelineItem.AgentMessage> = emptyList(),
+    val finalMessageChunks: List<Pair<Int, String>> = finalMessage?.let { msg ->
+        if (msg.text.length > 1800) splitMarkdownVirtualChunksIndexed(msg.text) else listOf(0 to msg.text)
+    }.orEmpty(),
 )
 
 // Keep the shared property name so all timeline callers follow the selected density.
@@ -498,8 +500,8 @@ fun LazyListScope.turnBlockItems(
     }
 
     block.finalMessage?.let { msg ->
-        // 流式与已定稿统一使用稳定切片键 `m-${block.id}-${msg.id}-c$cIdx`，彻底消除超过 1800 字结束时的销毁重建闪烁
-        val chunks = if (msg.text.length > 1800) splitMarkdownVirtualChunksIndexed(msg.text) else listOf(0 to msg.text)
+        // 流式与已定稿统一使用预计算并随 TurnBlock 增量缓存的稳定切片键 `m-${block.id}-${msg.id}-c$cIdx`
+        val chunks = block.finalMessageChunks.ifEmpty { listOf(0 to msg.text) }
         chunks.forEachIndexed { cIdx, (chunkOffset, chunk) ->
             val isLastChunk = cIdx == chunks.lastIndex
             item(key = "m-${block.id}-${msg.id}-c$cIdx", contentType = "agent_msg_chunk") {
@@ -585,7 +587,9 @@ fun LazyListScope.turnBlockItems(
     }
 
     val answerText = block.finalMessage?.takeIf { !it.streaming && it.text.isNotBlank() }?.text
-    val hasFooterTrigger = answerText != null || block.editedFiles.isNotEmpty() || block.trailingNotices.isNotEmpty()
+    val canEditUser = editableUser != null && actions.onEditResend != null
+    val canRegenUser = editableUser?.text?.isNotBlank() == true && actions.onRegenerate != null
+    val hasFooterTrigger = answerText != null || canEditUser || canRegenUser
     if (!block.inProgress && hasFooterTrigger) {
         item(key = "a-${block.id}", contentType = "turn_footer") {
             val quoteCb = remember(answerText, actions.onQuote) {
@@ -600,27 +604,11 @@ fun LazyListScope.turnBlockItems(
             val regenCb = remember(editableUser, actions.onRegenerate) {
                 editableUser?.takeIf { it.text.isNotBlank() }?.let { u -> actions.onRegenerate?.let { cb -> ({ cb(u) }) } }
             }
-            val viewDiffsCb = remember(block.editedFiles, actions.onInspectDiffs) {
-                if (block.editedFiles.isNotEmpty()) ({ actions.onInspectDiffs(block.editedFiles.flatMap { it.diffs }) }) else null
-            }
-            val undoCb = remember(editableUser, actions.onUndoTurn) {
-                editableUser?.let { u -> actions.onUndoTurn?.let { cb -> ({ cb(u) }) } }
-            }
-            val rewindCb = remember(block.editedFiles, editableUser, actions.onRewindFiles) {
-                if (block.editedFiles.isNotEmpty()) editableUser?.let { u -> actions.onRewindFiles?.let { cb -> ({ cb(u) }) } } else null
-            }
-            val forkCb = remember(editableUser, actions.onForkAt, actions.onFork) {
-                editableUser?.let { u -> actions.onForkAt?.let { cb -> ({ cb(u) }) } } ?: actions.onFork
-            }
             TurnFooterActionBar(
                 copyText = answerText,
                 onQuote = quoteCb,
                 onEditResend = editCb,
                 onRegenerate = regenCb,
-                onViewDiffs = viewDiffsCb,
-                onUndo = undoCb,
-                onRewindFiles = rewindCb,
-                onFork = forkCb,
             )
         }
     }
@@ -719,7 +707,9 @@ fun TurnBlockView(
         }
 
         val answerText = block.finalMessage?.takeIf { !it.streaming && it.text.isNotBlank() }?.text
-        val hasFooterTrigger = answerText != null || block.editedFiles.isNotEmpty() || block.trailingNotices.isNotEmpty()
+        val canEditUser = editableUser != null && onEditResend != null
+        val canRegenUser = editableUser?.text?.isNotBlank() == true && onRegenerate != null
+        val hasFooterTrigger = answerText != null || canEditUser || canRegenUser
         if (!block.inProgress && hasFooterTrigger) {
             TurnFooterActionBar(
                 copyText = answerText,
@@ -729,10 +719,6 @@ fun TurnBlockView(
                 }) else null,
                 onEditResend = editableUser?.let { u -> onEditResend?.let { cb -> ({ cb(u) }) } },
                 onRegenerate = editableUser?.takeIf { it.text.isNotBlank() }?.let { u -> onRegenerate?.let { cb -> ({ cb(u) }) } },
-                onViewDiffs = if (block.editedFiles.isNotEmpty()) ({ onInspectDiffs(block.editedFiles.flatMap { it.diffs }) }) else null,
-                onUndo = editableUser?.let { u -> onUndoTurn?.let { cb -> ({ cb(u) }) } },
-                onRewindFiles = if (block.editedFiles.isNotEmpty()) editableUser?.let { u -> onRewindFiles?.let { cb -> ({ cb(u) }) } } else null,
-                onFork = onFork,
             )
         }
     }
@@ -834,8 +820,7 @@ private fun CodexTurnTraceHeader(
         modifier = Modifier
             .testTag("trace-toggle-${block.id}")
             .semantics { stateDescription = if (open) "已展开" else "已折叠" }
-            .clip(D.shape(8.dp))
-            .clickable(enabled = block.traceItems.isNotEmpty(), role = Role.Button, onClick = onToggle)
+            .clickable(interactionSource = null, indication = null, enabled = block.traceItems.isNotEmpty(), role = Role.Button, onClick = onToggle)
             .heightIn(min = 36.dp)
             .padding(vertical = D.space(4.dp), horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -923,12 +908,10 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .clip(D.shape(7.dp))
-                .background(if (showOutput) G.surface.copy(alpha = 0.8f) else Color.Transparent)
                 .testTag("activity-toggle-${item.id}")
                 .semantics { stateDescription = if (showOutput) "已展开" else "已折叠" }
-                .clickable { showOutput = !showOutput }
-                .padding(vertical = 5.dp, horizontal = 6.dp),
+                .clickable(interactionSource = null, indication = null, role = Role.Button) { showOutput = !showOutput }
+                .padding(vertical = 5.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1078,20 +1061,26 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
     val names = remember(item.changes, cwd) {
         item.changes.joinToString("、") { stripCwdPrefix(it.path, cwd).substringAfterLast('/') }.ifBlank { "文件修改" }
     }
-    val stats by rememberBackgroundValue(0 to 0, item.changes) {
+    val syncStats = remember(item.changes) {
+        val totalLen = item.changes.sumOf { it.diff.length }
+        if (totalLen <= 48_000) {
+            var a = 0; var r = 0
+            for (c in item.changes) { val (ca, cr) = diffStats(c.diff); a += ca; r += cr }
+            a to r
+        } else null
+    }
+    val stats = syncStats ?: rememberBackgroundValue(0 to 0, item.changes) {
         var a = 0; var r = 0
         for (c in item.changes) { val (ca, cr) = diffStats(c.diff); a += ca; r += cr }
         a to r
-    }
+    }.value
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .clip(D.shape(7.dp))
-                .background(if (open) G.surface.copy(alpha = 0.85f) else Color.Transparent)
                 .testTag("activity-toggle-${item.id}")
                 .semantics { stateDescription = if (open) "已展开" else "已折叠" }
-                .clickable { open = !open }
-                .padding(vertical = 5.dp, horizontal = 6.dp),
+                .clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }
+                .padding(vertical = 5.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1135,12 +1124,10 @@ private fun CompactToolRow(
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
-                .clip(D.shape(7.dp))
-                .background(if (open) G.surface.copy(alpha = 0.85f) else Color.Transparent)
                 .testTag("activity-toggle-${item.id}")
                 .semantics { stateDescription = if (open) "已展开" else "已折叠" }
-                .clickable { open = !open }
-                .padding(vertical = 5.dp, horizontal = 6.dp),
+                .clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }
+                .padding(vertical = 5.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
@@ -1278,9 +1265,8 @@ fun EditedFilesSummaryCard(
                 Row(
                     modifier = Modifier
                         .padding(horizontal = 6.dp)
-                        .clip(D.shape(8.dp))
                         .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-                        .clickable(role = Role.Button) { expanded = !expanded }
+                        .clickable(interactionSource = null, indication = null, role = Role.Button) { expanded = !expanded }
                         .padding(horizontal = 8.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1357,25 +1343,19 @@ private fun EditedFileSummaryRow(
     }
 }
 
-/** 图 1 底部风格的轻量单轮操作栏（位于文件变更卡下方：复制 / 引用 / 编辑重发 / 重新生成 / 更多浮窗）。 */
+/** 极简轻量单轮操作栏（仅保留高频直达动作：复制 / 引用 / 编辑重发 / 重新生成，移除与行内及用户气泡重复的 `⋯` 菜单）。 */
 @Composable
 private fun TurnFooterActionBar(
     copyText: String?,
     onQuote: (() -> Unit)?,
     onEditResend: (() -> Unit)?,
     onRegenerate: (() -> Unit)?,
-    onViewDiffs: (() -> Unit)?,
-    onUndo: (() -> Unit)?,
-    onRewindFiles: (() -> Unit)?,
-    onFork: (() -> Unit)?,
 ) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
-    var moreOpen by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
 
-    val hasMore = onViewDiffs != null || onUndo != null || onRewindFiles != null || onFork != null || onEditResend != null || onRegenerate != null
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = D.space(1.dp)),
         verticalAlignment = Alignment.CenterVertically,
@@ -1456,95 +1436,6 @@ private fun TurnFooterActionBar(
             }
         }
 
-        if (hasMore) {
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(D.shape(8.dp))
-                        .background(if (moreOpen) G.surfaceSubtle else androidx.compose.ui.graphics.Color.Transparent)
-                        .semantics { contentDescription = "本轮更多操作" }
-                        .clickable(role = Role.Button) { moreOpen = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(GaliaisIcons.MoreHoriz, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
-                }
-                GaliaisAnchoredPopover(
-                    expanded = moreOpen,
-                    onDismissRequest = { moreOpen = false },
-                    preferAbove = true,
-                    alignEnd = false,
-                    minWidth = 188.dp,
-                    maxWidth = 236.dp,
-                ) {
-                    if (onEditResend != null) {
-                        GaliaisMenuRow(
-                            title = "编辑此轮并重发",
-                            icon = GaliaisIcons.Edit,
-                            onClick = { moreOpen = false; onEditResend() },
-                        )
-                    }
-                    if (onRegenerate != null) {
-                        GaliaisMenuRow(
-                            title = "重新生成此轮回复",
-                            icon = GaliaisIcons.Refresh,
-                            onClick = { moreOpen = false; onRegenerate() },
-                        )
-                    }
-                    if (copyText != null) {
-                        GaliaisMenuRow(
-                            title = "复制完整答复",
-                            icon = GaliaisIcons.Copy,
-                            onClick = {
-                                moreOpen = false
-                                scope.launch {
-                                    clipboard.setClipEntry(ClipData.newPlainText("reply", copyText).toClipEntry())
-                                    copied = true
-                                }
-                            },
-                        )
-                    }
-                    if (onQuote != null) {
-                        GaliaisMenuRow(
-                            title = "引用到输入框",
-                            icon = GaliaisIcons.Quote,
-                            onClick = { moreOpen = false; onQuote() },
-                        )
-                    }
-                    if (onViewDiffs != null) {
-                        GaliaisMenuRow(
-                            title = "查看本轮文件变更",
-                            icon = GaliaisIcons.FileDiff,
-                            onClick = { moreOpen = false; onViewDiffs() },
-                        )
-                    }
-                    if (onFork != null) {
-                        GaliaisMenuRow(
-                            title = "创建会话分支",
-                            icon = GaliaisIcons.GitBranch,
-                            onClick = { moreOpen = false; onFork() },
-                        )
-                    }
-                    if (onRewindFiles != null) {
-                        GaliaisMenuRow(
-                            title = "撤销本轮文件修改",
-                            icon = GaliaisIcons.Undo,
-                            tintOverride = G.warning,
-                            onClick = { moreOpen = false; onRewindFiles() },
-                        )
-                    }
-                    if (onUndo != null) {
-                        Hairline(Modifier.padding(vertical = 2.dp))
-                        GaliaisMenuRow(
-                            title = "回退到此轮前",
-                            icon = GaliaisIcons.Undo,
-                            tintOverride = G.warning,
-                            onClick = { moreOpen = false; onUndo() },
-                        )
-                    }
-                }
-            }
-        }
         val pluginFooter = LocalPluginMessageFooter.current
         if (!copyText.isNullOrBlank() && pluginFooter != null) {
             pluginFooter.first.take(2).forEach { slot ->

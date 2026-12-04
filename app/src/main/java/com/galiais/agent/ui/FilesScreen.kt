@@ -446,7 +446,7 @@ fun FilesScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (selectionMode) {
-                    IconButton(onClick = { selectedPaths = emptySet() }, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = { selectedPaths = emptySet() }, modifier = Modifier.size(38.dp)) {
                         Icon(GaliaisIcons.Close, contentDescription = "退出多选", tint = G.ink, modifier = Modifier.size(18.dp))
                     }
                     Text("已选 ${selectedPaths.size} 项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
@@ -461,7 +461,7 @@ fun FilesScreen(
                     if (activeTab.backStack.isNotEmpty() || canGoParent) {
                         IconButton(
                             onClick = { if (activeTab.backStack.isNotEmpty()) fm.goBack() else if (canGoParent) fm.navigate(activeScope, parentPath) },
-                            modifier = Modifier.size(42.dp),
+                            modifier = Modifier.size(38.dp),
                         ) {
                             Icon(GaliaisIcons.ArrowBack, contentDescription = "返回上级", tint = G.ink, modifier = Modifier.size(19.dp))
                         }
@@ -473,15 +473,15 @@ fun FilesScreen(
                         }
                     }
                     Spacer(Modifier.weight(1f))
-                    IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }, modifier = Modifier.size(38.dp)) {
                         Icon(if (searching) GaliaisIcons.Close else GaliaisIcons.Search, contentDescription = if (searching) "关闭搜索" else "搜索文件", tint = if (searching) G.accent else G.inkMuted, modifier = Modifier.size(19.dp))
                     }
                     TabCounterButton(count = tabs.size, onClick = { showTabSheet = true })
-                    IconButton(onClick = { showBookmarksSheet = true }, modifier = Modifier.size(42.dp)) {
+                    IconButton(onClick = { showBookmarksSheet = true }, modifier = Modifier.size(38.dp)) {
                         Icon(GaliaisIcons.BookOpen, contentDescription = "书签与回收站", tint = G.inkMuted, modifier = Modifier.size(19.dp))
                     }
                     Box {
-                        IconButton(onClick = { showHeaderMore = true }, modifier = Modifier.size(42.dp)) {
+                        IconButton(onClick = { showHeaderMore = true }, modifier = Modifier.size(38.dp)) {
                             Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多工具", tint = G.inkMuted, modifier = Modifier.size(19.dp))
                         }
                         GaliaisDropdownMenu(expanded = showHeaderMore, onDismissRequest = { showHeaderMore = false }) {
@@ -585,13 +585,27 @@ fun FilesScreen(
                             }
                         }
                     }
-                    if (searchQuery.isNotBlank() && !searchBusy && searchError == null) {
-                        Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
+                    if (searchQuery.isNotBlank() && !searchBusy && searchError == null && searchResults.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Text(
-                                "找到 ${searchResults.size} 处匹配 · 范围：${path}",
+                                "找到 ${searchResults.size} 处匹配",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
                                 color = G.inkMuted,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                maxLines = 1,
+                            )
+                            Text(
+                                "· ${path.replaceFirst("/home/agent", "~")}",
+                                fontFamily = Mono,
+                                fontSize = 10.5.sp,
+                                color = G.inkSubtle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }

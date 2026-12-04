@@ -151,7 +151,7 @@ fun SshScreen(
 
     Column(modifier.fillMaxSize().galiaisCanvasBackground()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compactHeader = maxWidth < 396.dp
+            val compactHeader = maxWidth < 340.dp
             Column(Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -177,7 +177,7 @@ fun SshScreen(
                     }
                     IconButton(
                         enabled = !refreshing,
-                        modifier = Modifier.size(42.dp),
+                        modifier = Modifier.size(38.dp),
                         onClick = {
                             scope.launch {
                                 refreshing = true
@@ -329,26 +329,25 @@ fun SshScreen(
                 }
             }
 
-            item(key = "ssh-plugin-banner") {
-                PluginSlotBannerColumn(
-                    app = app,
-                    slotName = "ssh.banner",
-                    cwd = settings.defaultCwd,
-                    onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
-                    onOpenPanel = { pid, art -> openingPluginPanel = pid to art },
-                )
-            }
-
             item(key = "ssh-sections") {
-                SegmentedPillBar(
-                    options = listOf(
-                        "hosts" to "主机 (${hosts.size})",
-                        "tunnels" to "隧道 (${activeTunnels.size}/${savedTunnels.size})",
-                        "keys" to "密钥 (${keys.size})",
-                    ),
-                    selected = section,
-                    onSelect = { section = it },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(8.dp))) {
+                    PluginSlotBannerColumn(
+                        app = app,
+                        slotName = "ssh.banner",
+                        cwd = settings.defaultCwd,
+                        onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
+                        onOpenPanel = { pid, art -> openingPluginPanel = pid to art },
+                    )
+                    SegmentedPillBar(
+                        options = listOf(
+                            "hosts" to "主机 (${hosts.size})",
+                            "tunnels" to "隧道 (${activeTunnels.size}/${savedTunnels.size})",
+                            "keys" to "密钥 (${keys.size})",
+                        ),
+                        selected = section,
+                        onSelect = { section = it },
+                    )
+                }
             }
 
             when (section) {
@@ -456,42 +455,35 @@ fun SshScreen(
                                     else onOpenTerminal(settings.defaultCwd, host)
                                 },
                         ) {
-                            val compactCard = maxWidth < 380.dp
+                            val compactCard = maxWidth < 312.dp
                             val hostActions: @Composable () -> Unit = {
-                                // 44dp 独立触达区域内保留紧凑的 36dp 视觉按钮。
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
-                                    Box(
+                                    Row(
                                         modifier = Modifier
-                                            .heightIn(min = 44.dp)
-                                            .widthIn(min = 44.dp)
-                                            .clip(D.shape(10.dp))
+                                            .height(34.dp)
+                                            .clip(D.shape(9.dp))
+                                            .background(G.accent)
                                             .clickable(role = Role.Button) {
                                                 if (liveHostSession != null) onOpenTerminalSession(liveHostSession.id)
                                                 else onOpenTerminal(settings.defaultCwd, host)
-                                            },
-                                        contentAlignment = Alignment.Center,
+                                            }
+                                            .padding(horizontal = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.height(36.dp).clip(D.shape(10.dp)).background(G.accent).padding(horizontal = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        ) {
-                                            Icon(GaliaisIcons.Terminal, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
-                                            Text(if (liveHostSession != null) "切回" else "连接", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.onAccent, maxLines = 1)
-                                        }
+                                        Icon(GaliaisIcons.Terminal, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
+                                        Text(if (liveHostSession != null) "切回" else "连接", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.onAccent, maxLines = 1)
                                     }
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp)
-                                            .clip(D.shape(10.dp))
-                                            .clickable(role = Role.Button) { sftpHost = host }
-                                            .padding(4.dp)
-                                            .clip(D.shape(10.dp))
+                                            .size(34.dp)
+                                            .clip(D.shape(9.dp))
                                             .background(G.surfaceSubtle)
-                                            .border(0.75.dp, G.border, D.shape(10.dp)),
+                                            .border(0.75.dp, G.border, D.shape(9.dp))
+                                            .clickable(role = Role.Button) { sftpHost = host },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(GaliaisIcons.Folder, contentDescription = "SFTP 文件", tint = G.ink, modifier = Modifier.size(15.dp))
@@ -499,10 +491,9 @@ fun SshScreen(
                                     Box {
                                         Box(
                                             modifier = Modifier
-                                                .size(44.dp)
-                                                .clip(D.shape(10.dp))
-                                                .clickable(role = Role.Button) { hostMenu = true }
-                                                .padding(4.dp),
+                                                .size(32.dp)
+                                                .clip(D.shape(9.dp))
+                                                .clickable(role = Role.Button) { hostMenu = true },
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多主机操作", tint = G.inkMuted, modifier = Modifier.size(17.dp))
