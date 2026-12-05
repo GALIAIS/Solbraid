@@ -1,16 +1,23 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 type fakeBackend struct{}
@@ -158,5 +165,307 @@ func TestHMACAuthPermissionsStopAndTLS(t *testing.T) {
 	rd, err := handleFilesAction(map[string]any{"action": "read", "path": testFile})
 	if err != nil || !strings.Contains(rd["content"].(string), "HELLO_NATIVE") {
 		t.Fatalf("unexpected file read: %v %v", rd, err)
+	}
+}
+
+
+func TestDesktopAppTierAndWebMcpPolicy(t *testing.T) {
+	if err := checkDesktopAppTier("pc/keyboard", map[string]any{"appName": "1Password"}); err == nil {
+		t.Fatalf("expected 1Password to be hard-denied")
+	}
+	if err := checkDesktopAppTier("pc/mouse", map[string]any{"windowTitle": "Keychain Access"}); err == nil {
+		t.Fatalf("expected Keychain Access to be hard-denied")
+	}
+	if err := checkDesktopAppTier("pc/keyboard", map[string]any{"isPassword": true}); err == nil {
+		t.Fatalf("expected password field input to be hard-denied")
+	}
+	if err := checkDesktopAppTier("pc/keyboard", map[string]any{"appName": "VS Code"}); err != nil {
+		t.Fatalf("unexpected deny for normal app: %v", err)
+	}
+	polList := requiredPolicyFor("pc/browser", map[string]any{"action": "webmcp_list"})
+	if polList.Tier != "observe" {
+		t.Fatalf("expected webmcp_list tier=observe, got %s", polList.Tier)
+	}
+	polCall := requiredPolicyFor("pc/browser", map[string]any{"action": "webmcp_call"})
+	if polCall.Tier != "operate" {
+		t.Fatalf("expected webmcp_call tier=operate, got %s", polCall.Tier)
+	}
+	js := buildWebMcpCallJS("search_docs", map[string]any{"q": "solbraid"})
+	if !strings.Contains(js, "navigator.modelContext") || !strings.Contains(js, "search_docs") {
+		t.Fatalf("unexpected webmcp call js: %s", js)
+	}
+	if requiredPolicyFor("pc/browser", map[string]any{"action": "snapshot"}).Tier != "observe" {
+		t.Fatalf("expected snapshot tier=observe")
+	}
+	if requiredPolicyFor("pc/browser", map[string]any{"action": "wait_for"}).Tier != "observe" {
+		t.Fatalf("expected wait_for tier=observe")
+	}
+}
+
+func TestCdpWebSocketPoolReusePingPongAndPipeClose(t *testing.T) {
+	// 1. Mock local CDP WebSocket server verifying connection pooling + Ping/Pong reply
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	var connects atomic.Int32
+	var gotPong atomic.Bool
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			connects.Add(1)
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				var wsKey string
+				for {
+					line, err := br.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if strings.HasPrefix(strings.ToLower(line), "sec-websocket-key:") {
+						wsKey = strings.TrimSpace(strings.SplitN(line, ":", 2)[1])
+					}
+					if line == "\r\n" || line == "\n" {
+						break
+					}
+				}
+				h := sha1.Sum([]byte(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+				accept := base64.StdEncoding.EncodeToString(h[:])
+				_, _ = fmt.Fprintf(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+				// Send a Ping frame right after handshake to verify Go client replies with Pong
+				_, _ = c.Write([]byte{0x89, 0x04, 'p', 'i', 'n', 'g'})
+				for {
+					op, data, err := wsReadFrameWithOp(br)
+					if err != nil {
+						return
+					}
+					if op == 10 && string(data) == "ping" {
+						gotPong.Store(true)
+						continue
+					}
+					if op != 1 {
+						continue
+					}
+					var req map[string]any
+					if json.Unmarshal(data, &req) != nil {
+						continue
+					}
+					respBytes, _ := json.Marshal(map[string]any{
+						"id":     req["id"],
+						"result": map[string]any{"echo": req["method"]},
+					})
+					hdr := []byte{0x81, byte(len(respBytes))}
+					_, _ = c.Write(append(hdr, respBytes...))
+				}
+			}(conn)
+		}
+	}()
+
+	wsURL := fmt.Sprintf("ws://%s/devtools/page/test-1", ln.Addr().String())
+	defer evictCdpWs(wsURL)
+	for i := 0; i < 3; i++ {
+		res, err := sendCdpCommand(wsURL, fmt.Sprintf("Test.call%d", i), map[string]any{}, 4*time.Second)
+		if err != nil {
+			t.Fatalf("call %d failed: %v", i, err)
+		}
+		if res["echo"] != fmt.Sprintf("Test.call%d", i) {
+			t.Fatalf("unexpected echo: %v", res)
+		}
+	}
+	if connects.Load() != 1 {
+		t.Fatalf("expected 1 pooled WebSocket connection across 3 calls, got %d", connects.Load())
+	}
+	if !gotPong.Load() {
+		t.Fatalf("expected Go CDP client to reply Pong to server Ping")
+	}
+
+	// 2. Regression test: cdpPipeSession.Close() must fail pending Call() with non-nil error (not nil!)
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, w2, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rPipe.Close()
+	defer w2.Close()
+	sess := &cdpPipeSession{
+		toApp:   wPipe,
+		fromApp: r2,
+		pending: map[int64]chan map[string]any{},
+	}
+	errCh := make(chan error, 1)
+	go func() {
+		_, callErr := sess.Call("Browser.getVersion", map[string]any{}, "", 5*time.Second)
+		errCh <- callErr
+	}()
+	time.Sleep(50 * time.Millisecond)
+	sess.Close()
+	select {
+	case cerr := <-errCh:
+		if cerr == nil {
+			t.Fatalf("expected non-nil error when cdpPipeSession closes mid-Call")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Call did not wake up after cdpPipeSession.Close()")
+	}
+
+	// 3. Native Go chunked file streaming roundtrip
+	tmpDir := t.TempDir()
+	chunkFile := filepath.Join(tmpDir, "stream.bin")
+	part1 := []byte("HELLO_CHUNK_1_")
+	part2 := []byte("WORLD_CHUNK_2")
+	if _, err := handleFilesAction(map[string]any{"action": "write_chunk", "path": chunkFile, "offset": 0, "truncate": true, "base64": base64.StdEncoding.EncodeToString(part1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handleFilesAction(map[string]any{"action": "write_chunk", "path": chunkFile, "offset": len(part1), "truncate": false, "eof": true, "base64": base64.StdEncoding.EncodeToString(part2)}); err != nil {
+		t.Fatal(err)
+	}
+	rd1, err := handleFilesAction(map[string]any{"action": "read_chunk", "path": chunkFile, "offset": 0, "length": 14})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, _ := base64.StdEncoding.DecodeString(rd1["base64"].(string))
+	rd2, err := handleFilesAction(map[string]any{"action": "read_chunk", "path": chunkFile, "offset": 14, "length": 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, _ := base64.StdEncoding.DecodeString(rd2["base64"].(string))
+	if string(append(b1, b2...)) != "HELLO_CHUNK_1_WORLD_CHUNK_2" || rd2["eof"] != true {
+		t.Fatalf("unexpected chunked read: %q %q eof=%v", string(b1), string(b2), rd2["eof"])
+	}
+}
+
+func TestPipeBrowserRoutingEvalExceptionAndResizeRGBA(t *testing.T) {
+	// 1. Mock bidirectional CDP Pipe session and verify handleBrowserCdp routes tabs/open/close/eval over Pipe (no TCP!)
+	appRead, toAppWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromAppRead, appWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appRead.Close()
+	defer appWrite.Close()
+
+	const pipePort = 19988
+	tmpHome := t.TempDir()
+	profile := filepath.Join(tmpHome, ".solbraid-pc-agent", fmt.Sprintf("cdp-profile-%d", pipePort))
+	sess := &cdpPipeSession{
+		toApp:    toAppWrite,
+		fromApp:  fromAppRead,
+		pending:  map[int64]chan map[string]any{},
+		sessions: map[string]string{},
+		profile:  profile,
+	}
+	pipeSessionsMu.Lock()
+	pipeSessions[profile] = sess
+	pipeSessionsMu.Unlock()
+	go sess.readLoop()
+	defer sess.Close()
+
+	// Mock Chrome Pipe handler responding to NUL-delimited JSON-RPC CDP messages
+	go func() {
+		r := bufio.NewReader(appRead)
+		for {
+			raw, err := r.ReadBytes(0)
+			if err != nil {
+				return
+			}
+			raw = bytes.TrimSuffix(raw, []byte{0})
+			var req map[string]any
+			if json.Unmarshal(raw, &req) != nil {
+				continue
+			}
+			method, _ := req["method"].(string)
+			params, _ := req["params"].(map[string]any)
+			var result any = map[string]any{}
+			switch method {
+			case "Target.getTargets":
+				result = map[string]any{
+					"targetInfos": []map[string]any{
+						{"targetId": "t-pipe-1", "type": "page", "title": "Pipe Page", "url": "https://pipe.test"},
+					},
+				}
+			case "Target.createTarget":
+				result = map[string]any{"targetId": "t-pipe-new"}
+			case "Target.closeTarget":
+				result = map[string]any{"success": true}
+			case "Target.attachToTarget":
+				result = map[string]any{"sessionId": "sid-pipe-1"}
+			case "Runtime.evaluate":
+				expr, _ := params["expression"].(string)
+				if strings.Contains(expr, "boom()") {
+					result = map[string]any{
+						"exceptionDetails": map[string]any{
+							"text":      "Uncaught ReferenceError: boom is not defined",
+							"exception": map[string]any{"description": "ReferenceError: boom is not defined"},
+						},
+					}
+				} else {
+					result = map[string]any{"result": map[string]any{"value": 42}}
+				}
+			}
+			resp, _ := json.Marshal(map[string]any{"id": req["id"], "result": result})
+			_, _ = appWrite.Write(append(resp, 0))
+		}
+	}()
+
+	tabsRes, err := browserCDPAt(map[string]any{"action": "tabs", "cdpPort": pipePort}, pipePort, false, tmpHome)
+	if err != nil {
+		t.Fatalf("pipe tabs failed: %v", err)
+	}
+	tabs, _ := tabsRes["tabs"].([]map[string]any)
+	if len(tabs) != 1 || tabs[0]["id"] != "t-pipe-1" {
+		t.Fatalf("unexpected pipe tabs: %#v", tabsRes)
+	}
+
+	openRes, err := browserCDPAt(map[string]any{"action": "open", "cdpPort": pipePort, "url": "https://pipe.test/new"}, pipePort, false, tmpHome)
+	if err != nil || openRes["id"] != "t-pipe-new" {
+		t.Fatalf("pipe open failed: res=%#v err=%v", openRes, err)
+	}
+
+	evalOk, err := browserCDPAt(map[string]any{"action": "eval", "cdpPort": pipePort, "expression": "40 + 2"}, pipePort, false, tmpHome)
+	if err != nil || fmt.Sprintf("%v", evalOk["value"]) != "42" {
+		t.Fatalf("pipe eval ok failed: res=%#v err=%v", evalOk, err)
+	}
+
+	if _, err := browserCDPAt(map[string]any{"action": "eval", "cdpPort": pipePort, "expression": "boom()"}, pipePort, false, tmpHome); err == nil {
+		t.Fatalf("expected JS exceptionDetails in eval to return a non-nil error")
+	}
+
+	closeRes, err := browserCDPAt(map[string]any{"action": "close", "cdpPort": pipePort, "targetId": "t-pipe-new"}, pipePort, false, tmpHome)
+	if err != nil || closeRes["closedId"] != "t-pipe-new" {
+		t.Fatalf("pipe close failed: res=%#v err=%v", closeRes, err)
+	}
+
+	// 2. Verify bilinear resizeRGBA produces smooth interpolated mid-tones and handles 1x1 edge case
+	src := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			v := uint8((x + y) * 32)
+			src.SetRGBA(x, y, color.RGBA{R: v, G: v, B: v, A: 255})
+		}
+	}
+	dst := resizeRGBA(src, 2)
+	if dst.Bounds().Dx() != 2 || dst.Bounds().Dy() != 2 {
+		t.Fatalf("unexpected resized bounds: %v", dst.Bounds())
+	}
+	topLeft := dst.RGBAAt(0, 0)
+	bottomRight := dst.RGBAAt(1, 1)
+	if bottomRight.R <= topLeft.R {
+		t.Fatalf("expected bilinear resized gradient to increase: tl=%v br=%v", topLeft, bottomRight)
+	}
+	tiny := resizeRGBA(image.NewRGBA(image.Rect(0, 0, 1, 1)), 1)
+	if tiny.Bounds().Dx() != 1 || tiny.Bounds().Dy() != 1 {
+		t.Fatalf("unexpected 1x1 resize bounds: %v", tiny.Bounds())
 	}
 }

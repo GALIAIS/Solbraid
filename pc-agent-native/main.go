@@ -33,6 +33,7 @@ type DesktopAgent struct {
 	auth             *AuthVerifier
 	backend          OSBackend
 	auditMu          sync.Mutex
+	streamSem        chan struct{}
 }
 
 func newDesktopAgent(cfg *AgentConfig, cfgDir string, ephemeral bool, backend OSBackend) *DesktopAgent {
@@ -44,6 +45,7 @@ func newDesktopAgent(cfg *AgentConfig, cfgDir string, ephemeral bool, backend OS
 		ephemeral: ephemeral,
 		auth:      NewAuthVerifier(cfg.Token),
 		backend:   backend,
+		streamSem: make(chan struct{}, 4),
 	}
 }
 
@@ -86,12 +88,20 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 			return http.StatusNotFound, nil, fmt.Errorf("未知独立桌面操作")
 		}
 	}
+	if err := checkDesktopAppTier(method, params); err != nil {
+		return http.StatusForbidden, nil, err
+	}
 	pol := requiredPolicyFor(method, params)
 	if tierRank(a.cfg.PermissionLevel) < tierRank(pol.Tier) {
 		return http.StatusForbidden, nil, fmt.Errorf("电脑端当前权限档位为 %s，拒绝执行需要 %s 权限的 %s", a.cfg.PermissionLevel, pol.Tier, method)
 	}
 	if pol.HighRisk && !paramBool(params, "confirmHighRisk", false) {
 		return http.StatusForbidden, nil, fmt.Errorf("电脑端拒绝未确认的高危操作：%s", method)
+	}
+	if requiresDesktopSecurity(method) {
+		if err := a.checkObservedDesktopSecurity(method); err != nil {
+			return http.StatusForbidden, nil, err
+		}
 	}
 
 	switch method {
@@ -117,6 +127,9 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 			"tlsFingerprint":      a.tlsFingerprint,
 			"mjpegStream":         true,
 			"dedicatedDesktop":    a.dedicatedDesktop,
+			"webmcp":              true,
+			"cdpPipe":             runtime.GOOS != "windows",
+			"appTierGuard":        true,
 		}, nil
 
 	case "agent/capabilities":
@@ -130,6 +143,9 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 			"mjpegStream":      true,
 			"autoTls":          a.cfg.TLS,
 			"dedicatedDesktop": a.dedicatedDesktop,
+			"webmcp":           true,
+			"cdpPipe":          runtime.GOOS != "windows",
+			"appTierGuard":     true,
 		}, nil
 
 	case "pc/screenshot":
@@ -235,6 +251,13 @@ func (a *DesktopAgent) handleMJPEGStream(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "急停文件生效中", http.StatusForbidden)
 		return
 	}
+	select {
+	case a.streamSem <- struct{}{}:
+		defer func() { <-a.streamSem }()
+	default:
+		http.Error(w, "同时活跃的实时画面流已达上限（4）", http.StatusTooManyRequests)
+		return
+	}
 	q := r.URL.Query()
 	fps, _ := strconv.Atoi(q.Get("fps"))
 	if fps < 1 {
@@ -258,6 +281,10 @@ func (a *DesktopAgent) handleMJPEGStream(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	if err := a.checkObservedDesktopSecurity("pc/screenshot"); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -274,6 +301,9 @@ func (a *DesktopAgent) handleMJPEGStream(w http.ResponseWriter, r *http.Request)
 	ctx := r.Context()
 	for {
 		if a.stopFileExists() {
+			return
+		}
+		if err := a.checkObservedDesktopSecurity("pc/screenshot"); err != nil {
 			return
 		}
 		frame, err := a.backend.CaptureScreen(capParams)
@@ -574,6 +604,7 @@ func main() {
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	<-sigCh
 	cancel()
+	closeAllCdpPools()
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer shutCancel()
 	_ = srv.Shutdown(shutCtx)

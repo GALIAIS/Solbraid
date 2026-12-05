@@ -5,6 +5,7 @@ param(
     [ValidateSet("observe", "operate", "admin")]
     [string]$Permission = "operate",
     [string]$Relay = "",
+    [string]$RelaySecret = "",
     [string]$AdbDevice = "",
     [switch]$SkipAdbReverse
 )
@@ -31,4 +32,5 @@ if (-not $SkipAdbReverse) {
 
 $nodeArgs = @($agentScript, "--host", $BindHost, "--port", "$Port", "--permission", $Permission)
 if ($Relay) { $nodeArgs += @("--relay", $Relay) }
+if ($RelaySecret) { $nodeArgs += @("--relay-secret", $RelaySecret) }
 & node @nodeArgs

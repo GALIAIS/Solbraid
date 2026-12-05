@@ -181,22 +181,46 @@ func resizeRGBA(src *image.RGBA, maxWidth int) *image.RGBA {
 	xRatio := float64(sw) / float64(dw)
 	yRatio := float64(sh) / float64(dh)
 	for dy := 0; dy < dh; dy++ {
-		sy := int(float64(dy) * yRatio)
-		if sy >= sh {
-			sy = sh - 1
+		fy := (float64(dy)+0.5)*yRatio - 0.5
+		if fy < 0 {
+			fy = 0
 		}
-		srcRow := sy * src.Stride
+		y0 := int(fy)
+		y1 := y0 + 1
+		if y0 >= sh-1 {
+			y0 = sh - 1
+			y1 = sh - 1
+		}
+		wy := fy - float64(y0)
+		wy0 := 1.0 - wy
+		row0 := y0 * src.Stride
+		row1 := y1 * src.Stride
 		dstRow := dy * dst.Stride
 		for dx := 0; dx < dw; dx++ {
-			sx := int(float64(dx) * xRatio)
-			if sx >= sw {
-				sx = sw - 1
+			fx := (float64(dx)+0.5)*xRatio - 0.5
+			if fx < 0 {
+				fx = 0
 			}
-			si := srcRow + sx*4
+			x0 := int(fx)
+			x1 := x0 + 1
+			if x0 >= sw-1 {
+				x0 = sw - 1
+				x1 = sw - 1
+			}
+			wx := fx - float64(x0)
+			wx0 := 1.0 - wx
+			w00 := wx0 * wy0
+			w10 := wx * wy0
+			w01 := wx0 * wy
+			w11 := wx * wy
+			i00 := row0 + x0*4
+			i10 := row0 + x1*4
+			i01 := row1 + x0*4
+			i11 := row1 + x1*4
 			di := dstRow + dx*4
-			dst.Pix[di] = src.Pix[si]
-			dst.Pix[di+1] = src.Pix[si+1]
-			dst.Pix[di+2] = src.Pix[si+2]
+			dst.Pix[di] = uint8(float64(src.Pix[i00])*w00 + float64(src.Pix[i10])*w10 + float64(src.Pix[i01])*w01 + float64(src.Pix[i11])*w11 + 0.5)
+			dst.Pix[di+1] = uint8(float64(src.Pix[i00+1])*w00 + float64(src.Pix[i10+1])*w10 + float64(src.Pix[i01+1])*w01 + float64(src.Pix[i11+1])*w11 + 0.5)
+			dst.Pix[di+2] = uint8(float64(src.Pix[i00+2])*w00 + float64(src.Pix[i10+2])*w10 + float64(src.Pix[i01+2])*w01 + float64(src.Pix[i11+2])*w11 + 0.5)
 			dst.Pix[di+3] = 255
 		}
 	}

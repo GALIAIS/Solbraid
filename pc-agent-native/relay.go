@@ -38,6 +38,7 @@ func (a *DesktopAgent) runRelayLoop(ctx context.Context) {
 	pairEnc := url.PathEscape(a.cfg.PairID)
 	pollClient := &http.Client{Timeout: 32 * time.Second}
 	replyClient := &http.Client{Timeout: 15 * time.Second}
+	sem := make(chan struct{}, 6)
 
 	for {
 		select {
@@ -72,20 +73,29 @@ func (a *DesktopAgent) runRelayLoop(ctx context.Context) {
 			continue
 		}
 
-		status, body := a.handleSignedRPC(job.Headers, []byte(job.Body))
-		replyBytes, _ := json.Marshal(map[string]any{
-			"reqId":  job.ReqID,
-			"status": status,
-			"body":   string(body),
-		})
-		rReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/relay/%s/reply", base, pairEnc), bytes.NewReader(replyBytes))
-		if err != nil {
-			continue
+		// 并发派发（上限 6），立即恢复长轮询防止耗时命令阻塞中继心跳导致 35s 误报离线
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return
 		}
-		rReq.Header.Set("content-type", "application/json")
-		addRelayAuthHeaders(rReq, a.cfg.RelaySecret, a.cfg.PairID, "reply")
-		if rResp, err := replyClient.Do(rReq); err == nil {
-			_ = rResp.Body.Close()
-		}
+		go func(j relayJob) {
+			defer func() { <-sem }()
+			status, body := a.handleSignedRPC(j.Headers, []byte(j.Body))
+			replyBytes, _ := json.Marshal(map[string]any{
+				"reqId":  j.ReqID,
+				"status": status,
+				"body":   string(body),
+			})
+			rReq, err := http.NewRequestWithContext(ctx, http.MethodPost, fmt.Sprintf("%s/relay/%s/reply", base, pairEnc), bytes.NewReader(replyBytes))
+			if err != nil {
+				return
+			}
+			rReq.Header.Set("content-type", "application/json")
+			addRelayAuthHeaders(rReq, a.cfg.RelaySecret, a.cfg.PairID, "reply")
+			if rResp, err := replyClient.Do(rReq); err == nil {
+				_ = rResp.Body.Close()
+			}
+		}(job)
 	}
 }

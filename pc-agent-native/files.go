@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -97,7 +98,7 @@ func handleFilesAction(params map[string]any) (map[string]any, error) {
 	if target == "" {
 		return nil, fmt.Errorf("缺少 path 参数")
 	}
-	isWriteAct := act == "write" || act == "write_base64" || act == "mkdir" || act == "move" || act == "delete"
+	isWriteAct := act == "write" || act == "write_base64" || act == "write_chunk" || act == "mkdir" || act == "move" || act == "delete"
 	if isProtectedAgentConfigPath(target, isWriteAct) {
 		return nil, fmt.Errorf("安全限制：禁止经由文件接口访问代理敏感配置目录 (~/.solbraid-pc-agent)")
 	}
@@ -216,6 +217,92 @@ func handleFilesAction(params map[string]any) (map[string]any, error) {
 			return nil, err
 		}
 		return map[string]any{"ok": true, "path": target, "bytes": len(raw)}, nil
+
+	case "read_chunk":
+		st, err := os.Stat(target)
+		if err != nil {
+			return nil, err
+		}
+		if st.IsDir() {
+			return nil, fmt.Errorf("目标不是普通文件: %s", target)
+		}
+		offset := int64(paramInt(params, "offset", 0))
+		if offset < 0 {
+			offset = 0
+		}
+		reqLen := int64(paramInt(params, "length", 512*1024))
+		if reqLen <= 0 {
+			reqLen = 512 * 1024
+		}
+		if reqLen > 2*1024*1024 {
+			reqLen = 2 * 1024 * 1024
+		}
+		if offset >= st.Size() {
+			return map[string]any{"ok": true, "path": target, "offset": offset, "bytes": 0, "totalSize": st.Size(), "eof": true, "base64": ""}, nil
+		}
+		toRead := reqLen
+		if st.Size()-offset < toRead {
+			toRead = st.Size() - offset
+		}
+		f, err := os.Open(target)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		buf := make([]byte, toRead)
+		n, err := f.ReadAt(buf, offset)
+		if err != nil && err != io.EOF {
+			return nil, err
+		}
+		return map[string]any{
+			"ok":        true,
+			"path":      target,
+			"offset":    offset,
+			"bytes":     n,
+			"totalSize": st.Size(),
+			"eof":       offset+int64(n) >= st.Size(),
+			"base64":    base64.StdEncoding.EncodeToString(buf[:n]),
+		}, nil
+
+	case "write_chunk":
+		raw, err := base64.StdEncoding.DecodeString(paramStr(params, "base64", ""))
+		if err != nil {
+			return nil, fmt.Errorf("base64 解码失败: %w", err)
+		}
+		if len(raw) > 2*1024*1024 {
+			return nil, fmt.Errorf("单分片写入上限 2MB")
+		}
+		offset := int64(paramInt(params, "offset", 0))
+		if offset < 0 {
+			offset = 0
+		}
+		if offset+int64(len(raw)) > 256*1024*1024 {
+			return nil, fmt.Errorf("流式写入超过 256MB 上限")
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return nil, err
+		}
+		flags := os.O_CREATE | os.O_WRONLY
+		if paramBool(params, "truncate", false) {
+			flags |= os.O_TRUNC
+		}
+		f, err := os.OpenFile(target, flags, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		if len(raw) > 0 {
+			if _, err := f.WriteAt(raw, offset); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{
+			"ok":     true,
+			"path":   target,
+			"offset": offset,
+			"bytes":  len(raw),
+			"eof":    paramBool(params, "eof", false),
+		}, nil
 
 	case "mkdir":
 		if err := os.MkdirAll(target, 0o755); err != nil {

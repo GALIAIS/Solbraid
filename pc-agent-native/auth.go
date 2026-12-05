@@ -78,13 +78,24 @@ func (v *AuthVerifier) Verify(headers map[string]string, rawBody []byte) (int, s
 
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for k, seenTs := range v.seenNonce {
-		if now-seenTs > 180_000 {
-			delete(v.seenNonce, k)
-		}
-	}
 	if _, dup := v.seenNonce[nonce]; dup {
 		return http.StatusUnauthorized, "检测到重放请求（重复 nonce）"
+	}
+	if len(v.seenNonce) >= 4096 {
+		for k, seenTs := range v.seenNonce {
+			if now-seenTs > 180_000 {
+				delete(v.seenNonce, k)
+			}
+		}
+		if len(v.seenNonce) >= 16384 {
+			// 极端洪泛时仍保留防重放硬上限，避免内存耗尽
+			for k := range v.seenNonce {
+				delete(v.seenNonce, k)
+				if len(v.seenNonce) < 8192 {
+					break
+				}
+			}
+		}
 	}
 	v.seenNonce[nonce] = now
 	return http.StatusOK, ""
@@ -155,7 +166,7 @@ func requiredPolicyFor(method string, params map[string]any) actionPolicy {
 		}
 		return actionPolicy{Tier: "operate"}
 	case "pc/files":
-		if act == "" || act == "list" || act == "stat" || act == "read" || act == "read_base64" || act == "search" {
+		if act == "" || act == "list" || act == "stat" || act == "read" || act == "read_base64" || act == "read_chunk" || act == "search" {
 			return actionPolicy{Tier: "observe"}
 		}
 		if act == "delete" {
@@ -168,11 +179,69 @@ func requiredPolicyFor(method string, params map[string]any) actionPolicy {
 		}
 		return actionPolicy{Tier: "operate"}
 	case "pc/browser", "pc/background_browser":
-		if act == "" || act == "tabs" || act == "read" || act == "screenshot" {
+		if act == "" || act == "tabs" || act == "read" || act == "snapshot" || act == "wait_for" || act == "screenshot" || act == "webmcp_list" {
 			return actionPolicy{Tier: "observe"}
 		}
 		return actionPolicy{Tier: "operate"}
 	default:
 		return actionPolicy{Tier: "operate"}
 	}
+}
+
+var hardDenyDesktopAppTokens = []string{
+	"1password", "bitwarden", "keepass", "keepassxc", "lastpass", "dashlane", "enpass",
+	"keychain access", "com.apple.keychainaccess", "credential manager",
+	"securityagent", "coreautha", "localauthentication", "consent.exe", "polkit",
+	"solbraid",
+}
+
+func requiresDesktopSecurity(method string) bool {
+	switch method {
+	case "pc/screenshot", "pc/ui_tree", "pc/window", "pc/mouse", "pc/keyboard", "pc/clipboard":
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *DesktopAgent) checkObservedDesktopSecurity(method string) error {
+	probe, ok := a.backend.(interface {
+		DesktopSecurity() (map[string]any, error)
+	})
+	if !ok {
+		return fmt.Errorf("当前桌面后端无法核实安全输入状态")
+	}
+	observed, err := probe.DesktopSecurity()
+	if err != nil {
+		return fmt.Errorf("无法核实桌面安全状态：%w", err)
+	}
+	if _, known := observed["secureInput"].(bool); !known {
+		return fmt.Errorf("桌面后端未返回有效的安全输入状态")
+	}
+	return checkDesktopAppTier(method, observed)
+}
+
+// 请求元数据仅提供额外拒绝条件，实际桌面状态必须由本机后端读取。
+func checkDesktopAppTier(method string, params map[string]any) error {
+	if method == "agent/ping" || method == "agent/capabilities" {
+		return nil
+	}
+	if paramBool(params, "isPassword", false) || paramBool(params, "secureInput", false) {
+		return fmt.Errorf("电脑端安全策略拦截：检测到密码框或安全输入环境，禁止自动化操作")
+	}
+	haystack := strings.ToLower(strings.TrimSpace(strings.Join([]string{
+		paramStr(params, "appName", ""),
+		paramStr(params, "app", ""),
+		paramStr(params, "windowTitle", ""),
+		paramStr(params, "title", ""),
+	}, " ")))
+	if haystack == "" {
+		return nil
+	}
+	for _, tok := range hardDenyDesktopAppTokens {
+		if strings.Contains(haystack, tok) {
+			return fmt.Errorf("电脑端安全策略硬拒绝操控敏感系统/凭据应用：%s", tok)
+		}
+	}
+	return nil
 }
