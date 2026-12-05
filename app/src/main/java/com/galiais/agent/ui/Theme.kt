@@ -152,14 +152,15 @@ data class GaliaisDesign(
         get() = when (buttonStyle) {
             "chamfer_tactile" -> RoundedCornerShape(4.dp)
             "squircle" -> shape(8.dp)
+            "tonal_soft" -> shape(8.dp)
             else -> if (material) shape(8.dp) else shape(999.dp)
         }
     val buttonShape: RoundedCornerShape
         get() = when (buttonStyle) {
             "pill" -> shape(999.dp)
             "chamfer_tactile" -> RoundedCornerShape(5.dp)
-            "squircle" -> shape(11.dp)
-            "tonal_soft" -> shape(12.dp)
+            "squircle" -> shape(10.dp)
+            "tonal_soft" -> shape(11.dp)
             else -> shape(999.dp)
         }
     val segmentedOuterRadius: Dp
@@ -194,8 +195,8 @@ data class GaliaisDesign(
             "hardware_tactile" -> RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
             else -> radius(if (material) 28.dp else 24.dp).let { RoundedCornerShape(topStart = it, topEnd = it) }
         }
-    val borderWidth: Dp get() = if (cardStyle == "hardware_tactile") 1.25.dp else 1.dp
-    val hairline: Dp get() = if (material || cardStyle == "hardware_tactile") 1.dp else 0.75.dp
+    val borderWidth: Dp get() = if (cardStyle == "hardware_tactile") 1.25.dp else 0.75.dp
+    val hairline: Dp get() = if (cardStyle == "hardware_tactile") 1.dp else if (material) 0.85.dp else 0.65.dp
 }
 
 val LocalGaliaisColors = staticCompositionLocalOf { galiaisColors(ThemeConfig(), false) }
@@ -218,14 +219,14 @@ val RPrefs: com.galiais.agent.engine.SettingsState
 private val GaliaisTypography = Typography(
     headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
     titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
-    titleSmall = TextStyle(fontSize = 14.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, letterSpacing = (-0.1).sp),
+    titleMedium = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontSize = 13.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
     bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium),
+    labelLarge = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp),
+    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.05.sp),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp),
 )
 
 /** Material 3 官方字阶（Roboto / 系统字体），只把正文行高稍放宽以适合长文阅读。 */

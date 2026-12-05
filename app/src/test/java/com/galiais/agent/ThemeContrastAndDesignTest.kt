@@ -247,6 +247,17 @@ class ThemeContrastAndDesignTest {
         )
         assertEquals(11.dp, squircle.segmentedOuterRadius)
         assertEquals(RoundedCornerShape(8.dp), squircle.segmentedInnerShape)
+
+        val tonalSoft = designOf(
+            ThemeConfig(cardStyle = "outlined", buttonStyle = "tonal_soft", corner = 1f),
+            dark = false,
+        )
+        assertEquals(RoundedCornerShape(8.dp), tonalSoft.chipShape)
+        assertEquals(RoundedCornerShape(11.dp), tonalSoft.buttonShape)
+        assertEquals(
+            "0.174.0 · Ubuntu 24.4.0 · aarch64",
+            com.galiais.agent.ui.formatCodexRuntimeDetail("solbraid_android/0.174.0 (Ubuntu 24.4.0; aarch64)\nunknown (solbraid_android; 1.0.1)"),
+        )
     }
 
     @Test

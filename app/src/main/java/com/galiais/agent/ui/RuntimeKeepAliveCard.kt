@@ -131,14 +131,21 @@ internal fun RuntimeKeepAliveSection(
                 // Root chroot 专属操作与细分开关
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
-                        text = if (busyLabel != null) "正在加固…" else "立即执行系统级加固",
+                        text = when {
+                            busyLabel != null -> "正在处理…"
+                            !settings.chrootSystemHardening -> "一键开启系统服务级守护"
+                            else -> "立即重新执行系统服务级加固"
+                        },
+                        icon = GaliaisIcons.ShieldCheck,
                         solid = true,
                         enabled = rootAvailable == true && busyLabel == null,
                         onClick = {
                             scope.launch {
-                                busyLabel = "正在应用 Cgroup 逃逸、OOM 防护、Doze 白名单与低耗能守卫…"
+                                busyLabel = "正在启用无挂载系统服务级守护（宿主 OOM -700 + Cgroup 逃逸 + 系统级 Doze 豁免）…"
                                 try {
-                                    val msg = app.runtime.applyRootSystemHardening(
+                                    app.settings.setChrootSystemHardening(true)
+                                    val msg = app.runtime.setRootSystemHardening(
+                                        enabled = true,
                                         disablePhantomKiller = settings.chrootDisablePhantomKiller,
                                         startPowerGuard = settings.chrootPowerGuard,
                                     )
@@ -152,11 +159,12 @@ internal fun RuntimeKeepAliveSection(
                                 }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SecondaryPillButton(
                             text = "刷新诊断",
+                            icon = GaliaisIcons.Refresh,
                             enabled = busyLabel == null,
                             onClick = { app.runtime.refreshKeepAliveDiagnostics(activeMode) },
                             modifier = Modifier.weight(1f),
@@ -173,10 +181,32 @@ internal fun RuntimeKeepAliveSection(
                 Hairline()
 
                 SettingsToggleRow(
-                    title = "启动时自动系统级加固",
-                    subtitle = "自动逃逸应用 Cgroup、设置 OOM(-500) 并刷新 Doze/后台网络白名单",
+                    title = "无挂载系统服务级守护（零变砖）",
+                    subtitle = "不改动 /system 分区；动态赋予宿主 SYSTEM_SERVICE 级 OOM(-700)、sys-whitelist 豁免与子进程 Cgroup 逃逸（关闭即恢复 OOM 0）",
                     checked = settings.chrootSystemHardening,
-                    onCheckedChange = app.settings::setChrootSystemHardening,
+                    enabled = busyLabel == null,
+                    onCheckedChange = { enabled ->
+                        app.settings.setChrootSystemHardening(enabled)
+                        if (rootAvailable == true) {
+                            scope.launch {
+                                busyLabel = if (enabled) "正在开启系统服务级守护…" else "正在关闭系统服务级守护并恢复默认优先级…"
+                                try {
+                                    val msg = app.runtime.setRootSystemHardening(
+                                        enabled = enabled,
+                                        disablePhantomKiller = settings.chrootDisablePhantomKiller,
+                                        startPowerGuard = settings.chrootPowerGuard,
+                                    )
+                                    app.conversations.notify(msg)
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (e: Exception) {
+                                    app.conversations.notify("切换系统服务级守护失败：${e.message}")
+                                } finally {
+                                    busyLabel = null
+                                }
+                            }
+                        }
+                    },
                     icon = GaliaisIcons.Cpu,
                 )
                 Hairline()
@@ -295,7 +325,7 @@ internal fun RuntimeKeepAliveSection(
                                 else -> runCatching { context.startActivity(RuntimeKeepAliveManager.buildAppDetailsIntent(context)) }
                             }
                         },
-                        modifier = Modifier.fillMaxWidth().height(44.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (diag.shizukuReady && !diag.ignoringBatteryOptimizations) {
@@ -388,6 +418,14 @@ internal fun RuntimeKeepAliveSection(
                                 else -> "守卫未运行"
                             }
                             Text("内核电源守卫：$wlText", style = MaterialTheme.typography.labelSmall, color = G.ink)
+                            val hostStatus = if (!diag.systemHardeningEnabled) {
+                                "已关闭（普通应用级 OOM ${diag.appOomScoreAdj}）"
+                            } else if (diag.appProcessHardened) {
+                                "SYSTEM_SERVICE 级已生效（PID ${diag.appPid} / OOM ${diag.appOomScoreAdj} / 零系统分区改动）"
+                            } else {
+                                "待加固（PID ${diag.appPid} / OOM ${diag.appOomScoreAdj}）"
+                            }
+                            Text("宿主系统服务态：$hostStatus", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                             if (diag.sampleCgroup.isNotBlank()) {
                                 Text("守护 Cgroup：${diag.sampleCgroup}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
                             }
@@ -443,6 +481,22 @@ private fun KeepAliveStatusPills(
 ) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (!isProot) {
+            TagPill(
+                text = when {
+                    !diag.systemHardeningEnabled -> "系统服务守护已关"
+                    diag.appProcessHardened -> "系统服务级 (OOM ${diag.appOomScoreAdj})"
+                    else -> "系统服务待加固"
+                },
+                fg = if (!diag.systemHardeningEnabled) G.inkMuted else if (diag.appProcessHardened) G.success else G.warning,
+                bg = if (!diag.systemHardeningEnabled) G.surfaceSubtle else if (diag.appProcessHardened) G.successTint else G.warningTint,
+            )
+            if (diag.zeroBrickSafe) {
+                TagPill(
+                    text = if (diag.bootCircuitTripped) "启动熔断已保护" else "零分区改动防变砖",
+                    fg = if (diag.bootCircuitTripped) G.warning else G.accent,
+                    bg = if (diag.bootCircuitTripped) G.warningTint else G.accentContainer,
+                )
+            }
             val cgOk = diag.cgroupEscaped
             TagPill(
                 text = if (diag.liveCount == 0) "Cgroup 就绪" else if (cgOk) "Cgroup 已逃逸" else "Cgroup 未逃逸",

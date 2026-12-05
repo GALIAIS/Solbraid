@@ -137,7 +137,7 @@ fun ApprovalCardContainer(
         modifier = haloMod,
         shape = shape,
         color = bg,
-        border = BorderStroke(if (style == "hazard_header") 1.25.dp else 1.dp, borderColor),
+        border = BorderStroke(if (style == "hazard_header") 1.25.dp else 0.75.dp, borderColor),
         shadowElevation = 0.dp,
     ) {
         val innerDrawMod = when (style) {

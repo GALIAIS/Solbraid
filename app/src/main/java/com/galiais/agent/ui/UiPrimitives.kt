@@ -1,10 +1,16 @@
 package com.galiais.agent.ui
 
 import android.graphics.drawable.ColorDrawable
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,12 +42,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
@@ -89,9 +99,9 @@ fun GaliaisTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(if (D.material) 64.dp else 56.dp)
-                .padding(start = if (onBack != null) 4.dp else 16.dp, end = 6.dp),
+                .padding(start = if (onBack != null) 4.dp else 16.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (onBack != null) {
                 IconButton(onClick = onBack) {
@@ -136,7 +146,7 @@ fun GaliaisTopBar(
 }
 
 /**
- * 轻量交互动作按钮（与纯只读 TagPill 语义彻底分离：内置 >= 36dp 触控高度、明确禁用态降透与可选图标）。
+ * 轻量交互动作按钮（与主/次按钮同源设计语言，32dp 精致高度 + 微按压反馈，与只读 TagPill 清晰分层）。
  */
 @Composable
 fun CompactActionButton(
@@ -150,42 +160,58 @@ fun CompactActionButton(
     danger: Boolean = false,
 ) {
     val g = G
+    val d = D
+    val isTonalStyle = d.buttonStyle == "tonal_soft"
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 950f),
+        label = "compactScale",
+    )
     val fg = when {
         !enabled -> g.inkSubtle
         danger -> g.danger
-        primary -> g.onAccent
+        primary -> if (isTonalStyle) g.onAccentContainer else g.onAccent
         tonal -> g.onAccentContainer
         else -> g.ink
     }
-    val bg = when {
-        !enabled -> g.surfaceSubtle.copy(alpha = 0.65f)
+    val baseBg = when {
+        !enabled -> g.surfaceSubtle.copy(alpha = 0.55f)
         danger -> g.dangerTint
-        primary -> g.accent
+        primary -> if (isTonalStyle) lerp(g.accentContainer, g.accent, if (g.dark) 0.10f else 0.04f) else g.accent
         tonal -> g.accentContainer
-        else -> g.surfaceSubtle
+        isTonalStyle -> lerp(g.surface, g.surfaceSubtle, if (g.dark) 0.70f else 0.65f)
+        else -> if (g.dark) lerp(g.surface, g.surfaceSubtle, 0.42f) else g.surface
     }
+    val bg by animateColorAsState(
+        targetValue = if (enabled && pressed) lerp(baseBg, if (g.dark) Color.White else g.ink, 0.06f) else baseBg,
+        animationSpec = tween(100),
+        label = "compactBg",
+    )
     val border = when {
-        !enabled -> g.border.copy(alpha = 0.5f)
-        danger -> g.danger.copy(alpha = 0.35f)
-        primary -> null
-        tonal -> g.accent.copy(alpha = if (g.dark) 0.34f else 0.24f)
-        else -> g.border
+        !enabled -> g.border.copy(alpha = 0.48f)
+        danger -> g.danger.copy(alpha = 0.26f)
+        primary && !isTonalStyle -> null
+        primary || tonal -> g.accent.copy(alpha = if (g.dark) 0.30f else 0.20f)
+        else -> g.border.copy(alpha = if (g.dark) 0.80f else 0.86f)
     }
-    val shape = D.chipShape
+    val shape = d.chipShape
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 34.dp)
-            .alpha(if (enabled) 1f else 0.58f)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .defaultMinSize(minHeight = 32.dp)
+            .alpha(if (enabled) 1f else 0.60f)
             .clip(shape)
             .background(bg)
             .let { if (border != null) it.border(0.75.dp, border, shape) else it }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 5.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.5.dp))
         }
         Text(
             text = text,
@@ -199,20 +225,121 @@ fun CompactActionButton(
     }
 }
 
-/** 分区标题行（左侧标题强制 weight(1f) 单行省略，杜绝挤压右侧操作按钮）。 */
+/**
+ * 分区标题行（自适应单行对齐 / 多动作自动流式换行）：
+ * - 当标题与右侧动作按钮可共处一行（且标题至少保留 96dp 可读宽度）时，左侧标题与右侧按钮单行垂直居中两端对齐；
+ * - 当右侧动作按钮较多（如 3~5 个按钮）或窄屏/大字号下无法共处一行时，标题独占首行完整展示，右侧按钮自动在标题下方按 FlowRow 流式换行排列，彻底杜绝标题被挤压成一列竖排汉字。
+ */
 @Composable
 fun SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        SectionLabel(title, modifier = Modifier.weight(1f))
-        trailing()
+    val rowScope = remember {
+        object : RowScope {
+            override fun Modifier.weight(weight: Float, fill: Boolean): Modifier = this
+            override fun Modifier.align(alignment: Alignment.Vertical): Modifier = this
+            override fun Modifier.alignBy(alignmentLineBlock: (androidx.compose.ui.layout.Measured) -> Int): Modifier = this
+            override fun Modifier.alignBy(alignmentLine: androidx.compose.ui.layout.HorizontalAlignmentLine): Modifier = this
+            override fun Modifier.alignByBaseline(): Modifier = this
+        }
+    }
+    Layout(
+        modifier = modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp),
+        content = {
+            if (D.material) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = G.accent,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
+                )
+            } else {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = G.inkMuted,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp),
+                )
+            }
+            rowScope.trailing()
+        },
+    ) { measurables, constraints ->
+        val maxW = constraints.maxWidth
+        val hGap = 6.dp.roundToPx()
+        val vGap = 6.dp.roundToPx()
+        val titleGap = 8.dp.roundToPx()
+        val minTitleInlineW = 96.dp.roundToPx().coerceAtMost(maxW / 2)
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+
+        if (measurables.size <= 1) {
+            val titleP = measurables.firstOrNull()?.measure(loose)
+            val h = titleP?.height ?: 0
+            return@Layout layout(maxW, h) {
+                titleP?.placeRelative(0, 0)
+            }
+        }
+
+        val trailingPlaceables = measurables.drop(1).map { it.measure(loose) }
+        val trailingSingleRowW = trailingPlaceables.sumOf { it.width } + hGap * (trailingPlaceables.size - 1)
+        val naturalTitleP = measurables[0].measure(loose)
+
+        // 判断是否可以单行同排：所有按钮单行总宽不超限，且给标题留足自然宽度（或仅 1 个按钮且剩余宽度 >= 96dp）
+        val availableForTitle = maxW - trailingSingleRowW - titleGap
+        val canSingleRow = trailingSingleRowW < maxW && (
+            availableForTitle >= naturalTitleP.width ||
+                (trailingPlaceables.size == 1 && availableForTitle >= minTitleInlineW)
+            )
+
+        if (canSingleRow) {
+            val titleP = if (naturalTitleP.width <= availableForTitle) {
+                naturalTitleP
+            } else {
+                measurables[0].measure(loose.copy(maxWidth = availableForTitle.coerceAtLeast(0)))
+            }
+            val rowH = maxOf(titleP.height, trailingPlaceables.maxOfOrNull { it.height } ?: 0)
+            layout(maxW, rowH) {
+                titleP.placeRelative(0, (rowH - titleP.height) / 2)
+                var x = (maxW - trailingSingleRowW).coerceAtLeast(titleP.width + titleGap)
+                trailingPlaceables.forEach { p ->
+                    p.placeRelative(x, (rowH - p.height) / 2)
+                    x += p.width + hGap
+                }
+            }
+        } else {
+            // 多按钮或窄屏换行模式：首行完整显示标题，次行起按 FlowRow 自动流式排列动作按钮
+            val titleP = naturalTitleP
+            var curX = 0
+            var curY = titleP.height + vGap
+            var lineH = 0
+            val positions = ArrayList<Pair<Int, Int>>(trailingPlaceables.size)
+            trailingPlaceables.forEach { p ->
+                if (curX > 0 && curX + p.width > maxW) {
+                    curX = 0
+                    curY += lineH + vGap
+                    lineH = 0
+                }
+                positions.add(curX to curY)
+                curX += p.width + hGap
+                lineH = maxOf(lineH, p.height)
+            }
+            val totalH = curY + lineH
+            layout(maxW, totalH) {
+                titleP.placeRelative(0, 0)
+                trailingPlaceables.forEachIndexed { idx, p ->
+                    val (px, py) = positions[idx]
+                    p.placeRelative(px, py)
+                }
+            }
+        }
     }
 }
 
@@ -282,6 +409,7 @@ fun GaliaisAlertDialog(
     confirmEnabled: Boolean = true,
     danger: Boolean = false,
     dismissText: String? = "取消",
+    scrollable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     AlertDialog(
@@ -298,27 +426,27 @@ fun GaliaisAlertDialog(
         text = {
             CompositionLocalProvider(LocalFlatCardContext provides true) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().let { if (scrollable) it.verticalScroll(rememberScrollState()) else it },
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     content = content,
                 )
             }
         },
         confirmButton = {
-            TextButton(enabled = confirmEnabled, onClick = onConfirm) {
-                val fg = when {
-                    !confirmEnabled -> G.inkSubtle
-                    danger -> G.danger
-                    else -> G.accent
-                }
-                Text(confirmText, color = fg, fontWeight = FontWeight.SemiBold)
-            }
+            CompactActionButton(
+                text = confirmText,
+                primary = !danger,
+                danger = danger,
+                enabled = confirmEnabled,
+                onClick = onConfirm,
+            )
         },
         dismissButton = dismissText?.let { label ->
             {
-                TextButton(onClick = onDismissRequest) {
-                    Text(label, color = G.inkMuted)
-                }
+                CompactActionButton(
+                    text = label,
+                    onClick = onDismissRequest,
+                )
             }
         },
     )
@@ -332,6 +460,7 @@ fun GaliaisAlertDialog(
     confirmButton: @Composable () -> Unit,
     dismissButton: (@Composable () -> Unit)? = null,
     titleColor: Color? = null,
+    scrollable: Boolean = true,
     text: @Composable () -> Unit,
 ) {
     AlertDialog(
@@ -355,7 +484,7 @@ fun GaliaisAlertDialog(
         text = {
             CompositionLocalProvider(LocalFlatCardContext provides true) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth().let { if (scrollable) it.verticalScroll(rememberScrollState()) else it },
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     text()
@@ -411,7 +540,11 @@ fun EmptyStateView(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
-                    modifier = Modifier.size(36.dp).clip(D.shape(10.dp)).background(G.surfaceSubtle),
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(D.shape(10.dp))
+                        .background(G.surfaceSubtle)
+                        .border(0.65.dp, G.border.copy(alpha = 0.78f), D.shape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(icon, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(18.dp))
@@ -436,7 +569,11 @@ fun EmptyStateView(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
-                modifier = Modifier.size(44.dp).clip(D.shape(12.dp)).background(G.surfaceSubtle),
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(D.shape(12.dp))
+                    .background(G.surfaceSubtle)
+                    .border(0.65.dp, G.border.copy(alpha = 0.78f), D.shape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(22.dp))
@@ -546,12 +683,12 @@ fun PickerField(
             onClick = onClick,
             enabled = enabled,
             shape = D.fieldShape,
-            color = if (enabled) G.surface else G.surfaceSubtle,
-            border = BorderStroke(1.dp, G.borderStrong.copy(alpha = if (enabled) 0.85f else 0.45f)),
+            color = if (enabled) G.surface else G.surfaceSubtle.copy(alpha = 0.62f),
+            border = BorderStroke(0.75.dp, G.borderStrong.copy(alpha = if (enabled) 0.65f else 0.40f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {

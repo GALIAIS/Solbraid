@@ -187,7 +187,7 @@ fun AgentsScreen(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(16.dp + LocalFloatingNavBottomInset.current))
     }
 
     if (onBack != null) {

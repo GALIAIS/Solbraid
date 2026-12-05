@@ -402,10 +402,11 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         SectionLabel("连接检查与急停")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
                         text = if (!cfg.allowForeground && status.displayId == null) "等待副屏应用启动" else "检查截屏与控件",
                         enabled = ready && busyLabel == null && (cfg.allowForeground || status.displayId != null),
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             scope.launch {
                                 busyLabel = "正在通过 ${status.activeBackend.label} 执行截屏与 UI 树自检…"
@@ -432,7 +433,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     )
                     if (!status.emergencyStopped) {
                         SecondaryPillButton(
-                            text = "立即停止操控",
+                            text = "立即停止",
                             danger = true,
                             onClick = {
                                 app.mobileUse.triggerEmergencyStop()

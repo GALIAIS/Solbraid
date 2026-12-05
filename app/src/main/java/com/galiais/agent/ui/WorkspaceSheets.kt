@@ -241,6 +241,7 @@ fun GitOverviewSheet(
             confirmText = "新建并切换",
             confirmEnabled = newBranchInput.isNotBlank(),
             dismissText = "关闭",
+            scrollable = false,
             onConfirm = {
                 val target = newBranchInput.trim()
                 newBranchInput = ""

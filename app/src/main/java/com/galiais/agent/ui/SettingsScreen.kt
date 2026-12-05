@@ -406,13 +406,14 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                         }
                         if (runtime.busy || runtime.ready) {
                             if (hubDegraded) {
-                                PrimaryPillButton("重启", onClick = app.runtime::restart)
+                                CompactActionButton("重启", primary = true, onClick = app.runtime::restart)
                             } else {
-                                SecondaryPillButton("停止", onClick = app.runtime::stop, enabled = runtime.state != "stopping" && !runtime.maintenance)
+                                CompactActionButton("停止", onClick = app.runtime::stop, enabled = runtime.state != "stopping" && !runtime.maintenance)
                             }
                         } else {
-                            PrimaryPillButton(
+                            CompactActionButton(
                                 text = if (runtime.state == "error") "重试" else "启动",
+                                primary = true,
                                 onClick = app.runtime::start,
                                 enabled = runtime.bound,
                             )

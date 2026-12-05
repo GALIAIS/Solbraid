@@ -101,37 +101,40 @@ fun CliUpdateControls(
             it.error?.let { message -> Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger) }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (showCheck) SecondaryPillButton("检查更新", enabled = runtime.ready && state?.working != true && !isThisReloading, onClick = { updater.check(agentId) })
+            if (showCheck) CompactActionButton("检查更新", icon = GaliaisIcons.Refresh, enabled = runtime.ready && state?.working != true && !isThisReloading, onClick = { updater.check(agentId) })
             if (state?.updateAvailable == true && !state.pendingRestart) {
-                PrimaryPillButton("安装更新", enabled = runtime.ready && !anyInstall && !state.working && !isThisReloading, onClick = { confirmInstall = true })
+                CompactActionButton("安装更新", primary = true, enabled = runtime.ready && !anyInstall && !state.working && !isThisReloading, onClick = { confirmInstall = true })
             }
             if (state?.installing == true && state.phase != "publishing") {
-                SecondaryPillButton(
+                CompactActionButton(
                     if (state.phase == "cancelling") "取消中…" else "取消",
+                    danger = true,
                     enabled = state.phase != "cancelling",
                     onClick = { updater.cancel(agentId) },
                 )
             }
             if (state?.pendingRestart == true) {
                 if (supportsHotReload) {
-                    PrimaryPillButton(
+                    CompactActionButton(
                         if (isThisReloading) "正在重新加载…" else "重新加载",
+                        primary = true,
                         enabled = runtime.ready && !anyInstall && !restarting && reloadingEngine == null,
                         onClick = { updater.reloadEngine(agentId) },
                     )
                 } else {
-                    PrimaryPillButton(
+                    CompactActionButton(
                         if (restarting) "重启中…" else "重启生效",
+                        primary = true,
                         enabled = runtime.ready && !anyInstall && !restarting,
                         onClick = { confirmRestart = true },
                     )
                 }
             }
             if (state?.canRestore == true && !state.working && !isThisReloading) {
-                SecondaryPillButton("恢复内置", enabled = runtime.ready && !anyInstall && reloadingEngine == null, onClick = { confirmRestore = true })
+                CompactActionButton("恢复内置", enabled = runtime.ready && !anyInstall && reloadingEngine == null, onClick = { confirmRestore = true })
             }
             if (showCheck && agentId == "antigravity" && runtime.ready) {
-                SecondaryPillButton(
+                CompactActionButton(
                     if (loadingChangelog) "读取日志…" else "更新日志",
                     enabled = !loadingChangelog,
                     onClick = {

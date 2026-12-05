@@ -285,12 +285,12 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
 
         SectionLabel("核心通道与 CLI 状态")
         CrispCard {
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val gw = app.runtime.gatewayEndpoint
                 val info = runtime.engineInfo
                 val coolingTotal = healthMap.values.sumOf { it.coolingCount }
                 val enabledProviders = settings.providers.count { it.enabled }
-                val codexVer = info?.optJSONObject("codex")?.str("userAgent")
+                val codexVer = formatCodexRuntimeDetail(info?.optJSONObject("codex")?.str("userAgent"))
                 val claudeObj = info?.optJSONObject("claude")
                 val claudeVer = claudeObj?.let { "${it.optString("cliVersion")} · SDK ${it.optString("sdkVersion")}" }
                 val hubErr = info?.optJSONObject("agentHub")?.str("error")
@@ -306,16 +306,19 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                         else -> "127.0.0.1:${gw.first} · $enabledProviders/${settings.providers.size} 服务商 · ${settings.routingGroups.size} 路由组"
                     },
                 )
+                Hairline(Modifier.padding(start = 38.dp))
                 ChannelStatusRow(
                     title = "Codex CLI",
                     ok = runtime.ready && codexVer != null,
                     detail = codexVer ?: if (runtime.ready) "已连接" else "未连接",
                 )
+                Hairline(Modifier.padding(start = 38.dp))
                 ChannelStatusRow(
                     title = "Claude Code",
                     ok = runtime.ready && claudeVer != null,
                     detail = claudeVer ?: if (runtime.ready) "已连接" else "未连接",
                 )
+                Hairline(Modifier.padding(start = 38.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) {
                         ChannelStatusRow(
@@ -330,7 +333,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                         )
                     }
                     if (runtime.ready && hubErr != null) {
-                        TagPill("重启恢复", fg = G.danger, bg = G.dangerTint, onClick = app.runtime::restart)
+                        CompactActionButton("重启恢复", danger = true, onClick = app.runtime::restart)
                     }
                 }
 
@@ -361,6 +364,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton(
                         text = if (anyChecking) "检查更新中…" else "检查 Agent 更新",
+                        icon = GaliaisIcons.Refresh,
                         enabled = runtime.ready && app.runtime.hubAvailable && !anyChecking,
                         onClick = { app.conversations.cliUpdates.check(null) },
                         modifier = Modifier.weight(1f),
@@ -381,11 +385,13 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         SectionLabel("诊断与快捷维护")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("检测服务连通性与存储，或同步配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("检测服务连通性与存储，或一键同步全量配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
                         text = if (diagnosing) "自检中…" else "运行环境自检",
+                        icon = GaliaisIcons.ShieldCheck,
                         enabled = !diagnosing && !runtime.maintenance,
+                        modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             diagnosing = true
                             scope.launch {
@@ -486,35 +492,39 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                             }
                         },
                     )
-                    SecondaryPillButton(
-                        text = if (syncingAll) "同步中…" else "同步全部配置",
-                        enabled = runtime.ready && !syncingAll,
-                        onClick = {
-                            syncingAll = true
-                            scope.launch {
-                                try {
-                                    app.conversations.syncProviders()
-                                    app.conversations.syncAgentsToHub()
-                                    runCatching { app.envSsh.syncAllOnReady() }
-                                    runCatching { app.extensions.syncNow() }
-                                    app.conversations.refresh()
-                                    healthMap = runCatching { app.conversations.fetchProviderHealth() }.getOrDefault(healthMap)
-                                    app.conversations.notify("服务商、扩展、环境和会话配置已同步")
-                                } catch (cancel: CancellationException) {
-                                    throw cancel
-                                } catch (e: Exception) {
-                                    app.conversations.notify("同步失败：${e.message}")
-                                } finally {
-                                    syncingAll = false
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryPillButton(
+                            text = if (syncingAll) "同步中…" else "同步全部配置",
+                            enabled = runtime.ready && !syncingAll,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                syncingAll = true
+                                scope.launch {
+                                    try {
+                                        app.conversations.syncProviders()
+                                        app.conversations.syncAgentsToHub()
+                                        runCatching { app.envSsh.syncAllOnReady() }
+                                        runCatching { app.extensions.syncNow() }
+                                        app.conversations.refresh()
+                                        healthMap = runCatching { app.conversations.fetchProviderHealth() }.getOrDefault(healthMap)
+                                        app.conversations.notify("服务商、扩展、环境和会话配置已同步")
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (e: Exception) {
+                                        app.conversations.notify("同步失败：${e.message}")
+                                    } finally {
+                                        syncingAll = false
+                                    }
                                 }
-                            }
-                        },
-                    )
-                    SecondaryPillButton(
-                        text = "刷新会话列表",
-                        enabled = runtime.ready,
-                        onClick = { app.conversations.refresh() },
-                    )
+                            },
+                        )
+                        SecondaryPillButton(
+                            text = "刷新会话列表",
+                            enabled = runtime.ready,
+                            modifier = Modifier.weight(1f),
+                            onClick = { app.conversations.refresh() },
+                        )
+                    }
                 }
                 if (diagnosticItems.isNotEmpty()) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.surfaceSubtle) {
@@ -748,12 +758,12 @@ private fun ComponentPill(label: String, ok: Boolean, loading: Boolean) {
         modifier = Modifier
             .clip(D.chipShape)
             .background(bg)
-            .border(0.75.dp, fg.copy(alpha = if (ok) 0.24f else 0.16f), D.chipShape)
-            .padding(horizontal = 9.dp, vertical = 5.5.dp),
+            .border(0.65.dp, fg.copy(alpha = if (ok) 0.20f else 0.16f), D.chipShape)
+            .padding(horizontal = 8.5.dp, vertical = 4.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        StatusGlyph(visual = visual, color = fg, size = 13.5.dp)
+        StatusGlyph(visual = visual, color = fg, size = 13.dp)
         Text(label, style = MaterialTheme.typography.labelSmall, color = if (ok) G.ink else G.inkMuted, fontWeight = FontWeight.Medium)
     }
 }
@@ -778,26 +788,41 @@ private fun StorageCard(
     CrispCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Text("当前环境占用", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    Text(if (env.loading && total == 0L) "统计中…" else formatBytes(total), style = MaterialTheme.typography.headlineSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("当前环境占用", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                    Text(
+                        if (env.loading && total == 0L) "统计中…" else formatBytes(total),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = G.ink,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
-                Text("设备可用 ${formatBytes(env.freeSpaceBytes)}", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                TagPill("可用 ${formatBytes(env.freeSpaceBytes)}", fg = G.inkMuted, bg = G.surfaceSubtle)
             }
-            Row(Modifier.fillMaxWidth().height(10.dp).clip(D.shape(5.dp)).background(G.surfaceSubtle)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(G.surfaceSubtle),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 if (total > 0) segments.forEach { (_, bytes, color) ->
-                    if (bytes > 0) Box(Modifier.weight(bytes.toFloat() / total).height(10.dp).background(color))
+                    if (bytes > 0) Box(Modifier.weight(bytes.toFloat() / total).height(8.dp).clip(CircleShape).background(color))
                 }
             }
-            segments.forEach { (label, bytes, color) ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ColorSwatchPill(color)
-                    Text(label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
-                    Text(formatBytes(bytes), fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                segments.forEach { (label, bytes, color) ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ColorSwatchPill(color)
+                        Text(label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                        Text(formatBytes(bytes), fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                    }
                 }
             }
+            Hairline()
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryPillButton(if (env.loading) "统计中…" else "刷新统计", onClick = onRefresh, enabled = !env.loading, modifier = Modifier.weight(1f))
+                SecondaryPillButton(if (env.loading) "统计中…" else "刷新统计", icon = GaliaisIcons.Refresh, onClick = onRefresh, enabled = !env.loading, modifier = Modifier.weight(1f))
                 if (env.appCacheBytes > 0) SecondaryPillButton("清应用缓存", onClick = onCleanAppCache, enabled = canCleanAppCache, modifier = Modifier.weight(1f))
                 if (env.cacheBytes > 0) SecondaryPillButton("清下载缓存", onClick = onClean, enabled = canClean, modifier = Modifier.weight(1f))
             }
@@ -807,10 +832,16 @@ private fun StorageCard(
 
 @Composable
 private fun MaintenanceRow(title: String, body: String, action: String, enabled: Boolean, onClick: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink)
-        Text(body, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-        SecondaryPillButton(action, onClick = onClick, enabled = enabled, danger = true)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink)
+            Text(body, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+        }
+        CompactActionButton(text = action, onClick = onClick, enabled = enabled, danger = true)
     }
 }
 
@@ -871,6 +902,20 @@ private fun MaintenanceDialog(
     }
 }
 
+/** 将原始多行 Codex userAgent（如 solbraid_android/0.174.0 (Ubuntu 24.4.0; aarch64)\nunknown (...)）规整为单行摘要。 */
+internal fun formatCodexRuntimeDetail(rawUserAgent: String?): String? {
+    val clean = rawUserAgent?.trim().orEmpty()
+    if (clean.isEmpty()) return null
+    val firstLine = clean.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return null
+    val ver = firstLine.substringAfter('/', "").substringBefore(' ').trim()
+    val envPart = firstLine.substringAfter('(', "").substringBefore(')').replace(";", " · ").replace(Regex("\\s+"), " ").trim()
+    return when {
+        ver.isNotEmpty() && envPart.isNotEmpty() -> "$ver · $envPart"
+        ver.isNotEmpty() -> ver
+        else -> firstLine.replace(Regex("\\s+"), " ")
+    }
+}
+
 @Composable
 private fun ChannelStatusRow(title: String, ok: Boolean, detail: String, warning: Boolean = false) {
     val dot = when {
@@ -878,16 +923,37 @@ private fun ChannelStatusRow(title: String, ok: Boolean, detail: String, warning
         ok -> G.success
         else -> G.inkSubtle
     }
+    val badgeBg = when {
+        warning -> G.warningTint
+        ok -> G.successTint
+        else -> G.surfaceSubtle
+    }
     val visual = when {
         warning -> StatusVisual.WARNING
         ok -> StatusVisual.SUCCESS
         else -> StatusVisual.STOPPED
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StatusGlyph(visual = visual, color = dot, size = 15.dp, modifier = Modifier.padding(top = 1.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.Medium)
-            Text(detail, fontFamily = Mono, fontSize = 11.5.sp, color = if (warning) G.warning else G.inkMuted)
+    val iconShape = D.shape(8.dp)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(iconShape)
+                .background(badgeBg)
+                .border(0.65.dp, dot.copy(alpha = if (ok || warning) 0.22f else 0.14f), iconShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            StatusGlyph(visual = visual, color = dot, size = 14.dp)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+            Text(
+                detail,
+                fontFamily = Mono,
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = if (warning) G.warning else G.inkMuted,
+            )
         }
     }
 }
