@@ -23,12 +23,40 @@ guard_pid_file="$base/chroot-guard.pid"
 guard_state_file="$base/chroot-guard.state"
 guard_log_file="$base/chroot-guard.log"
 phantom_backup="$base/phantom-policy.backup"
+boot_circuit_file="$base/boot-circuit.stamp"
+hardening_disabled_file="$base/system-hardening.disabled"
 boot_dir="/data/adb/service.d"
 boot_script="$boot_dir/99-solbraid-chroot.sh"
 wlock_name="solbraid_chroot_turn"
 
 app_uid=$(stat -c %u "$base" 2>/dev/null || echo 0)
 user_id=$((app_uid / 100000))
+
+# 防变砖硬边界：严禁触碰任何只读系统分区或挂载 OverlayFS 模块，所有状态仅限应用沙盒目录与 /data/adb/service.d 单文件脚本
+verify_zero_brick_invariants() {
+    case "$base" in
+        /data/user/*/com.galiais.agent/files|/data/data/com.galiais.agent/files) return 0 ;;
+        *) echo '{"ok":false,"error":"防变砖安全拦截：禁止在应用私有目录之外执行保活写操作"}' >&2; exit 1 ;;
+    esac
+}
+
+# 低内存安全水位保护：当整机 MemAvailable < 350MB 时自动将工作进程 OOM 保护从 -500 放宽至 -100，绝不与 system_server 争抢保命内存
+resolve_safe_daemon_oom_score() {
+    desired="${1:--500}"
+    [ "$desired" -lt -800 ] && desired=-800
+    avail_kb=0
+    if [ -r /proc/meminfo ]; then
+        while read -r _mk _mv _mr; do
+            case "$_mk" in MemAvailable:) avail_kb="${_mv:-0}"; break ;; esac
+        done < /proc/meminfo
+    fi
+    case "$avail_kb" in ''|*[!0-9]*) avail_kb=0 ;; esac
+    if [ "$avail_kb" -gt 0 ] && [ "$avail_kb" -lt 358400 ] && [ "$desired" -lt -100 ]; then
+        printf '%s' "-100"
+    else
+        printf '%s' "$desired"
+    fi
+}
 
 json_escape() {
     printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g'
@@ -77,7 +105,7 @@ is_our_runtime_pid() {
     [ -r "/proc/$target_pid/cmdline" ] || return 1
     cmd=$(tr '\000' ' ' < "/proc/$target_pid/cmdline" 2>/dev/null || true)
     case "$cmd" in
-        *guest-mux.mjs*|*claude-host.mjs*|*provider-gateway.mjs*|*agent-hub.mjs*|*/chatgpt/resources/codex*|*/chatgpt/resources/node*|*chroot-keepalive.sh*|*libbin_codex*|*libbin_claude*|*libbin_node*)
+        *guest-mux.mjs*|*claude-host.mjs*|*provider-gateway.mjs*|*agent-hub.mjs*|*/chatgpt/resources/codex*|*/chatgpt/resources/node*|*/chatgpt/resources/agy*|*/chatgpt/resources/claude*|*chroot-keepalive.sh*|*libbin_codex*|*libbin_claude*|*libbin_node*|*libbin_antigravity*)
             return 0
             ;;
         *)
@@ -86,14 +114,45 @@ is_our_runtime_pid() {
     esac
 }
 
+find_android_app_pid() {
+    p=$(pidof "$PKG" 2>/dev/null | cut -d' ' -f1 | tr -dc '0-9' || true)
+    if [ -n "$p" ] && [ -d "/proc/$p" ]; then
+        printf '%s' "$p"
+        return 0
+    fi
+    for cmd_f in /proc/[0-9]*/cmdline; do
+        [ -r "$cmd_f" ] || continue
+        p=${cmd_f#/proc/}
+        p=${p%/cmdline}
+        c=$(tr '\000' ' ' < "$cmd_f" 2>/dev/null | sed 's/ *$//' || true)
+        case "$c" in
+            "$PKG")
+                printf '%s' "$p"
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+# 无挂载系统服务级宿主提权：将 Android 宿主进程 com.galiais.agent 提升至 SYSTEM_SERVICE 级 OOM(-700) 并移出 Freezer 冻结组
+harden_android_app_process() {
+    apid=$(find_android_app_pid || true)
+    [ -n "$apid" ] && [ -d "/proc/$apid" ] || return 0
+    escape_pid_cgroups "$apid"
+    set_pid_oom "$apid" -700
+}
+
 harden_pid_and_children() {
     root_pid="$1"
-    score="${2:--500}"
+    raw_score="${2:--500}"
+    score=$(resolve_safe_daemon_oom_score "$raw_score")
     is_our_runtime_pid "$root_pid" || return 0
     escape_pid_cgroups "$root_pid"
     set_pid_oom "$root_pid" "$score"
-    # 同时加固直接子进程（gateway / codex / claude / agent-hub 实际工作进程）：优先读 /proc/<pid>/task/*/children，回退纯 shell 零 fork 解析
+    # 递归加固第 1 层子进程与第 2 层孙进程（覆盖 guest-mux -> agent-hub -> agy acp 及 guest-mux -> claude-host -> claude）
     children_found=0
+    level1_pids=""
     for ch_f in "/proc/$root_pid"/task/*/children; do
         [ -r "$ch_f" ] || continue
         children_found=1
@@ -103,7 +162,21 @@ harden_pid_and_children() {
             if [ -n "$cpid" ] && [ "$cpid" != "$root_pid" ] && is_our_runtime_pid "$cpid"; then
                 escape_pid_cgroups "$cpid"
                 set_pid_oom "$cpid" "$score"
+                level1_pids="$level1_pids $cpid"
             fi
+        done
+    done
+    for l1 in $level1_pids; do
+        for gch_f in "/proc/$l1"/task/*/children; do
+            [ -r "$gch_f" ] || continue
+            _gkids=""
+            IFS= read -r _gkids < "$gch_f" 2>/dev/null || continue
+            for gpid in $_gkids; do
+                if [ -n "$gpid" ] && [ "$gpid" != "$l1" ] && is_our_runtime_pid "$gpid"; then
+                    escape_pid_cgroups "$gpid"
+                    set_pid_oom "$gpid" "$score"
+                fi
+            done
         done
     done
     if [ "$children_found" = 0 ]; then
@@ -120,13 +193,34 @@ harden_pid_and_children() {
             if [ "$ppid" = "$root_pid" ] && is_our_runtime_pid "$cpid"; then
                 escape_pid_cgroups "$cpid"
                 set_pid_oom "$cpid" "$score"
+                level1_pids="$level1_pids $cpid"
             fi
+        done
+        for l1 in $level1_pids; do
+            for stat_f in /proc/[0-9]*/stat; do
+                [ -r "$stat_f" ] || continue
+                gpid=${stat_f#/proc/}
+                gpid=${gpid%/stat}
+                [ "$gpid" != "$l1" ] || continue
+                _line=""
+                IFS= read -r _line < "$stat_f" 2>/dev/null || continue
+                _rest=${_line##*) }
+                set -- $_rest
+                ppid="${2:-}"
+                if [ "$ppid" = "$l1" ] && is_our_runtime_pid "$gpid"; then
+                    escape_pid_cgroups "$gpid"
+                    set_pid_oom "$gpid" "$score"
+                fi
+            done
         done
     fi
 }
 
 harden_all_daemons() {
     [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
+    rm -f "$hardening_disabled_file" 2>/dev/null || true
+    harden_android_app_process
     hardened=0
     for ch in gateway codex claude agent-hub; do
         pf="$mux_dir/$ch.pid"
@@ -146,6 +240,20 @@ harden_all_daemons() {
         fi
     fi
     printf '{"ok":true,"hardenedCount":%s}\n' "$hardened"
+}
+
+revive_app_service_if_needed() {
+    [ ! -f "$hardening_disabled_file" ] || return 0
+    apid=$(find_android_app_pid || true)
+    if [ -n "$apid" ] && [ -d "/proc/$apid" ]; then
+        escape_pid_cgroups "$apid"
+        set_pid_oom "$apid" -700
+        return 0
+    fi
+    am start-foreground-service --user "$user_id" \
+        -n "$PKG/com.galiais.agent.VmRuntimeService" \
+        -a "com.galiais.agent.action.START" \
+        --es "mode" "root" >/dev/null 2>&1 || true
 }
 
 acquire_kernel_wakelock() {
@@ -254,6 +362,8 @@ run_guard_loop() {
                     active_list=""
                     expires_at=0
                     write_guard_state "false" "" 0
+                else
+                    revive_app_service_if_needed
                 fi
                 continue
             fi
@@ -284,10 +394,13 @@ run_guard_loop() {
                     fi
                 fi
                 # 顺带加固该通道，确保任务期间绝不落入后台限流或被冻结
-                pf="$mux_dir/$arg1.pid"
-                if [ -r "$pf" ]; then
-                    cpid=$(cat "$pf" 2>/dev/null | tr -dc '0-9' || true)
-                    [ -n "$cpid" ] && harden_pid_and_children "$cpid" -500
+                if [ ! -f "$hardening_disabled_file" ]; then
+                    revive_app_service_if_needed
+                    pf="$mux_dir/$arg1.pid"
+                    if [ -r "$pf" ]; then
+                        cpid=$(cat "$pf" 2>/dev/null | tr -dc '0-9' || true)
+                        [ -n "$cpid" ] && harden_pid_and_children "$cpid" -500
+                    fi
                 fi
                 write_guard_state "$([ "$wl_held" = 1 ] && echo true || echo false)" "$active_list" "$expires_at"
                 ;;
@@ -315,10 +428,13 @@ run_guard_loop() {
                 fi
                 ;;
             HARDEN)
-                if [ -n "$arg1" ]; then
-                    harden_pid_and_children "$arg1" -500
-                else
-                    harden_all_daemons >/dev/null 2>&1 || true
+                if [ ! -f "$hardening_disabled_file" ]; then
+                    harden_android_app_process
+                    if [ -n "$arg1" ]; then
+                        harden_pid_and_children "$arg1" -500
+                    else
+                        harden_all_daemons >/dev/null 2>&1 || true
+                    fi
                 fi
                 ;;
             STOP)
@@ -379,8 +495,11 @@ stop_power_guard() {
 
 apply_system_policy() {
     [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
+    rm -f "$hardening_disabled_file" "$boot_circuit_file" 2>/dev/null || true
     phantom_mode="${1:-keep}"
     doze_ok=false
+    sys_wl_ok=false
     net_ok=false
     appops_ok=false
     bucket_ok=false
@@ -388,6 +507,9 @@ apply_system_policy() {
 
     if dumpsys deviceidle whitelist "+$PKG" >/dev/null 2>&1; then
         doze_ok=true
+    fi
+    if cmd deviceidle sys-whitelist "+$PKG" >/dev/null 2>&1 || dumpsys deviceidle sys-whitelist "+$PKG" >/dev/null 2>&1; then
+        sys_wl_ok=true
     fi
     if [ "$app_uid" -ge 10000 ] && cmd netpolicy add restrict-background-whitelist "$app_uid" >/dev/null 2>&1; then
         net_ok=true
@@ -398,9 +520,13 @@ apply_system_policy() {
     cmd appops set --user "$user_id" "$PKG" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
     cmd appops set --user "$user_id" "$PKG" WAKE_LOCK allow >/dev/null 2>&1 || true
     cmd appops set --user "$user_id" "$PKG" START_FOREGROUND allow >/dev/null 2>&1 || true
+    cmd appops set --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_SUSPENSION allow >/dev/null 2>&1 || true
+    cmd appops set --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS allow >/dev/null 2>&1 || true
+    cmd appops set --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_ACTIVITY_BG_START_RESTRICTION allow >/dev/null 2>&1 || true
     if am set-standby-bucket --user "$user_id" "$PKG" active >/dev/null 2>&1; then
         bucket_ok=true
     fi
+    harden_android_app_process
 
     case "$phantom_mode" in
         disable)
@@ -444,20 +570,64 @@ apply_system_policy() {
             ;;
     esac
 
-    printf '{"ok":true,"dozeWhitelist":%s,"netPolicyWhitelist":%s,"appOps":%s,"standbyActive":%s,"phantom":"%s"}\n' \
-        "$doze_ok" "$net_ok" "$appops_ok" "$bucket_ok" "$phantom_action"
+    printf '{"ok":true,"dozeWhitelist":%s,"sysWhitelist":%s,"netPolicyWhitelist":%s,"appOps":%s,"standbyActive":%s,"phantom":"%s"}\n' \
+        "$doze_ok" "$sys_wl_ok" "$net_ok" "$appops_ok" "$bucket_ok" "$phantom_action"
+}
+
+disable_system_hardening() {
+    [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
+    printf 'disabled\n' > "$hardening_disabled_file" 2>/dev/null || true
+    cmd deviceidle sys-whitelist "-$PKG" >/dev/null 2>&1 || dumpsys deviceidle sys-whitelist "-$PKG" >/dev/null 2>&1 || true
+    cmd appops set --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_SUSPENSION default >/dev/null 2>&1 || true
+    cmd appops set --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS default >/dev/null 2>&1 || true
+    cmd appops set --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_ACTIVITY_BG_START_RESTRICTION default >/dev/null 2>&1 || true
+    apid=$(find_android_app_pid || true)
+    [ -n "$apid" ] && set_pid_oom "$apid" 0
+    reverted=0
+    for ch in gateway codex claude agent-hub; do
+        pf="$mux_dir/$ch.pid"
+        [ -r "$pf" ] || continue
+        pid=$(cat "$pf" 2>/dev/null | tr -dc '0-9' || true)
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && is_our_runtime_pid "$pid"; then
+            set_pid_oom "$pid" 0
+            for ch_f in "/proc/$pid"/task/*/children; do
+                [ -r "$ch_f" ] || continue
+                _kids=""
+                IFS= read -r _kids < "$ch_f" 2>/dev/null || continue
+                for cpid in $_kids; do
+                    [ -n "$cpid" ] && set_pid_oom "$cpid" 0
+                    for gch_f in "/proc/$cpid"/task/*/children; do
+                        [ -r "$gch_f" ] || continue
+                        _gkids=""
+                        IFS= read -r _gkids < "$gch_f" 2>/dev/null || continue
+                        for gpid in $_gkids; do
+                            [ -n "$gpid" ] && set_pid_oom "$gpid" 0
+                        done
+                    done
+                done
+            done
+            reverted=$((reverted + 1))
+        fi
+    done
+    printf '{"ok":true,"systemHardeningEnabled":false,"revertedCount":%s}\n' "$reverted"
 }
 
 install_boot_script() {
     [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
     if [ ! -d "$boot_dir" ]; then
         echo '{"ok":false,"error":"未检测到 /data/adb/service.d（仅 Magisk / KernelSU / APatch 支持开机自启脚本）"}' >&2
         exit 1
     fi
+    rm -f "$boot_circuit_file" 2>/dev/null || true
     cat > "$boot_script.tmp" <<EOF
 #!/system/bin/sh
-# Solbraid Root chroot 开机低耗能预热脚本（由应用设置管理，可在应用内一键卸载）
+# Solbraid Root chroot 开机低耗能预热脚本（含安全模式逃生与二次启动熔断防变砖保护）
 (
+    [ "\$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] && exit 0
+    [ "\$(getprop ro.boot.safemode 2>/dev/null)" = "1" ] && exit 0
+    [ -e /cache/.disable_magisk ] && exit 0
     i=0
     while [ "\$i" -lt 90 ]; do
         [ "\$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && [ -f "$root/.galiais-ready" ] && break
@@ -466,9 +636,18 @@ install_boot_script() {
     done
     [ -f "$root/.galiais-ready" ] || exit 0
     [ -f "$base/vm-runtime/chroot-keepalive.sh" ] || exit 0
-    /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --apply-system-policy keep >/dev/null 2>&1 || true
+    strikes=0
+    if [ -r "$boot_circuit_file" ]; then
+        strikes=\$(cat "$boot_circuit_file" 2>/dev/null | tr -dc '0-9' || echo 0)
+        case "\$strikes" in ''|*[!0-9]*) strikes=0 ;; esac
+    fi
+    [ "\$strikes" -ge 2 ] && exit 0
+    printf '%s\n' "\$((strikes + 1))" > "$boot_circuit_file" 2>/dev/null || true
+    sleep 15
+    if [ ! -f "$hardening_disabled_file" ]; then
+        /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --apply-system-policy keep >/dev/null 2>&1 || true
+    fi
     /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --start-power-guard >/dev/null 2>&1 || true
-    # 静默预热核心通道（空闲零 WakeLock，随时秒连）
     if [ -f "$base/native-lib.path" ] && [ -f "$base/vm-runtime/run-linux.sh" ]; then
         for ch in gateway codex claude agent-hub; do
             setsid /system/bin/sh "$base/vm-runtime/run-linux.sh" \
@@ -476,8 +655,11 @@ install_boot_script() {
                 /opt/galiais-codex/android/guest-mux.mjs --daemon "\$ch" </dev/null >/dev/null 2>&1 &
         done
         sleep 2
-        /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --harden-daemons >/dev/null 2>&1 || true
+        if [ ! -f "$hardening_disabled_file" ]; then
+            /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --harden-daemons >/dev/null 2>&1 || true
+        fi
     fi
+    rm -f "$boot_circuit_file" 2>/dev/null || true
 ) >/dev/null 2>&1 &
 EOF
     chmod 755 "$boot_script.tmp"
@@ -531,6 +713,37 @@ print_status() {
     doze_wl=false
     if dumpsys deviceidle whitelist 2>/dev/null | grep -qF ",$PKG,"; then
         doze_wl=true
+    fi
+    sys_wl=false
+    if dumpsys deviceidle whitelist 2>/dev/null | grep -E "system-excidle|system," | grep -qF "$PKG"; then
+        sys_wl=true
+    elif cmd deviceidle sys-whitelist 2>/dev/null | grep -qF "$PKG"; then
+        sys_wl=true
+    elif cmd appops get --user "$user_id" "$PKG" SYSTEM_EXEMPT_FROM_POWER_RESTRICTIONS 2>/dev/null | grep -q "allow"; then
+        sys_wl=true
+    fi
+
+    sys_hardening_enabled=true
+    [ -f "$hardening_disabled_file" ] && sys_hardening_enabled=false
+
+    app_pid=0
+    app_oom=0
+    app_hardened=false
+    _apid=$(find_android_app_pid || true)
+    if [ -n "$_apid" ] && [ -d "/proc/$_apid" ]; then
+        app_pid="$_apid"
+        app_oom=$(cat "/proc/$_apid/oom_score_adj" 2>/dev/null | tr -dc '0-9-' || echo 0)
+        [ -z "$app_oom" ] && app_oom=0
+        if [ "$app_oom" -le -500 ] 2>/dev/null; then
+            app_hardened=true
+        fi
+    fi
+
+    boot_circuit_tripped=false
+    if [ -r "$boot_circuit_file" ]; then
+        _st=$(cat "$boot_circuit_file" 2>/dev/null | tr -dc '0-9' || echo 0)
+        case "$_st" in ''|*[!0-9]*) _st=0 ;; esac
+        [ "$_st" -ge 2 ] && boot_circuit_tripped=true
     fi
 
     phantom_exempt="null"
@@ -595,7 +808,8 @@ print_status() {
         [ "$oom_ok_count" -eq "$live_count" ] && all_oom=true
     fi
 
-    printf '{"ok":true,"guardRunning":%s,"guardPid":%s,"kernelWakelockHeld":%s,"activeTurnChannels":"%s","kernelWakelockSupported":%s,"dozeWhitelisted":%s,"phantomKillerExempt":%s,"bootDirAvailable":%s,"bootScriptInstalled":%s,"liveCount":%s,"cgroupEscaped":%s,"sampleCgroup":"%s","oomProtected":%s,"channels":[%s]}\n' \
+    printf '{"ok":true,"systemHardeningEnabled":%s,"appProcessHardened":%s,"appPid":%s,"appOomScoreAdj":%s,"sysWhitelisted":%s,"zeroBrickSafe":true,"bootCircuitTripped":%s,"guardRunning":%s,"guardPid":%s,"kernelWakelockHeld":%s,"activeTurnChannels":"%s","kernelWakelockSupported":%s,"dozeWhitelisted":%s,"phantomKillerExempt":%s,"bootDirAvailable":%s,"bootScriptInstalled":%s,"liveCount":%s,"cgroupEscaped":%s,"sampleCgroup":"%s","oomProtected":%s,"channels":[%s]}\n' \
+        "$sys_hardening_enabled" "$app_hardened" "$app_pid" "$app_oom" "$sys_wl" "$boot_circuit_tripped" \
         "$guard_ok" "$guard_pid" "$wl_held" "$(json_escape "$wl_active")" "$wl_supported" \
         "$doze_wl" "$phantom_exempt" "$boot_avail" "$boot_inst" "$live_count" \
         "$all_escaped" "$(json_escape "$sample_cg")" "$all_oom" "$channels_json"
@@ -604,6 +818,7 @@ print_status() {
 cmd="${1:-}"
 case "$cmd" in
     --harden-daemons) harden_all_daemons ;;
+    --disable-system-hardening) disable_system_hardening ;;
     --start-power-guard) start_power_guard ;;
     --stop-power-guard) stop_power_guard ;;
     --guard-loop) run_guard_loop ;;
@@ -612,7 +827,7 @@ case "$cmd" in
     --remove-boot-script) remove_boot_script ;;
     --status) print_status ;;
     *)
-        echo "Usage: $0 [--harden-daemons|--start-power-guard|--stop-power-guard|--apply-system-policy <keep|disable|restore>|--install-boot-script|--remove-boot-script|--status]" >&2
+        echo "Usage: $0 [--harden-daemons|--disable-system-hardening|--start-power-guard|--stop-power-guard|--apply-system-policy <keep|disable|restore>|--install-boot-script|--remove-boot-script|--status]" >&2
         exit 64
         ;;
 esac

@@ -44,6 +44,17 @@ function testShellAndManifestContracts() {
   assert.ok(keepaliveSrc.includes("guard.ctl"), "chroot-keepalive.sh must use guard.ctl FIFO");
   assert.ok(keepaliveSrc.includes("/sys/power/wake_lock") && keepaliveSrc.includes("/sys/power/wake_unlock"), "chroot-keepalive.sh must manage kernel wake_lock/wake_unlock");
   assert.ok(keepaliveSrc.includes("oom_score_adj"), "chroot-keepalive.sh must harden oom_score_adj");
+  assert.ok(keepaliveSrc.includes("verify_zero_brick_invariants"), "chroot-keepalive.sh must enforce zero-brick sandbox path invariants");
+  assert.ok(keepaliveSrc.includes("resolve_safe_daemon_oom_score"), "chroot-keepalive.sh must enforce MemAvailable low-memory watermark");
+  assert.ok(keepaliveSrc.includes("harden_android_app_process") && keepaliveSrc.includes("-700"), "chroot-keepalive.sh must elevate Android host process to SYSTEM_SERVICE (-700)");
+  assert.ok(keepaliveSrc.includes("--disable-system-hardening") && keepaliveSrc.includes("disable_system_hardening"), "chroot-keepalive.sh must support toggling off and reverting system-service hardening");
+  assert.ok(keepaliveSrc.includes("persist.sys.safemode") && keepaliveSrc.includes("boot_circuit_file"), "chroot-keepalive.sh boot script must check Safe Mode and 2-strike bootloop circuit breaker");
+
+  // 4. acp-driver.mjs and claude-host.mjs must notify guard.ctl with HARDEN when spawning Level-2 worker processes
+  const acpDriverSrc = fs.readFileSync(path.join(ROOT, "runtime", "acp-driver.mjs"), "utf8");
+  assert.ok(acpDriverSrc.includes("HARDEN ${child.pid}"), "acp-driver.mjs must notify guard.ctl on child spawn");
+  const claudeHostFull = fs.readFileSync(path.join(ROOT, "runtime", "claude-host.mjs"), "utf8");
+  assert.ok(claudeHostFull.includes("notifyPowerGuardHarden"), "claude-host.mjs must notify guard.ctl when starting Claude processes");
 
   // 4. agent-hub.mjs 0Hz idle invariants: no unconditional 1Hz disk polling; handles galiais/clientState & on-demand idle timer
   const hubSrc = fs.readFileSync(path.join(ROOT, "runtime", "agent-hub.mjs"), "utf8");

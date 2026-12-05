@@ -41,6 +41,13 @@ data class KeepAliveDiagnostics(
     val ignoringBatteryOptimizations: Boolean = false,
     val backgroundRestricted: Boolean = false,
     val rootAvailable: Boolean = false,
+    val systemHardeningEnabled: Boolean = true,
+    val appProcessHardened: Boolean = false,
+    val appPid: Int = 0,
+    val appOomScoreAdj: Int = 0,
+    val sysWhitelisted: Boolean = false,
+    val zeroBrickSafe: Boolean = true,
+    val bootCircuitTripped: Boolean = false,
     val guardRunning: Boolean = false,
     val guardPid: Int = 0,
     val kernelWakelockHeld: Boolean = false,
@@ -104,6 +111,13 @@ internal fun parseChrootKeepAliveStatus(raw: String, base: KeepAliveDiagnostics)
     }
     return base.copy(
         rootAvailable = true,
+        systemHardeningEnabled = obj.optBoolean("systemHardeningEnabled", true),
+        appProcessHardened = obj.optBoolean("appProcessHardened", false),
+        appPid = obj.optInt("appPid", 0),
+        appOomScoreAdj = obj.optInt("appOomScoreAdj", 0),
+        sysWhitelisted = obj.optBoolean("sysWhitelisted", false),
+        zeroBrickSafe = obj.optBoolean("zeroBrickSafe", true),
+        bootCircuitTripped = obj.optBoolean("bootCircuitTripped", false),
         guardRunning = obj.optBoolean("guardRunning", false),
         guardPid = obj.optInt("guardPid", 0),
         kernelWakelockHeld = obj.optBoolean("kernelWakelockHeld", false),
@@ -322,12 +336,31 @@ object RuntimeKeepAliveManager {
             JSONObject(line).optInt("hardenedCount", 0)
         }.getOrDefault(0)
         return buildString {
-            append("Root 系统级保活已生效（Doze 白名单 + 后台网络豁免")
+            append("无挂载系统服务级守护已生效（宿主 OOM -700 + 系统级 Doze 豁免")
             if (startPowerGuard) append(" + 低耗能内核守卫")
             if (disablePhantomKiller) append(" + 解除幻影进程上限")
-            if (hardenedCount > 0) append(" · 已加固 $hardenedCount 通道")
+            if (hardenedCount > 0) append(" / 已加固 $hardenedCount 通道")
             append("）")
         }
+    }
+
+    /** 实时开启或关闭无挂载系统服务级守护（关闭时立即撤销 sys-whitelist / SYSTEM_EXEMPT_* 并将全部进程 OOM 恢复为 0）。 */
+    fun setRootSystemHardeningSync(
+        context: Context,
+        enabled: Boolean,
+        disablePhantomKiller: Boolean,
+        startPowerGuard: Boolean,
+    ): String {
+        if (enabled) {
+            return applyRootSystemHardeningSync(
+                context = context,
+                disablePhantomKiller = disablePhantomKiller,
+                startPowerGuard = startPowerGuard,
+            )
+        }
+        val res = runRootScript(context, listOf("--disable-system-hardening"), timeoutSeconds = 15)
+        check(res.code == 0) { "关闭系统服务级守护失败：${res.stderr.ifBlank { res.stdout }}" }
+        return "已关闭系统服务级守护，宿主与通道已恢复普通应用优先级（OOM 0）"
     }
 
     fun hardenRunningDaemonsSync(context: Context): Int {

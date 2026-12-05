@@ -412,6 +412,21 @@ class RuntimeClient(val app: Application) {
             msg
         }
 
+    suspend fun setRootSystemHardening(
+        enabled: Boolean,
+        disablePhantomKiller: Boolean,
+        startPowerGuard: Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        val msg = RuntimeKeepAliveManager.setRootSystemHardeningSync(
+            context = app,
+            enabled = enabled,
+            disablePhantomKiller = disablePhantomKiller,
+            startPowerGuard = startPowerGuard,
+        )
+        refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+        msg
+    }
+
     suspend fun setRootPowerGuard(enabled: Boolean): Boolean =
         withContext(Dispatchers.IO) {
             val ok = RuntimeKeepAliveManager.setRootPowerGuardSync(app, enabled)
