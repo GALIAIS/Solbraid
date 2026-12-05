@@ -1036,22 +1036,22 @@ private fun FloatingDockTrack(
     val innerShape = if (d.buttonStyle == "chamfer_tactile" || d.cardStyle == "hardware_tactile") RoundedCornerShape(5.dp) else dockShape
     Surface(
         modifier = modifier.shadow(
-            elevation = if (g.dark) 5.dp else 7.dp,
+            elevation = if (g.dark) 4.dp else 6.dp,
             shape = dockShape,
             clip = false,
             ambientColor = softShadowAmbient(g),
             spotColor = softShadowSpot(g),
         ),
         shape = dockShape,
-        color = g.surfaceElevated.copy(alpha = if (g.dark) 0.90f else 0.93f),
-        border = BorderStroke(1.dp, g.borderStrong.copy(alpha = if (g.dark) 0.80f else 0.86f)),
+        color = g.surfaceElevated.copy(alpha = if (g.dark) 0.92f else 0.95f),
+        border = BorderStroke(0.75.dp, g.borderStrong.copy(alpha = if (g.dark) 0.65f else 0.56f)),
         shadowElevation = 0.dp,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(4.dp).height(50.dp)) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(4.dp).height(48.dp)) {
             val slotW = maxWidth / tabItems.size
             val pillXState = animateDpAsState(
                 targetValue = slotW * selectedIndex,
-                animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f),
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 720f),
                 label = "dockSlider",
             )
             Box(
@@ -1061,7 +1061,7 @@ private fun FloatingDockTrack(
                     .fillMaxHeight()
                     .clip(innerShape)
                     .background(g.accentContainer)
-                    .border(0.75.dp, g.accent.copy(alpha = if (g.dark) 0.36f else 0.24f), innerShape),
+                    .border(0.65.dp, g.accent.copy(alpha = if (g.dark) 0.30f else 0.18f), innerShape),
             )
             Row(
                 modifier = Modifier.fillMaxSize(),

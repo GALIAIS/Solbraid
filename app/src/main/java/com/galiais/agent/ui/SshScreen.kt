@@ -796,10 +796,8 @@ fun SshScreen(
                         SectionHeader(
                             title = "SSH 密钥库（Keystore + ~/.ssh/）",
                             trailing = {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    CompactActionButton("导入", onClick = { showImportKey = true })
-                                    CompactActionButton("+ 生成", primary = true, onClick = { showGenerateKey = true })
-                                }
+                                CompactActionButton("导入", onClick = { showImportKey = true })
+                                CompactActionButton("+ 生成", primary = true, onClick = { showGenerateKey = true })
                             },
                         )
                     }

@@ -617,7 +617,7 @@ fun BatchRenameDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = "批量重命名 (${refs.size} 项)",
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("前缀") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
                     OutlinedTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("后缀") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))

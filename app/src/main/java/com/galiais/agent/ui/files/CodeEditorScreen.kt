@@ -1515,6 +1515,7 @@ fun CodeEditorDialog(
         GaliaisAlertDialog(
             onDismissRequest = { conflictDiskText = null },
             title = "检测到外部修改冲突",
+            scrollable = false,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("编辑期间磁盘文件已变化（红色 - 为磁盘最新，绿色 + 为你的修改）：", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
