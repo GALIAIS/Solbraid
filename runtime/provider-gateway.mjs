@@ -23,6 +23,7 @@ import {prepareProviderRequest, validateRequestOptions} from "./provider-request
 import {keepProviderConnectionAlive, canRetryProviderResponse, startProviderStream, createStreamIdleHeartbeat, providerErrorMessage} from "./provider-connection.mjs";
 import {matchResponseTransport} from "./provider-response-format.mjs";
 import {restoreGeminiRequestSignatures, protectGeminiResponse} from "./gemini-signatures.mjs";
+import {callHostControl} from "./solbraid-ctl-client.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(500);
@@ -105,42 +106,14 @@ const MAX_HTTP = 32 * 1024 * 1024;
 const PROTOCOLS = new Set(["openai_responses", "openai_chat", "anthropic_messages", "google_gemini"]);
 const PLUGIN_PROTOCOL_RE = /^plugin:([a-z0-9][a-z0-9._-]{1,47})$/i;
 
-function callPluginCtlBridge(action, params = {}) {
-  const home = process.env.HOME || "/home/agent";
-  const socketPath = process.env.SOLBRAID_PLUGIN_CTL_SOCKET || path.join(home, ".galiais", "run", "plugin-ctl.sock");
-  let token = process.env.SOLBRAID_PLUGIN_CTL_TOKEN || "";
-  if (!token) {
-    try { token = fs.readFileSync(path.join(home, ".galiais", "run", "plugin-ctl.token"), "utf8").trim(); } catch {}
-  }
-  if (!token) return Promise.reject(new Error("插件控制通道未就绪，无法调用插件协议转换器"));
-  return new Promise((resolve, reject) => {
-    const conn = net.createConnection(socketPath);
-    let buf = "";
-    let settled = false;
-    const finish = (err, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      conn.destroy();
-      if (err) reject(err); else resolve(val);
-    };
-    const timer = setTimeout(() => finish(new Error("插件协议转换调用超时")), 8_000);
-    conn.setEncoding("utf8");
-    conn.once("connect", () => conn.write(JSON.stringify({token, action, params}) + "\n"));
-    conn.on("data", chunk => {
-      buf += chunk;
-      if (buf.length > 4 * 1024 * 1024) { finish(new Error("插件协议转换响应过大")); return; }
-      const nl = buf.indexOf("\n");
-      if (nl < 0) return;
-      try {
-        const reply = JSON.parse(buf.slice(0, nl));
-        if (reply?.ok) finish(null, reply.data);
-        else finish(new Error(reply?.error || "插件协议转换失败"));
-      } catch { finish(new Error("插件协议转换返回格式无效")); }
-    });
-    conn.once("error", err => finish(err));
-    conn.once("close", () => finish(new Error("插件控制通道连接已关闭")));
+async function callPluginCtlBridge(action, params = {}, signal = null) {
+  const reply = await callHostControl(action, params, {
+    timeoutMs: 15_000,
+    signal,
+    saveScreenshotsToFile: false,
   });
+  if (reply?.ok) return reply.data;
+  throw new Error(reply?.error || "插件协议转换失败");
 }
 
 async function runPluginProtocolUpstream(provider, target, ingressBody, route, signal) {
@@ -153,7 +126,7 @@ async function runPluginProtocolUpstream(provider, target, ingressBody, route, s
       translatorId,
       request: ingressBody,
       context: {baseUrl: target.baseUrl, route, model: ingressBody?.model || ""},
-    });
+    }, signal);
   } catch (err) {
     const raw = err?.message || String(err);
     const wrapped = new Error(`插件协议「plugin:${translatorId}」不可用（所属插件可能已卸载、停用或处于安全模式）：${raw}`);
@@ -568,6 +541,8 @@ async function proxiedFetch(urlStr, init, proxyRaw) {
   return await new Promise((resolve, reject) => {
     let settled = false;
     const req = reqMod.request(reqOpts, res => {
+      signal?.removeEventListener?.("abort", onAbortReq);
+      req.setTimeout(0);
       if (settled) return;
       settled = true;
       const status = res.statusCode || 502;
@@ -592,6 +567,10 @@ async function proxiedFetch(urlStr, init, proxyRaw) {
       resolve(new Response(bodyStream ? Readable.toWeb(bodyStream) : null, {status, statusText: res.statusMessage || "", headers: respHeaders}));
     });
     req.once("socket", tuneUpstreamSocket);
+    req.setTimeout(30_000, () => {
+      if (settled) return;
+      req.destroy(Object.assign(new Error("Upstream proxy request timeout"), {code: "ETIMEDOUT"}));
+    });
     const onAbortReq = () => {
       if (settled) return;
       settled = true;
@@ -749,8 +728,7 @@ const groupCursors = new Map();       // groupId -> next index
 const sessionRouteAffinity = new Map(); // `${groupId}:${sessionId}` -> pinned target index (LRU <= 512)
 const learnedAnthropicAuth = new Map(); // providerId -> "bearer" | "x-api-key"
 
-const localToken = randomBytes(32).toString("hex");
-const localTokenBuf = Buffer.from(localToken, "utf8");
+let localToken = randomBytes(32).toString("hex");
 const codexRouteFile = path.join(process.env.HOME || "/home/agent", ".galiais", "codex-routes.json");
 const threadIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const isThreadId = value => typeof value === "string" && threadIdPattern.test(value);
@@ -1028,6 +1006,7 @@ function tokenValid(req) {
       ? req.headers["authorization"].slice(7) : new URL(req.url || "/", "http://127.0.0.1").searchParams.get("key") || "");
   if (typeof candidate !== "string") return false;
   const buf = Buffer.from(candidate, "utf8");
+  const localTokenBuf = Buffer.from(localToken, "utf8");
   return buf.length === localTokenBuf.length && timingSafeEqual(buf, localTokenBuf);
 }
 
@@ -1078,7 +1057,27 @@ function sendError(res, ingress, status, message) {
 
 async function readErrorText(upstream) {
   try {
-    const text = (await upstream.text()).slice(0, 1500);
+    let text = "";
+    if (upstream?.body && typeof upstream.body.getReader === "function") {
+      const reader = upstream.body.getReader();
+      const dec = new TextDecoder();
+      let total = 0;
+      const maxBytes = 64 * 1024;
+      try {
+        while (total < maxBytes) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+          text += dec.decode(value, {stream: true});
+        }
+        text += dec.decode();
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+      text = text.slice(0, 1500);
+    } else {
+      text = (await upstream.text()).slice(0, 1500);
+    }
     try {
       const parsed = JSON.parse(text);
       return parsed?.error?.message || parsed?.msg || parsed?.message || text;
@@ -1982,7 +1981,7 @@ async function handleHttp(req, res) {
   const sharedCodex = /^\/codex(\/.*)?$/.exec(url.pathname);
   const match = sharedCodex ? [url.pathname, "openai-responses", "", "", sharedCodex[1]]
     : /^\/(openai-responses|anthropic|openai-chat|gemini)\/([a-z0-9_-]+)(?:\/sid\/([^/]+))?(\/.*)?$/i.exec(url.pathname);
-  const ingress = match?.[1] === "anthropic" ? "anthropic" : "openai";
+  const ingress = match?.[1] === "anthropic" ? "anthropic" : match?.[1] === "gemini" ? "gemini" : "openai";
   if (!tokenValid(req)) { sendError(res, ingress, 401, "Unauthorized local gateway request"); return; }
   if (!match || (req.method !== "POST" && !["openai-chat", "gemini"].includes(match[1]))) { sendError(res, ingress, 404, "Not found"); return; }
   const route = match[1];
@@ -2154,7 +2153,8 @@ async function fetchModels(provider) {
     }
     const entries = orderedKeyEntries(provider);
     let resp = null;
-    for (const {key} of entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const {key} = entries[i];
       const preferredAuth = proto === "anthropic_messages" ? (learnedAnthropicAuth.get(provider.id) || provider.authMode) : provider.authMode;
       const headers = buildHeaders(provider, extra, key, preferredAuth);
       delete headers["Content-Type"];
@@ -2171,7 +2171,9 @@ async function fetchModels(provider) {
           break;
         }
       }
-      resp.body?.cancel?.().catch(() => {});
+      if (i + 1 < entries.length) {
+        resp.body?.cancel?.().catch(() => {});
+      }
     }
     if (!resp || !resp.ok) throw new Error(`HTTP ${resp?.status || 0}: ${resp ? await readErrorText(resp) : "无响应"}`);
     const data = await resp.json();
@@ -2307,6 +2309,16 @@ function output(packet) {
 async function dispatch(method, params) {
   if (method === "initialize") {
     if (initialized) throw new Error("Provider gateway already initialized");
+    const restored = params?.galiaisRestoreGateway;
+    if (restored) {
+      if (!Number.isInteger(restored.port) || restored.port < 1024 || restored.port > 65535 ||
+          typeof restored.token !== "string" || !/^[a-f0-9]{64}$/.test(restored.token)) {
+        throw new Error("Invalid provider gateway recovery state");
+      }
+      localToken = restored.token;
+      initialized = true;
+      if (restored.config) await dispatch("providers/sync", restored.config);
+    }
     server = http.createServer((req, res) => { handleHttp(req, res).catch(error => {
       if (res.headersSent) res.destroy();
       else sendError(res, req.url?.startsWith("/anthropic/") ? "anthropic" : "openai", 502, error.message);
@@ -2318,7 +2330,7 @@ async function dispatch(method, params) {
     server.keepAliveTimeout = 65_000;
     await new Promise((resolve, reject) => {
       server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
+      server.listen(restored?.port || 0, "127.0.0.1", resolve);
     });
     port = server.address().port;
     initialized = true;

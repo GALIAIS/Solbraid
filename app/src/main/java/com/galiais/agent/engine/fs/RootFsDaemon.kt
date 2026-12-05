@@ -26,6 +26,7 @@ internal class RootFsDaemon(
 ) {
     private val lock = Any()
     private var process: java.lang.Process? = null
+    private var shellPgid: Long? = null
     private var writer: BufferedWriter? = null
     private var reader: BufferedReader? = null
     private val watchdog = Executors.newSingleThreadScheduledExecutor { r ->
@@ -65,7 +66,13 @@ internal class RootFsDaemon(
         if (cur != null && cur.isAlive && writer != null && reader != null) return
         closeLocked()
         val key = UUID.randomUUID().toString()
-        val proc = RootShell.process("exec /system/bin/env -i PATH=/system/bin:/system/xbin /system/bin/sh")
+        val useSetsid = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+        val cmd = if (useSetsid) {
+            "exec /system/bin/setsid -w /system/bin/env -i PATH=/system/bin:/system/xbin /system/bin/sh"
+        } else {
+            "exec /system/bin/env -i PATH=/system/bin:/system/xbin /system/bin/sh"
+        }
+        val proc = RootShell.process(cmd)
             .redirectErrorStream(true)
             .start()
         val w = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
@@ -87,14 +94,29 @@ internal class RootFsDaemon(
             throw e
         }
         process = proc
+        shellPgid = if (useSetsid) packet.optLong("galiaisProcessGroup", 0L).takeIf { it > 1L } else null
         writer = w
         reader = r
     }
 
+    private fun killPgidAsync(pgid: Long?) {
+        if (pgid == null || pgid <= 1L) return
+        Thread({
+            runCatching {
+                val p = RootShell.process("kill -KILL -- -$pgid 2>/dev/null || true").start()
+                p.waitFor(3, TimeUnit.SECONDS)
+                runCatching { p.destroyForcibly() }
+            }
+        }, "RootFsDaemon-Reap").apply { isDaemon = true; start() }
+    }
+
     private fun closeLocked() {
+        val pgid = shellPgid
+        shellPgid = null
         runCatching { writer?.close() }
         runCatching { reader?.close() }
         runCatching { process?.destroyForcibly() }
+        killPgidAsync(pgid)
         writer = null
         reader = null
         process = null
@@ -117,6 +139,7 @@ internal class RootFsDaemon(
                 beforeExecute()
                 ensureConnectedLocked()
                 val curProc = process!!
+                val curPgid = shellPgid
                 val w = writer!!
                 val r = reader!!
                 val sentinel = "__GALIAIS_RFS_${UUID.randomUUID().toString().replace("-", "")}__"
@@ -124,7 +147,11 @@ internal class RootFsDaemon(
                 if (timeoutMs > 0L) {
                     timer = watchdog.schedule({
                         timedOut.set(true)
+                        // 同时强杀进程组并关闭管道，防止孙进程继承写端导致 r.readLine() 永久死锁在 synchronized(lock) 内
+                        killPgidAsync(curPgid)
                         runCatching { curProc.destroyForcibly() }
+                        runCatching { r.close() }
+                        runCatching { w.close() }
                     }, timeoutMs, TimeUnit.MILLISECONDS)
                 }
                 w.write("{\n")

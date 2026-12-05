@@ -590,24 +590,48 @@ async function syncSshHostsNow({hosts = [], passwords = {}, keyPassphrases = {}}
     }
     lines.push(`  ControlMaster auto`);
     lines.push(`  ControlPersist 120`);
-    lines.push(`  ControlPath ~/.ssh/cm-%r@%h:%p`);
+    lines.push(`  ControlPath ~/.ssh/cm-%C`);
     return lines.join("\n");
   });
   await upsertManagedBlock(SSH_CONFIG_FILE, SSH_BLOCK_START, SSH_BLOCK_END, blocks.join("\n\n"), 0o600);
-  // 密码与密钥口令统一留存在 Android Keystore 中由原生 SSH 引擎按需内存读取，不再向容器磁盘写入明文密码文件
+  // 密码与密钥口令绝不落盘到容器磁盘；若调用方在内存中传入则仅保留于 RAM Map，供容器内 OpenSSH (-D 隧道/终端) 按需使用
   await fs.rm(SSH_PASSWORDS_FILE, {force: true}).catch(() => {});
   await fs.rm(SSH_KEY_PASSPHRASES_FILE, {force: true}).catch(() => {});
+  if (passwords && typeof passwords === "object") {
+    for (const [k, v] of Object.entries(passwords)) {
+      if (typeof v === "string" && v) memoryPasswords.set(String(k), v);
+      else memoryPasswords.delete(String(k));
+    }
+  }
+  for (const k of [...memoryPasswords.keys()]) {
+    if (!ids.has(k)) memoryPasswords.delete(k);
+  }
+  if (keyPassphrases && typeof keyPassphrases === "object") {
+    for (const [k, v] of Object.entries(keyPassphrases)) {
+      if (typeof v === "string" && v) memoryKeyPassphrases.set(String(k), v);
+      else memoryKeyPassphrases.delete(String(k));
+    }
+  }
   await atomicWrite(SSH_HOSTS_FILE, JSON.stringify(normalized, null, 2), 0o600);
   return {ok: true, count: normalized.length};
 }
 
-async function resolveHostAndSecret({hostId, alias}) {
+const memoryPasswords = new Map();
+const memoryKeyPassphrases = new Map();
+
+async function resolveHostAndSecret({hostId, alias, password: explicitPassword = "", keyPassphrase: explicitPassphrase = ""}) {
   await mutations.get("ssh");
   const hosts = await readJsonSafe(SSH_HOSTS_FILE, []);
   const host = hosts.find(h => hostId ? h.id === hostId : alias && h.alias === alias);
   if (!host) throw new Error("未找到对应的 SSH 主机配置，请先同步");
-  const passwords = await readJsonSafe(SSH_PASSWORDS_FILE, {});
-  const password = host.authType === "password" ? String(passwords[host.id] || "") : "";
+  const diskPasswords = await readJsonSafe(SSH_PASSWORDS_FILE, {});
+  const resolvedPass = typeof explicitPassword === "string" && explicitPassword
+    ? explicitPassword
+    : (memoryPasswords.get(host.id) || String(diskPasswords[host.id] || ""));
+  const password = host.authType === "password" ? resolvedPass : "";
+  if (typeof explicitPassphrase === "string" && explicitPassphrase && host.keyName) {
+    memoryKeyPassphrases.set(host.keyName, explicitPassphrase);
+  }
   return {host, password};
 }
 
@@ -642,9 +666,9 @@ function collectScopedSshChain(host, allHosts) {
 
 async function prepareSshAuth(host, password, baseEnvObj, interactive = false) {
   await mutations.get("ssh");
-  const phrases = await readJsonSafe(SSH_KEY_PASSPHRASES_FILE, {});
+  const phrases = {...await readJsonSafe(SSH_KEY_PASSPHRASES_FILE, {}), ...Object.fromEntries(memoryKeyPassphrases)};
   const hosts = await readJsonSafe(SSH_HOSTS_FILE, []);
-  const passwords = await readJsonSafe(SSH_PASSWORDS_FILE, {});
+  const passwords = {...await readJsonSafe(SSH_PASSWORDS_FILE, {}), ...Object.fromEntries(memoryPasswords)};
   const scopedChain = collectScopedSshChain(host, hosts);
   const scopedKeyNames = new Set(scopedChain.map(h => h.keyName).filter(Boolean));
   const hasScopedPassword = scopedChain.some(h => Boolean(h.id === host.id ? password : passwords[h.id]));
@@ -704,10 +728,10 @@ function commonSshArgs(host, {batch = false} = {}) {
   return args;
 }
 
-export async function testSshHost({hostId, alias, env: baseEnvObj = process.env}) {
-  const {host, password} = await resolveHostAndSecret({hostId, alias});
+export async function testSshHost({hostId, alias, password = "", keyPassphrase = "", env: baseEnvObj = process.env}) {
+  const {host, password: resolvedPassword} = await resolveHostAndSecret({hostId, alias, password, keyPassphrase});
   const started = Date.now();
-  return await withSshAuthEnv(host, password, baseEnvObj, async ({env}) => {
+  return await withSshAuthEnv(host, resolvedPassword, baseEnvObj, async ({env}) => {
     try {
       const args = [...commonSshArgs(host, {batch: true}), host.alias, "uname -srm && hostname && pwd"];
       const {stdout} = await execFileAsync("/usr/bin/ssh", args, {timeout: 18_000, env});
@@ -749,13 +773,13 @@ export async function deploySshKey({hostId, alias, keyName = "id_ed25519", env: 
   });
 }
 
-export async function execSshCommand({hostId, alias, command, remoteCwd = "", env: baseEnvObj = process.env}) {
-  const {host, password} = await resolveHostAndSecret({hostId, alias});
+export async function execSshCommand({hostId, alias, command, remoteCwd = "", password = "", keyPassphrase = "", env: baseEnvObj = process.env}) {
+  const {host, password: resolvedPassword} = await resolveHostAndSecret({hostId, alias, password, keyPassphrase});
   const cmd = String(command || "").trim();
   if (!cmd) throw new Error("请输入要执行的远端命令");
   const fullCmd = remoteCwd ? `${shellCdRemote(remoteCwd)} && ${cmd}` : cmd;
   const started = Date.now();
-  return await withSshAuthEnv(host, password, baseEnvObj, async ({env}) => {
+  return await withSshAuthEnv(host, resolvedPassword, baseEnvObj, async ({env}) => {
     try {
       const args = [...commonSshArgs(host, {batch: true}), host.alias, fullCmd];
       const {stdout, stderr} = await execFileAsync("/usr/bin/ssh", args, {timeout: 60_000, maxBuffer: 2 * 1024 * 1024, env});
@@ -772,9 +796,9 @@ export async function execSshCommand({hostId, alias, command, remoteCwd = "", en
 }
 
 /** 为 dev-tools-hub.mjs 的交互 PTY 准备一键直连 SSH 启动命令与安全临时 Askpass 环境。 */
-export async function prepareSshPtyLaunch({hostId, alias, remoteCwd = "", baseEnvObj = process.env}) {
-  const {host, password} = await resolveHostAndSecret({hostId, alias});
-  const {env: extraEnv, cleanup} = await prepareSshAuth(host, password, baseEnvObj, true);
+export async function prepareSshPtyLaunch({hostId, alias, remoteCwd = "", password = "", keyPassphrase = "", baseEnvObj = process.env}) {
+  const {host, password: resolvedPassword} = await resolveHostAndSecret({hostId, alias, password, keyPassphrase});
+  const {env: extraEnv, cleanup} = await prepareSshAuth(host, resolvedPassword, baseEnvObj, true);
   const targetDir = remoteCwd || host.defaultPath || "";
   const sshParts = ["/usr/bin/ssh", "-tt", ...commonSshArgs(host)].map(shellQuote);
   sshParts.push(shellQuote(host.alias));
@@ -833,11 +857,11 @@ async function stopTunnelProcess(entry) {
   }
 }
 
-async function startSshTunnelNow({id, hostId, alias, mode = "local", localPort, remoteHost = "127.0.0.1", remotePort = 0, env: baseEnvObj = process.env}) {
+async function startSshTunnelNow({id, hostId, alias, mode = "local", localPort, remoteHost = "127.0.0.1", remotePort = 0, password = "", keyPassphrase = "", env: baseEnvObj = process.env}) {
   const existing = activeTunnels.get(id);
   if (existing?.status === "running") return {tunnel: serializeTunnel(existing)};
   if (existing) await stopTunnelProcess(existing);
-  const {host, password} = await resolveHostAndSecret({hostId, alias});
+  const {host, password: resolvedPassword} = await resolveHostAndSecret({hostId, alias, password, keyPassphrase});
   const lp = Number(localPort), rp = Number(remotePort);
   if (!["local", "remote", "dynamic"].includes(mode)) throw new Error("无效隧道模式");
   if (!Number.isInteger(lp) || lp < (mode === "remote" ? 1 : 1024) || lp > 65535) throw new Error("本地端口超出有效范围");
@@ -850,7 +874,7 @@ async function startSshTunnelNow({id, hostId, alias, mode = "local", localPort, 
     : mode === "remote"
       ? ["-R", "127.0.0.1:" + rp + ":" + target + ":" + lp]
       : ["-D", "127.0.0.1:" + lp];
-  return withSshAuthEnv(host, password, baseEnvObj, async ({env}) => {
+  return withSshAuthEnv(host, resolvedPassword, baseEnvObj, async ({env}) => {
     // 控制套接字只会在认证完成后建立，转发请求成功后才能报告运行中。
     const controlDir = await fs.mkdtemp("/tmp/solbraid-ssh-");
     const controlPath = path.join(controlDir, "ctl");
@@ -1093,8 +1117,14 @@ export async function sftpDownload({hostId, alias, remotePath, localDir, env: ba
       if (job?.cancelled) throw new Error("已取消传输");
       if (job) updateTransfer(job, {phase: "publishing"});
       const stat = await fs.lstat(staged);
-      if (stat.isFile()) await fs.copyFile(staged, localTarget, constants.COPYFILE_EXCL);
-      else if (stat.isDirectory()) {
+      if (stat.isFile()) {
+        try {
+          await fs.link(staged, localTarget);
+        } catch (linkErr) {
+          if (linkErr?.code === "EEXIST") throw new Error("下载期间本地已出现同名文件，请检查后重试");
+          await fs.copyFile(staged, localTarget, constants.COPYFILE_EXCL);
+        }
+      } else if (stat.isDirectory()) {
         if (await exists(localTarget)) throw new Error("下载期间本地已出现同名目录，请检查后重试");
         await fs.rename(staged, localTarget);
       } else throw new Error("远端内容不是普通文件或目录");

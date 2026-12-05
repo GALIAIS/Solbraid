@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -20,6 +22,7 @@ enum class AgentProtocol(val wireId: String, val badge: String, val description:
 }
 
 /** 能力矩阵：界面按能力动态渲染按钮，而非硬编码判断引擎名称。 */
+@Immutable
 data class AgentCapabilities(
     val streaming: Boolean = true,
     val approval: Boolean = false,
@@ -108,6 +111,7 @@ data class AgentCapabilities(
     }
 }
 
+@Immutable
 data class AgentInstallSpec(
     /** builtin / npm / script / custom */
     val strategy: String = "custom",
@@ -157,6 +161,7 @@ data class AgentInstallSpec(
     }
 }
 
+@Immutable
 data class AgentLaunchSpec(
     val command: String = "",
     val args: List<String> = emptyList(),
@@ -195,6 +200,7 @@ data class AgentLaunchSpec(
     }
 }
 
+@Immutable
 data class AgentProviderBridge(
     /** openai-chat / anthropic / gemini */
     val gatewayRoute: String = "openai-chat",
@@ -229,6 +235,7 @@ data class AgentProviderBridge(
 }
 
 /** 统一 Agent 清单：描述内置官方引擎、内置扩展目录与用户导入的自定义 CLI Agent。 */
+@Immutable
 data class AgentManifest(
     val id: String,
     val name: String,
@@ -302,6 +309,7 @@ data class AgentManifest(
 }
 
 /** VM 侧 Agent 实时探测状态。 */
+@Immutable
 data class AgentRuntimeStatus(
     val id: String,
     val installed: Boolean = false,
@@ -325,6 +333,7 @@ enum class AgentInstallPhase(val wireId: String, val label: String, val active: 
     FAILED("failed", "安装失败", false),
 }
 
+@Immutable
 data class AgentInstallProgress(val operationId: String, val phase: AgentInstallPhase, val step: Int) {
     companion object {
         const val STEP_COUNT = 3
@@ -339,6 +348,7 @@ data class AgentInstallProgress(val operationId: String, val phase: AgentInstall
 }
 
 /** 交互登录助手捕获到的 OAuth URL、设备码与终端行。 */
+@Immutable
 data class AgentAuthState(
     val agentId: String,
     val running: Boolean = false,
@@ -348,9 +358,13 @@ data class AgentAuthState(
     val lines: List<String> = emptyList(),
     val done: Boolean = false,
     val ok: Boolean? = null,
-)
+) {
+    /** 授权成功后自动隐藏，仅在进行中或授权未完成需排查错误时展示。 */
+    val shouldShowPanel: Boolean get() = running || (done && ok != true)
+}
 
 /** CLI 账号当前认证状态（Claude.ai / Antigravity Google / Codex ChatGPT）。 */
+@Immutable
 data class CliAuthStatus(
     val agentId: String,
     val loggedIn: Boolean = false,
@@ -367,7 +381,7 @@ object BuiltInAgents {
         id = "codex",
         name = "Codex",
         vendor = "OpenAI",
-        description = "内置 Codex，支持任务执行、运行中补充指令、会话分支与代码审查。",
+        description = "支持代码执行、运行中引导、会话分支与代码审查。",
         accentHex = 0xFF10A37F,
         protocol = AgentProtocol.CODEX_NATIVE,
         builtIn = true,
@@ -381,7 +395,7 @@ object BuiltInAgents {
         id = "claude",
         name = "Claude Code",
         vendor = "Anthropic",
-        description = "内置 Claude Code，支持计划模式、权限切换、会话分支与子代理。",
+        description = "支持计划模式、权限分级、会话分支与子代理。",
         accentHex = 0xFFD97757,
         protocol = AgentProtocol.CLAUDE_NATIVE,
         builtIn = true,
@@ -395,7 +409,7 @@ object BuiltInAgents {
         id = "antigravity",
         name = "Antigravity",
         vendor = "Google",
-        description = "内置 Google Antigravity，支持原生 ACP 与 Stream-JSON 双协议、Google OAuth / API Key / 自定义服务商、思考强度、五档权限与插件。",
+        description = "支持思考强度、五档权限、插件与产物工作台。",
         accentHex = 0xFF4285F4,
         protocol = AgentProtocol.ACP,
         builtIn = true,

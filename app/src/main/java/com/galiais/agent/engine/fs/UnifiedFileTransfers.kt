@@ -463,46 +463,80 @@ suspend fun UnifiedFileRepository.extractArchive(ref: FileRef, targetScope: File
                         }
                     }
                 } else {
-                    // 安全预检 tar 列表：拦截路径穿越（../、绝对路径）、符号链接/硬链接/设备文件及超量条目
+                    // 安全预检 tar 列表：拦截路径穿越（../、绝对路径）、符号链接/硬链接/设备文件及超量条目，并在异常或取消时强杀子进程
                     val listProc = ProcessBuilder("tar", "-tf", staged.absolutePath).redirectErrorStream(true).start()
-                    var entryCount = 0
-                    listProc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        for (rawLine in lines) {
-                            if (cancelled.get()) {
-                                listProc.destroyForcibly()
-                                throw InterruptedException("已取消解压")
-                            }
-                            val line = rawLine.trimEnd('\r')
-                            if (line.isBlank()) continue
-                            entryCount++
-                            check(entryCount <= 50_000) { "归档条目数超过安全上限（50,000），已中止解压" }
-                            val cleaned = line.removePrefix("./")
-                            if (cleaned.isEmpty() || cleaned == ".") continue
-                            check(ArchiveEngine.normalizeEntryPath(cleaned) != null) {
-                                "检测到归档路径穿越条目，已拦截：${line.take(120)}"
+                    try {
+                        var entryCount = 0
+                        listProc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            for (rawLine in lines) {
+                                if (cancelled.get()) {
+                                    listProc.destroyForcibly()
+                                    throw InterruptedException("已取消解压")
+                                }
+                                val line = rawLine.trimEnd('\r')
+                                if (line.isBlank()) continue
+                                entryCount++
+                                check(entryCount <= 50_000) { "归档条目数超过安全上限（50,000），已中止解压" }
+                                val cleaned = line.removePrefix("./")
+                                if (cleaned.isEmpty() || cleaned == ".") continue
+                                check(ArchiveEngine.normalizeEntryPath(cleaned) != null) {
+                                    "检测到归档路径穿越条目，已拦截：${line.take(120)}"
+                                }
                             }
                         }
+                        check(listProc.waitFor() == 0) { "无法校验归档内容，文件可能已损坏或格式不支持" }
+                    } finally {
+                        runCatching { listProc.destroyForcibly() }
                     }
-                    check(listProc.waitFor() == 0) { "无法校验归档内容，文件可能已损坏或格式不支持" }
 
                     val verboseProc = ProcessBuilder("tar", "-tvf", staged.absolutePath).redirectErrorStream(true).start()
-                    verboseProc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
-                        for (rawLine in lines) {
-                            if (cancelled.get()) {
-                                verboseProc.destroyForcibly()
-                                throw InterruptedException("已取消解压")
-                            }
-                            val typeChar = rawLine.firstOrNull() ?: continue
-                            check(typeChar !in setOf('l', 'h', 'b', 'c', 'p')) {
-                                "检测到归档包含符号链接/硬链接或设备节点，已安全拦截：${rawLine.take(120)}"
+                    try {
+                        verboseProc.inputStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                            for (rawLine in lines) {
+                                if (cancelled.get()) {
+                                    verboseProc.destroyForcibly()
+                                    throw InterruptedException("已取消解压")
+                                }
+                                val typeChar = rawLine.firstOrNull() ?: continue
+                                check(typeChar !in setOf('l', 'h', 'b', 'c', 'p')) {
+                                    "检测到归档包含符号链接/硬链接或设备节点，已安全拦截：${rawLine.take(120)}"
+                                }
                             }
                         }
+                        check(verboseProc.waitFor() == 0) { "归档条目安全预检失败" }
+                    } finally {
+                        runCatching { verboseProc.destroyForcibly() }
                     }
-                    check(verboseProc.waitFor() == 0) { "归档条目安全预检失败" }
 
                     val pb = ProcessBuilder("tar", "-xf", staged.absolutePath, "-C", tmpOut.absolutePath).redirectErrorStream(true).start()
-                    val output = pb.inputStream.bufferedReader().readText().take(400)
-                    check(pb.waitFor() == 0) { "解压失败：$output" }
+                    val outputBuf = StringBuilder()
+                    val drainThread = Thread({
+                        runCatching {
+                            val buf = ByteArray(1024)
+                            pb.inputStream.use { input ->
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    if (outputBuf.length < 4096) {
+                                        val remaining = 4096 - outputBuf.length
+                                        outputBuf.append(String(buf, 0, minOf(n, remaining), Charsets.UTF_8))
+                                    }
+                                }
+                            }
+                        }
+                    }, "solbraid-tar-drain").apply { isDaemon = true; start() }
+                    try {
+                        while (!pb.waitFor(150, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                            if (cancelled.get()) {
+                                pb.destroyForcibly()
+                                throw InterruptedException("已取消解压")
+                            }
+                        }
+                        drainThread.join(1500)
+                        check(pb.exitValue() == 0) { "解压失败：${outputBuf.toString().take(400)}" }
+                    } finally {
+                        runCatching { pb.destroyForcibly() }
+                    }
                     tmpOut.walkTopDown().count { !LocalFsHelper.lstatIdentity(it).first && it.isFile }
                 }
                 var committedBytes = 0L

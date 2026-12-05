@@ -174,6 +174,7 @@ function runWorkerRuntime(init) {
   }
 
   const hooks = {beforePrompt: new Map(), afterResponse: new Map()};
+  const observers = new Map(); // observerId -> fn
   const activeDriverAborts = new Map();
   if (granted.has("hooks.prompt")) {
     ctx.hooks = Object.freeze({
@@ -182,14 +183,41 @@ function runWorkerRuntime(init) {
         const hookId = randomUUID().slice(0, 12);
         hooks.beforePrompt.set(hookId, fn);
         parentPort.postMessage({type: "register", kind: "hook", spec: {stage: "beforePrompt", hookId}});
-        return () => { hooks.beforePrompt.delete(hookId); };
+        return () => {
+          if (hooks.beforePrompt.delete(hookId)) {
+            parentPort.postMessage({type: "unregister", kind: "hook", spec: {stage: "beforePrompt", hookId}});
+          }
+        };
       },
       onAfterResponse(fn) {
         if (typeof fn !== "function") return () => {};
         const hookId = randomUUID().slice(0, 12);
         hooks.afterResponse.set(hookId, fn);
         parentPort.postMessage({type: "register", kind: "hook", spec: {stage: "afterResponse", hookId}});
-        return () => { hooks.afterResponse.delete(hookId); };
+        return () => {
+          if (hooks.afterResponse.delete(hookId)) {
+            parentPort.postMessage({type: "unregister", kind: "hook", spec: {stage: "afterResponse", hookId}});
+          }
+        };
+      },
+    });
+  }
+
+  if (granted.has("events.observe")) {
+    ctx.events = Object.freeze({
+      observe(topic, fn) {
+        const cleanTopic = String(topic || "").trim();
+        if (!cleanTopic || typeof fn !== "function") return () => {};
+        const observerId = randomUUID().slice(0, 12);
+        observers.set(observerId, fn);
+        parentPort.postMessage({type: "register", kind: "observer", spec: {topic: cleanTopic, observerId}});
+        const off = () => {
+          if (observers.delete(observerId)) {
+            parentPort.postMessage({type: "unregister", kind: "observer", spec: {topic: cleanTopic, observerId}});
+          }
+        };
+        registerEffect(off, `observer:${cleanTopic}`);
+        return off;
       },
     });
   }
@@ -339,6 +367,12 @@ function runWorkerRuntime(init) {
         const tr = translators.get(payload.translatorId);
         if (!tr || typeof tr.fromUpstream !== "function") throw new Error(`Worker 未注册协议响应转换器：${payload.translatorId}`);
         data = await Promise.resolve(tr.fromUpstream(payload.response, payload.context || {}));
+      } else if (op === "dispatchEvent") {
+        const fn = observers.get(payload.observerId);
+        if (typeof fn === "function") {
+          await Promise.resolve(fn(payload.event));
+        }
+        data = {ok: true};
       } else if (op === "updateSettings") {
         currentSettings = {...(payload.settings || {})};
         for (const fn of settingsListeners) { try { fn({...currentSettings}); } catch {} }
@@ -358,7 +392,7 @@ function runWorkerRuntime(init) {
 }
 
 /** 在主线程启动受硬超时强杀保护的插件 Worker 线程。 */
-export function spawnIsolatedPluginWorker({pluginId, entryUrl, hostInfo, grantedCapabilities, settings, onLog, onRegister, onHostCall, onCrash}) {
+export function spawnIsolatedPluginWorker({pluginId, entryUrl, hostInfo, grantedCapabilities, settings, onLog, onRegister, onUnregister, onHostCall, onCrash}) {
   const worker = new Worker(new URL(import.meta.url), {
     workerData: {pluginId, entryUrl, hostInfo, grantedCapabilities, settings},
     resourceLimits: {
@@ -390,6 +424,10 @@ export function spawnIsolatedPluginWorker({pluginId, entryUrl, hostInfo, granted
       } catch (err) {
         onLog?.("error", `注册 ${msg.kind} 失败：${err?.message || err}`);
       }
+    } else if (msg?.type === "unregister") {
+      try {
+        onUnregister?.(msg.kind, msg.spec);
+      } catch {}
     } else if (msg?.type === "driverEvent") {
       pending.get(msg.callId)?.onEvent?.(msg.event);
     } else if (msg?.type === "hostCall") {

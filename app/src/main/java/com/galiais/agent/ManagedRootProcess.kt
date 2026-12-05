@@ -83,7 +83,7 @@ class ManagedRootProcess(context: Context, script: File, arguments: List<String>
                 val killTree = if (usePgrp) {
                     "kill -TERM -- -$group 2>/dev/null || true; sleep 1; test -d /proc/$group && kill -KILL -- -$group 2>/dev/null || true;"
                 } else {
-                    "kill_tree() { local p=\"\$1\" s=\"\$2\" c; for f in /proc/[0-9]*/stat; do test -r \"\$f\" || continue; read -r pid _ _ ppid _ < \"\$f\" 2>/dev/null || continue; if test \"\$ppid\" = \"\$p\"; then kill_tree \"\$pid\" \"\$s\"; fi; done; kill -\"\$s\" \"\$p\" 2>/dev/null || true; }; kill_tree $group TERM; sleep 1; test -d /proc/$group && kill_tree $group KILL;"
+                    "kill_tree() { local p=\"\$1\" s=\"\$2\" _st _rest pid ppid; for f in /proc/[0-9]*/stat; do test -r \"\$f\" || continue; pid=\"\${f#/proc/}\"; pid=\"\${pid%/stat}\"; IFS= read -r _st < \"\$f\" 2>/dev/null || continue; _rest=\"\${_st##*) }\"; set -- \$_rest; ppid=\"\${2:-}\"; if test \"\$ppid\" = \"\$p\"; then kill_tree \"\$pid\" \"\$s\"; fi; done; kill -\"\$s\" \"\$p\" 2>/dev/null || true; }; kill_tree $group TERM; sleep 1; test -d /proc/$group && kill_tree $group KILL;"
                 }
                 val verify = "if test -d /proc/$group; then " +
                     "if /system/bin/tr '\\000' '\\n' < /proc/$group/environ 2>/dev/null | /system/bin/grep -qFx ${quote("GALIAIS_LAUNCH_ID=$key")}; then " +
@@ -125,7 +125,7 @@ class ManagedLocalProcess(context: Context, script: File, arguments: List<String
             put("GALIAIS_APP_CACHE", context.cacheDir.absolutePath)
             put("TMPDIR", context.cacheDir.absolutePath)
             put("GALIAIS_HOST_PAGE_SIZE", android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE).toString())
-            put("GALIAIS_NATIVE_LIB", context.applicationInfo.nativeLibraryDir)
+            put("GALIAIS_NATIVE_LIB", RuntimeCheckpoint.activeNativeDirectory(context, RUNTIME_MODE_PROOT).absolutePath)
             put("GALIAIS_RUNTIME_MODE", RUNTIME_MODE_PROOT)
             put("GALIAIS_LAUNCH_ID", key)
         }

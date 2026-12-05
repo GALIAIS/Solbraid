@@ -5,7 +5,13 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
@@ -56,6 +62,14 @@ class VmRuntimeService : Service() {
         private const val MAXIMUM_EVENT_BYTES = 16 * 1024 * 1024
         private const val GUEST_NODE = "/opt/galiais-codex/usr/lib/chatgpt/resources/node"
         private const val GUEST_MUX = "/opt/galiais-codex/android/guest-mux.mjs"
+        @Volatile private var activeInstance: VmRuntimeService? = null
+
+        /** 同进程内直接请求停止正在运行的运行服务，避免 Android 12+ 后台调用 startService() 抛出异常。 */
+        fun requestStopIfRunning(): Boolean {
+            val instance = activeInstance ?: return false
+            instance.main.post { instance.requestStop() }
+            return true
+        }
     }
 
     /** 同进程 LocalBinder 直接传递的结构化运行时事件包，避免每次事件都在主线程反复序列化与 JSONObject 重解析。 */
@@ -91,6 +105,7 @@ class VmRuntimeService : Service() {
     private val destroyed = AtomicBoolean(false)
     private val observers = CopyOnWriteArraySet<(RuntimePacket) -> Unit>()
     private val reloadingChannels = CopyOnWriteArraySet<String>()
+    private val recoveringChannels = CopyOnWriteArraySet<String>()
     private val events = ArrayDeque<RuntimePacket>()
     private val serverRequests = linkedMapOf<String, Pair<String, JSONObject>>()
     private var serverRequestBytes = 0
@@ -128,10 +143,121 @@ class VmRuntimeService : Service() {
         private set
     @Volatile var codexVersion: String? = null
         private set
+    private val lockSync = Any()
     private var wakeLock: PowerManager.WakeLock? = null
     private var turnWakeLock: PowerManager.WakeLock? = null
     private var turnWifiLock: WifiManager.WifiLock? = null
     @Volatile private var activeTurnRunning = false
+    @Volatile private var screenOff = false
+    private val hubAutoHealing = AtomicBoolean(false)
+    private var screenReceiverRegistered = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private fun acquireStartupWakeLock(tag: String) {
+        synchronized(lockSync) {
+            runCatching {
+                val wl = wakeLock ?: getSystemService(PowerManager::class.java)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, tag)
+                    ?.also { it.setReferenceCounted(false); wakeLock = it }
+                wl?.acquire(30 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseStartupWakeLock() {
+        synchronized(lockSync) {
+            runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
+            wakeLock = null
+        }
+    }
+
+    private fun releaseTurnLocks() {
+        synchronized(lockSync) {
+            runCatching { turnWakeLock?.let { if (it.isHeld) it.release() } }
+            turnWakeLock = null
+            runCatching { turnWifiLock?.let { if (it.isHeld) it.release() } }
+            turnWifiLock = null
+        }
+    }
+
+    private fun releaseAllPowerLocks() {
+        synchronized(lockSync) {
+            runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
+            wakeLock = null
+            runCatching { turnWakeLock?.let { if (it.isHeld) it.release() } }
+            turnWakeLock = null
+            runCatching { turnWifiLock?.let { if (it.isHeld) it.release() } }
+            turnWifiLock = null
+        }
+    }
+
+    private fun startForegroundSafely(text: String): Boolean =
+        runCatching { startForeground(NOTIFICATION, notification(text)) }.isSuccess
+    private val dnsSyncRunnable = Runnable {
+        if (destroyed.get() || state != "ready" || stopping.get()) return@Runnable
+        val mode = activeMode
+        kotlin.concurrent.thread(isDaemon = true, name = "solbraid-dns-sync") {
+            runCatching { LinuxRuntime(this@VmRuntimeService, mode).syncResolvConf(installControl) }
+        }
+    }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val isOff = when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> true
+                Intent.ACTION_SCREEN_ON -> false
+                else -> return
+            }
+            screenOff = isOff
+            broadcastPowerStateToMux()
+            if (isOff && !activeTurnRunning && state == "ready") {
+                // 熄屏且无活跃任务时强制确认所有 Android 唤醒锁与 Wi-Fi 锁已归零，允许 SoC 进入真深睡
+                releaseAllPowerLocks()
+            } else if (!isOff && state == "ready") {
+                main.removeCallbacks(dnsSyncRunnable)
+                main.postDelayed(dnsSyncRunnable, 1200L)
+            }
+        }
+    }
+
+    val isAndroidWakeLockHeld: Boolean
+        get() = synchronized(lockSync) { wakeLock?.isHeld == true || turnWakeLock?.isHeld == true }
+    val isWifiLockHeld: Boolean
+        get() = synchronized(lockSync) { turnWifiLock?.isHeld == true }
+
+    private fun broadcastPowerStateToMux() {
+        if (state != "ready" || stopping.get()) return
+        val payload = JSONObject()
+            .put("activeTurn", activeTurnRunning)
+            .put("screenOff", screenOff)
+        val targets = listOfNotNull(engine, claude, agentHub, gateway)
+        if (targets.isEmpty()) return
+        worker.execute {
+            targets.forEach { conn ->
+                runCatching { conn.notify("galiais/powerState", payload) }
+            }
+        }
+    }
+
+    private fun scheduleAsyncRootHardening(mode: String) {
+        if (mode != RUNTIME_MODE_ROOT || !settings.keepRuntimeOnExit) return
+        val applyPolicy = settings.chrootSystemHardening
+        val startGuard = settings.chrootPowerGuard
+        val disablePhantom = settings.chrootDisablePhantomKiller
+        kotlin.concurrent.thread(isDaemon = true, name = "solbraid-root-harden") {
+            runCatching {
+                if (applyPolicy) {
+                    RuntimeKeepAliveManager.applyRootSystemHardeningSync(
+                        context = this@VmRuntimeService,
+                        disablePhantomKiller = disablePhantom,
+                        startPowerGuard = startGuard,
+                    )
+                } else {
+                    if (startGuard) RuntimeKeepAliveManager.setRootPowerGuardSync(this@VmRuntimeService, true)
+                    RuntimeKeepAliveManager.hardenRunningDaemonsSync(this@VmRuntimeService)
+                }
+            }
+        }
+    }
     private var installControl = RunControl()
     private val processLock = Any()
     private data class QueuedSend(val lockId: String, var sent: Boolean = false)
@@ -144,8 +270,8 @@ class VmRuntimeService : Service() {
 
     private fun writeNativeLibMarker() {
         val partial = File(filesDir, "native-lib.path.part")
-        partial.writeText(applicationInfo.nativeLibraryDir + "\n", Charsets.UTF_8)
-        partial.renameTo(File(filesDir, "native-lib.path"))
+        partial.writeText(RuntimeCheckpoint.activeNativeDirectory(this, activeMode).absolutePath + "\n", Charsets.UTF_8)
+        check(partial.renameTo(File(filesDir, "native-lib.path"))) { "无法保存运行组件路径" }
     }
 
     private fun sendIdentity(params: JSONObject): Pair<String, String> {
@@ -174,20 +300,53 @@ class VmRuntimeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        activeInstance = this
         activeMode = settings.effectiveRuntimeMode
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "本地 Linux 运行环境", NotificationManager.IMPORTANCE_LOW))
+        screenOff = runCatching { getSystemService(PowerManager::class.java)?.isInteractive == false }.getOrDefault(false)
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenReceiver, filter, RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(screenReceiver, filter)
+            }
+            screenReceiverRegistered = true
+        }
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    main.removeCallbacks(dnsSyncRunnable)
+                    main.postDelayed(dnsSyncRunnable, 2000L)
+                }
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    main.removeCallbacks(dnsSyncRunnable)
+                    main.postDelayed(dnsSyncRunnable, 2000L)
+                }
+            }
+            cm?.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
     }
     override fun onBind(intent: Intent?): IBinder = LocalBinder()
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Android 12+ 要求 startForegroundService 启动后 5 秒内必须调用 startForeground()，避免任何提前返回触发 ForegroundServiceDidNotStartInTimeException
         val needsForeground = intent?.action in setOf(START, RESTART, MAINTAIN) || intent == null
         if (needsForeground) {
-            startForeground(NOTIFICATION, notification(if (busy) message else "正在准备本地运行环境"))
+            runCatching {
+                startForeground(NOTIFICATION, notification(if (busy) message else "正在准备本地运行环境"))
+            }
         }
+        val stickyMode = if (settings.keepRuntimeOnExit) START_STICKY else START_NOT_STICKY
         when (intent?.action) {
             STOP -> { requestStop(); return START_NOT_STICKY }
-            RESTART -> { requestRestart(intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode); return START_NOT_STICKY }
+            RESTART -> { requestRestart(intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode); return stickyMode }
             MAINTAIN -> { requestMaintenance(intent); return START_NOT_STICKY }
             APPROVE_REQ, DENY_REQ -> {
                 val eng = intent.getStringExtra(EXTRA_ENGINE)
@@ -200,6 +359,13 @@ class VmRuntimeService : Service() {
             }
         }
         if (intent == null) {
+            // 系统因低内存杀掉服务后由 START_STICKY 自动拉起：若开启后台保活且环境已安装，则立即无缝重连/恢复守护通道
+            val chosenMode = settings.runtimeMode ?: settings.effectiveRuntimeMode
+            val linux = LinuxRuntime(this, chosenMode)
+            if (settings.keepRuntimeOnExit && linux.ready && linux.vmProvisioned) {
+                if (!busy) beginRun(chosenMode)
+                return START_STICKY
+            }
             if (!busy) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -207,16 +373,23 @@ class VmRuntimeService : Service() {
             return START_NOT_STICKY
         }
         if (busy) {
-            return START_NOT_STICKY
+            return stickyMode
         }
         beginRun(intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode)
-        return START_NOT_STICKY
+        return stickyMode
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (busy && !maintaining) {
             if (!settings.keepRuntimeOnExit) stopRuntime()
-            else if (state == "ready") update("ready", "后台运行中，可从通知栏返回", progress = 1f)
+            else if (state == "ready") {
+                val bgText = if (activeMode == RUNTIME_MODE_ROOT) {
+                    "Root 系统级低耗能保活中（空闲深度休眠，可从通知栏返回）"
+                } else {
+                    "PRoot 前台低耗能保活中（可从通知栏返回）"
+                }
+                update("ready", bgText, progress = 1f)
+            }
         } else if (!busy) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
@@ -234,10 +407,13 @@ class VmRuntimeService : Service() {
         progress = 0.04f
         cancelled.set(false); stopping.set(false)
         installControl = RunControl()
-        startForeground(NOTIFICATION, notification(if (firstTimeSetup) "正在安装运行环境" else "正在准备本地运行环境"))
-        if (wakeLock?.isHeld != true) {
-            wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:runtime").apply { acquire(30 * 60 * 1000L) }
+        if (!startForegroundSafely(if (firstTimeSetup) "正在安装运行环境" else "正在准备本地运行环境")) {
+            busy = false
+            update("error", "系统当前限制在后台启动前台服务，请打开应用后重试", progress = null, step = 0, label = "")
+            stopSelf()
+            return
         }
+        acquireStartupWakeLock("GALIAIS:runtime")
         worker.execute {
             try { runtimeMain(mode) }
             catch (error: Exception) { if (!stopping.get()) fail(error.message ?: "无法启动本地运行环境") }
@@ -261,6 +437,7 @@ class VmRuntimeService : Service() {
                 try {
                     closeStartupConnections(mode, stopDaemons = false)
                     checkpoint.restore(File(filesDir, "vm-runtime")) { cancelled.get() }
+                    writeNativeLibMarker()
                     syncHotRuntimeScripts(mode)
                     if (daemonPresent(mode)) stopMuxDaemons(mode)
                     startRuntimeVersion(mode, checkpoint, true, restored = true)
@@ -283,6 +460,7 @@ class VmRuntimeService : Service() {
         claude?.close(); claude = null
         engine?.close(); engine = null
         gateway?.close(); gateway = null
+        recoveringChannels.clear()
         synchronized(serverRequests) { serverRequests.clear(); serverRequestBytes = 0 }
         reattached = false
         if (stopDaemons && daemonPresent(mode)) stopMuxDaemons(mode)
@@ -290,7 +468,7 @@ class VmRuntimeService : Service() {
 
     private fun startRuntimeVersion(mode: String, checkpoint: RuntimeCheckpoint, recovered: Boolean, restored: Boolean = false) {
         check(!cancelled.get()) { "启动已取消" }
-        writeNativeLibMarker()
+        if (!recovered) checkpoint.selectInstalledNative()
         if (mode == RUNTIME_MODE_PROOT) {
             check(LinuxRuntime.prootBinariesPresent(this)) { "安装包缺少内置 PRoot 用户态引擎（libproot.so）" }
         }
@@ -300,11 +478,12 @@ class VmRuntimeService : Service() {
             if (recovered) checkpoint.restore(File(filesDir, "vm-runtime")) { cancelled.get() }
             else copyRuntimeAssets()
         }
+        writeNativeLibMarker()
         val linux = LinuxRuntime(this, mode)
         linux.syncResolvConf(installControl)
         if (linux.ready && linux.vmProvisioned && (daemonPresent(mode) || linux.hasAnyMuxArtifacts())) {
             syncHotRuntimeScripts(mode)
-            if (daemonPresent(mode) && linux.daemonGenerationMatches(applicationInfo.nativeLibraryDir)) {
+            if (daemonPresent(mode) && linux.daemonGenerationMatches(RuntimeCheckpoint.activeNativeDirectory(this, mode).absolutePath)) {
                 reattached = true
                 update("starting-engine", "正在重新连接后台引擎", progress = 0.68f, step = 2, label = "连接引擎")
                 startEngine(mode, recovered = recovered)
@@ -339,7 +518,7 @@ class VmRuntimeService : Service() {
     }
     fun request(method: String, params: JSONObject? = null, engineName: String = "codex", timeoutMs: Long = 120_000): CompletableFuture<Any?> {
         check(state == "ready") { "引擎尚未连接，请先启动运行环境" }
-        check(engineName !in reloadingChannels) { "引擎正在重新加载，请稍后重试" }
+        check(engineName !in reloadingChannels && engineName !in recoveringChannels) { "引擎正在重新加载，请稍后重试" }
         return connection(engineName).request(method, params, timeoutMs)
     }
     fun respond(id: Any, result: Any?, engineName: String = "codex") {
@@ -363,6 +542,25 @@ class VmRuntimeService : Service() {
     }
     private fun engineEvent(engineName: String, event: JSONObject) {
         val method = event.optString("method")
+        if (method == "galiais/daemonRestarting") {
+            recoveringChannels.add(engineName)
+            synchronized(serverRequests) {
+                serverRequests.keys.filter { it.startsWith("$engineName:") }.toList().forEach { key ->
+                    serverRequests.remove(key)?.let { (_, data) ->
+                        serverRequestBytes = (serverRequestBytes - data.toString().length).coerceAtLeast(0)
+                    }
+                }
+            }
+        } else if (method == "galiais/daemonRecovered") {
+            val info = event.getJSONObject("params").getJSONObject("info")
+            synchronized(processLock) {
+                val merged = JSONObject(engineInfo ?: "{}")
+                merged.put(if (engineName == "agent-hub") "agentHub" else engineName, info)
+                engineInfo = merged.toString()
+                recoveringChannels.remove(engineName)
+            }
+            emit(snapshot())
+        }
         if (engineName in setOf("claude", "agent-hub") && method == "galiais/requestResolved") synchronized(serverRequests) {
             removeServerRequest(event.getJSONObject("params").get("id"), engineName)
         }
@@ -584,7 +782,7 @@ class VmRuntimeService : Service() {
      * 单引擎进程级热重载：仅重启 codex 或 claude 守护通道，完全保留运行中的本地终端 PTY、SSH、SFTP、Gateway 与 Agent Hub。
      * 若新版本启动握手失败，自动清除覆写配置并无缝回退至内置稳定版本。
      */
-    fun reloadSingleEngine(channel: String): CompletableFuture<JSONObject> {
+    fun reloadSingleEngine(channel: String, failRuntimeOnError: Boolean = true): CompletableFuture<JSONObject> {
         val future = CompletableFuture<JSONObject>()
         if (channel !in setOf("codex", "claude")) {
             future.completeExceptionally(IllegalArgumentException("仅支持 Codex 与 Claude Code 单引擎热重载"))
@@ -661,7 +859,7 @@ class VmRuntimeService : Service() {
                 }
 
                 if (channel == "codex") {
-                    codexVersion = info.optString("userAgent").substringAfter('/', "").substringBefore(' ').ifBlank { "0.171.0-alpha.13" }
+                    codexVersion = info.optString("userAgent").substringAfter('/', "").substringBefore(' ').ifBlank { BuildConfig.BUNDLED_CODEX_VERSION }
                 }
                 val merged = runCatching { JSONObject(engineInfo ?: "{}") }.getOrDefault(JSONObject())
                 merged.put(channel, info)
@@ -676,7 +874,7 @@ class VmRuntimeService : Service() {
                 )
             } catch (error: Exception) {
                 future.completeExceptionally(error)
-                if (!stopping.get()) {
+                if (failRuntimeOnError && !stopping.get()) {
                     fail("${if (channel == "codex") "Codex" else "Claude Code"} 热重载失败：${error.message}")
                 }
             } finally {
@@ -689,9 +887,9 @@ class VmRuntimeService : Service() {
     private val wakeLockRenewRunnable = object : Runnable {
         override fun run() {
             if (destroyed.get() || !activeTurnRunning || state != "ready") return
-            try {
-                turnWakeLock?.acquire(20 * 60 * 1000L)
-            } catch (_: Exception) {}
+            synchronized(lockSync) {
+                runCatching { turnWakeLock?.acquire(20 * 60 * 1000L) }
+            }
             main.postDelayed(this, 15 * 60 * 1000L)
         }
     }
@@ -703,34 +901,35 @@ class VmRuntimeService : Service() {
             activeTurnRunning = active
             main.removeCallbacks(wakeLockRenewRunnable)
             if (active && state == "ready") {
-                try {
-                    val wl = turnWakeLock ?: getSystemService(PowerManager::class.java)
-                        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:active-turn")
-                        .also { it.setReferenceCounted(false); turnWakeLock = it }
-                    // 单次租约 20 分钟并每 15 分钟自动续期，防止超长任务超过 25 分钟后掉锁被 Android Doze/netd 拦截（EPERM/EOF）
-                    wl.acquire(20 * 60 * 1000L)
-                    main.postDelayed(wakeLockRenewRunnable, 15 * 60 * 1000L)
-                } catch (_: Exception) {}
-                try {
-                    val wifi = turnWifiLock ?: applicationContext.getSystemService(WifiManager::class.java)?.let { wm ->
-                        val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                        } else {
-                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                        }
-                        wm.createWifiLock(lockMode, "GALIAIS:active-turn-wifi").also {
-                            it.setReferenceCounted(false)
-                            turnWifiLock = it
-                        }
+                synchronized(lockSync) {
+                    runCatching {
+                        val wl = turnWakeLock ?: getSystemService(PowerManager::class.java)
+                            ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:active-turn")
+                            ?.also { it.setReferenceCounted(false); turnWakeLock = it }
+                        // 单次租约 20 分钟并每 15 分钟自动续期，防止超长任务超过 25 分钟后掉锁被 Android Doze/netd 拦截（EPERM/EOF）
+                        wl?.acquire(20 * 60 * 1000L)
                     }
-                    if (wifi != null && !wifi.isHeld) wifi.acquire()
-                } catch (_: Exception) {}
-                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("Agent 任务执行中（后台网络保活）"))
+                    runCatching {
+                        val wifi = turnWifiLock ?: applicationContext.getSystemService(WifiManager::class.java)?.let { wm ->
+                            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            } else {
+                                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                            }
+                            wm.createWifiLock(lockMode, "GALIAIS:active-turn-wifi").also {
+                                it.setReferenceCounted(false)
+                                turnWifiLock = it
+                            }
+                        }
+                        if (wifi != null && !wifi.isHeld) wifi.acquire()
+                    }
+                }
+                main.postDelayed(wakeLockRenewRunnable, 15 * 60 * 1000L)
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("Agent 任务执行中（熄屏防休眠 + 网络保活）"))
+                broadcastPowerStateToMux()
             } else {
-                try { turnWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
-                turnWakeLock = null
-                try { turnWifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
-                turnWifiLock = null
+                releaseTurnLocks()
+                broadcastPowerStateToMux()
                 if (state == "ready") {
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(message))
                 }
@@ -778,7 +977,7 @@ class VmRuntimeService : Service() {
         update("starting-engine", "正在启动服务商网关", progress = if (firstTimeSetup) 0.80f else 0.72f, step = engStep, label = "连接引擎")
         val gatewayConnection = synchronized(processLock) {
             if (stopping.get()) return
-            CliRpcConnection(this, {}, { fail("协议网关：$it") },
+            CliRpcConnection(this, { engineEvent("gateway", it) }, { fail("协议网关：$it") },
                 if (proot) "launch-gateway-proot.sh" else "launch-gateway.sh", mode).also { gateway = it }
         }
         var connecting = "协议网关"
@@ -792,7 +991,7 @@ class VmRuntimeService : Service() {
                     if (proot) "launch-engine-proot.sh" else "launch-engine.sh", mode).also { engine = it }
             }
             val codexInfo = connection.start()
-            codexVersion = codexInfo.optString("userAgent").substringAfter('/', "").substringBefore(' ').ifBlank { "0.171.0-alpha.13" }
+            codexVersion = codexInfo.optString("userAgent").substringAfter('/', "").substringBefore(' ').ifBlank { BuildConfig.BUNDLED_CODEX_VERSION }
             val restoredSnapshot = WorkspaceArchive.restoreAfterVmResetIfNeeded(this, connection, mode)
             connecting = "Claude Code"
             update("starting-engine", "正在连接 Claude Code", progress = if (firstTimeSetup) 0.94f else 0.92f, step = engStep, label = "连接引擎")
@@ -815,15 +1014,20 @@ class VmRuntimeService : Service() {
             engineInfo = JSONObject().put("codex", codexInfo).put("claude", claudeInfo).put("gateway", gatewayInfo).put("agentHub", hubInfo).toString()
             if (!stopping.get()) {
                 // 启动与准备阶段完成，释放唤醒锁避免空闲后台 24/7 持续耗电
-                wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+                releaseStartupWakeLock()
                 val modeTag = if (proot) "免 Root" else "Root"
                 val readyText = when {
                     recovered -> "$modeTag 环境已就绪（安全模式）"
                     restoredSnapshot -> "$modeTag 环境已就绪，项目备份已恢复"
-                    reattached -> "已连接 $modeTag 环境的后台引擎"
+                    reattached -> "已重连 $modeTag 后台保活引擎"
+                    settings.keepRuntimeOnExit && !proot -> "Root 系统级低耗能保活中（空闲深度休眠）"
+                    settings.keepRuntimeOnExit -> "PRoot 前台低耗能保活中"
                     else -> "$modeTag 环境已就绪"
                 }
+                hubAutoHealing.set(false)
                 update("ready", readyText, progress = 1f, step = stepTotal, label = "已就绪")
+                broadcastPowerStateToMux()
+                scheduleAsyncRootHardening(mode)
             }
         } catch (error: Exception) {
             // 若因在线更新的 Codex/Claude 组件损坏导致启动失败，自动清理覆写标记回退内置稳定版本并立即自动重试，避免用户手动再点一次重试
@@ -847,7 +1051,6 @@ class VmRuntimeService : Service() {
         main.post {
             if (agentHub == null || stopping.get()) return@post
             agentHub = null
-            engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", JSONObject().put("error", reason)).toString() }
             synchronized(serverRequests) {
                 serverRequests.keys.filter { it.startsWith("agent-hub:") }.toList().forEach { key ->
                     serverRequests.remove(key)?.let { (_, data) ->
@@ -855,6 +1058,67 @@ class VmRuntimeService : Service() {
                     }
                 }
             }
+            // 保活模式下若 Agent Hub 意外闪断，自动执行一次有界静默重连（对接 guest-mux 自愈），无需用户手动重启环境
+            if (settings.keepRuntimeOnExit && state == "ready" && !maintaining && hubAutoHealing.compareAndSet(false, true)) {
+                val mode = activeMode
+                val proot = mode == RUNTIME_MODE_PROOT
+                update(state, "Agent 服务正在自动重连…", progress = progress)
+                worker.execute {
+                    try {
+                        Thread.sleep(1500L)
+                        if (stopping.get() || destroyed.get() || state != "ready") {
+                            hubAutoHealing.set(false)
+                            return@execute
+                        }
+                        val hubConnection = synchronized(processLock) {
+                            if (stopping.get() || destroyed.get()) {
+                                hubAutoHealing.set(false)
+                                return@execute
+                            }
+                            CliRpcConnection(
+                                this@VmRuntimeService,
+                                { engineEvent("agent-hub", it) },
+                                ::hubDisconnected,
+                                if (proot) "launch-agent-hub-proot.sh" else "launch-agent-hub.sh",
+                                mode,
+                            ).also { agentHub = it }
+                        }
+                        val info = hubConnection.start()
+                        if (stopping.get() || destroyed.get() || state != "ready") {
+                            synchronized(processLock) {
+                                if (agentHub === hubConnection) agentHub = null
+                            }
+                            runCatching { hubConnection.close() }
+                            hubAutoHealing.set(false)
+                            return@execute
+                        }
+                        main.post {
+                            if (!stopping.get() && !destroyed.get() && state == "ready" && agentHub === hubConnection) {
+                                engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", info).toString() }
+                                broadcastPowerStateToMux()
+                                scheduleAsyncRootHardening(mode)
+                                update("ready", if (proot) "PRoot 前台低耗能保活中（已自愈）" else "Root 系统级低耗能保活中（已自愈）", progress = 1f)
+                            } else {
+                                synchronized(processLock) {
+                                    if (agentHub === hubConnection) agentHub = null
+                                }
+                                worker.execute { runCatching { hubConnection.close() } }
+                            }
+                            hubAutoHealing.set(false)
+                        }
+                    } catch (_: Exception) {
+                        main.post {
+                            agentHub = null
+                            hubAutoHealing.set(false)
+                            engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", JSONObject().put("error", reason)).toString() }
+                            engineEvent("agent-hub", JSONObject().put("method", "hub/disconnected").put("params", JSONObject().put("message", reason)))
+                            update(state, "外部 Agent 服务已断开：$reason（可点击「重启环境」恢复）", progress = progress)
+                        }
+                    }
+                }
+                return@post
+            }
+            engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", JSONObject().put("error", reason)).toString() }
             engineEvent("agent-hub", JSONObject().put("method", "hub/disconnected").put("params", JSONObject().put("message", reason)))
             update(state, "外部 Agent 服务已断开：$reason（可点击「重启环境」恢复）", progress = progress)
         }
@@ -880,7 +1144,7 @@ class VmRuntimeService : Service() {
             pendingRestartMode = mode
             busy = true
             val stopText = if (otherMode in modesToStop) "正在停止旧环境并切换启动 $targetTag 模式" else "正在重启本地运行环境"
-            startForeground(NOTIFICATION, notification(stopText))
+            startForegroundSafely(stopText)
             update("stopping", stopText, progress = null)
             kotlin.concurrent.thread(name = "restart-detached-mux") {
                 val errors = mutableListOf<String>()
@@ -905,10 +1169,13 @@ class VmRuntimeService : Service() {
         if (daemonPresent(mode)) {
             if (!stopping.compareAndSet(false, true)) return
             busy = true
-            startForeground(NOTIFICATION, notification("正在停止后台引擎"))
+            startForegroundSafely("正在停止后台引擎")
             update("stopping", "正在停止后台引擎", progress = null)
             kotlin.concurrent.thread(name = "stop-detached-mux") {
                 val failure = try { stopMuxDaemons(mode); null } catch (error: Exception) { error.message }
+                if (mode == RUNTIME_MODE_ROOT) {
+                    runCatching { RuntimeKeepAliveManager.setRootPowerGuardSync(this, false) }
+                }
                 main.post {
                     busy = false
                     stopping.set(false)
@@ -938,11 +1205,15 @@ class VmRuntimeService : Service() {
             gateway = null
             claude = null
             engine = null; engineInfo = null; codexVersion = null
+            recoveringChannels.clear()
             synchronized(serverRequests) { serverRequests.clear(); serverRequestBytes = 0 }
             try { command?.close() } catch (cleanup: Exception) { record(cleanup) }
             command = null
             if (killDaemons && daemonPresent(mode)) {
                 try { stopMuxDaemons(mode) } catch (cleanup: Exception) { record(cleanup) }
+            }
+            if (killDaemons && mode == RUNTIME_MODE_ROOT) {
+                runCatching { RuntimeKeepAliveManager.setRootPowerGuardSync(this, false) }
             }
             if (destroyed.get()) { worker.shutdown() }
             main.post { finishStop(failure) }
@@ -967,11 +1238,8 @@ class VmRuntimeService : Service() {
             beginRun(restartMode)
             return
         }
-        wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
         main.removeCallbacks(wakeLockRenewRunnable)
-        turnWakeLock?.let { if (it.isHeld) it.release() }; turnWakeLock = null
-        try { turnWifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
-        turnWifiLock = null
+        releaseAllPowerLocks()
         activeTurnRunning = false
         update(if (finalFailure == null) "stopped" else "error", finalFailure ?: "运行环境已停止", progress = null, step = 0, label = "")
         stopForeground(if (finalFailure == null) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
@@ -998,7 +1266,11 @@ class VmRuntimeService : Service() {
                 return
             }
         }
-        startForeground(NOTIFICATION, notification("正在准备维护本地运行环境"))
+        if (!startForegroundSafely("正在准备维护本地运行环境")) {
+            update(state, "系统当前限制在后台启动维护服务，请打开应用后重试", progress = progress)
+            if (!busy) stopSelf()
+            return
+        }
         if (operation == OP_RESTORE_LEGACY) {
             val connection = engine ?: return
             val mode = activeMode
@@ -1050,10 +1322,13 @@ class VmRuntimeService : Service() {
         val mode = intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode
         activeMode = mode
         busy = true; maintaining = true; firstTimeSetup = false
-        startForeground(NOTIFICATION, notification("正在维护本地运行环境"))
-        if (wakeLock?.isHeld != true) {
-            wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:maintenance").apply { acquire(30 * 60 * 1000L) }
+        if (!startForegroundSafely("正在维护本地运行环境")) {
+            maintaining = false; busy = false
+            update("error", "系统当前限制在后台启动维护服务，请打开应用后重试", progress = null, step = 0, label = "")
+            stopSelf()
+            return
         }
+        acquireStartupWakeLock("GALIAIS:maintenance")
         update("maintenance", if (operation == OP_RESET_VM) "正在重置工作区与会话记录" else "正在删除本地 Linux 环境", progress = null)
         worker.execute {
             var failure: String? = null
@@ -1081,7 +1356,7 @@ class VmRuntimeService : Service() {
                     beginRun(mode)
                     return@post
                 }
-                wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+                releaseStartupWakeLock()
                 val done = if (operation == OP_RESET_VM) "工作区与会话已重置，下次启动将恢复项目备份" else
                     "运行环境已删除，下次启动时将重新安装"
                 update(if (failure == null) "stopped" else "error", failure ?: done, progress = null, step = 0, label = "")
@@ -1113,11 +1388,18 @@ class VmRuntimeService : Service() {
     }
     override fun onDestroy() {
         destroyed.set(true)
-        wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+        if (activeInstance === this) activeInstance = null
+        main.removeCallbacks(dnsSyncRunnable)
+        if (screenReceiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            screenReceiverRegistered = false
+        }
+        networkCallback?.let { cb ->
+            runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+        }
+        networkCallback = null
         main.removeCallbacks(wakeLockRenewRunnable)
-        turnWakeLock?.let { if (it.isHeld) it.release() }; turnWakeLock = null
-        try { turnWifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
-        turnWifiLock = null
+        releaseAllPowerLocks()
         activeTurnRunning = false
         if (busy && !stopping.get() && !maintaining) stopRuntime("运行服务已结束，任务未自动重试", killDaemons = !settings.keepRuntimeOnExit)
         else if (!busy) { worker.shutdown() }
@@ -1131,7 +1413,7 @@ class VmRuntimeActionReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: android.content.Context, intent: Intent?) {
         val app = context.applicationContext as? GaliaisApplication ?: return
         when (intent?.action) {
-            VmRuntimeService.STOP -> app.runtime.stop()
+            VmRuntimeService.STOP -> if (!VmRuntimeService.requestStopIfRunning()) app.runtime.stop()
             VmRuntimeService.APPROVE_REQ, VmRuntimeService.DENY_REQ -> {
                 val eng = intent.getStringExtra(VmRuntimeService.EXTRA_ENGINE)
                 val reqId = intent.getStringExtra(VmRuntimeService.EXTRA_REQ_ID)

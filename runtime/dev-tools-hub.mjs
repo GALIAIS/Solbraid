@@ -71,10 +71,18 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
       await ensureSshKey();
     }
 
-    const child = spawn("/usr/bin/git", args, {cwd: home, env, stdio: ["ignore", "pipe", "pipe"]});
+    const child = spawn("/usr/bin/git", args, {cwd: home, env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"]});
     clones.add(child);
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGTERM"); }, 5 * 60 * 1000);
+    const stopClone = () => {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
+        else child.kill("SIGTERM");
+      } catch {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    };
+    const timer = setTimeout(() => { timedOut = true; stopClone(); }, 5 * 60 * 1000);
     const forward = (stream) => {
       const rl = createInterface({input: stream, crlfDelay: Infinity});
       rl.on("line", line => notify("git/cloneLog", {line: line.replace(/\r/g, " ").slice(0, 400)}));
@@ -135,30 +143,41 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
     tcpConns.set(connId, sock);
     const MAX_CHUNK = 32 * 1024;
     let pumping = false;
+    let socketEnded = false;
+    let aborted = false;
     const queue = [];
+    const emitClosedIfDone = () => {
+      if (!socketEnded) return;
+      if (queue.length > 0 && !aborted) return;
+      if (tcpConns.delete(connId)) notify("tcp/closed", {connId});
+    };
     const flushQueue = () => {
       if (pumping) return;
       pumping = true;
       const step = () => {
-        if (!tcpConns.has(connId) || sock.destroyed) { queue.length = 0; pumping = false; return; }
+        if (!tcpConns.has(connId) || aborted) { queue.length = 0; pumping = false; emitClosedIfDone(); return; }
         if (queue.length === 0) {
           pumping = false;
-          if (sock.isPaused()) sock.resume();
+          if (!socketEnded && !sock.destroyed && sock.isPaused()) sock.resume();
+          emitClosedIfDone();
           return;
         }
         const slice = queue.shift();
         try {
           notify("tcp/data", {connId, dataBase64: slice.toString("base64")});
         } catch {
+          aborted = true;
           sock.destroy();
           queue.length = 0;
           pumping = false;
+          emitClosedIfDone();
           return;
         }
         if (queue.length > 0) setImmediate(step);
         else {
           pumping = false;
-          if (sock.isPaused()) sock.resume();
+          if (!socketEnded && !sock.destroyed && sock.isPaused()) sock.resume();
+          emitClosedIfDone();
         }
       };
       step();
@@ -170,12 +189,17 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
       if (queue.length >= 4) sock.pause();
       flushQueue();
     });
-    const finish = () => {
+    sock.once("error", () => {
+      aborted = true;
+      socketEnded = true;
       queue.length = 0;
-      if (tcpConns.delete(connId)) notify("tcp/closed", {connId});
-    };
-    sock.once("close", finish);
-    sock.once("error", finish);
+      emitClosedIfDone();
+    });
+    sock.once("close", () => {
+      socketEnded = true;
+      if (queue.length === 0 || aborted) emitClosedIfDone();
+      else flushQueue();
+    });
     return {ok: true};
   }
 
@@ -310,7 +334,14 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
   async function closeAll() {
     for (const s of tcpConns.values()) { try { s.destroy(); } catch {} }
     tcpConns.clear();
-    for (const child of clones) child.kill("SIGTERM");
+    for (const child of clones) {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
+        else child.kill("SIGTERM");
+      } catch {
+        try { child.kill("SIGTERM"); } catch {}
+      }
+    }
     clones.clear();
     await terminals.closeAll();
   }

@@ -45,9 +45,26 @@ release_update_lock() {
     rmdir "$LOCK_DIR" 2>/dev/null || true
 }
 
+now_sec() {
+    date +%s
+}
+
 now_ms() {
-    s=$(date +%s)
+    s=$(now_sec)
     printf '%s000' "$s"
+}
+
+ms_to_sec() {
+    val="${1:-0}"
+    case "$val" in
+        ''|*[!0-9]*) printf '0' ;;
+        ????*) printf '%s' "${val%???}" ;;
+        *) printf '0' ;;
+    esac
+}
+
+json_escape() {
+    printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 write_status() {
@@ -143,7 +160,8 @@ do_apply() {
     chmod 600 "$CANDIDATE_APK.tmp" 2>/dev/null || true
     mv -f "$CANDIDATE_APK.tmp" "$CANDIDATE_APK"
 
-    marker_ts=$(now_ms)
+    marker_sec=$(now_sec)
+    marker_ts="${marker_sec}000"
     rm -f "$HEARTBEAT_FILE" 2>/dev/null || true
     write_status "installing" "false" "false" "正在安装新版本 APK（markerTs=$marker_ts）"
 
@@ -163,8 +181,9 @@ do_apply() {
     elapsed=0
     while [ "$elapsed" -lt "$TIMEOUT_SEC" ]; do
         hb_ts=$(read_heartbeat_ts)
+        hb_sec=$(ms_to_sec "$hb_ts")
         app_pid=$(pidof "$PKG" 2>/dev/null || true)
-        if [ -n "$app_pid" ] && [ "$hb_ts" -ge "$marker_ts" ]; then
+        if [ -n "$app_pid" ] && [ "$hb_sec" -ge "$marker_sec" ]; then
             log_line "Healthy heartbeat verified! pid=$app_pid hb_ts=$hb_ts marker_ts=$marker_ts elapsed=${elapsed}s"
             write_status "healthy" "true" "false" "新版本启动健康检查通过（pid=$app_pid，耗时 ${elapsed}s）"
             exit 0
@@ -233,7 +252,7 @@ case "$cmd" in
         [ ! -d "$LOCK_DIR" ] || printf '%s\n' "$worker_pid" > "$LOCK_DIR/pid"
         trap - EXIT
         printf '{"ok":true,"spawned":true,"watchdogEnabled":%s,"timeoutSec":%s,"apk":"%s","statusFile":"%s","logFile":"%s"}\n' \
-            "$([ "$sub_flag" = "--apply" ] && echo true || echo false)" "$TIMEOUT_SEC" "$apk" "$STATUS_FILE" "$LOG_FILE"
+            "$([ "$sub_flag" = "--apply" ] && echo true || echo false)" "$TIMEOUT_SEC" "$(json_escape "$apk")" "$(json_escape "$STATUS_FILE")" "$(json_escape "$LOG_FILE")"
         ;;
     --apply)
         [ "${SOLBRAID_UPDATE_LOCK_HELD:-}" = 1 ] || acquire_update_lock || exit 1
@@ -261,7 +280,7 @@ case "$cmd" in
         worker_pid=$!
         [ ! -d "$LOCK_DIR" ] || printf '%s\n' "$worker_pid" > "$LOCK_DIR/pid"
         trap - EXIT
-        printf '{"ok":true,"spawned":true,"rollback":true,"backupApk":"%s","statusFile":"%s","logFile":"%s"}\n' "$BACKUP_APK" "$STATUS_FILE" "$LOG_FILE"
+        printf '{"ok":true,"spawned":true,"rollback":true,"backupApk":"%s","statusFile":"%s","logFile":"%s"}\n' "$(json_escape "$BACKUP_APK")" "$(json_escape "$STATUS_FILE")" "$(json_escape "$LOG_FILE")"
         ;;
     --rollback)
         [ "${SOLBRAID_UPDATE_LOCK_HELD:-}" = 1 ] || acquire_update_lock || exit 1

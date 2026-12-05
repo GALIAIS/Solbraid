@@ -34,7 +34,7 @@ function runEngine(executable, args, stdio) {
     "-o","ClearAllForwardings=yes","-p",String(config.sshPort),"--","agent@127.0.0.1",command],{stdio});
 }
 function runCodex(args, stdio = "inherit") {return runEngine("/opt/galiais-codex/usr/lib/chatgpt/resources/codex",args,stdio);}
-function runClaude(args, stdio = "inherit") {return runEngine("/opt/galiais-codex/claude/2.1.323/claude",args,stdio);}
+function runClaude(args, stdio = "inherit") {return runEngine("/opt/galiais-codex/claude/current/claude",args,stdio);}
 module.exports = {directory,load,trust,runCodex,runClaude};
 if (require.main === module) {
   const [mode,...args] = process.argv.slice(2);

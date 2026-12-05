@@ -142,11 +142,11 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
             534451850,
         )
         private val codexArm64 = RuntimeArtifact(
-            "codex-0.171.0-alpha.13-linux-arm64.tgz",
-            "https://registry.npmmirror.com/@openai/codex/-/codex-0.171.0-alpha.13-linux-arm64.tgz",
-            "df5223a9d613ae90f3dc51aab80b55360bd3abfb2d231b02db809cf451adc493",
-            176529966,
-            fallbackUrls = listOf("https://registry.npmjs.org/@openai/codex/-/codex-0.171.0-alpha.13-linux-arm64.tgz"),
+            "codex-0.174.0-linux-arm64.tgz",
+            "https://registry.npmmirror.com/@openai/codex/-/codex-0.174.0-linux-arm64.tgz",
+            "f31e3687226ad881b746dae00d8398c00883c694c69b5f8672bcf1ef0534b4f2",
+            155233583,
+            fallbackUrls = listOf("https://registry.npmjs.org/@openai/codex/-/codex-0.174.0-linux-arm64.tgz"),
         )
         val nodeArm64 = RuntimeArtifact(
             "node-v22.14.0-linux-arm64.tar.gz",
@@ -156,16 +156,16 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
             fallbackUrls = listOf("https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-arm64.tar.gz"),
         )
         private val claudeAmd64 = RuntimeArtifact(
-            "claude-code-2.1.328-linux-x64",
-            "https://downloads.claude.ai/claude-code-releases/2.1.328/linux-x64/claude",
-            "a982d38030b97e750848add2cbb2df6d9a70d5544a22ca9b216a349ba25865e8",
-            373019152,
+            "claude-code-2.1.336-linux-x64",
+            "https://downloads.claude.ai/claude-code-releases/2.1.336/linux-x64/claude",
+            "5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da",
+            425918952,
         )
         private val claudeArm64 = RuntimeArtifact(
-            "claude-code-2.1.328-linux-arm64",
-            "https://downloads.claude.ai/claude-code-releases/2.1.328/linux-arm64/claude",
-            "307f8bada27b37db7553fac75e86004e3dbff5a931ffc611b54fe710ce1eb521",
-            371844536,
+            "claude-code-2.1.336-linux-arm64",
+            "https://downloads.claude.ai/claude-code-releases/2.1.336/linux-arm64/claude",
+            "5b207a0c4799f8bc968e43015ea783449df6467bd5b4e44b565d199afaad1267",
+            408675840,
         )
         private val imageAmd64 = RuntimeArtifact(
             "ubuntu-24.04-minimal-cloudimg-amd64-20261105.img",

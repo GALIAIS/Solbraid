@@ -521,10 +521,12 @@ export class AgyHiddenModelRouter {
       const headers = {...req.headers};
       headers.host = upstreamUrl.host;
       headers["content-length"] = String(outBody.length);
-      delete headers[" connection"];
+      delete headers["connection"];
+      delete headers["transfer-encoding"];
       headers["connection"] = "keep-alive";
 
       const startedAt = Date.now();
+      let activeUpRes = null;
       const upReq = https.request(
         {
           protocol: upstreamUrl.protocol,
@@ -537,35 +539,35 @@ export class AgyHiddenModelRouter {
           timeout: 600000,
         },
         (upRes) => {
+          activeUpRes = upRes;
           if (isCatalog && cfg.injectCatalog && upRes.statusCode === 200 && !upRes.headers["content-encoding"]) {
             const resChunks = [];
             upRes.on("data", (c) => resChunks.push(c));
             upRes.on("end", () => {
+              if (res.writableEnded || res.destroyed) return;
               const patched = this._injectHiddenModelsIntoCatalog(Buffer.concat(resChunks));
               const resHeaders = {...upRes.headers, "content-length": String(patched.length)};
+              delete resHeaders["transfer-encoding"];
               res.writeHead(upRes.statusCode || 200, resHeaders);
               res.end(patched);
+            });
+            upRes.on("error", () => {
+              if (!res.writableEnded && !res.destroyed) res.end();
             });
             return;
           }
 
-          res.writeHead(upRes.statusCode || 200, upRes.headers);
-          let heartbeat = null;
-          if (isStream && (upRes.statusCode || 200) === 200) {
-            const hbMs = Math.max(8000, Number(cfg.sseHeartbeatMs) || 15000);
-            heartbeat = setInterval(() => {
-              if (!res.writableEnded && !res.destroyed) {
-                try { res.write(": keepalive\n\n"); } catch {}
-              }
-            }, hbMs);
+          if (isStream) {
+            // 使用传输层 TCP Keep-Alive 防止假断，绝不向 SSE 正文注入 `: keepalive` 破坏流式帧边界
+            try { res.socket?.setKeepAlive?.(true, 15000); } catch {}
           }
+          res.writeHead(upRes.statusCode || 200, upRes.headers);
 
           upRes.on("data", (chunk) => {
-            if (!res.writableEnded) res.write(chunk);
+            if (!res.writableEnded && !res.destroyed) res.write(chunk);
           });
           upRes.on("end", () => {
-            if (heartbeat) clearInterval(heartbeat);
-            if (!res.writableEnded) res.end();
+            if (!res.writableEnded && !res.destroyed) res.end();
             if (isGenerate) {
               const entry = {
                 timestamp: new Date().toISOString(),
@@ -583,17 +585,28 @@ export class AgyHiddenModelRouter {
             }
           });
           upRes.on("error", () => {
-            if (heartbeat) clearInterval(heartbeat);
-            if (!res.writableEnded) res.end();
+            if (!res.writableEnded && !res.destroyed) res.end();
           });
         },
       );
 
+      const abortUpstream = () => {
+        if (!res.writableEnded) {
+          try { upReq.destroy(); } catch {}
+          try { activeUpRes?.destroy?.(); } catch {}
+        }
+      };
+      res.once("close", abortUpstream);
+      req.once("aborted", abortUpstream);
+
+      upReq.on("timeout", () => {
+        upReq.destroy(new Error("Upstream request timeout"));
+      });
       upReq.on("error", (err) => {
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.destroyed) {
           res.writeHead(502, {"content-type": "application/json"});
         }
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !res.destroyed) {
           res.end(JSON.stringify({error: {message: `Hidden Router upstream error: ${err.message}`}}));
         }
       });

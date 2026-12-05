@@ -7,7 +7,7 @@ import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {setTimeout as delay} from "node:timers/promises";
-import {AcpDriver, AcpStreamStallError, computeStallTimeoutMs} from "../runtime/acp-driver.mjs";
+import {AcpDriver, AcpStreamStallError, computeStallTimeoutMs, extractStepUpdateDelta, parseAgyInternalRetryLine} from "../runtime/acp-driver.mjs";
 import {CliBridgeDriver} from "../runtime/cli-bridge-driver.mjs";
 import {agyFailureMessage, agyToolDetails} from "../runtime/tool-details.mjs";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
@@ -447,7 +447,7 @@ async function testAgyTimeouts(fixtureHome) {
     fs, path, process, HOME: fixtureHome, spawn, createInterface, clearTimeout, setInterval, clearInterval,
     // Accelerate a regressed 20-minute wall timer without changing stream or stall timing.
     setTimeout: (fn, ms, ...args) => { timers.push(ms); return setTimeout(fn, ms >= 20 * 60 * 1000 ? 160 : ms, ...args); },
-    AcpStreamStallError, computeStallTimeoutMs, agyFailureMessage, agyToolDetails, agyModelOptions, parsePlanSteps,
+    AcpStreamStallError, computeStallTimeoutMs, extractStepUpdateDelta, parseAgyInternalRetryLine, agyFailureMessage, agyToolDetails, agyModelOptions, parsePlanSteps,
     resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
   });
   const binary = path.join(fixtureHome, "agy-long-turn");

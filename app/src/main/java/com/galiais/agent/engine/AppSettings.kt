@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -17,6 +19,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+@Immutable
 data class SettingsState(
     val codexProviderId: String? = null,
     val codexModel: String? = null,
@@ -98,6 +101,14 @@ data class SettingsState(
     val runtimeMode: String? = null,
     val autoStartRuntime: Boolean = true,
     val keepRuntimeOnExit: Boolean = true,
+    /** Root chroot 自动系统级加固（cgroup 逃逸、oom_score_adj=-500、Doze/Netpolicy/AppOps 白名单）。 */
+    val chrootSystemHardening: Boolean = true,
+    /** Root chroot 事件驱动低耗能守卫（空闲零唤醒深睡，杀后台熄屏跑任务时按需接管内核 WakeLock 并限时释放）。 */
+    val chrootPowerGuard: Boolean = true,
+    /** 可选解除 Android 12+ 幻影进程 32 个上限（Root/Shizuku 生效，可随时一键恢复默认）。 */
+    val chrootDisablePhantomKiller: Boolean = false,
+    /** 可选开机自恢复/预热运行环境（Root 支持 Magisk/KernelSU/APatch service.d，PRoot 支持开机拉起或通知唤醒）。 */
+    val bootAutoStartRuntime: Boolean = false,
     /** 虚拟机内存档位（MiB）：支持 2048 / 3072 / 4096 / 6144。 */
     val vmMemoryMiB: Int = 4096,
     /** 完整外观主题配置（设计语言、配色、7 维外观组合、字号、代码配色等）。 */
@@ -199,6 +210,7 @@ const val CN_NPM_MIRROR = "https://registry.npmmirror.com"
 const val CN_PYPI_MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple"
 
 /** Agent 与扩展共用的下载网络配置。 */
+@Immutable
 data class DownloadNetworkConfig(
     /** official 沿用工具原有来源配置，cn_mirror 显式使用国内镜像。 */
     val mirrorPreset: String = "official",
@@ -281,6 +293,7 @@ data class DownloadNetworkConfig(
 }
 
 /** 本机纯本地 ARM64 APK 自迭代闭环配置：默认关闭，所有权限护栏、工具链目录、构建与看门狗参数均可在设置完全自由配置。 */
+@Immutable
 data class SelfBuildConfig(
     val enabled: Boolean = false,
     val allowAgentBuild: Boolean = false,
@@ -407,6 +420,7 @@ fun detectSystemProxy(context: Context): String? {
 }
 
 /** Super-Agent 按角色路由的引擎、服务商、模型与推理强度（不污染单聊默认设置）。 */
+@Immutable
 data class RoleRouteConfig(
     val engineId: String,
     val providerId: String? = null,
@@ -453,6 +467,16 @@ val ANTIGRAVITY_EFFORTS = setOf("low", "medium", "high", "xhigh", "max")
 class AppSettings(context: Context) {
     private val prefs = context.getSharedPreferences("galiais-settings", Context.MODE_PRIVATE)
     private val providerKeyCountCache = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val parsedJsonCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, Any>>()
+
+    @Suppress("UNCHECKED_CAST")
+    private inline fun <T : Any> memoizedParse(cacheKey: String, rawKey: String?, parse: () -> T): T {
+        val hit = parsedJsonCache[cacheKey]
+        if (hit != null && hit.first == rawKey) return hit.second as T
+        val value = parse()
+        parsedJsonCache[cacheKey] = rawKey to value
+        return value
+    }
     private val stateFlow = MutableStateFlow(run {
         if (prefs.contains("codex.sandbox")) {
             // 旧“只读”选项实际使用严格审批，迁移时保留该行为。
@@ -494,41 +518,51 @@ class AppSettings(context: Context) {
 
     private fun loadRoutingGroups(): List<RoutingGroup> {
         val raw = prefs.getString("providers.routingGroups", null) ?: return emptyList()
-        return try {
-            JSONArray(raw).objects().mapNotNull { runCatching { RoutingGroup.fromJson(it) }.getOrNull() }
-        } catch (_: Exception) { emptyList() }
+        return memoizedParse("providers.routingGroups", raw) {
+            try {
+                JSONArray(raw).objects().mapNotNull { runCatching { RoutingGroup.fromJson(it) }.getOrNull() }
+            } catch (_: Exception) { emptyList() }
+        }
     }
 
     private fun loadCustomAgents(): List<AgentManifest> {
         val raw = prefs.getString("agents.custom", null) ?: return emptyList()
-        return try {
-            JSONArray(raw).objects().mapNotNull { runCatching { AgentManifest.fromJson(it) }.getOrNull() }
-        } catch (_: Exception) { emptyList() }
+        return memoizedParse("agents.custom", raw) {
+            try {
+                JSONArray(raw).objects().mapNotNull { runCatching { AgentManifest.fromJson(it) }.getOrNull() }
+            } catch (_: Exception) { emptyList() }
+        }
     }
 
     private fun loadCustomThemes(): List<CustomThemeSlot> {
         val raw = prefs.getString("ui.customThemes", null) ?: return emptyList()
-        return try {
-            JSONArray(raw).objects().mapNotNull { runCatching { CustomThemeSlot.fromJson(it) }.getOrNull() }
-        } catch (_: Exception) { emptyList() }
+        return memoizedParse("ui.customThemes", raw) {
+            try {
+                JSONArray(raw).objects().mapNotNull { runCatching { CustomThemeSlot.fromJson(it) }.getOrNull() }
+            } catch (_: Exception) { emptyList() }
+        }
     }
 
     private fun loadStringMap(key: String): Map<String, String> {
         val raw = prefs.getString(key, null) ?: return emptyMap()
-        return try {
-            val obj = JSONObject(raw)
-            buildMap { obj.keys().forEach { k -> obj.str(k)?.let { put(k, it) } } }
-        } catch (_: Exception) { emptyMap() }
+        return memoizedParse("strMap:$key", raw) {
+            try {
+                val obj = JSONObject(raw)
+                buildMap { obj.keys().forEach { k -> obj.str(k)?.let { put(k, it) } } }
+            } catch (_: Exception) { emptyMap() }
+        }
     }
 
     private fun loadProjects(defaultCwd: String): List<String> {
         val raw = prefs.getString("projects.list", null)
-        val parsed = if (raw.isNullOrBlank()) emptyList() else try {
-            val arr = JSONArray(raw)
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optString(i).trim().trimEnd('/').ifEmpty { "/" }.takeIf { it.startsWith("/") }
-            }
-        } catch (_: Exception) { emptyList() }
+        val parsed = if (raw.isNullOrBlank()) emptyList() else memoizedParse("projects.list", raw) {
+            try {
+                val arr = JSONArray(raw)
+                (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i).trim().trimEnd('/').ifEmpty { "/" }.takeIf { it.startsWith("/") }
+                }
+            } catch (_: Exception) { emptyList() }
+        }
         val normalizedDefault = defaultCwd.trim().trimEnd('/').ifEmpty { "/" }
         return (parsed + normalizedDefault).distinct()
     }
@@ -609,17 +643,31 @@ class AppSettings(context: Context) {
             runtimeMode = prefs.getString("runtime.mode", null)?.takeIf { it == RUNTIME_MODE_ROOT || it == RUNTIME_MODE_PROOT },
             autoStartRuntime = prefs.getBoolean("runtime.autoStart", true),
             keepRuntimeOnExit = prefs.getBoolean("runtime.keepOnExit", true),
+            chrootSystemHardening = prefs.getBoolean("runtime.chrootSystemHardening", true),
+            chrootPowerGuard = prefs.getBoolean("runtime.chrootPowerGuard", true),
+            chrootDisablePhantomKiller = prefs.getBoolean("runtime.chrootDisablePhantomKiller", false),
+            bootAutoStartRuntime = prefs.getBoolean("runtime.bootAutoStart", false),
             vmMemoryMiB = prefs.getInt("vm.memoryMiB", 4096).takeIf { it in setOf(2048, 3072, 4096, 6144) } ?: 4096,
-            theme = ThemeConfig.fromJson(prefs.getString("ui.theme", null), prefs.getString("ui.themeMode", null)),
+            theme = run {
+                val rawTheme = prefs.getString("ui.theme", null)
+                val rawMode = prefs.getString("ui.themeMode", null)
+                memoizedParse("ui.theme", "$rawTheme\u0000$rawMode") { ThemeConfig.fromJson(rawTheme, rawMode) }
+            },
             customThemes = loadCustomThemes(),
             customAgents = customAgents,
             agentProviders = loadStringMap("agents.providers").filterValues { it in ids },
             agentModels = loadStringMap("agents.models"),
             maxParallelWorkers = prefs.getInt("superagent.maxWorkers", 2).coerceIn(1, 3),
             roleRoutes = loadRoleRoutes(ids),
-            downloadNetwork = DownloadNetworkConfig.fromJson(prefs.getString("runtime.downloadNetwork", null)),
-            selfBuild = SelfBuildConfig.fromJson(prefs.getString(SELF_BUILD_CONFIG_KEY, null)),
-            mobileUse = MobileUseConfig.fromJson(prefs.getString(MOBILE_USE_CONFIG_KEY, null)),
+            downloadNetwork = prefs.getString("runtime.downloadNetwork", null).let { raw ->
+                memoizedParse("runtime.downloadNetwork", raw) { DownloadNetworkConfig.fromJson(raw) }
+            },
+            selfBuild = prefs.getString(SELF_BUILD_CONFIG_KEY, null).let { raw ->
+                memoizedParse(SELF_BUILD_CONFIG_KEY, raw) { SelfBuildConfig.fromJson(raw) }
+            },
+            mobileUse = prefs.getString(MOBILE_USE_CONFIG_KEY, null).let { raw ->
+                memoizedParse(MOBILE_USE_CONFIG_KEY, raw) { MobileUseConfig.fromJson(raw) }
+            },
         )
     }
 
@@ -639,18 +687,21 @@ class AppSettings(context: Context) {
     }
 
     private fun loadRoleRoutes(validProviderIds: Set<String>): Map<String, RoleRouteConfig> {
-        val defaults = RoleRouteConfig.defaults().toMutableMap()
-        val raw = prefs.getString("superagent.roleRoutes", null) ?: return defaults
-        try {
-            val obj = JSONObject(raw)
-            obj.keys().forEach { role ->
-                val item = obj.optJSONObject(role) ?: return@forEach
-                val parsed = RoleRouteConfig.fromJson(item, defaults[role]?.engineId ?: "codex")
-                if (AgentCatalog.find(parsed.engineId) == null) return@forEach
-                defaults[role] = parsed.copy(providerId = parsed.providerId?.takeIf { it.isEmpty() || it in validProviderIds })
-            }
-        } catch (_: Exception) {}
-        return defaults
+        val raw = prefs.getString("superagent.roleRoutes", null) ?: return RoleRouteConfig.defaults()
+        val cacheKey = "$raw\u0000${validProviderIds.sorted().joinToString(",")}"
+        return memoizedParse("superagent.roleRoutes", cacheKey) {
+            val defaults = RoleRouteConfig.defaults().toMutableMap()
+            try {
+                val obj = JSONObject(raw)
+                obj.keys().forEach { role ->
+                    val item = obj.optJSONObject(role) ?: return@forEach
+                    val parsed = RoleRouteConfig.fromJson(item, defaults[role]?.engineId ?: "codex")
+                    if (AgentCatalog.find(parsed.engineId) == null) return@forEach
+                    defaults[role] = parsed.copy(providerId = parsed.providerId?.takeIf { it.isEmpty() || it in validProviderIds })
+                }
+            } catch (_: Exception) {}
+            defaults
+        }
     }
 
     fun setMaxParallelWorkers(count: Int) = edit { putInt("superagent.maxWorkers", count.coerceIn(1, 3)) }
@@ -894,6 +945,10 @@ class AppSettings(context: Context) {
     }
     fun setAutoStartRuntime(value: Boolean) = edit { putBoolean("runtime.autoStart", value) }
     fun setKeepRuntimeOnExit(value: Boolean) = edit { putBoolean("runtime.keepOnExit", value) }
+    fun setChrootSystemHardening(value: Boolean) = edit { putBoolean("runtime.chrootSystemHardening", value) }
+    fun setChrootPowerGuard(value: Boolean) = edit { putBoolean("runtime.chrootPowerGuard", value) }
+    fun setChrootDisablePhantomKiller(value: Boolean) = edit { putBoolean("runtime.chrootDisablePhantomKiller", value) }
+    fun setBootAutoStartRuntime(value: Boolean) = edit { putBoolean("runtime.bootAutoStart", value) }
     fun setVmMemoryMiB(mib: Int) {
         require(mib in setOf(2048, 3072, 4096, 6144)) { "不支持的内存档位：$mib" }
         edit { putInt("vm.memoryMiB", mib) }

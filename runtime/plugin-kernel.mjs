@@ -284,6 +284,11 @@ export function validateSduiTree(tree) {
 /** 能力协商（Fail-Closed）：required 能力缺失或未获授权时直接拒载，不伪装成功。 */
 export function negotiateCapabilities(manifest, grantedSet = null) {
   const supported = new Set(HOST_DESCRIPTOR.capabilities);
+  if (manifest?.executionTier === "worker-isolated") {
+    // 跨进程 Worker 无法直接传递同进程对象服务引用，协商阶段按 fail-closed 拦截
+    supported.delete("services.provide");
+    supported.delete("services.consume");
+  }
   const missingRequired = [];
   const deniedRequired = [];
   const granted = new Set(ALWAYS_GRANTED_CAPABILITIES);
@@ -589,25 +594,37 @@ export class PluginKernel {
     };
 
     if (granted.has("storage.local")) {
+      let storageQueue = Promise.resolve();
+      const serializeStorage = fn => {
+        const run = storageQueue.then(fn, fn);
+        storageQueue = run.then(() => {}, () => {});
+        return run;
+      };
       ctx.storage = Object.freeze({
         async get(key) {
+          await storageQueue;
           const data = await readJsonSafe(storageFile, {});
           return Object.prototype.hasOwnProperty.call(data, key) ? data[key] : undefined;
         },
-        async set(key, value) {
-          const data = await readJsonSafe(storageFile, {});
-          data[String(key)] = value;
-          if (Buffer.byteLength(JSON.stringify(data), "utf8") > STORAGE_MAX_BYTES) {
-            throw new Error(`插件 ${pluginId} 本地存储超出 256 KB 配额`);
-          }
-          await writeJsonAtomic(storageFile, data);
+        set(key, value) {
+          return serializeStorage(async () => {
+            const data = await readJsonSafe(storageFile, {});
+            data[String(key)] = value;
+            if (Buffer.byteLength(JSON.stringify(data), "utf8") > STORAGE_MAX_BYTES) {
+              throw new Error(`插件 ${pluginId} 本地存储超出 256 KB 配额`);
+            }
+            await writeJsonAtomic(storageFile, data);
+          });
         },
-        async delete(key) {
-          const data = await readJsonSafe(storageFile, {});
-          delete data[String(key)];
-          await writeJsonAtomic(storageFile, data);
+        delete(key) {
+          return serializeStorage(async () => {
+            const data = await readJsonSafe(storageFile, {});
+            delete data[String(key)];
+            await writeJsonAtomic(storageFile, data);
+          });
         },
         async list() {
+          await storageQueue;
           return Object.keys(await readJsonSafe(storageFile, {}));
         },
       });
@@ -750,8 +767,18 @@ export class PluginKernel {
             homeRoot,
             "禁止越界读取工作区之外路径（含符号链接重定向）",
           );
-          const buf = await fs.readFile(realTarget);
-          return buf.subarray(0, maxBytes).toString("utf8");
+          const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 128 * 1024));
+          const fh = await fs.open(realTarget, "r");
+          try {
+            const st = await fh.stat();
+            const toRead = Math.min(st.size, limit);
+            if (toRead <= 0) return "";
+            const buf = Buffer.allocUnsafe(toRead);
+            const {bytesRead} = await fh.read(buf, 0, toRead, 0);
+            return buf.subarray(0, bytesRead).toString("utf8");
+          } finally {
+            await fh.close().catch(() => {});
+          }
         };
       }
       if (granted.has("workspace.write")) {
@@ -901,6 +928,8 @@ export class PluginKernel {
     const kernel = this;
     const ctx = this.#buildContext(rec, grantedList);
     const modUrl = `${pathToFileURL(entryReal).href}?gen=${this.generationSeq}&t=${Date.now()}`;
+    const workerHookOffs = new Map();
+    const workerObserverOffs = new Map();
     const workerHandle = spawnIsolatedPluginWorker({
       pluginId,
       entryUrl: modUrl,
@@ -927,6 +956,16 @@ export class PluginKernel {
         if (op === "workspace.readText") { if (!ctx.workspace?.readText) throw new Error("缺少 workspace.read 权限"); return await ctx.workspace.readText(payload.filePath, payload.maxBytes); }
         if (op === "workspace.writeText") { if (!ctx.workspace?.writeText) throw new Error("缺少 workspace.write 权限"); return await ctx.workspace.writeText(payload.filePath, payload.text); }
         throw new Error(`未知宿主代理调用：${op}`);
+      },
+      onUnregister: (kind, spec) => {
+        if (kind === "hook" && spec?.hookId) {
+          const k = `${spec.stage}:${spec.hookId}`;
+          const off = workerHookOffs.get(k);
+          if (off) { workerHookOffs.delete(k); try { off(); } catch {} }
+        } else if (kind === "observer" && spec?.observerId) {
+          const off = workerObserverOffs.get(spec.observerId);
+          if (off) { workerObserverOffs.delete(spec.observerId); try { off(); } catch {} }
+        }
       },
       onRegister: (kind, spec) => {
         if (kind === "command" && ctx.commands) {
@@ -956,16 +995,23 @@ export class PluginKernel {
           ctx.rpc.register(spec.method, params => workerHandle.invoke("invokeRpc", {method: spec.method, params}, 15_000));
         } else if (kind === "hook" && ctx.hooks) {
           if (spec.stage === "beforePrompt") {
-            ctx.hooks.onBeforePrompt(async payload => {
+            const off = ctx.hooks.onBeforePrompt(async payload => {
               const r = await workerHandle.invoke("beforePrompt", {...payload, hookId: spec.hookId}, 3_000);
               return {text: r?.text, notice: Array.isArray(r?.notices) && r.notices.length ? r.notices.join("；") : undefined};
             });
+            workerHookOffs.set(`beforePrompt:${spec.hookId}`, off);
           } else if (spec.stage === "afterResponse") {
-            ctx.hooks.onAfterResponse(async payload => {
+            const off = ctx.hooks.onAfterResponse(async payload => {
               const r = await workerHandle.invoke("afterResponse", {...payload, hookId: spec.hookId}, 3_000);
               return {notice: Array.isArray(r?.notices) && r.notices.length ? r.notices.join("；") : undefined};
             });
+            workerHookOffs.set(`afterResponse:${spec.hookId}`, off);
           }
+        } else if (kind === "observer" && ctx.events) {
+          const off = ctx.events.observe(spec.topic, ev => {
+            void workerHandle.invoke("dispatchEvent", {observerId: spec.observerId, event: ev}, 3_000).catch(() => {});
+          });
+          workerObserverOffs.set(spec.observerId, off);
         } else if (kind === "driver" && ctx.drivers) {
           ctx.drivers.register({
             ...spec,
@@ -1135,6 +1181,12 @@ export class PluginKernel {
   }
 
   async dispose() {
+    for (const set of this.activeDriverRuns.values()) {
+      for (const ac of set) {
+        try { ac.abort(new Error("插件内核已关闭")); } catch {}
+      }
+    }
+    this.activeDriverRuns.clear();
     for (const rec of [...this.records.values()].reverse()) {
       await this.#runEffects(rec);
     }
@@ -1383,20 +1435,22 @@ export class PluginKernel {
           showOnHome: {type: "boolean", title: "挂载到首页横幅", default: false},
         },
       };
+      const nameLit = JSON.stringify(cleanName);
+      const cmdLit = JSON.stringify(cmdName);
       entryCode = [
         `export async function activate(ctx) {`,
-        `  ctx.log.info("${cleanName} SDUI 插件已激活");`,
+        `  ctx.log.info(${nameLit} + " SDUI 插件已激活");`,
         `  ctx.rpc.register("ping", async () => ({ok: true, ts: Date.now()}));`,
         `  ctx.ui.registerSurface({`,
         `    id: "main",`,
-        `    title: "${cleanName}",`,
+        `    title: ${nameLit},`,
         `    description: "原生 Compose SDUI 交互界面",`,
         `    async render({cwd}) {`,
         `      const cfg = ctx.settings.get();`,
         `      const hits = (Number(await ctx.storage.get("views")) || 0) + 1;`,
         `      await ctx.storage.set("views", hits);`,
         `      return {`,
-        `        title: cfg.headline || "${cleanName}",`,
+        `        title: cfg.headline || ${nameLit},`,
         `        subtitle: cwd,`,
         `        nodes: [`,
         `          {type: "row", children: [{type: "metric", label: "访问次数", value: String(hits), tone: "accent"}, {type: "metric", label: "代际", value: ctx.host.generationId, tone: "ink"}]},`,
@@ -1406,10 +1460,10 @@ export class PluginKernel {
         `    },`,
         `  });`,
         `  ctx.ui.registerSlot({`,
-        `    id: "home-card", slot: "home.banner", label: "${cleanName}", surfaceId: "main",`,
+        `    id: "home-card", slot: "home.banner", label: ${nameLit}, surfaceId: "main",`,
         `    async render() {`,
         `      if (!ctx.settings.get().showOnHome) return null;`,
-        `      return {title: "${cleanName}", nodes: [{type: "button", label: "打开面板", style: "primary", action: {type: "surface", surfaceId: "main"}}]};`,
+        `      return {title: ${nameLit}, nodes: [{type: "button", label: "打开面板", style: "primary", action: {type: "surface", surfaceId: "main"}}]};`,
         `    },`,
         `  });`,
         `}`,
@@ -1424,14 +1478,15 @@ export class PluginKernel {
           enabledNotice: {type: "boolean", title: "触发时显示轻提示", default: true},
         },
       };
+      const nameLit = JSON.stringify(cleanName);
       entryCode = [
         `export async function activate(ctx) {`,
-        `  ctx.log.info("${cleanName} Prompt Hook 已激活");`,
+        `  ctx.log.info(${nameLit} + " Prompt Hook 已激活");`,
         `  ctx.hooks.onBeforePrompt(({text}) => {`,
         `    const cfg = ctx.settings.get();`,
         `    const p = String(cfg.prefix || "").trim();`,
         `    if (!p) return null;`,
-        `    return {text: p + "\\n\\n" + text, notice: cfg.enabledNotice ? "${cleanName} 已附加前缀" : ""};`,
+        `    return {text: p + "\\n\\n" + text, notice: cfg.enabledNotice ? (${nameLit} + " 已附加前缀") : ""};`,
         `  });`,
         `}`,
         ``,
@@ -1439,12 +1494,14 @@ export class PluginKernel {
     } else if (tpl === "translator") {
       capabilities = {required: ["provider.translator"], optional: ["settings.schema"]};
       settingsSchema = {type: "object", properties: {customHeader: {type: "string", title: "附加请求头 X-Custom", default: ""}}};
+      const nameLit = JSON.stringify(cleanName);
+      const adapterIdLit = JSON.stringify(`${cmdName}-adapter`);
       entryCode = [
         `export async function activate(ctx) {`,
-        `  ctx.log.info("${cleanName} 协议转换器已激活");`,
+        `  ctx.log.info(${nameLit} + " 协议转换器已激活");`,
         `  ctx.providers.registerTranslator({`,
-        `    id: "${cmdName}-adapter",`,
-        `    name: "${cleanName}",`,
+        `    id: ${adapterIdLit},`,
+        `    name: ${nameLit},`,
         `    baseProtocol: "openai_chat",`,
         `    description: "自定义 OpenAI 兼容协议适配层",`,
         `    toUpstream(req) {`,
@@ -1456,11 +1513,13 @@ export class PluginKernel {
         ``,
       ].join("\n");
     } else {
+      const nameLit = JSON.stringify(cleanName);
+      const cmdLit = JSON.stringify(cmdName);
       entryCode = [
         `export async function activate(ctx) {`,
-        `  ctx.log.info("${cleanName} 已启动");`,
-        `  ctx.commands.register("${cmdName}", {`,
-        `    description: "运行 ${cleanName} 命令",`,
+        `  ctx.log.info(${nameLit} + " 已启动");`,
+        `  ctx.commands.register(${cmdLit}, {`,
+        `    description: "运行 " + ${nameLit} + " 命令",`,
         `    async handler({cwd}) {`,
         `      const cfg = ctx.settings.get();`,
         `      const count = (Number(await ctx.storage.get("runs")) || 0) + 1;`,
@@ -1471,13 +1530,14 @@ export class PluginKernel {
         `  });`,
         `  ctx.panels.register({`,
         `    id: "main",`,
-        `    title: "${cleanName} 面板",`,
+        `    title: ${nameLit} + " 面板",`,
         `    description: "插件自带隔离 WebView 交互面板",`,
         `    async render({cwd}) {`,
         `      const cfg = ctx.settings.get();`,
         `      const runs = Number(await ctx.storage.get("runs")) || 0;`,
         `      const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));`,
-        `      return \`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{min-height:100%;background:#0f172a}body{margin:0;min-height:100vh;font-family:system-ui,sans-serif;padding:18px;background:#0f172a;color:#e2e8f0;box-sizing:border-box}h1{font-size:18px;margin:0 0 8px}.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:14px;margin-top:12px}code{color:#38bdf8}</style></head><body><h1>\${esc("${cleanName}")}</h1><p>\${esc(cfg.greeting)}</p><div class="card"><div>工作区：<code>\${esc(cwd)}</code></div><div>命令累计调用：<strong>\${runs}</strong></div><div>Generation：<code>\${esc(ctx.host.generationId)}</code></div></div></body></html>\`;`,
+        `      const pluginTitle = ${nameLit};`,
+        `      return \`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html{min-height:100%;background:#0f172a}body{margin:0;min-height:100vh;font-family:system-ui,sans-serif;padding:18px;background:#0f172a;color:#e2e8f0;box-sizing:border-box}h1{font-size:18px;margin:0 0 8px}.card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:14px;margin-top:12px}code{color:#38bdf8}</style></head><body><h1>\${esc(pluginTitle)}</h1><p>\${esc(cfg.greeting)}</p><div class="card"><div>工作区：<code>\${esc(cwd)}</code></div><div>命令累计调用：<strong>\${runs}</strong></div><div>Generation：<code>\${esc(ctx.host.generationId)}</code></div></div></body></html>\`;`,
         `    },`,
         `  });`,
         `  ctx.events?.observe("session.completed", ev => {`,
@@ -2960,6 +3020,23 @@ export async function startPluginControlServer(kernel, options = {}) {
   }
 
   const mutationQueues = new Map();
+  const asyncJobs = new Map(); // jobId -> {jobId, action, status, startedAt, finishedAt, ok, data, error, waiters: Set}
+  const MAX_ASYNC_JOBS = 64;
+  const pruneAsyncJobs = () => {
+    if (asyncJobs.size <= MAX_ASYNC_JOBS) return;
+    const done = [...asyncJobs.values()].filter(j => j.status !== "running").sort((a, b) => (a.finishedAt || a.startedAt) - (b.finishedAt || b.startedAt));
+    while (asyncJobs.size > MAX_ASYNC_JOBS && done.length > 0) asyncJobs.delete(done.shift().jobId);
+  };
+  const summarizeAsyncJob = (job, includeResult = true) => ({
+    jobId: job.jobId,
+    action: job.action,
+    status: job.status,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    elapsedMs: Math.max(0, (job.finishedAt || Date.now()) - job.startedAt),
+    ...(job.status !== "running" ? {ok: job.ok === true} : {}),
+    ...(includeResult && job.status !== "running" ? (job.ok ? {data: job.data} : {error: job.error}) : {}),
+  });
   const serialize = (domain, fn) => {
     const key = String(domain || "default");
     const prev = mutationQueues.get(key) || Promise.resolve();
@@ -2972,7 +3049,7 @@ export async function startPluginControlServer(kernel, options = {}) {
     return run;
   };
 
-  async function dispatch(action, params = {}) {
+  async function dispatch(action, params = {}, connSignal = null) {
     switch (action) {
       case "list":
         return kernel.snapshot();
@@ -3197,6 +3274,126 @@ export async function startPluginControlServer(kernel, options = {}) {
         };
         return await options.onComputerUse(pcActionMap[action], params || {});
       }
+      case "hostHealth": {
+        const snap = kernel.snapshot();
+        const extra = typeof options.onHealth === "function" ? await options.onHealth().catch(() => ({})) : {};
+        return {
+          ok: true,
+          protocol: "solbraid-ctl-v2",
+          pid: process.pid,
+          uptimeSec: Math.round(process.uptime()),
+          generationId: snap.generationId,
+          activePlugins: snap.plugins.filter(p => p.status === "active").length,
+          delegationSupported: typeof options.onDelegate === "function",
+          ...(extra && typeof extra === "object" ? extra : {}),
+        };
+      }
+      case "delegateStart":
+      case "delegateWait":
+      case "delegateStatus":
+      case "delegateList":
+      case "delegateRun":
+      case "delegateCancel": {
+        if (typeof options.onDelegate !== "function") {
+          throw new Error("跨 Agent 委派控制通道未就绪，请确认 agent-hub 已初始化");
+        }
+        return await options.onDelegate(action, params || {});
+      }
+      case "jobStart": {
+        const targetAction = String(params.action || "").trim();
+        if (!targetAction || targetAction.startsWith("job")) {
+          throw new Error(`无效的异步目标动作：${targetAction || "(空)"}`);
+        }
+        let runningCount = 0;
+        for (const j of asyncJobs.values()) if (j.status === "running") runningCount++;
+        if (runningCount >= 16) {
+          throw new Error("同时运行中的异步控制任务已达上限（16 个），请等待现有任务完成");
+        }
+        const targetParams = params.params && typeof params.params === "object" ? params.params : {};
+        const jobId = `job-${randomBytes(6).toString("hex")}`;
+        const job = {
+          jobId,
+          action: targetAction,
+          status: "running",
+          startedAt: Date.now(),
+          finishedAt: null,
+          ok: false,
+          data: null,
+          error: null,
+          waiters: new Set(),
+        };
+        asyncJobs.set(jobId, job);
+        pruneAsyncJobs();
+        Promise.resolve()
+          .then(() => dispatch(targetAction, targetParams, null))
+          .then(
+            data => { job.ok = true; job.data = data; job.status = "completed"; },
+            err => { job.ok = false; job.error = err?.message || String(err); job.status = "failed"; },
+          )
+          .finally(() => {
+            job.finishedAt = Date.now();
+            for (const w of job.waiters) w();
+            job.waiters.clear();
+            pruneAsyncJobs();
+          });
+        return summarizeAsyncJob(job, false);
+      }
+      case "jobWait": {
+        const jobId = String(params.jobId || params.job_id || "").trim();
+        const job = asyncJobs.get(jobId);
+        if (!job) throw new Error(`未找到异步任务：${jobId}`);
+        if (job.status !== "running") return summarizeAsyncJob(job, true);
+        const rawSec = Number(params.timeoutSec ?? params.timeout_sec);
+        const rawMs = Number(params.timeoutMs);
+        const timeoutMs = Number.isFinite(rawMs) && rawMs > 0
+          ? rawMs
+          : (Number.isFinite(rawSec) && rawSec > 0 ? Math.round(rawSec * 1000) : 0);
+        return await new Promise(resolve => {
+          let timer = null;
+          let settled = false;
+          const cleanupWaiter = () => {
+            if (timer) clearTimeout(timer);
+            job.waiters.delete(onDone);
+            connSignal?.removeEventListener?.("abort", onAbort);
+          };
+          const onDone = () => {
+            if (settled) return;
+            settled = true;
+            cleanupWaiter();
+            resolve(summarizeAsyncJob(job, true));
+          };
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanupWaiter();
+            resolve({...summarizeAsyncJob(job, false), aborted: true});
+          };
+          if (connSignal?.aborted) { onAbort(); return; }
+          job.waiters.add(onDone);
+          connSignal?.addEventListener?.("abort", onAbort, {once: true});
+          if (timeoutMs > 0) {
+            timer = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              cleanupWaiter();
+              resolve({...summarizeAsyncJob(job, false), timedOut: true});
+            }, timeoutMs);
+          }
+        });
+      }
+      case "jobStatus": {
+        const jobId = String(params.jobId || params.job_id || "").trim();
+        const job = asyncJobs.get(jobId);
+        if (!job) throw new Error(`未找到异步任务：${jobId}`);
+        return summarizeAsyncJob(job, true);
+      }
+      case "jobList": {
+        const jobs = [...asyncJobs.values()]
+          .sort((a, b) => b.startedAt - a.startedAt)
+          .slice(0, 32)
+          .map(j => summarizeAsyncJob(j, false));
+        return {jobs, runningCount: jobs.filter(j => j.status === "running").length};
+      }
       case "toolchains":
       case "deps":
       case "compile": {
@@ -3211,19 +3408,30 @@ export async function startPluginControlServer(kernel, options = {}) {
   }
 
   const server = net.createServer(conn => {
-    let buf = "";
-    conn.setEncoding("utf8");
-    conn.on("error", () => {});
+    const chunks = [];
+    let totalBytes = 0;
+    let handled = false;
+    const connAbort = new AbortController();
+    conn.on("error", () => { try { connAbort.abort(); } catch {} });
+    conn.on("close", () => { try { connAbort.abort(); } catch {} });
     conn.on("data", chunk => {
-      buf += chunk;
-      if (buf.length > 10 * 1024 * 1024) {
+      if (handled) return;
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += bufChunk.length;
+      if (totalBytes > 10 * 1024 * 1024) {
+        handled = true;
         if (!conn.destroyed) conn.end(JSON.stringify({ok: false, error: "控制通道单帧请求超出 10MB 上限"}) + "\n");
         return;
       }
-      const nl = buf.indexOf("\n");
-      if (nl < 0) return;
-      const line = buf.slice(0, nl);
-      buf = "";
+      const nl = bufChunk.indexOf(10);
+      if (nl < 0) {
+        chunks.push(bufChunk);
+        return;
+      }
+      handled = true;
+      chunks.push(bufChunk.subarray(0, nl));
+      const line = Buffer.concat(chunks).toString("utf8");
+      chunks.length = 0;
       let req;
       try { req = JSON.parse(line); } catch { conn.destroy(); return; }
       const reply = val => { if (!conn.destroyed) conn.end(JSON.stringify(val) + "\n"); };
@@ -3233,7 +3441,7 @@ export async function startPluginControlServer(kernel, options = {}) {
         return;
       }
       Promise.resolve()
-        .then(() => dispatch(String(req.action || ""), req.params && typeof req.params === "object" ? req.params : {}))
+        .then(() => dispatch(String(req.action || ""), req.params && typeof req.params === "object" ? req.params : {}, connAbort.signal))
         .then(data => reply({ok: true, data}))
         .catch(err => reply({ok: false, error: err?.message || String(err)}));
     });
@@ -3253,6 +3461,7 @@ export async function startPluginControlServer(kernel, options = {}) {
     socketPath,
     tokenFile,
     token,
+    dispatch,
     async close() {
       kernel.agentControlAvailable = false;
       await new Promise(resolve => server.close(() => resolve()));

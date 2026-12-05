@@ -1,26 +1,10 @@
-// Solbraid 插件自进化运维 MCP 服务器（stdio，零第三方依赖）。
-// 向 Codex / Claude Code / Antigravity 暴露 10 个标准化工具，通过本地受保护 Unix Socket (~/.galiais/run/plugin-ctl.sock)
-// 驱动 PluginKernel 完成：查询、读取、脚手架创建、语法与安全预检、自动快照写入、单插件增量热载、烟测与源码回滚。
-import fs from "node:fs";
-import net from "node:net";
+// Solbraid 插件与宿主自进化运维 MCP 服务器 v2.0（零第三方依赖；基于统一 solbraid-ctl-client.mjs）。
+// 支持作为轻量兼容 stdio MCP 运行，亦导出 createPluginControlMcpHandler() 供 Claude SDK 进程内零子进程挂载。
 import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {callHostControl} from "./solbraid-ctl-client.mjs";
 
-const HOME = process.env.HOME || "/home/agent";
-const DEFAULT_SOCK = path.join(HOME, ".galiais", "run", "plugin-ctl.sock");
-const DEFAULT_TOKEN_FILE = path.join(HOME, ".galiais", "run", "plugin-ctl.token");
-
-function resolveBridgeConfig() {
-  const socketPath = process.env.SOLBRAID_PLUGIN_CTL_SOCKET || DEFAULT_SOCK;
-  let token = process.env.SOLBRAID_PLUGIN_CTL_TOKEN || "";
-  if (!token) {
-    try {
-      token = fs.readFileSync(DEFAULT_TOKEN_FILE, "utf8").trim();
-    } catch {}
-  }
-  return {socketPath, token};
-}
-
-const TOOLS = [
+export const PLUGIN_MCP_TOOLS = [
   {
     name: "solbraid_plugin_list",
     description: "列出 Solbraid 当前全部 Host 插件（核心/内置/本地/社区）、运行代际、状态、能力授权、命令、面板、输入栏动作槽位、覆写标记与快照数量。",
@@ -786,19 +770,35 @@ const TOOLS = [
   },
   {
     name: "solbraid_pc_browser",
-    description: "通过 Chrome/Edge DevTools Protocol (CDP) 直接接管电脑浏览器：列出标签页、打开/导航网址、提取页面纯文本与链接、执行 JS、点击/填表、网页高清截图或启动带调试端口的浏览器。",
+    description: "通过 Chrome/Edge DevTools Protocol (CDP) 常驻多路复用通道接管电脑浏览器：列出/开关标签页、带加载等待的导航、可交互元素编号快照(snapshot/ref)、真实 CDP 键鼠点击与输入(click/type/press/scroll)、条件等待(wait_for)、WebMCP 工具发现调用与网页高清截图。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
-        action: {type: "string", enum: ["tabs", "open", "navigate", "read", "eval", "click", "type", "screenshot", "launch"], description: "CDP 操作"},
+        action: {type: "string", enum: ["tabs", "open", "close", "navigate", "wait_for", "snapshot", "read", "eval", "click", "type", "press", "scroll", "screenshot", "launch", "webmcp_list", "webmcp_call"], description: "CDP 操作"},
         cdpPort: {type: "integer", description: "CDP 调试端口（默认 9222）"},
         targetId: {type: "string", description: "使用 launch、open 或 tabs 返回的标签页 ID。后台页面操作必须指定此值。"},
-        url: {type: "string", description: "open/navigate 目标网址"},
-        selector: {type: "string", description: "click/type 的 CSS 选择器"},
-        text: {type: "string", description: "type 填入的文本"},
+        url: {type: "string", description: "open/navigate/launch 目标网址"},
+        waitUntil: {type: "string", enum: ["domcontentloaded", "load", "none"], description: "navigate 等待页面就绪策略（默认 domcontentloaded）"},
+        timeoutMs: {type: "integer", description: "navigate/wait_for 最大等待毫秒数"},
+        visible: {type: "boolean", description: "wait_for 是否要求元素可见"},
+        maxElements: {type: "integer", description: "snapshot 最多提取交互元素数量（默认 80）"},
+        ref: {type: "string", description: "snapshot 返回的元素编号（如 e1、e2），供 click/type 精准定位"},
+        selector: {type: "string", description: "click/type/wait_for 的 CSS 选择器"},
+        x: {type: "number", description: "click 可选直接点击 X 坐标"},
+        y: {type: "number", description: "click 可选直接点击 Y 坐标"},
+        text: {type: "string", description: "type 填入的文本或 wait_for 等待出现的页面文本"},
+        clear: {type: "boolean", description: "type 输入前是否清空原内容（默认 true）"},
+        submit: {type: "boolean", description: "type 输入后是否自动按回车提交"},
+        key: {type: "string", description: "press 按键名（如 Enter、Escape、Tab、ArrowDown）"},
+        direction: {type: "string", enum: ["up", "down", "top", "bottom"], description: "scroll 滚动方向"},
+        deltaX: {type: "number", description: "scroll 水平像素偏移"},
+        deltaY: {type: "number", description: "scroll 垂直像素偏移"},
         expression: {type: "string", description: "eval 要执行的 JavaScript 表达式"},
         browser: {type: "string", enum: ["auto", "chrome", "edge"], description: "launch 启动浏览器类型"},
+        transport: {type: "string", enum: ["port", "pipe"], description: "launch 传输模式（Linux/macOS 支持零 TCP 端口 pipe）"},
+        tool: {type: "string", description: "webmcp_call 要调用的页面 WebMCP 工具名"},
+        arguments: {type: "object", description: "webmcp_call 传给工具的参数对象"},
       },
       required: ["action"],
       additionalProperties: false,
@@ -873,84 +873,29 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "solbraid_host_health",
+    description: "检查 Solbraid 统一宿主控制总线状态、当前活跃插件数量、正在执行的委派任务数与当前工具通道模式。",
+    inputSchema: {type: "object", properties: {}, additionalProperties: false},
+  },
+  {
+    name: "solbraid_ctl",
+    description: "Solbraid 精简统一宿主控制网关：用单一工具调用全部宿主动作（如 list / selfBuild / mobileScreenshot / pcHosts / toolchains / compile / delegateStart 等），避免上下文膨胀。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {type: "string", description: "宿主控制总线动作名，例如 list、selfBuild、mobileStatus、pcHosts、toolchains、compile、hostHealth"},
+        params: {type: "object", description: "传给动作的参数对象（可选）"},
+        inlineImage: {type: "boolean", description: "截图动作是否内联返回 Base64 图片（默认 true；传 false 仅返回落盘 imagePath，大幅降低传输开销）"},
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+  },
 ];
 
-function send(packet) {
-  process.stdout.write(JSON.stringify(packet) + "\n");
-}
-
-const ACTION_TIMEOUT_MS = Object.freeze({
-  installDeps: 75_000,
-  testDriver: 130_000,
-  selfBuild: 920_000,
-  selfBuildRequestRollback: 180_000,
-  mobileScreenshot: 60_000,
-  mobileUiTree: 45_000,
-  mobileTap: 180_000,
-  mobileSwipe: 180_000,
-  mobileType: 180_000,
-  mobileKey: 180_000,
-  mobileApp: 180_000,
-  mobileClipboard: 180_000,
-  mobileDevice: 180_000,
-  mobileIntent: 180_000,
-  mobileNotification: 180_000,
-  mobileFiles: 90_000,
-  mobileHost: 120_000,
-  pcHosts: 360_000,
-  pcScreenshot: 60_000,
-  pcUiTree: 45_000,
-  pcWindow: 30_000,
-  pcMouse: 30_000,
-  pcKeyboard: 30_000,
-  pcShell: 260_000, // 包含人工审批、命令执行与响应传输时间。
-  pcProcess: 35_000,
-  pcSystem: 35_000,
-  pcFiles: 75_000,
-  pcClipboard: 30_000,
-  pcBrowser: 60_000,
-  pcWake: 15_000,
-  toolchains: 600_000,
-  deps: 300_000,
-  compile: 300_000,
-});
-
-function callPluginCtl(action, params = {}) {
-  const {socketPath, token} = resolveBridgeConfig();
-  if (!token) return Promise.resolve({ok: false, error: "Solbraid 插件控制通道令牌未就绪，请确认 agent-hub 正在运行"});
-  const timeoutMs = ACTION_TIMEOUT_MS[action] || 30_000;
-  return new Promise(resolve => {
-    const conn = net.createConnection(socketPath);
-    let buf = "";
-    let settled = false;
-    const timer = setTimeout(() => finish({ok: false, error: `插件控制通道请求超时（>${Math.round(timeoutMs / 1000)}s）`}), timeoutMs);
-    const finish = val => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      conn.destroy();
-      resolve(val);
-    };
-    conn.setEncoding("utf8");
-    conn.once("connect", () => conn.write(JSON.stringify({token, action, params}) + "\n"));
-    conn.on("data", chunk => {
-      buf += chunk;
-      if (buf.length > 8 * 1024 * 1024) { finish({ok: false, error: "响应超过大小限制"}); return; }
-      const nl = buf.indexOf("\n");
-      if (nl < 0) return;
-      try {
-        const reply = JSON.parse(buf.slice(0, nl));
-        finish(reply);
-      } catch {
-        finish({ok: false, error: "插件控制通道返回格式无效"});
-      }
-    });
-    conn.once("error", err => finish({ok: false, error: `无法连接插件控制通道 (${socketPath})：${err.message}`}));
-    conn.once("close", () => finish({ok: false, error: "插件控制通道已关闭"}));
-  });
-}
-
-const TOOL_ACTION_MAP = Object.freeze({
+export const TOOL_ACTION_MAP = Object.freeze({
+  solbraid_host_health: "hostHealth",
   solbraid_plugin_list: "list",
   solbraid_plugin_read: "read",
   solbraid_plugin_scaffold: "scaffold",
@@ -1003,80 +948,133 @@ const TOOL_ACTION_MAP = Object.freeze({
   solbraid_compile: "compile",
 });
 
-async function handle(message) {
-  const {id, method, params} = message;
-  if (id === undefined) return;
-  try {
-    if (method === "initialize") {
-      send({
-        jsonrpc: "2.0",
-        id,
-        result: {
-          protocolVersion: params?.protocolVersion ?? "2025-06-18",
-          capabilities: {tools: {}},
-          serverInfo: {name: "solbraid-plugin-ctl", version: "1.0.0"},
-        },
-      });
-    } else if (method === "ping") {
-      send({jsonrpc: "2.0", id, result: {}});
-    } else if (method === "tools/list") {
-      send({jsonrpc: "2.0", id, result: {tools: TOOLS}});
-    } else if (method === "tools/call") {
-      const name = String(params?.name || "");
-      const action = TOOL_ACTION_MAP[name];
-      if (!action) throw Object.assign(new Error(`未知插件运维工具：${name}`), {code: -32602});
-      const reply = await callPluginCtl(action, params?.arguments || {});
-      const isErr = reply?.ok !== true;
-      const content = [];
-      let payload = reply?.ok ? reply.data : {error: reply?.error || "操作失败", details: reply?.data};
-      if (!isErr && payload && typeof payload === "object" && typeof payload._mcpImageBase64 === "string" && payload._mcpImageBase64.length > 0) {
-        const {_mcpImageBase64, _mcpMimeType, ...rest} = payload;
-        content.push({type: "image", data: _mcpImageBase64, mimeType: _mcpMimeType || "image/jpeg"});
-        payload = rest;
-      }
-      content.push({type: "text", text: JSON.stringify(payload, null, 2)});
-      send({jsonrpc: "2.0", id, result: {content, isError: isErr}});
-    } else {
-      throw Object.assign(new Error(`Method not found: ${method}`), {code: -32601});
+/**
+ * 构建可复用的 Solbraid 控制总线 MCP JSON-RPC 处理器（支持 stdio 与进程内 SDK 双形态）。
+ * @param {object} [opts] { compact?: boolean, env?: object, serverVersion?: string }
+ */
+export function createPluginControlMcpHandler(opts = {}) {
+  const compact = opts.compact === true;
+  const env = opts.env || process.env;
+  const serverVersion = opts.serverVersion || "2.0.0";
+  const exposedTools = compact
+    ? PLUGIN_MCP_TOOLS.filter(t => t.name === "solbraid_ctl" || t.name === "solbraid_host_health")
+    : PLUGIN_MCP_TOOLS;
+  const inFlightControllers = new Map();
+
+  return async function handleMessage(message) {
+    if (!message || typeof message !== "object") return null;
+    const {id, method, params} = message;
+    if (method === "notifications/cancelled") {
+      const reqId = params?.requestId;
+      const ctrl = reqId !== undefined ? inFlightControllers.get(String(reqId)) : null;
+      if (ctrl) ctrl.abort();
+      return null;
     }
-  } catch (error) {
-    send({jsonrpc: "2.0", id, error: {code: error.code ?? -32603, message: error.message}});
-  }
+    if (id === undefined) return null;
+    const ctrl = new AbortController();
+    inFlightControllers.set(String(id), ctrl);
+    try {
+      if (method === "initialize") {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            protocolVersion: params?.protocolVersion ?? "2025-06-18",
+            capabilities: {tools: {}},
+            serverInfo: {name: "solbraid-plugin-ctl", version: serverVersion},
+          },
+        };
+      }
+      if (method === "ping") return {jsonrpc: "2.0", id, result: {}};
+      if (method === "tools/list") return {jsonrpc: "2.0", id, result: {tools: exposedTools}};
+      if (method === "tools/call") {
+        const name = String(params?.name || "");
+        const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
+        let action;
+        let actionParams;
+        let inlineImage = true;
+        if (name === "solbraid_ctl") {
+          action = String(args.action || "").trim();
+          if (!action) throw Object.assign(new Error("solbraid_ctl 缺少 action 参数"), {code: -32602});
+          actionParams = args.params && typeof args.params === "object" ? args.params : {};
+          if (args.inlineImage === false) inlineImage = false;
+        } else {
+          action = TOOL_ACTION_MAP[name];
+          if (!action) throw Object.assign(new Error(`未知插件运维工具：${name}`), {code: -32602});
+          actionParams = args;
+        }
+        const reply = await callHostControl(action, actionParams, {
+          env,
+          signal: ctrl.signal,
+          saveScreenshotsToFile: true,
+          stripInlineImage: !inlineImage,
+        });
+        const isErr = reply?.ok !== true;
+        const content = [];
+        let payload = reply?.ok ? reply.data : {error: reply?.error || "操作失败", details: reply?.data};
+        if (!isErr && payload && typeof payload === "object" && typeof payload._mcpImageBase64 === "string" && payload._mcpImageBase64.length > 0) {
+          const {_mcpImageBase64, _mcpMimeType, ...rest} = payload;
+          if (inlineImage) {
+            content.push({type: "image", data: _mcpImageBase64, mimeType: _mcpMimeType || "image/jpeg"});
+          }
+          payload = rest;
+        }
+        content.push({type: "text", text: JSON.stringify(payload, null, 2)});
+        return {jsonrpc: "2.0", id, result: {content, isError: isErr}};
+      }
+      throw Object.assign(new Error(`Method not found: ${method}`), {code: -32601});
+    } catch (error) {
+      return {jsonrpc: "2.0", id, error: {code: error.code ?? -32603, message: error.message}};
+    } finally {
+      inFlightControllers.delete(String(id));
+    }
+  };
 }
 
-if (["--self-build-apply", "--self-build-rollback"].includes(process.argv[2])) {
-  const reply = process.argv[2] === "--self-build-rollback"
-    ? await callPluginCtl("selfBuildRequestRollback")
-    : await callPluginCtl("selfBuild", {action: "apply", apkPath: process.argv[3] || "", confirmInstall: true});
-  process.stdout.write(JSON.stringify(reply.ok ? reply.data : {ok: false, error: reply.error}) + "\n");
-  process.exit(reply.ok ? 0 : 1);
-}
-
-let input = "";
-let inFlight = 0;
-let stdinEnded = false;
-function maybeExit() {
-  if (stdinEnded && inFlight === 0) process.exit(0);
-}
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", chunk => {
-  input += chunk;
-  if (input.length > 8 * 1024 * 1024) process.exit(1);
-  let end;
-  while ((end = input.indexOf("\n")) >= 0) {
-    const line = input.slice(0, end).trim();
-    input = input.slice(end + 1);
-    if (!line) continue;
-    let msg;
-    try { msg = JSON.parse(line); } catch { continue; }
-    inFlight += 1;
-    void handle(msg).finally(() => {
-      inFlight -= 1;
-      maybeExit();
-    });
+const isDirectMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectMain) {
+  if (["--self-build-apply", "--self-build-rollback"].includes(process.argv[2])) {
+    const reply = process.argv[2] === "--self-build-rollback"
+      ? await callHostControl("selfBuildRequestRollback", {})
+      : await callHostControl("selfBuild", {action: "apply", apkPath: process.argv[3] || "", confirmInstall: true});
+    process.stdout.write(JSON.stringify(reply.ok ? reply.data : {ok: false, error: reply.error}) + "\n");
+    process.exit(reply.ok ? 0 : 1);
   }
-});
-process.stdin.once("end", () => {
-  stdinEnded = true;
-  maybeExit();
-});
+
+  const handler = createPluginControlMcpHandler({
+    compact: process.env.SOLBRAID_MCP_COMPACT === "1",
+    env: process.env,
+  });
+  process.stdout.on("error", err => { if (err?.code === "EPIPE" || err?.code === "ERR_STREAM_DESTROYED") process.exit(0); });
+  const send = packet => { if (packet && !process.stdout.destroyed) process.stdout.write(JSON.stringify(packet) + "\n"); };
+  let input = "";
+  let inFlight = 0;
+  let stdinEnded = false;
+  const maybeExit = () => { if (stdinEnded && inFlight === 0) process.exit(0); };
+
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", chunk => {
+    input += chunk;
+    if (input.length > 8 * 1024 * 1024) process.exit(1);
+    let end;
+    while ((end = input.indexOf("\n")) >= 0) {
+      const line = input.slice(0, end).trim();
+      input = input.slice(end + 1);
+      if (!line) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { continue; }
+      inFlight += 1;
+      void handler(msg).then(send).finally(() => {
+        inFlight -= 1;
+        maybeExit();
+      });
+    }
+  });
+  process.stdin.once("end", () => {
+    stdinEnded = true;
+    maybeExit();
+  });
+  for (const sig of ["SIGTERM", "SIGINT"]) {
+    process.once(sig, () => process.exit(0));
+  }
+}

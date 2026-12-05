@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class PendingClaudeDocument(val name: String, val mimeType: String, val data: String, val isPdf: Boolean)
 
 data class DraftAttachments(
@@ -21,6 +24,7 @@ data class DraftAttachments(
     val document: PendingClaudeDocument? = null,
 )
 
+@Immutable
 data class DraftAttachmentSnapshot(val revision: Long, val attachments: DraftAttachments)
 
 /** Disk payloads contain no route names; the ledger survives screen/store recreation. */

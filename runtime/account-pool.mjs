@@ -216,7 +216,9 @@ export function clearLiveAgentCredential(agentId, home = process.env.HOME || os.
           const cur = JSON.parse(fs.readFileSync(spec.path, "utf8"));
           if (cur && typeof cur === "object" && "oauthAccount" in cur) {
             delete cur.oauthAccount;
-            fs.writeFileSync(spec.path, JSON.stringify(cur, null, 2) + "\n", {mode: 0o600});
+            const tmp = `${spec.path}.${process.pid}.tmp`;
+            fs.writeFileSync(tmp, JSON.stringify(cur, null, 2) + "\n", {mode: 0o600});
+            fs.renameSync(tmp, spec.path);
           }
         } catch {}
       }
@@ -251,19 +253,26 @@ export class AccountPoolStore {
         codex: emptyAgent(),
       },
     };
-    if (!fs.existsSync(this.poolPath)) return defaultState;
     try {
       const parsed = JSON.parse(fs.readFileSync(this.poolPath, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) ||
+          !parsed.agents || typeof parsed.agents !== "object" || Array.isArray(parsed.agents)) {
+        throw new Error("账号索引结构无效");
+      }
       for (const id of ["antigravity", "claude", "codex"]) {
-        if (!parsed.agents?.[id]) {
-          parsed.agents = parsed.agents || {};
+        if (!Object.hasOwn(parsed.agents, id)) {
           parsed.agents[id] = emptyAgent();
         }
-        parsed.agents[id].accounts = parsed.agents[id].accounts || {};
+        const pool = parsed.agents[id];
+        if (!pool || typeof pool !== "object" || Array.isArray(pool) ||
+            !pool.accounts || typeof pool.accounts !== "object" || Array.isArray(pool.accounts)) {
+          throw new Error(`账号索引结构无效：${id}`);
+        }
       }
       return parsed;
-    } catch {
-      return defaultState;
+    } catch (error) {
+      if (error.code === "ENOENT") return defaultState;
+      throw new Error("无法读取账号索引，已保留原文件；请检查文件权限或从备份恢复 pool.json", {cause: error});
     }
   }
 
@@ -392,7 +401,7 @@ export class AccountPoolStore {
     const accounts = Object.values(pool.accounts).map((acc) => ({
       ...acc,
       isActive: acc.key === pool.activeKey && live.exists,
-      hasSavedBundle: Boolean(this._readBundle(id, acc.key)),
+      hasSavedBundle: fs.existsSync(this._bundlePath(id, acc.key)),
     }));
     return {
       agentId: id,
@@ -571,14 +580,32 @@ export class AccountPoolStore {
     const id = String(agentId || "").trim().toLowerCase();
     const state = this._loadState();
     const pool = state.agents[id];
+    let shouldClearLive = false;
     if (pool?.accounts?.[key]) {
+      const removed = pool.accounts[key];
+      const wasActive = pool.activeKey === key;
       delete pool.accounts[key];
       const p = this._bundlePath(id, key);
       if (fs.existsSync(p)) {
         try { fs.unlinkSync(p); } catch {}
       }
-      if (pool.activeKey === key) pool.activeKey = null;
+      if (wasActive) {
+        pool.activeKey = null;
+        shouldClearLive = true;
+      } else {
+        const live = inspectLiveAgentCredential(id, this.home);
+        if (live.exists && (
+          (removed.rtHash && live.rtHash && removed.rtHash === live.rtHash) ||
+          (removed.credHash && live.credHash && removed.credHash === live.credHash) ||
+          (removed.email && live.email && removed.email.toLowerCase() === live.email.toLowerCase())
+        )) {
+          shouldClearLive = true;
+        }
+      }
       this._saveState(state);
+    }
+    if (shouldClearLive) {
+      clearLiveAgentCredential(id, this.home);
     }
     return this.reconcileAgent(id);
   }
@@ -597,7 +624,143 @@ export class AccountPoolStore {
   }
 }
 
-export function fetchAntigravityLiveQuota({agyBin = "agy", env = process.env, timeoutMs = 8000} = {}) {
+function normalizeAgyResetTime(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("1970-01-01")) return null;
+  const ms = Date.parse(trimmed);
+  if (Number.isFinite(ms) && ms <= 0) return null;
+  return trimmed;
+}
+
+export function parseAntigravityUsageJson(raw) {
+  const parsed = typeof raw === "string" ? JSON.parse(raw.trim() || "{}") : raw;
+  if (!parsed || typeof parsed !== "object") return null;
+  const windows = [];
+
+  // 1) 官方 agy 1.5.22+ 结构：command.data.groups[].buckets[]
+  const groups = Array.isArray(parsed?.command?.data?.groups) ? parsed.command.data.groups : [];
+  for (const grp of groups) {
+    const grpName = typeof grp?.name === "string" ? grp.name.trim() : "";
+    const buckets = Array.isArray(grp?.buckets) ? grp.buckets : [];
+    for (const b of buckets) {
+      const remRaw = typeof b?.remaining_fraction === "number"
+        ? b.remaining_fraction
+        : typeof b?.remainingFraction === "number"
+          ? b.remainingFraction
+          : null;
+      if (remRaw === null || !Number.isFinite(remRaw)) continue;
+      const rem = Math.max(0, Math.min(1, remRaw));
+      const usedPrecise = Number(((1 - rem) * 100).toFixed(1));
+      const usedPercent = Math.round(usedPrecise);
+      const winRaw = String(b?.window || "").trim().toLowerCase();
+      const winType = winRaw === "5h" ? "5h" : (winRaw === "weekly" || winRaw === "7d" ? "weekly" : winRaw);
+      const winShort = winType === "5h" ? "5h" : winType === "weekly" ? "7d" : (b?.name || b?.id || "");
+      const label = grpName ? `${grpName} · ${winShort}` : (b?.name || b?.id || "Quota");
+      windows.push({
+        id: String(b?.id || label),
+        group: grpName || null,
+        window: winType || null,
+        label,
+        description: typeof b?.description === "string" && b.description.trim() ? b.description.trim() : null,
+        remainingFraction: rem,
+        usedPercent,
+        usedPercentPrecise: usedPrecise,
+        resetTime: normalizeAgyResetTime(b?.reset_time || b?.resetTime),
+      });
+    }
+  }
+
+  // 2) 兼容旧版 / LS 形态：parsed.models[]
+  if (!windows.length && Array.isArray(parsed.models)) {
+    for (const m of parsed.models) {
+      const rem = typeof m?.remainingFraction === "number"
+        ? m.remainingFraction
+        : typeof m?.remainingPercent === "number"
+          ? m.remainingPercent / 100
+          : 1;
+      const clamped = Math.max(0, Math.min(1, rem));
+      const usedPrecise = Number(((1 - clamped) * 100).toFixed(1));
+      windows.push({
+        id: m?.model || m?.id || "default",
+        group: null,
+        window: "5h",
+        label: m?.label || m?.displayName || m?.model || "Model",
+        description: null,
+        remainingFraction: clamped,
+        usedPercent: Math.round(usedPrecise),
+        usedPercentPrecise: usedPrecise,
+        resetTime: normalizeAgyResetTime(m?.resetTime || m?.reset_time),
+      });
+    }
+  }
+
+  // 3) 兜底解析 TSV 文本（parsed.response）
+  if (!windows.length && typeof parsed.response === "string" && parsed.response.includes("\t")) {
+    for (const line of parsed.response.split(/\r?\n/)) {
+      const cols = line.split("\t").map((c) => c.trim());
+      if (cols.length < 3) continue;
+      const pctMatch = cols[2].match(/^(\d+(?:\.\d+)?)%$/);
+      if (!pctMatch) continue;
+      const rem = Math.max(0, Math.min(1, Number(pctMatch[1]) / 100));
+      const usedPrecise = Number(((1 - rem) * 100).toFixed(1));
+      const isWeekly = /weekly|7d/i.test(cols[1]);
+      const is5h = /five\s*hour|5h/i.test(cols[1]);
+      const winType = is5h ? "5h" : isWeekly ? "weekly" : "";
+      const winShort = is5h ? "5h" : isWeekly ? "7d" : cols[1];
+      windows.push({
+        id: `${cols[0]}:${winShort}`,
+        group: cols[0] || null,
+        window: winType || null,
+        label: cols[0] ? `${cols[0]} · ${winShort}` : cols[1],
+        description: null,
+        remainingFraction: rem,
+        usedPercent: Math.round(usedPrecise),
+        usedPercentPrecise: usedPrecise,
+        resetTime: normalizeAgyResetTime(cols[3] || null),
+      });
+    }
+  }
+
+  if (!windows.length) return null;
+
+  const summarize = (subset) => {
+    if (!subset.length) return {usedPercent: null, resetAt: null};
+    let worstRem = 1;
+    let earliestReset = null;
+    let earliestMs = Infinity;
+    for (const w of subset) {
+      if (w.remainingFraction < worstRem) worstRem = w.remainingFraction;
+      if (w.resetTime) {
+        const ms = Date.parse(w.resetTime);
+        if (Number.isFinite(ms) && ms > 0 && ms < earliestMs) {
+          earliestMs = ms;
+          earliestReset = w.resetTime;
+        }
+      }
+    }
+    return {usedPercent: Math.round((1 - worstRem) * 100), resetAt: earliestReset};
+  };
+
+  const fiveHourBuckets = windows.filter((w) => w.window === "5h");
+  const weeklyBuckets = windows.filter((w) => w.window === "weekly");
+  const fiveSum = summarize(fiveHourBuckets.length ? fiveHourBuckets : windows);
+  const weekSum = summarize(weeklyBuckets);
+
+  return {
+    source: "agy-cli-live",
+    updatedAt: new Date().toISOString(),
+    tier: parsed.tier || parsed.planName || null,
+    description: typeof parsed?.command?.data?.description === "string" ? parsed.command.data.description : null,
+    fiveHourUsedPercent: fiveSum.usedPercent,
+    fiveHourResetAt: fiveSum.resetAt,
+    weeklyUsedPercent: weekSum.usedPercent,
+    weeklyResetAt: weekSum.resetAt,
+    windows,
+  };
+}
+
+export function fetchAntigravityLiveQuota({agyBin = "agy", env = process.env, timeoutMs = 10000} = {}) {
   try {
     const raw = execFileSync(agyBin, ["usage", "--json"], {
       env: {...env, GODEBUG: "http2client=0"},
@@ -605,31 +768,21 @@ export function fetchAntigravityLiveQuota({agyBin = "agy", env = process.env, ti
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
-    const parsed = JSON.parse(String(raw || "{}").trim());
-    const models = Array.isArray(parsed.models) ? parsed.models : [];
-    const windows = models.map((m) => {
-      const rem = typeof m.remainingFraction === "number"
-        ? m.remainingFraction
-        : typeof m.remainingPercent === "number"
-          ? m.remainingPercent / 100
-          : 1;
-      return {
-        id: m.model || m.id || "default",
-        label: m.label || m.displayName || m.model || "Model",
-        remainingFraction: Math.max(0, Math.min(1, rem)),
-        usedPercent: Math.round((1 - Math.max(0, Math.min(1, rem))) * 100),
-        resetTime: m.resetTime || null,
-      };
+    return parseAntigravityUsageJson(raw);
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchAntigravityLiveQuotaAsync({agyBin = "agy", env = process.env, timeoutMs = 20000} = {}) {
+  try {
+    const {stdout} = await execFileAsync(agyBin, ["usage", "--json"], {
+      env: {...env, GODEBUG: "http2client=0"},
+      timeout: timeoutMs,
+      maxBuffer: 256 * 1024,
+      encoding: "utf8",
     });
-    const minRem = windows.reduce((acc, w) => Math.min(acc, w.remainingFraction), 1);
-    return {
-      source: "agy-cli-live",
-      updatedAt: new Date().toISOString(),
-      tier: parsed.tier || parsed.planName || null,
-      fiveHourUsedPercent: Math.round((1 - minRem) * 100),
-      weeklyUsedPercent: null,
-      windows,
-    };
+    return parseAntigravityUsageJson(stdout);
   } catch {
     return null;
   }

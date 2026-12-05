@@ -16,6 +16,7 @@ const PLUGIN_MCP_SCRIPT = path.join(THIS_DIR, "plugin-mcp.mjs");
 const HOME = process.env.HOME || "/home/agent";
 export const EXT_ROOT = path.join(HOME, ".galiais", "extensions");
 const BUILTIN_SKILLS_DIR = path.join(EXT_ROOT, "builtin-skills");
+const BUILTIN_MCP_MODE_FILE = path.join(EXT_ROOT, "builtin-mcp-mode.json");
 const REGISTRY_FILE = path.join(EXT_ROOT, "registry.json");
 const SECRETS_FILE = path.join(EXT_ROOT, "runtime-secrets.json");
 const SKILLS_DIR = path.join(EXT_ROOT, "skills");
@@ -89,6 +90,28 @@ async function writeAtomic(file, content, mode = 0o600) {
   } finally {
     await fs.rm(tmp, {force: true});
   }
+}
+
+/**
+ * 读取内置宿主工具通道模式：
+ * - "native"（默认）：零内置 stdio MCP 子进程，统一使用原生 `solbraid` CLI + Codex dynamicTools + Claude 进程内 SDK 工具；
+ * - "compat"：兼容模式，同时向三大引擎投影重构后的 `solbraid_plugin_ctl` / `galiais` 内置 MCP。
+ */
+export async function readBuiltinMcpMode() {
+  const envOverride = String(process.env.SOLBRAID_BUILTIN_MCP_MODE || "").trim().toLowerCase();
+  if (envOverride === "compat" || envOverride === "native") return envOverride;
+  const saved = await readJsonSafe(BUILTIN_MCP_MODE_FILE, null).catch(() => null);
+  const mode = String(saved?.mode || "").trim().toLowerCase();
+  return mode === "compat" ? "compat" : "native";
+}
+
+export async function setBuiltinMcpMode(mode) {
+  const normalized = String(mode || "").trim().toLowerCase() === "compat" ? "compat" : "native";
+  await writeJsonAtomic(BUILTIN_MCP_MODE_FILE, {mode: normalized, updatedAt: Date.now()}, 0o600);
+  const registry = await readJsonSafe(REGISTRY_FILE, {mcpServers: [], skills: [], plugins: [], instructions: [], subagents: [], hooks: []});
+  const secrets = await readJsonSafe(SECRETS_FILE, {});
+  const stats = await syncExtensions({registry, secrets});
+  return {mode: normalized, ...stats};
 }
 
 function matchesTarget(targets, agentId) {
@@ -170,9 +193,11 @@ async function resolveEffectiveServers(registry, secrets, agentId, cwd) {
     }
     out.push({...srv, resolvedEnv: env, resolvedHeaders: headers});
   }
-  // 自动向三大引擎暴露 Solbraid 内置插件自进化运维 MCP（免手动配置）
+  // 默认 native 模式下不再向三大引擎注入 50 工具常驻 stdio MCP 子进程（统一走原生 `solbraid` CLI / Claude SDK 进程内直调）；
+  // 仅当用户显式开启 compat 兼容模式时才注入 `solbraid_plugin_ctl`。
+  const builtinMode = await readBuiltinMcpMode();
   const hasPluginMcp = await fs.stat(PLUGIN_MCP_SCRIPT).then(s => s.isFile()).catch(() => false);
-  if (hasPluginMcp && !out.some(s => s.id === "plugin_ctl")) {
+  if (builtinMode === "compat" && hasPluginMcp && !out.some(s => s.id === "plugin_ctl")) {
     out.push({
       id: "plugin_ctl",
       name: "Solbraid 插件自进化运维",
@@ -182,6 +207,8 @@ async function resolveEffectiveServers(registry, secrets, agentId, cwd) {
       scope: "global",
       targets: ["all"],
       enabled: true,
+      timeoutSec: 900,
+      startupTimeoutSec: 30,
       resolvedEnv: {HOME},
       resolvedHeaders: {},
     });
@@ -264,6 +291,10 @@ async function syncCodexConfigToml(registry, secrets) {
         lines.push(`env = { ${pairs} }`);
       }
     }
+    const toolTimeout = Math.max(30, Math.min(7200, Math.round(Number(srv.timeoutSec) || 600)));
+    const startupTimeout = Math.max(10, Math.min(180, Math.round(Number(srv.startupTimeoutSec) || 30)));
+    lines.push(`tool_timeout_sec = ${toolTimeout}`);
+    lines.push(`startup_timeout_sec = ${startupTimeout}`);
     lines.push("");
   }
   const managedBlock = lines.length > 0 ? `${TOML_START}\n${lines.join("\n").trimEnd()}\n${TOML_END}\n` : "";
@@ -328,7 +359,14 @@ function updateAgyMcpServers(edit) {
 }
 
 export async function ensureAgyDelegateServer(command, script) {
+  const mode = await readBuiltinMcpMode();
   await updateAgyMcpServers(servers => {
+    // 原生模式下彻底清理历史冗余的 solbraid-delegation 条目（避免 ACP 会话多起 0 工具的僵尸 Node 进程）
+    if (mode !== "compat") {
+      if (!Object.hasOwn(servers, "solbraid-delegation")) return false;
+      delete servers["solbraid-delegation"];
+      return true;
+    }
     const entry = servers["solbraid-delegation"];
     if (entry?.command === command && entry.args?.length === 1 && entry.args[0] === script) return false;
     if (entry) throw new Error("Antigravity MCP 名称 solbraid-delegation 已被占用");
@@ -374,8 +412,11 @@ async function syncAntigravityMcpConfig(registry, secrets) {
       count++;
     }
   }
+  const builtinMode = await readBuiltinMcpMode();
   await updateAgyMcpServers(current => {
     for (const key of Object.keys(current)) if (key.startsWith("solbraid_")) delete current[key];
+    // 原生模式下同时清理历史遗留的 solbraid-delegation 冗余 MCP，杜绝零工具僵尸子进程
+    if (builtinMode !== "compat") delete current["solbraid-delegation"];
     Object.assign(current, mcpServers);
   });
   return count;
@@ -557,8 +598,17 @@ export async function testHookCommand({event = "PostToolUse", matcher = "*", com
     const child = spawn(shellCmd, shellArgs, {
       cwd: effectiveCwd,
       env: {...process.env, ...userEnv, SOLBRAID_HOOK_EVENT: String(event), SOLBRAID_HOOK_DRY_RUN: "1"},
+      detached: process.platform !== "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
+    const killHookTree = () => {
+      try {
+        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch {
+        try { child.kill("SIGKILL"); } catch {}
+      }
+    };
     const finish = (exitCode, extraErr = "") => {
       if (settled) return;
       settled = true;
@@ -574,7 +624,7 @@ export async function testHookCommand({event = "PostToolUse", matcher = "*", com
       });
     };
     const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
+      killHookTree();
       finish(124, `钩子执行超时 (${Math.round(timeoutMs / 1000)}s)`);
     }, timeoutMs);
     child.on("error", err => finish(-1, err.message));
@@ -583,7 +633,7 @@ export async function testHookCommand({event = "PostToolUse", matcher = "*", com
     // the child's exit status remains authoritative for these hooks.
     child.stdin.on("error", err => {
       if (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED") return;
-      try { child.kill("SIGKILL"); } catch {}
+      killHookTree();
       finish(-1, err.message);
     });
     child.stdout.on("data", d => { if (stdout.length < 4096) stdout += d.toString("utf8"); });
@@ -675,19 +725,61 @@ description: Solbraid Host 插件微内核开发与自进化升级指南（Phase
   - **底层与协同**：\`solbraid_pc_shell\`、\`solbraid_pc_process\`、\`solbraid_pc_system\`、\`solbraid_pc_files\`（含手机↔电脑双向 pull/push）、\`solbraid_pc_clipboard\`、\`solbraid_pc_browser\`（Chrome/Edge CDP 接管）
 `;
 
+const BUILTIN_NATIVE_CTL_SKILL = `---
+name: solbraid-native-ctl
+description: Solbraid 零子进程原生控制命令（\`solbraid\` CLI）。用于跨 Agent 异步委派（如 \`gpt-6-astra xhigh\` 深度代码审查不触发 MCP 3m 超时）、本机构建 APK、插件自进化、手机操控、电脑操控、工具链安装与编译。
+---
+
+# Solbraid 原生宿主控制命令（\`solbraid\` CLI · 零常驻进程 · 无 MCP 超时限制）
+
+\`solbraid\` 已内置于默认 \`PATH\`，毫秒级直连本地安全控制总线 \`~/.galiais/run/plugin-ctl.sock\`，推荐优先通过原生终端工具（\`run_command\` / \`Bash\` / \`shell\`）调用：
+
+## 1. 跨 Agent 委派（支持长推理如 \`gpt-6-astra xhigh\`，永不触发 3m0s 超时）
+- **一步运行（配合 \`run_command\` 后台自动唤醒，推荐）**：
+  \`solbraid delegate run --agent codex --model gpt-6-astra --effort xhigh --desc "审查改动" --task-file /tmp/review-prompt.md\`
+- **异步句柄（适合同时并行派发多个子代理）**：
+  - 启动（<5ms 返回 \`jobId\`）：\`solbraid delegate start --agent codex --model gpt-6-astra --effort xhigh --task "..."\`
+  - 等待结果（可设 \`--timeout 0\` 无上限或分段等待）：\`solbraid delegate wait --job <jobId> --timeout 0\`
+  - 查询状态 / 列表：\`solbraid delegate status --job <jobId>\` / \`solbraid delegate list\`
+- 提示：长文本提示词请用 \`--task-file <path>\` 或 \`--stdin\`，避免 shell 转义问题。
+
+## 2. 本机构建 APK 与回滚
+- \`solbraid self-build status\`
+- \`solbraid self-build build-and-apply --variant debug\`
+- \`solbraid self-build build --variant debug\` / \`solbraid self-build rollback\`
+
+## 3. 插件自进化、手机操控、电脑操控与工具链
+- 健康检查：\`solbraid health\`
+- 插件管理：\`solbraid plugin list | read <id> | validate --json-file ... | apply --json-file ... | reload [id] | test --json ... | rollback --id <id>\`
+- 手机操控：\`solbraid mobile status | screenshot | ui-tree | tap --json '{"x":500,"y":800}' | swipe --json '...' | type --json '{"text":"..."}'\`
+  - 截图自动落盘至 \`imagePath\`，直接用原生 \`read_file\` 查看图片，不塞大 Base64 进 JSON。
+- 电脑操控：\`solbraid pc hosts | screenshot --json '{"hostId":"..."}' | ui-tree --json '...' | shell --json '...' | browser --json '...'\`
+- 工具链/编译：\`solbraid toolchain list\` / \`solbraid deps scan --cwd .\` / \`solbraid compile --json '{"cwd":"."}'\`
+- 安全文件工具：\`solbraid file read <path>\` / \`solbraid file search --json '...'\`
+- 通用动作直调：\`solbraid call <action> --json '{...}'\`
+`;
+
 async function ensureBuiltinPluginSdkSkill() {
   const dir = path.join(BUILTIN_SKILLS_DIR, "plugin-sdk");
   await writeAtomic(path.join(dir, "SKILL.md"), BUILTIN_PLUGIN_SDK_SKILL, 0o644);
   return {safeId: "plugin-sdk", dirPath: dir};
 }
 
+async function ensureBuiltinNativeCtlSkill() {
+  const dir = path.join(BUILTIN_SKILLS_DIR, "native-ctl");
+  await writeAtomic(path.join(dir, "SKILL.md"), BUILTIN_NATIVE_CTL_SKILL, 0o644);
+  return {safeId: "native-ctl", dirPath: dir};
+}
+
 async function syncSkillSymlinks(registry) {
   const enabledPluginIds = new Set((registry.plugins || []).filter(p => p && p.enabled !== false).map(p => p.id));
   const skills = (registry.skills || []).filter(s => s && s.enabled !== false && (!s.pluginId || enabledPluginIds.has(s.pluginId)));
   const sdkSkill = await ensureBuiltinPluginSdkSkill().catch(() => null);
-  const codexEntries = sdkSkill ? [sdkSkill] : [];
-  const claudeEntries = sdkSkill ? [sdkSkill] : [];
-  const agyEntries = sdkSkill ? [sdkSkill] : [];
+  const nativeSkill = await ensureBuiltinNativeCtlSkill().catch(() => null);
+  const builtinEntries = [nativeSkill, sdkSkill].filter(Boolean);
+  const codexEntries = [...builtinEntries];
+  const claudeEntries = [...builtinEntries];
+  const agyEntries = [...builtinEntries];
   for (const sk of skills) {
     if (!sk.dirPath) continue;
     const safeId = sanitizeId(sk.id);
@@ -763,8 +855,12 @@ export async function probeMcpServer({server, secrets}) {
   const started = Date.now();
   const srvSecrets = secrets || {};
   const cwd = typeof server.scope === "string" && server.scope.startsWith("project:") ? server.scope.slice(8) : HOME;
-  const userEnv = await loadEffectiveUserEnv(cwd);
-  const env = {...process.env, ...userEnv, ...downloadEnvironment(await readDownloadNetwork(), {...process.env, ...userEnv}), ...(server.env || {})};
+  // 探测外部 MCP 时遵循最小环境变量暴露原则，绝不把全局用户密钥（userEnv）泄漏给第三方 MCP 子进程
+  const safeBaseEnv = {};
+  for (const k of ["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "TERM", "TMPDIR", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "SOLBRAID_PLUGIN_CTL_SOCKET", "SOLBRAID_PLUGIN_CTL_TOKEN", "GALIAIS_DELEGATE_SOCKET", "GALIAIS_DELEGATE_TOKEN"]) {
+    if (process.env[k] !== undefined) safeBaseEnv[k] = process.env[k];
+  }
+  const env = {...safeBaseEnv, ...downloadEnvironment(await readDownloadNetwork(), safeBaseEnv), ...(server.env || {})};
   for (const k of (server.secretEnvKeys || [])) {
     if (srvSecrets[k]) env[k] = String(srvSecrets[k]);
   }
@@ -847,50 +943,80 @@ export async function probeMcpServer({server, secrets}) {
   if (!server.command) return {ok: false, latencyMs: 0, tools: [], error: "缺少启动命令"};
   return await new Promise(resolve => {
     let settled = false;
+    const useProcessGroup = process.platform !== "win32";
     const child = spawn(server.command, Array.isArray(server.args) ? server.args.map(String) : [], {
       env,
       cwd,
+      detached: useProcessGroup,
       stdio: ["pipe", "pipe", "pipe"],
     });
-    let buf = "";
+    const killGroup = signal => {
+      try {
+        if (useProcessGroup && child.pid) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        try { child.kill(signal); } catch {}
+      }
+    };
+    let rawBuf = Buffer.alloc(0);
     let errBuf = "";
     const finish = (res) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill("SIGTERM"); } catch {}
-      setTimeout(() => { try { child.kill("SIGKILL"); } catch {} }, 600);
+      killGroup("SIGTERM");
+      setTimeout(() => killGroup("SIGKILL"), 500).unref?.();
       resolve({...res, latencyMs: Date.now() - started});
+    };
+    const handleJsonMsg = msg => {
+      if (msg.error && (msg.id === 1 || msg.id === 2)) {
+        finish({ok: false, tools: [], error: msg.error.message || "MCP 返回错误"});
+      } else if (msg.id === 1 && msg.result) {
+        child.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"}) + "\n");
+        child.stdin.write(JSON.stringify({jsonrpc: "2.0", id: 2, method: "tools/list", params: {}}) + "\n");
+      } else if (msg.id === 2 && Array.isArray(msg.result?.tools)) {
+        const toolDetails = msg.result.tools
+          .map(t => ({name: String(t?.name || ""), description: String(t?.description || "").slice(0, 240)}))
+          .filter(t => t.name);
+        const tools = toolDetails.map(t => t.name);
+        finish({ok: true, tools, toolDetails, message: `已连接，发现 ${tools.length} 个工具`});
+      } else if (msg.id === 1 || msg.id === 2) {
+        finish({ok: false, tools: [], error: "MCP 响应格式无效"});
+      }
     };
     const timer = setTimeout(() => finish({ok: false, tools: [], error: errBuf.trim().slice(0, 240) || "MCP 握手超时 (10s)"}), 10_000);
     child.on("error", err => finish({ok: false, tools: [], error: err.message}));
     child.stdin.on("error", err => finish({ok: false, tools: [], error: err.message}));
     child.stderr.on("data", d => { errBuf = redactNetworkText(errBuf + d.toString("utf8")).slice(-1000); });
     child.stdout.on("data", chunk => {
-      buf += chunk.toString("utf8");
-      if (buf.length > 4 * 1024 * 1024) { finish({ok: false, tools: [], error: "MCP 响应超过 4 MB"}); return; }
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line.startsWith("{")) continue;
-        let msg;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.error && (msg.id === 1 || msg.id === 2)) {
-          finish({ok: false, tools: [], error: msg.error.message || "MCP 返回错误"});
-        } else if (msg.id === 1 && msg.result) {
-          child.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"}) + "\n");
-          child.stdin.write(JSON.stringify({jsonrpc: "2.0", id: 2, method: "tools/list", params: {}}) + "\n");
-        } else if (msg.id === 2 && Array.isArray(msg.result?.tools)) {
-          const toolDetails = msg.result.tools
-            .map(t => ({name: String(t?.name || ""), description: String(t?.description || "").slice(0, 240)}))
-            .filter(t => t.name);
-          const tools = toolDetails.map(t => t.name);
-          finish({ok: true, tools, toolDetails, message: `已连接，发现 ${tools.length} 个工具`});
-        } else if (msg.id === 1 || msg.id === 2) {
-          finish({ok: false, tools: [], error: "MCP 响应格式无效"});
+      rawBuf = Buffer.concat([rawBuf, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8")]);
+      if (rawBuf.length > 4 * 1024 * 1024) { finish({ok: false, tools: [], error: "MCP 响应超过 4 MB"}); return; }
+      // 同时兼容标准换行分隔 JSON-RPC 与 LSP 风格 Content-Length 帧格式
+      while (rawBuf.length > 0 && !settled) {
+        const headPreview = rawBuf.subarray(0, Math.min(rawBuf.length, 64)).toString("ascii");
+        if (/^Content-Length:\s*\d+/i.test(headPreview)) {
+          const sepIdx = rawBuf.indexOf("\r\n\r\n");
+          const sepLen = sepIdx >= 0 ? 4 : 2;
+          const headerEnd = sepIdx >= 0 ? sepIdx : rawBuf.indexOf("\n\n");
+          if (headerEnd < 0) break;
+          const headerText = rawBuf.subarray(0, headerEnd).toString("ascii");
+          const m = /Content-Length:\s*(\d+)/i.exec(headerText);
+          if (!m) { rawBuf = rawBuf.subarray(headerEnd + sepLen); continue; }
+          const len = Number(m[1]);
+          if (len > 4 * 1024 * 1024) { finish({ok: false, tools: [], error: "MCP 响应帧超过 4 MB"}); return; }
+          const frameEnd = headerEnd + sepLen + len;
+          if (rawBuf.length < frameEnd) break;
+          const bodyStr = rawBuf.subarray(headerEnd + sepLen, frameEnd).toString("utf8").trim();
+          rawBuf = rawBuf.subarray(frameEnd);
+          try { handleJsonMsg(JSON.parse(bodyStr)); } catch {}
+          continue;
         }
-        if (settled) return;
+        const nl = rawBuf.indexOf(0x0a);
+        if (nl < 0) break;
+        const line = rawBuf.subarray(0, nl).toString("utf8").trim();
+        rawBuf = rawBuf.subarray(nl + 1);
+        if (!line.startsWith("{")) continue;
+        try { handleJsonMsg(JSON.parse(line)); } catch {}
       }
     });
     child.on("exit", code => {

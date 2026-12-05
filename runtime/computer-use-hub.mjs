@@ -11,6 +11,9 @@ import dgram from "node:dgram";
 import {spawn} from "node:child_process";
 import {createHash, createHmac, randomBytes, randomUUID, timingSafeEqual} from "node:crypto";
 import {resolveSafeHomePath} from "./safe-file-io.mjs";
+import {AxBaselineStore} from "./ui-tree-diff.mjs";
+import {evaluateAppTier} from "./security-policy.mjs";
+import {reviewToolAction} from "./ai-reviewer.mjs";
 import {
   buildNativeAgent,
   deployNativeOverSsh,
@@ -217,6 +220,74 @@ function waitTcpReady(host, port, timeoutMs = 8000) {
   });
 }
 
+const PC_HTTP_AGENT = new http.Agent({keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 16, maxFreeSockets: 4});
+const PC_HTTPS_AGENT_STRICT = new https.Agent({keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 16, maxFreeSockets: 4, rejectUnauthorized: true});
+const PC_HTTPS_AGENT_INSECURE = new https.Agent({keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 16, maxFreeSockets: 4, rejectUnauthorized: false});
+const PC_PINNED_TLS_AGENTS = new Map();
+const MAX_STREAM_TRANSFER_BYTES = 256 * 1024 * 1024;
+const FILE_CHUNK_BYTES = 512 * 1024;
+
+export class PinnedTlsAgent extends https.Agent {
+  constructor(pinnedFp, opts) {
+    super({...opts, rejectUnauthorized: false});
+    this.pinnedFp = pinnedFp;
+  }
+
+  createConnection(options, callback) {
+    const sock = super.createConnection({...options, rejectUnauthorized: false});
+    let finished = false;
+    const onError = err => {
+      if (finished) return;
+      finished = true;
+      sock.removeListener("secureConnect", onSecure);
+      if (typeof callback === "function") callback(err);
+    };
+    const onSecure = () => {
+      if (finished) return;
+      finished = true;
+      sock.removeListener("error", onError);
+      const cert = sock.getPeerCertificate();
+      const actualFp = String(cert?.fingerprint256 || "").replace(/:/g, "").toUpperCase();
+      if (!actualFp || actualFp !== this.pinnedFp) {
+        const err = new Error(`TLS 证书指纹校验失败（预期 ${this.pinnedFp.slice(0, 16)}…，实际 ${actualFp.slice(0, 16) || "空"}）`);
+        if (typeof callback === "function") {
+          // 尚未交接给 http.Agent，静默销毁 TLS socket 并把错误交给 callback，避免触发未捕获的 TLSSocket 'error' 事件崩溃进程
+          sock.on("error", () => {});
+          sock.destroy();
+          callback(err);
+        } else {
+          sock.destroy(err);
+        }
+        return;
+      }
+      if (typeof callback === "function") callback(null, sock);
+    };
+    sock.once("error", onError);
+    sock.once("secureConnect", onSecure);
+    if (typeof callback !== "function") return sock;
+  }
+}
+
+function getPinnedTlsAgent(pinnedFp, timeoutMs) {
+  let agent = PC_PINNED_TLS_AGENTS.get(pinnedFp);
+  if (agent) return agent;
+  agent = new PinnedTlsAgent(pinnedFp, {
+    keepAlive: true,
+    keepAliveMsecs: 15_000,
+    maxSockets: 8,
+    maxFreeSockets: 2,
+    timeout: timeoutMs,
+  });
+  if (PC_PINNED_TLS_AGENTS.size >= 16) {
+    const oldestKey = PC_PINNED_TLS_AGENTS.keys().next().value;
+    const oldAgent = PC_PINNED_TLS_AGENTS.get(oldestKey);
+    PC_PINNED_TLS_AGENTS.delete(oldestKey);
+    try { oldAgent?.destroy?.(); } catch {}
+  }
+  PC_PINNED_TLS_AGENTS.set(pinnedFp, agent);
+  return agent;
+}
+
 function httpJsonRequest(urlStr, {method = "POST", headers = {}, body = "", timeoutMs = 30_000, tlsFingerprint = "", rejectUnauthorized = true, beforeSend} = {}) {
   return new Promise((resolve, reject) => {
     let parsed;
@@ -227,52 +298,26 @@ function httpJsonRequest(urlStr, {method = "POST", headers = {}, body = "", time
     if (pinnedFp && (!isHttps || !/^[A-F0-9]{64}$/.test(pinnedFp))) {
       return reject(new Error("固定证书需要 HTTPS 地址和有效的 SHA-256 指纹"));
     }
+    const agent = !isHttps
+      ? PC_HTTP_AGENT
+      : pinnedFp
+        ? getPinnedTlsAgent(pinnedFp, timeoutMs)
+        : (rejectUnauthorized ? PC_HTTPS_AGENT_STRICT : PC_HTTPS_AGENT_INSECURE);
     const reqOpts = {
       protocol: parsed.protocol,
       hostname: parsed.hostname,
       port: parsed.port || (isHttps ? 443 : 80),
       path: `${parsed.pathname}${parsed.search}`,
       method,
+      agent,
       headers: {
+        connection: "keep-alive",
         ...headers,
         ...(body ? {"content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(body, "utf8")} : {}),
       },
       timeout: timeoutMs,
-      ...(isHttps ? {rejectUnauthorized: pinnedFp ? false : rejectUnauthorized} : {}),
+      ...(isHttps && !pinnedFp ? {rejectUnauthorized} : {}),
     };
-    if (isHttps && pinnedFp) {
-      reqOpts.agent = null;
-      reqOpts.createConnection = (_opts, onCreate) => {
-        const sock = tls.connect({
-          host: parsed.hostname,
-          port: Number(parsed.port) || 443,
-          servername: net.isIP(parsed.hostname) ? undefined : parsed.hostname,
-          rejectUnauthorized: false,
-        });
-        let settled = false;
-        const fail = err => {
-          if (settled) return;
-          settled = true;
-          try { sock.destroy(); } catch {}
-          onCreate(err);
-        };
-        sock.setTimeout(timeoutMs, () => fail(new Error(`TLS 握手超时 (${Math.round(timeoutMs / 1000)}s)`)));
-        sock.once("error", fail);
-        sock.once("secureConnect", () => {
-          if (settled) return;
-          const cert = sock.getPeerCertificate();
-          const actualFp = String(cert?.fingerprint256 || "").replace(/:/g, "").toUpperCase();
-          if (!actualFp || actualFp !== pinnedFp) {
-            fail(new Error(`TLS 证书指纹校验失败（预期 ${pinnedFp.slice(0, 16)}…，实际 ${actualFp.slice(0, 16) || "空"}）`));
-            return;
-          }
-          settled = true;
-          sock.removeListener("error", fail);
-          sock.setTimeout(0);
-          onCreate(null, sock);
-        });
-      };
-    }
     const req = mod.request(reqOpts, res => {
       res.once("error", reject);
       if (isHttps && pinnedFp) {
@@ -319,6 +364,8 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
   const hostsFile = path.join(rootDir, "hosts.json");
   const auditFile = path.join(rootDir, "audit.jsonl");
   const sshTunnels = new Map(); // hostId -> { child, localPort, remotePort, sshAlias, startedAt }
+  const sshTunnelStarting = new Map(); // hostId -> Promise<number>
+  const axBaselines = new AxBaselineStore();
   let stateCache = null;
   let stopGeneration = 0;
   let stateWrite = Promise.resolve();
@@ -376,53 +423,73 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     if (existing && existing.child && existing.child.exitCode === null && !existing.child.killed) {
       return existing.localPort;
     }
-    const sshTarget = String(host.sshAlias || host.sshHost || "").trim();
-    if (!sshTarget) throw new Error(`主机 ${host.name} 使用 ssh 传输模式但未配置 sshAlias / sshHost`);
-    if (!SAFE_SSH_TARGET_RE.test(sshTarget)) {
-      throw new Error(`SSH 主机名包含非法字符或以连字符开头：${sshTarget}`);
-    }
-    const remotePort = Number(host.port) || 29840;
-    if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
-      throw new Error(`无效的目标端口：${host.port}`);
-    }
-    const localPort = await findFreeLocalPort();
-    const sshArgs = [
-      "-N",
-      "-o", "ExitOnForwardFailure=yes",
-      "-o", "ServerAliveInterval=20",
-      "-o", "ServerAliveCountMax=3",
-      "-o", "BatchMode=yes",
-      "-o", "StrictHostKeyChecking=accept-new",
-      "-L", `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
-    ];
-    if (host.sshPort && Number(host.sshPort) !== 22) {
-      const sp = Number(host.sshPort);
-      if (!Number.isInteger(sp) || sp < 1 || sp > 65535) {
-        throw new Error(`无效的 SSH 端口：${host.sshPort}`);
+    const inflight = sshTunnelStarting.get(host.id);
+    if (inflight) return await inflight;
+    const work = (async () => {
+      const recheck = sshTunnels.get(host.id);
+      if (recheck && recheck.child && recheck.child.exitCode === null && !recheck.child.killed) {
+        return recheck.localPort;
       }
-      sshArgs.push("-p", String(sp));
-    }
-    if (host.sshKeyPath) {
-      const safeKeyPath = await resolveSafeHomePath(String(host.sshKeyPath), {cwd: home, allowedRoot: home, allowMissing: false});
-      sshArgs.push("-i", safeKeyPath);
-    }
-    sshArgs.push("--", sshTarget);
+      const sshTarget = String(host.sshAlias || host.sshHost || "").trim();
+      if (!sshTarget) throw new Error(`主机 ${host.name} 使用 ssh 传输模式但未配置 sshAlias / sshHost`);
+      if (!SAFE_SSH_TARGET_RE.test(sshTarget)) {
+        throw new Error(`SSH 主机名包含非法字符或以连字符开头：${sshTarget}`);
+      }
+      const remotePort = Number(host.port) || 29840;
+      if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) {
+        throw new Error(`无效的目标端口：${host.port}`);
+      }
+      const localPort = await findFreeLocalPort();
+      const sshArgs = [
+        "-N",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "ServerAliveInterval=20",
+        "-o", "ServerAliveCountMax=3",
+        "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-L", `127.0.0.1:${localPort}:127.0.0.1:${remotePort}`,
+      ];
+      if (host.sshPort && Number(host.sshPort) !== 22) {
+        const sp = Number(host.sshPort);
+        if (!Number.isInteger(sp) || sp < 1 || sp > 65535) {
+          throw new Error(`无效的 SSH 端口：${host.sshPort}`);
+        }
+        sshArgs.push("-p", String(sp));
+      }
+      if (host.sshKeyPath) {
+        const safeKeyPath = await resolveSafeHomePath(String(host.sshKeyPath), {cwd: home, allowedRoot: home, allowMissing: false});
+        sshArgs.push("-i", safeKeyPath);
+      }
+      sshArgs.push("--", sshTarget);
 
-    let stderr = "";
-    const child = spawn("ssh", sshArgs, {stdio: ["ignore", "ignore", "pipe"]});
-    child.stderr?.on("data", d => { if (stderr.length < 2048) stderr += d.toString("utf8"); });
-    const entry = {child, localPort, remotePort, sshAlias: sshTarget, startedAt: Date.now()};
-    sshTunnels.set(host.id, entry);
-    child.once("exit", () => {
-      if (sshTunnels.get(host.id) === entry) sshTunnels.delete(host.id);
-    });
+      let stderr = "";
+      let spawnError = null;
+      const child = spawn("ssh", sshArgs, {stdio: ["ignore", "ignore", "pipe"]});
+      child.stderr?.on("data", d => { if (stderr.length < 2048) stderr += d.toString("utf8"); });
+      const entry = {child, localPort, remotePort, sshAlias: sshTarget, startedAt: Date.now()};
+      sshTunnels.set(host.id, entry);
+      child.once("error", err => {
+        spawnError = err;
+        if (sshTunnels.get(host.id) === entry) sshTunnels.delete(host.id);
+      });
+      child.once("exit", () => {
+        if (sshTunnels.get(host.id) === entry) sshTunnels.delete(host.id);
+      });
+      try {
+        await waitTcpReady("127.0.0.1", localPort, 8000);
+        if (spawnError) throw spawnError;
+        if (child.exitCode !== null) throw new Error(stderr.trim() || `ssh 进程提前退出 (${child.exitCode})`);
+        return localPort;
+      } catch (err) {
+        stopSshTunnel(host.id);
+        throw new Error(`建立 SSH 隧道到 ${sshTarget} 失败：${stderr.trim() || spawnError?.message || err.message}`);
+      }
+    })();
+    sshTunnelStarting.set(host.id, work);
     try {
-      await waitTcpReady("127.0.0.1", localPort, 8000);
-      if (child.exitCode !== null) throw new Error(stderr.trim() || `ssh 进程提前退出 (${child.exitCode})`);
-      return localPort;
-    } catch (err) {
-      stopSshTunnel(host.id);
-      throw new Error(`建立 SSH 隧道到 ${sshTarget} 失败：${stderr.trim() || err.message}`);
+      return await work;
+    } finally {
+      if (sshTunnelStarting.get(host.id) === work) sshTunnelStarting.delete(host.id);
     }
   }
 
@@ -775,6 +842,24 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
       throw new Error("此主机仅允许后台操作。请使用后台浏览器，或在主机设置中开启「允许 Agent 控制当前桌面」。");
     }
     const policy = classifyPcActionPolicy(toolAction, params);
+    const tierCheck = evaluateAppTier({
+      appName: params?.appName || params?.app || "",
+      windowTitle: params?.windowTitle || params?.title || "",
+      isPassword: params?.isPassword === true,
+      secureInput: params?.secureInput === true,
+      platform: "desktop",
+    });
+    if (!tierCheck.allowed) {
+      await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "app_tier_hard_deny", reason: tierCheck.reason, params: redactParamsForAudit(params)});
+      throw new Error(tierCheck.reason);
+    }
+    const guardian = await reviewToolAction(`pc/${toolAction}`, params || {}).catch(() => null);
+    if (guardian?.verdict === "denied") {
+      await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "guardian_denied", reason: guardian.rationale, params: redactParamsForAudit(params)});
+      throw new Error(`AI Guardian 安全拦截（${guardian.riskLevel}）：${guardian.rationale}`);
+    }
+    const effectiveHighRisk = policy.highRisk || tierCheck.requiresConfirm || guardian?.verdict === "require_confirm";
+    const effectiveReason = policy.reason || tierCheck.reason || guardian?.rationale || "高危电脑操作";
     const assertControlActive = () => {
       if (stateCache?.emergencyStop || generation !== stopGeneration) throw new Error("电脑操控已停止，请重新发起操作");
       const currentHost = stateCache?.hosts.find(item => item.id === host.id);
@@ -790,7 +875,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     if (origin === "mcp") {
       delete effectiveParams.confirmHighRisk;
     }
-    if (policy.highRisk && effectiveParams.confirmHighRisk !== true) {
+    if (effectiveHighRisk && effectiveParams.confirmHighRisk !== true) {
       if (typeof onApproveHighRisk === "function") {
         const summary = toolAction === "shell"
           ? String(effectiveParams.command || "").slice(0, 200)
@@ -804,42 +889,129 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
           hostName: host.name,
           action: toolAction,
           subAction: String(effectiveParams.action || ""),
-          reason: policy.reason || "高危电脑操作",
+          reason: effectiveReason,
           summary,
+          riskLevel: guardian?.riskLevel || (policy.highRisk ? "high" : "medium"),
+          requiresDwellMs: Math.max(tierCheck.dwellMs || 0, guardian?.requiresDwellMs || 0, policy.highRisk ? 500 : 0),
         }).catch(err => ({approved: false, error: err?.message || "审批已取消"}));
         if (decision?.approved === true) {
           effectiveParams = {...effectiveParams, confirmHighRisk: true};
           await appendAudit({action: toolAction, hostId: host.id, origin, approvedByUser: true, summary});
         } else {
-          await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "high_risk_denied", reason: policy.reason, params: redactParamsForAudit(effectiveParams)});
-          throw new Error(`用户拒绝高危电脑操作：${policy.reason || toolAction}`);
+          await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "high_risk_denied", reason: effectiveReason, params: redactParamsForAudit(effectiveParams)});
+          throw new Error(`用户拒绝高危电脑操作：${effectiveReason || toolAction}`);
         }
       } else {
-        await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "high_risk_unconfirmed", reason: policy.reason, params: redactParamsForAudit(effectiveParams)});
-        throw new Error(`高危操作已拦截：${policy.reason || "该操作具有高风险"}。请由用户在 App 界面审批确认后再执行。`);
+        await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "high_risk_unconfirmed", reason: effectiveReason, params: redactParamsForAudit(effectiveParams)});
+        throw new Error(`高危操作已拦截：${effectiveReason || "该操作具有高风险"}。请由用户在 App 界面审批确认后再执行。`);
       }
     }
 
     const started = Date.now();
-    // 手机工作区 <-> 电脑文件双向同步支持（pull 下载到手机 / push 上传到电脑）
+    // 手机工作区 <-> 电脑文件双向流式分片同步（优先 512KB 低内存分片流，最高支持 256MB；老版本代理自动回退单次 base64）
     if (toolAction === "files" && String(effectiveParams.action || "").toLowerCase() === "pull") {
       const localPath = await resolveSafeTransferPath(effectiveParams.localPath, {allowMissing: true});
-      const {via, data} = await callPcRpc(host, "pc/files", {...effectiveParams, action: "read_base64"}, 60_000, assertControlActive);
       await fs.mkdir(path.dirname(localPath), {recursive: true});
-      const buf = Buffer.from(String(data.base64 || ""), "base64");
-      assertControlActive();
-      await fs.writeFile(localPath, buf);
-      await appendAudit({action: "files.pull", hostId: host.id, via, bytes: buf.length, ms: Date.now() - started, ok: true});
-      return {ok: true, hostId: host.id, via, remotePath: data.path, localPath, bytes: buf.length};
+      const tmpLocal = `${localPath}.part-${randomBytes(4).toString("hex")}`;
+      let totalBytes = 0;
+      let via = "";
+      let remotePath = effectiveParams.path || "";
+      let usedChunked = false;
+      try {
+        const first = await callPcRpc(host, "pc/files", {...effectiveParams, action: "read_chunk", offset: 0, length: FILE_CHUNK_BYTES}, 60_000, assertControlActive);
+        usedChunked = true;
+        via = first.via;
+        remotePath = first.data.path || remotePath;
+        const totalSize = Number(first.data.totalSize ?? first.data.size ?? 0);
+        if (totalSize > MAX_STREAM_TRANSFER_BYTES) throw new Error(`远端文件超过流式拉取上限（256MB）`);
+        const fh = await fs.open(tmpLocal, "w", 0o644);
+        try {
+          let curData = first.data;
+          let offset = 0;
+          while (true) {
+            assertControlActive();
+            const chunkBuf = Buffer.from(String(curData.base64 || ""), "base64");
+            if (chunkBuf.length > 0) {
+              await fh.write(chunkBuf, 0, chunkBuf.length, offset);
+              offset += chunkBuf.length;
+              totalBytes = offset;
+            }
+            if (curData.eof === true || chunkBuf.length === 0 || (totalSize > 0 && offset >= totalSize)) break;
+            if (offset >= MAX_STREAM_TRANSFER_BYTES) throw new Error("拉取字节数超过 256MB 安全上限");
+            const next = await callPcRpc(host, "pc/files", {...effectiveParams, action: "read_chunk", offset, length: FILE_CHUNK_BYTES}, 60_000, assertControlActive);
+            curData = next.data;
+          }
+        } finally {
+          await fh.close();
+        }
+        assertControlActive();
+        await fs.rename(tmpLocal, localPath);
+      } catch (chunkErr) {
+        await fs.rm(tmpLocal, {force: true}).catch(() => {});
+        const msg = String(chunkErr?.message || "");
+        if (usedChunked || !/未知|unsupported|unknown/i.test(msg)) throw chunkErr;
+        // 兼容旧版电脑代理回退
+        const fallback = await callPcRpc(host, "pc/files", {...effectiveParams, action: "read_base64"}, 60_000, assertControlActive);
+        via = fallback.via;
+        remotePath = fallback.data.path || remotePath;
+        const buf = Buffer.from(String(fallback.data.base64 || ""), "base64");
+        assertControlActive();
+        await fs.writeFile(localPath, buf);
+        totalBytes = buf.length;
+      }
+      await appendAudit({action: "files.pull", hostId: host.id, via, bytes: totalBytes, chunked: usedChunked, ms: Date.now() - started, ok: true});
+      return {ok: true, hostId: host.id, via, remotePath, localPath, bytes: totalBytes, chunked: usedChunked};
     }
     if (toolAction === "files" && String(effectiveParams.action || "").toLowerCase() === "push") {
       const localPath = await resolveSafeTransferPath(effectiveParams.localPath, {allowMissing: false});
       const stat = await fs.stat(localPath);
-      if (stat.size > 15 * 1024 * 1024) throw new Error("单次推送文件上限 15MB");
-      const base64 = (await fs.readFile(localPath)).toString("base64");
-      const {via, data} = await callPcRpc(host, "pc/files", {...effectiveParams, action: "write_base64", base64}, 60_000, assertControlActive);
-      await appendAudit({action: "files.push", hostId: host.id, via, bytes: stat.size, ms: Date.now() - started, ok: true});
-      return {ok: true, hostId: host.id, via, localPath, remotePath: data.path, bytes: stat.size};
+      if (!stat.isFile()) throw new Error("仅支持推送普通文件，不支持直接推送目录或特殊文件");
+      if (stat.size > MAX_STREAM_TRANSFER_BYTES) throw new Error("单次流式推送文件上限 256MB");
+      let via = "";
+      let remotePath = effectiveParams.path || "";
+      let usedChunked = false;
+      const fh = await fs.open(localPath, "r");
+      try {
+        const buf = Buffer.allocUnsafe(Math.min(FILE_CHUNK_BYTES, Math.max(1, stat.size)));
+        let offset = 0;
+        let chunkIndex = 0;
+        while (offset < stat.size || (stat.size === 0 && chunkIndex === 0)) {
+          assertControlActive();
+          const toRead = stat.size === 0 ? 0 : Math.min(buf.length, stat.size - offset);
+          const {bytesRead} = toRead > 0 ? await fh.read(buf, 0, toRead, offset) : {bytesRead: 0};
+          const sliceB64 = bytesRead > 0 ? buf.subarray(0, bytesRead).toString("base64") : "";
+          try {
+            const res = await callPcRpc(host, "pc/files", {
+              ...effectiveParams,
+              action: "write_chunk",
+              offset,
+              truncate: chunkIndex === 0,
+              eof: offset + bytesRead >= stat.size,
+              base64: sliceB64,
+            }, 60_000, assertControlActive);
+            usedChunked = true;
+            via = res.via;
+            remotePath = res.data.path || remotePath;
+          } catch (chunkErr) {
+            const msg = String(chunkErr?.message || "");
+            if (usedChunked || chunkIndex > 0 || !/未知|unsupported|unknown/i.test(msg)) throw chunkErr;
+            // 兼容旧版电脑代理回退（<=15MB）
+            if (stat.size > 15 * 1024 * 1024) throw new Error("目标电脑代理为旧版本，单次推送上限 15MB（请更新电脑代理支持 256MB 流式分片）");
+            const fullB64 = (await fs.readFile(localPath)).toString("base64");
+            const fallback = await callPcRpc(host, "pc/files", {...effectiveParams, action: "write_base64", base64: fullB64}, 60_000, assertControlActive);
+            via = fallback.via;
+            remotePath = fallback.data.path || remotePath;
+            break;
+          }
+          offset += bytesRead;
+          chunkIndex++;
+          if (stat.size === 0) break;
+        }
+      } finally {
+        await fh.close();
+      }
+      await appendAudit({action: "files.push", hostId: host.id, via, bytes: stat.size, chunked: usedChunked, ms: Date.now() - started, ok: true});
+      return {ok: true, hostId: host.id, via, localPath, remotePath, bytes: stat.size, chunked: usedChunked};
     }
 
     const rpcTimeout = toolAction === "shell"
@@ -859,6 +1031,17 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
           _mcpImageBase64: imageBase64,
           _mcpMimeType: mimeType || "image/jpeg",
         };
+      }
+      if (toolAction === "ui_tree" && effectiveParams.diff === true && data && typeof data === "object") {
+        const rawTree = Array.isArray(data.nodes) ? data.nodes : (data.tree || data.elements || null);
+        if (rawTree) {
+          const appCtx = String(data.activeWindow || data.windowTitle || data.appName || "");
+          const diffed = axBaselines.diffOrFull(`${host.id}:${appCtx}`, rawTree, {
+            appContext: appCtx,
+            forceFull: effectiveParams.forceFull === true,
+          });
+          return {hostId: host.id, via, ...data, uiTreeDiff: diffed, nodes: diffed.mode === "full" ? diffed.nodes : undefined};
+        }
       }
       return {hostId: host.id, via, ...(data && typeof data === "object" ? data : {result: data})};
     } catch (err) {

@@ -385,14 +385,77 @@ export async function writeToolchainProfile(home, baseEnv = process.env) {
   return {profilePath: target, binCount: extraBins.length};
 }
 
-async function probeBinary(cmd, args, env) {
+const TOOLCHAIN_LIST_CACHE_TTL_MS = 30_000;
+const toolchainListCache = new Map(); // `${home}|${hasHostAptBridge}` -> {ts, sig, value}
+
+function computeToolchainCacheSignature(home, mergedEnv, hasHostAptBridge) {
+  const root = toolchainsRoot(home);
+  const parts = [String(Boolean(hasHostAptBridge)), String(mergedEnv.PATH || "")];
+  const statSig = p => {
+    try {
+      const st = fss.lstatSync(p);
+      return st.isSymbolicLink() ? `L:${fss.readlinkSync(p)}:${st.mtimeMs}` : `M:${st.mtimeMs}`;
+    } catch {
+      return "-";
+    }
+  };
+  parts.push(statSig(root), statSig(mirrorMetaPath(home)), statSig(statePath(home)));
+  for (const spec of TOOLCHAIN_CATALOG) {
+    parts.push(statSig(path.join(root, spec.id)), statSig(path.join(root, spec.id, "current")));
+  }
+  return parts.join("|");
+}
+
+export function invalidateToolchainCache(home = "") {
+  if (!home) {
+    toolchainListCache.clear();
+    return;
+  }
+  const prefix = `${home}|`;
+  for (const key of [...toolchainListCache.keys()]) {
+    if (key.startsWith(prefix)) toolchainListCache.delete(key);
+  }
+}
+
+/** 纯 Node 零子进程 `$PATH` 可执行文件解析（彻底替代 `which`/`where` 短命子进程，耗时 <1ms）。 */
+export function resolveExecutableInPath(cmd, env = process.env) {
+  const raw = String(cmd || "").trim();
+  if (!raw) return "";
   const isWin = process.platform === "win32";
+  const canExec = candidate => {
+    try {
+      const st = fss.statSync(candidate);
+      if (!st.isFile()) return false;
+      if (!isWin) fss.accessSync(candidate, fss.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (raw.includes("/") || (isWin && raw.includes("\\"))) {
+    return canExec(raw) ? raw : "";
+  }
+  const pathVal = String(env?.PATH || env?.Path || process.env.PATH || "");
+  const dirs = pathVal.split(path.delimiter).filter(Boolean);
+  const exts = isWin
+    ? String(env?.PATHEXT || ".EXE;.CMD;.BAT;.COM").split(";").filter(Boolean)
+    : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      const candidate = path.join(dir, ext && !raw.toLowerCase().endsWith(ext.toLowerCase()) ? raw + ext : raw);
+      if (canExec(candidate)) return candidate;
+    }
+  }
+  return "";
+}
+
+async function probeBinary(cmd, args, env) {
+  // 先做零子进程 PATH 预检：未安装的工具链不再盲目 fork 子进程触发 ENOENT，已安装时直接拿到绝对路径省去 `which` fork
+  const resolved = resolveExecutableInPath(cmd, env);
+  if (!resolved) return {installed: false, version: "", path: ""};
   try {
-    const {stdout, stderr} = await execFileAsync(cmd, args, {env, timeout: 6000});
+    const {stdout, stderr} = await execFileAsync(resolved, args, {env, timeout: 6000});
     const first = (String(stdout || "") + "\n" + String(stderr || "")).trim().split(/\r?\n/).map(s => s.trim()).find(Boolean) || "";
-    const resolved = await execFileAsync(isWin ? "where" : "which", [cmd], {env, timeout: 3000})
-      .then(r => String(r.stdout || "").trim().split(/\r?\n/)[0] || cmd)
-      .catch(() => cmd);
     return {installed: true, version: first.slice(0, 80), path: resolved};
   } catch {
     return {installed: false, version: "", path: ""};
@@ -453,12 +516,20 @@ export async function isAptDirectlyWritable() {
   try { await fs.access("/var/lib/dpkg/lock-frontend", fss.constants.W_OK); return true; } catch { return false; }
 }
 
-/** 扫描全部 9 套编译器/运行时、已装多版本清单、当前激活版本、APT 写权限与镜像配置。 */
-export async function listToolchains(home, {hasHostAptBridge = false, baseEnv = process.env} = {}) {
+/** 扫描全部 9 套编译器/运行时、已装多版本清单、当前激活版本、APT 写权限与镜像配置（带目录指纹+30s 短时缓存，外部变更秒级失效）。 */
+export async function listToolchains(home, {hasHostAptBridge = false, baseEnv = process.env, refresh = false} = {}) {
   const mirrorCfg = await readJsonSafe(mirrorMetaPath(home), {});
   const dlNet = await readDownloadNetwork(home);
   const {env: tcEnv} = buildManagedToolchainEnv(home, baseEnv, mirrorCfg);
   const mergedEnv = {...baseEnv, ...downloadEnvironment(dlNet, baseEnv), ...tcEnv};
+  const cacheKey = `${home}|${Boolean(hasHostAptBridge)}`;
+  const cacheSig = computeToolchainCacheSignature(home, mergedEnv, hasHostAptBridge);
+  if (!refresh) {
+    const cached = toolchainListCache.get(cacheKey);
+    if (cached && cached.sig === cacheSig && Date.now() - cached.ts < TOOLCHAIN_LIST_CACHE_TTL_MS) {
+      return cached.value;
+    }
+  }
   const root = toolchainsRoot(home);
   const directApt = await isAptDirectlyWritable();
 
@@ -508,7 +579,7 @@ export async function listToolchains(home, {hasHostAptBridge = false, baseEnv = 
     (dlNet.pypiIndexUrl || "").includes("tuna.tsinghua") ||
     (mirrorCfg.goProxy || "").includes("goproxy.cn"),
   );
-  return {
+  const result = {
     ok: true,
     platform: process.platform,
     arch: process.arch,
@@ -520,6 +591,8 @@ export async function listToolchains(home, {hasHostAptBridge = false, baseEnv = 
     mirrors: {...mirrorCfg, npmRegistry: dlNet.npmRegistry || "", pypiIndexUrl: dlNet.pypiIndexUrl || "", githubMirrorPrefix: dlNet.githubMirrorPrefix || ""},
     toolchains: items,
   };
+  toolchainListCache.set(cacheKey, {ts: Date.now(), sig: cacheSig, value: result});
+  return result;
 }
 
 function runCommandStream(cmd, args, {env, cwd, opKey = "", stdinText = "", onLine = () => {}, onStdout = () => {}, onStderr = () => {}, timeoutMs = 600_000} = {}) {
@@ -596,14 +669,12 @@ async function validateToolchainRoot(spec, toolRoot, env) {
 }
 
 async function extractTarXz(archivePath, destDir, env, opKey) {
-  // 优先系统 xz/tar；缺少 xz 时自动降级使用 python3 内置 lzma + tarfile 解包
-  const hasXz = await execFileAsync("which", ["xz"], {env, timeout: 3000}).then(() => true).catch(() => false);
-  if (hasXz) {
+  // 优先系统 xz/tar；缺少 xz 时自动降级使用 python3 内置 lzma + tarfile 解包（零 which 子进程检测）
+  if (resolveExecutableInPath("xz", env)) {
     await runCommandStream("tar", ["-xJf", archivePath, "-C", destDir], {env, opKey});
     return;
   }
-  const hasPy = await execFileAsync("which", ["python3"], {env, timeout: 3000}).then(() => true).catch(() => false);
-  if (hasPy) {
+  if (resolveExecutableInPath("python3", env)) {
     await runCommandStream("python3", ["-c", `import tarfile,sys; tarfile.open(sys.argv[1],'r:xz').extractall(sys.argv[2])`, archivePath, destDir], {env, opKey});
     return;
   }
@@ -673,7 +744,8 @@ export async function installToolchain({
         throw new Error("当前免 Root 运行模式无法写入系统 APT 目录；如需免 Root 编译 C/C++，请安装 Zig（自带 zig cc / zig c++）。");
       }
       emit(100, "C/C++ 构建套件安装完成");
-      return {ok: true, id, version: "apt", status: await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function", baseEnv})};
+      invalidateToolchainCache(home);
+      return {ok: true, id, version: "apt", status: await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function", baseEnv, refresh: true})};
     }
 
     emit(5, `正在解析 ${spec.name} 版本信息…`);
@@ -692,17 +764,16 @@ export async function installToolchain({
       }
     }
 
-    // Zig 安装前先预检 xz / python3，避免白下 48MB
+    // Zig 安装前先预检 xz / python3，避免白下 48MB（零 which 子进程）
     if (id === "zig") {
-      const hasXz = await execFileAsync("which", ["xz"], {env, timeout: 3000}).then(() => true).catch(() => false);
-      const hasPy = await execFileAsync("which", ["python3"], {env, timeout: 3000}).then(() => true).catch(() => false);
+      const hasXz = Boolean(resolveExecutableInPath("xz", env));
+      const hasPy = Boolean(resolveExecutableInPath("python3", env));
       if (!hasXz && !hasPy) {
         throw new Error("解压 Zig (.tar.xz) 需要 xz 或 python3。请先在「系统包」安装 xz-utils，或先安装 Python。");
       }
     }
     if ((dl.filename && dl.filename.endsWith(".zip")) || id === "android-sdk") {
-      const hasUnzip = await execFileAsync("which", ["unzip"], {env, timeout: 3000}).then(() => true).catch(() => false);
-      if (!hasUnzip) {
+      if (!resolveExecutableInPath("unzip", env)) {
         throw new Error("解压该安装包 (.zip) 需要 unzip 工具，请先在「系统包」安装 unzip。");
       }
     }
@@ -940,7 +1011,8 @@ export async function installToolchain({
     assertNotAborted();
     emit(95, "正在更新全局工具链环境投影…");
     await writeToolchainProfile(home, baseEnv);
-    const status = await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function", baseEnv});
+    invalidateToolchainCache(home);
+    const status = await listToolchains(home, {hasHostAptBridge: typeof onAptExec === "function", baseEnv, refresh: true});
     if (setDefault && !status.toolchains.find(t => t.id === id)?.installed) {
       throw new Error(`${spec.name} 已解包，但启用后运行验证失败，请检查 Java 或运行库依赖`);
     }
@@ -1013,7 +1085,8 @@ async function useVersion({home, id, version, hasHostAptBridge = false, baseEnv 
     await setActiveSymlink(home, id, ver, env);
   }
   await writeToolchainProfile(home, baseEnv);
-  return {ok: true, id, version: ver, activeVersion: ver, status: await listToolchains(home, {hasHostAptBridge, baseEnv})};
+  invalidateToolchainCache(home);
+  return {ok: true, id, version: ver, activeVersion: ver, status: await listToolchains(home, {hasHostAptBridge, baseEnv, refresh: true})};
 }
 
 /** 卸载单个指定版本，或卸载该工具链全部托管版本。 */
@@ -1075,7 +1148,8 @@ async function uninstallVersion({home, id, version = "", hasHostAptBridge = fals
     if (id === "java") await fs.rm(path.join(root, "jdk"), {recursive: true, force: true});
   }
   await writeToolchainProfile(home, baseEnv);
-  return {ok: true, id, version, status: await listToolchains(home, {hasHostAptBridge, baseEnv})};
+  invalidateToolchainCache(home);
+  return {ok: true, id, version, status: await listToolchains(home, {hasHostAptBridge, baseEnv, refresh: true})};
 }
 
 export async function applyMirrorPreset(options = {}) {
@@ -1090,6 +1164,7 @@ async function setMirrorPreset({home, preset = "cn"} = {}) {
   await writeJsonAtomic(mirrorMetaPath(home), {preset: p.id, goProxy: p.goProxy, rustupDistServer: p.rustupDistServer, rustupUpdateRoot: p.rustupUpdateRoot});
   await fs.rm(path.join(toolchainsRoot(home), "version-cache"), {recursive: true, force: true}).catch(() => {});
   await writeToolchainProfile(home);
+  invalidateToolchainCache(home);
   return {ok: true, preset: p.id, label: p.label};
 }
 

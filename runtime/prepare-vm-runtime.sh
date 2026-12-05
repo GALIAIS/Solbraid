@@ -44,6 +44,11 @@ cat > "$resources/npm" << 'EOF'
 exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/usr/lib/chatgpt/resources/lib/node_modules/npm/bin/npm-cli.js "$@"
 EOF
 chmod 755 "$resources/npm"
+cat > "$resources/solbraid" << 'EOF'
+#!/bin/sh
+exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/android/solbraid-cli.mjs "$@"
+EOF
+chmod 755 "$resources/solbraid"
 /system/bin/sh "$source/prepare-installer-tools.sh" "$root" "$nlib" "$source"
 
 echo "GALIAIS_PROGRESS 60 正在配置 Claude Code"
@@ -82,7 +87,7 @@ while IFS= read -r name; do
     case "$name" in *.sh) chmod 755 "$root/opt/galiais-codex/android/$name.next" ;; *) chmod 644 "$root/opt/galiais-codex/android/$name.next" ;; esac
     mv "$root/opt/galiais-codex/android/$name.next" "$root/opt/galiais-codex/android/$name"
 done < "$source/guest-runtime.list"
-chmod -R a+rX "$root/opt/galiais-codex"
+find "$root/opt/galiais-codex" ! -type l -exec chmod a+rX {} + 2>/dev/null || true
 
 printf 'native-direct-v1\n' > "$root/home/agent/.galiais/vm/.provisioned"
 chown -R "$uid:$uid" "$root/home/agent"

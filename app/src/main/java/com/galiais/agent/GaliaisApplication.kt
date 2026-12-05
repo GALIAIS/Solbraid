@@ -10,6 +10,7 @@ import com.galiais.agent.engine.ComputerUseRepository
 import com.galiais.agent.engine.ConversationRepository
 import com.galiais.agent.engine.EnvSshRepository
 import com.galiais.agent.engine.ExtensionRepository
+import com.galiais.agent.engine.RemoteConnectionRepository
 import com.galiais.agent.engine.RuntimeClient
 import com.galiais.agent.engine.SuperAgentCoordinator
 import com.galiais.agent.engine.ToolchainRepository
@@ -36,6 +37,7 @@ class GaliaisApplication : Application() {
     val toolchains: ToolchainRepository by lazy { ToolchainRepository(runtime, settings) { conversations.notify(it) } }
     val extensions: ExtensionRepository by lazy { conversations.extensions }
     val envSsh: EnvSshRepository by lazy { conversations.envSsh }
+    val remoteConnections: RemoteConnectionRepository by lazy { RemoteConnectionRepository(runtime) { conversations.notify(it) } }
     val superAgent: SuperAgentCoordinator by lazy { conversations.superAgent }
     var network: VmNetworkBroker? = null
         private set

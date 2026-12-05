@@ -32,8 +32,8 @@ class NativeSftpClient(
     private class PooledChannel(
         val mutex: Mutex = Mutex(),
         val closed: AtomicBoolean = AtomicBoolean(false),
-        var handle: NativeSshSessionHandle? = null,
-        var sftp: ChannelSftp? = null,
+        @Volatile var handle: NativeSshSessionHandle? = null,
+        @Volatile var sftp: ChannelSftp? = null,
         var lastUsedMs: Long = 0L,
     )
 
@@ -59,9 +59,27 @@ class NativeSftpClient(
                     throw CancellationException("SFTP 连接已关闭")
                 }
                 val ch = handle.session.openChannel("sftp") as ChannelSftp
-                ch.connect(12_000)
+                try {
+                    ch.connect(12_000)
+                } catch (e: Exception) {
+                    runCatching { ch.disconnect() }
+                    runCatching { handle.close() }
+                    throw e
+                }
+                if (entry.closed.get()) {
+                    runCatching { ch.disconnect() }
+                    runCatching { handle.close() }
+                    throw CancellationException("SFTP 连接已关闭")
+                }
                 entry.handle = handle
                 entry.sftp = ch
+                if (entry.closed.get()) {
+                    entry.sftp = null
+                    entry.handle = null
+                    runCatching { ch.disconnect() }
+                    runCatching { handle.close() }
+                    throw CancellationException("SFTP 连接已关闭")
+                }
             }
             entry.lastUsedMs = System.currentTimeMillis()
             try {
@@ -79,9 +97,27 @@ class NativeSftpClient(
                         throw CancellationException("SFTP 连接已关闭")
                     }
                     val ch = handle.session.openChannel("sftp") as ChannelSftp
-                    ch.connect(12_000)
+                    try {
+                        ch.connect(12_000)
+                    } catch (e: Exception) {
+                        runCatching { ch.disconnect() }
+                        runCatching { handle.close() }
+                        throw e
+                    }
+                    if (entry.closed.get()) {
+                        runCatching { ch.disconnect() }
+                        runCatching { handle.close() }
+                        throw CancellationException("SFTP 连接已关闭")
+                    }
                     entry.handle = handle
                     entry.sftp = ch
+                    if (entry.closed.get()) {
+                        entry.sftp = null
+                        entry.handle = null
+                        runCatching { ch.disconnect() }
+                        runCatching { handle.close() }
+                        throw CancellationException("SFTP 连接已关闭")
+                    }
                     entry.lastUsedMs = System.currentTimeMillis()
                     block(ch)
                 } else throw e
@@ -160,7 +196,9 @@ class NativeSftpClient(
             val currentBaos = ByteArrayOutputStream()
             var exists = true
             try {
-                origMode = runCatching { sftp.stat(remotePath).permissions and 0xFFF }.getOrNull()
+                val stat = sftp.stat(remotePath)
+                origMode = stat.permissions and 0xFFF
+                require(stat.size <= 4L * 1024 * 1024) { "远端文本文件超过 4 MB，无法直接覆写保存" }
                 sftp.get(remotePath, currentBaos)
             } catch (e: com.jcraft.jsch.SftpException) {
                 if (e.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) exists = false

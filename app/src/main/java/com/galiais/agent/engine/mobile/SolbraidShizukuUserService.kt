@@ -4,28 +4,106 @@ import android.os.ParcelFileDescriptor
 import android.os.Process
 import androidx.annotation.Keep
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 
 /**
+ * 哨兵帧解析器（纯函数，便于单测验证）：判断是否为常驻 Shell 的命令结束哨兵行，并返回退出码。
+ */
+internal fun parseShizukuSentinelExitCode(line: String, marker: String): Int? {
+    val prefix = "$marker:"
+    if (!line.startsWith(prefix)) return null
+    return line.substring(prefix.length).trim().toIntOrNull() ?: 1
+}
+
+/**
  * 运行在 Shizuku 特权进程（无线调试 shell uid=2000 或 root uid=0）内的 UserService。
- * 为 PRoot 免 Root 环境提供与 ADB Shell 等级的命令执行能力（零反射，官方 AIDL 通道，大二进制流经 FD 管道传输规避 Binder 1MB 上限）。
+ * - 常规文本命令（`exec`）复用常驻持久化 `/system/bin/sh` 会话（哨兵帧 + 子壳隔离 + 超时自愈），避免高频点击/查询每次 fork shell；
+ * - 大二进制流命令（`execToFd`，如截屏 PNG）经 FD 管道零拷贝传输，规避 Android Binder 1MB 事务缓冲上限。
  */
 @Keep
 class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
-    private val currentProcess = AtomicReference<java.lang.Process?>(null)
+    private val currentFdProcess = AtomicReference<java.lang.Process?>(null)
+    private val shellLock = Any()
+    @Volatile private var shellProcess: java.lang.Process? = null
+    @Volatile private var shellPgid: Int = 0
+    @Volatile private var shellWriter: BufferedWriter? = null
+    @Volatile private var shellReader: BufferedReader? = null
+    private val watchdog = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "ShizukuShell-Watchdog").apply { isDaemon = true }
+    }
 
     override fun destroy() {
         cancelCurrent()
+        runCatching { watchdog.shutdownNow() }
         exitProcess(0)
     }
 
     override fun getUid(): Int = Process.myUid()
 
+    private fun killShellProcessGroup(pgid: Int, proc: java.lang.Process?, reader: BufferedReader?, writer: BufferedWriter?) {
+        if (pgid > 1) {
+            runCatching { android.system.Os.kill(-pgid, android.system.OsConstants.SIGKILL) }
+        }
+        runCatching { proc?.destroyForcibly() }
+        runCatching { reader?.close() }
+        runCatching { writer?.close() }
+    }
+
     override fun cancelCurrent() {
-        currentProcess.getAndSet(null)?.destroyForcibly()
+        currentFdProcess.getAndSet(null)?.destroyForcibly()
+        // 中断可能正在阻塞执行的持久化 Shell 与其整个进程组，并关闭流确保 readLine() 立刻解阻
+        killShellProcessGroup(shellPgid, shellProcess, shellReader, shellWriter)
+    }
+
+    private fun closePersistentShellLocked() {
+        val pgid = shellPgid
+        shellPgid = 0
+        killShellProcessGroup(pgid, shellProcess, shellReader, shellWriter)
+        shellWriter = null
+        shellReader = null
+        shellProcess = null
+    }
+
+    private fun ensurePersistentShellLocked() {
+        val cur = shellProcess
+        if (cur != null && cur.isAlive && shellWriter != null && shellReader != null) return
+        closePersistentShellLocked()
+        val useSetsid = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+        val pb = if (useSetsid) {
+            ProcessBuilder("/system/bin/setsid", "-w", "/system/bin/sh")
+        } else {
+            ProcessBuilder("/system/bin/sh")
+        }
+        val proc = pb.redirectErrorStream(true).start()
+        val w = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
+        val r = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
+        var pgid = 0
+        if (useSetsid) {
+            val tag = "__SHZ_PID_${UUID.randomUUID().toString().take(8)}__"
+            w.write("printf '%s:%s\\n' '$tag' \"\$\$\"\n")
+            w.flush()
+            while (true) {
+                val line = r.readLine() ?: break
+                if (line.startsWith("$tag:")) {
+                    pgid = line.substringAfter(':').trim().toIntOrNull() ?: 0
+                    break
+                }
+            }
+        }
+        shellProcess = proc
+        shellPgid = pgid
+        shellWriter = w
+        shellReader = r
     }
 
     override fun execToFd(command: String?, timeoutSec: Int, outFd: ParcelFileDescriptor?): Int {
@@ -39,9 +117,14 @@ class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
             val proc = ProcessBuilder("/system/bin/sh", "-c", cmd)
                 .redirectErrorStream(false)
                 .start()
-            currentProcess.set(proc)
+            currentFdProcess.set(proc)
             val errDrain = Thread {
-                runCatching { proc.errorStream.use { it.readBytes() } }
+                runCatching {
+                    proc.errorStream.use { es ->
+                        val sink = ByteArray(4096)
+                        while (es.read(sink) >= 0) { /* 有界丢弃 stderr，防止异常大输出 OOM */ }
+                    }
+                }
             }.apply { isDaemon = true; start() }
             val pumpThread = Thread {
                 runCatching {
@@ -71,7 +154,7 @@ class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
                     proc.exitValue()
                 }
             } finally {
-                currentProcess.compareAndSet(proc, null)
+                currentFdProcess.compareAndSet(proc, null)
                 if (proc.isAlive) proc.destroyForcibly()
                 runCatching { outFd.close() }
             }
@@ -87,55 +170,104 @@ class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
             return JSONObject().put("exitCode", 2).put("stdout", "命令不能为空").toString()
         }
         val sec = timeoutSec.coerceIn(1, 120)
-        return try {
-            val proc = ProcessBuilder("/system/bin/sh", "-c", cmd)
-                .redirectErrorStream(true)
-                .start()
-            currentProcess.set(proc)
-            val baos = ByteArrayOutputStream()
-            val readerThread = Thread {
-                val buf = ByteArray(8192)
-                var total = 0
-                // 严格控制在 Binder 1MB 事务缓冲安全阈值以下，防止 TransactionTooLargeException
-                val maxBytes = 512 * 1024
-                runCatching {
-                    proc.inputStream.use { ins ->
-                        while (true) {
-                            val n = ins.read(buf)
-                            if (n < 0) break
-                            val take = minOf(n, maxBytes - total)
-                            if (take > 0) {
-                                baos.write(buf, 0, take)
-                                total += take
+        // 严格控制在 Binder 1MB 事务缓冲安全阈值以下，防止 TransactionTooLargeException
+        val maxBytes = 512 * 1024
+        synchronized(shellLock) {
+            for (attempt in 0..1) {
+                var timer: ScheduledFuture<*>? = null
+                val timedOut = AtomicBoolean(false)
+                val marker = "__SOLBRAID_SHIZUKU_END_${UUID.randomUUID().toString().replace("-", "")}__"
+                try {
+                    ensurePersistentShellLocked()
+                    val proc = shellProcess!!
+                    val pgid = shellPgid
+                    val w = shellWriter!!
+                    val r = shellReader!!
+                    timer = watchdog.schedule({
+                        timedOut.set(true)
+                        killShellProcessGroup(pgid, proc, r, w)
+                    }, sec.toLong(), TimeUnit.SECONDS)
+
+                    // 使用子壳 ( ... ) 隔离 cd/变量/set -e/exit，确保单条命令永不污染或杀死常驻 Shell
+                    var commandDispatched = false
+                    try {
+                        w.write("(\n")
+                        w.write(cmd)
+                        w.write("\n)\n__solbraid_ec=\$?\nprintf '\\n%s:%d\\n' '")
+                        w.write(marker)
+                        w.write("' \"\$__solbraid_ec\"\n")
+                        w.flush()
+                        commandDispatched = true
+                    } catch (writeErr: Exception) {
+                        timer.cancel(false)
+                        closePersistentShellLocked()
+                        if (attempt == 0 && !timedOut.get()) continue
+                        throw writeErr
+                    }
+
+                    val out = StringBuilder()
+                    var totalBytes = 0
+                    var exitCode: Int? = null
+                    while (true) {
+                        val line = r.readLine() ?: break
+                        val ec = parseShizukuSentinelExitCode(line, marker)
+                        if (ec != null) {
+                            exitCode = ec
+                            break
+                        }
+                        if (totalBytes < maxBytes) {
+                            val lineBytes = line.toByteArray(Charsets.UTF_8).size + 1
+                            if (totalBytes + lineBytes <= maxBytes) {
+                                if (out.isNotEmpty()) out.append('\n')
+                                out.append(line)
+                                totalBytes += lineBytes
+                            } else {
+                                val remain = (maxBytes - totalBytes).coerceAtLeast(0)
+                                if (remain > 0) {
+                                    if (out.isNotEmpty()) out.append('\n')
+                                    out.append(line.take(remain))
+                                }
+                                totalBytes = maxBytes
                             }
                         }
                     }
-                }
-            }.apply { isDaemon = true; start() }
-            try {
-                val finished = proc.waitFor(sec.toLong(), TimeUnit.SECONDS)
-                if (!finished) {
-                    proc.destroyForcibly()
-                    readerThread.join(500)
+                    timer.cancel(false)
+                    if (timedOut.get()) {
+                        closePersistentShellLocked()
+                        return JSONObject()
+                            .put("exitCode", 124)
+                            .put("stdout", out.toString() + "\n[TIMEOUT >${sec}s]")
+                            .toString()
+                    }
+                    if (exitCode != null) {
+                        return JSONObject()
+                            .put("exitCode", exitCode)
+                            .put("stdout", out.toString())
+                            .toString()
+                    }
+                    // 常驻 Shell 意外 EOF：仅在命令未真正发出时重建重试，避免非幂等操作（如 tap）重复执行
+                    closePersistentShellLocked()
+                    if (attempt == 0 && !commandDispatched) continue
                     return JSONObject()
-                        .put("exitCode", 124)
-                        .put("stdout", baos.toString("UTF-8") + "\n[TIMEOUT >${sec}s]")
+                        .put("exitCode", 1)
+                        .put("stdout", out.toString().ifBlank { "Shizuku 常驻通道断开" })
+                        .toString()
+                } catch (e: Exception) {
+                    timer?.cancel(false)
+                    closePersistentShellLocked()
+                    if (timedOut.get()) {
+                        return JSONObject()
+                            .put("exitCode", 124)
+                            .put("stdout", "[TIMEOUT >${sec}s]")
+                            .toString()
+                    }
+                    return JSONObject()
+                        .put("exitCode", 1)
+                        .put("stdout", e.message ?: "Shizuku 执行异常")
                         .toString()
                 }
-                readerThread.join(1500)
-                JSONObject()
-                    .put("exitCode", proc.exitValue())
-                    .put("stdout", baos.toString("UTF-8"))
-                    .toString()
-            } finally {
-                currentProcess.compareAndSet(proc, null)
-                if (proc.isAlive) proc.destroyForcibly()
             }
-        } catch (e: Exception) {
-            JSONObject()
-                .put("exitCode", 1)
-                .put("stdout", e.message ?: "Shizuku 命令执行异常")
-                .toString()
+            return JSONObject().put("exitCode", 1).put("stdout", "Shizuku 常驻通道重连失败").toString()
         }
     }
 }

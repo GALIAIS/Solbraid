@@ -471,17 +471,23 @@ class EnvSshRepository(
         }
         check(runtime.hubAvailable) { "SOCKS5 动态代理 (-D) 需先启动本地运行环境；-L / -R 端口转发可直接原生运行" }
         syncSshNow()
+        val password = if (host.authType == "password") settings.extensionSecret(SSH_SECRET_BUCKET, host.id) else null
+        val keyPassphrase = host.keyName.takeIf { it.isNotBlank() }?.let { settings.extensionSecret(SSH_KEY_SECRET_BUCKET, it) }
+        val tunnelPayload = jsonOf(
+            "id" to preset.id,
+            "hostId" to preset.hostId,
+            "alias" to preset.alias,
+            "mode" to preset.mode,
+            "localPort" to preset.localPort,
+            "remoteHost" to preset.remoteHost,
+            "remotePort" to preset.remotePort,
+        ).apply {
+            if (!password.isNullOrEmpty()) put("password", password)
+            if (!keyPassphrase.isNullOrEmpty()) put("keyPassphrase", keyPassphrase)
+        }
         runtime.hubRequest(
             "ssh/startTunnel",
-            jsonOf(
-                "id" to preset.id,
-                "hostId" to preset.hostId,
-                "alias" to preset.alias,
-                "mode" to preset.mode,
-                "localPort" to preset.localPort,
-                "remoteHost" to preset.remoteHost,
-                "remotePort" to preset.remotePort,
-            ),
+            tunnelPayload,
             timeoutMs = 20_000,
         )
         refreshActiveTunnels()

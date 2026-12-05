@@ -6,6 +6,7 @@ import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 import {resolveCliInstallation, bundledCliInstallation, cliPathDirectories} from "./cli-components.mjs";
 import {readDownloadNetwork, downloadEnvironment} from "./download-network.mjs";
+import {RemoteEndpointStore} from "./native-remote-bridges.mjs";
 
 /**
  * 虚拟机内常驻多路复用守护器（galiais-mux）：
@@ -14,9 +15,79 @@ import {readDownloadNetwork, downloadEnvironment} from "./download-network.mjs";
  */
 const HOME = process.env.HOME || "/home/agent";
 const MUX_DIR = process.env.GALIAIS_MUX_DIR || path.join(HOME, ".galiais", "mux");
+const GUARD_FIFO = path.join(MUX_DIR, "guard.ctl");
 const RUNTIME_GENERATION = process.env.GALIAIS_RUNTIME_GENERATION || "";
-const MAX_RING_ITEMS = 512;
-const MAX_RING_BYTES = 4 * 1024 * 1024;
+const MAX_RING_ITEMS = 2048;
+const MAX_RING_BYTES = 8 * 1024 * 1024;
+const AUTO_HEAL_WINDOW_MS = 10 * 60_000;
+const AUTO_HEAL_MAX_RESTARTS = 5;
+const AUTO_HEAL_BACKOFFS_MS = [1000, 2000, 5000, 10_000, 15_000];
+const GUARD_TURN_TTL_SEC = 1800;
+const GUARD_RENEW_INTERVAL_MS = 10 * 60_000;
+
+/** 非阻塞原子写 Root 守卫控制管道（单行 < 128B，保证 POSIX PIPE_BUF 原子性；PRoot/未启动守卫时静默跳过）。 */
+function notifyPowerGuard(line) {
+  if (process.platform === "win32" || !line) return false;
+  let fd = -1;
+  try {
+    fd = fs.openSync(GUARD_FIFO, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
+    fs.writeSync(fd, `${line}\n`);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function classifyTurnSignal(msgOrMethod, direction) {
+  const msg = typeof msgOrMethod === "string" ? {method: msgOrMethod} : (msgOrMethod && typeof msgOrMethod === "object" ? msgOrMethod : null);
+  const method = typeof msg?.method === "string" ? msg.method : "";
+  if (!method) return null;
+  if (direction === "in") {
+    if (
+      method === "turn/start" ||
+      method === "claude/send" ||
+      method === "agents/send" ||
+      method === "sessions/prompt" ||
+      method === "selfBuild/build" ||
+      method === "selfBuild/buildAndApply" ||
+      method === "toolchain/install"
+    ) return "start";
+    return null;
+  }
+  if (
+    method === "turn/started" ||
+    method === "turn/running" ||
+    method === "agents/turnStarted" ||
+    method === "sessions/started"
+  ) return "start";
+  if (
+    method === "turn/completed" ||
+    method === "turn/failed" ||
+    method === "turn/cancelled" ||
+    method === "turn/interrupted" ||
+    method === "agents/turnDone" ||
+    method === "claude/turnComplete" ||
+    method === "claude/sessionClosed" ||
+    method === "claude/sessionError" ||
+    method === "sessions/completed" ||
+    method === "sessions/failed" ||
+    method === "sessions/cancelled"
+  ) return "end";
+  if (method === "claude/message") {
+    const mType = msg?.params?.message?.type || msg?.params?.type;
+    if (mType === "result") return "end";
+  }
+  if (method === "agent/event") {
+    const eType = String(msg?.params?.type || "");
+    if (eType === "turn_started" || eType === "started") return "start";
+    if (eType === "turn_completed" || eType === "turn_failed" || eType === "turn_cancelled" || eType === "completed" || eType === "failed") return "end";
+  }
+  return null;
+}
 
 const CHANNELS = {
   "codex": {
@@ -79,12 +150,85 @@ async function resolveCodexBinaryWithFallback() {
   }
 }
 
+async function resolveCodexChannelSpec() {
+  try {
+    const envEndpointId = String(process.env.GALIAIS_CODEX_REMOTE_ENDPOINT || "").trim();
+    const store = new RemoteEndpointStore();
+    const snap = await store.list({includeSecrets: false});
+    const activeId = envEndpointId || (snap.verified ? String(snap.activeByEngine?.codex || "").trim() : "");
+    if (activeId) {
+      const ep = (snap.endpoints || []).find(e => e.id === activeId && e.engine === "codex");
+      if (ep) {
+        const bridgeScript = path.join(path.dirname(fileURLToPath(import.meta.url)), "native-remote-bridges.mjs");
+        if (fs.existsSync(bridgeScript)) {
+          return {
+            cmd: process.execPath,
+            args: [bridgeScript, "--stdio-codex-endpoint", activeId],
+          };
+        }
+      }
+    }
+  } catch {}
+  return {...CHANNELS.codex, cmd: await resolveCodexBinaryWithFallback()};
+}
+
+async function acquireStartupLock(lockPath) {
+  const deadline = Date.now() + 8000;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600);
+      try { fs.writeSync(fd, `${process.pid}\n`); } finally { fs.closeSync(fd); }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        try {
+          const cur = fs.readFileSync(lockPath, "utf8").trim();
+          if (cur === String(process.pid)) fs.unlinkSync(lockPath);
+        } catch {}
+      };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      let stale = false;
+      try {
+        const raw = fs.readFileSync(lockPath, "utf8").trim();
+        const ownerPid = Number(raw);
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 15_000) {
+          stale = true;
+        } else if (Number.isInteger(ownerPid) && ownerPid > 1) {
+          try { process.kill(ownerPid, 0); } catch (e) { if (e?.code === "ESRCH") stale = true; }
+        }
+      } catch (e) {
+        if (e?.code === "ENOENT") continue;
+        stale = true;
+      }
+      if (stale) {
+        try { fs.unlinkSync(lockPath); } catch {}
+        continue;
+      }
+      if (Date.now() >= deadline) return null;
+      await new Promise(r => setTimeout(r, 80));
+    }
+  }
+}
+
 async function runDaemon(channel) {
-  const spec = channel === "codex" ? {...CHANNELS[channel], cmd: await resolveCodexBinaryWithFallback()} : CHANNELS[channel];
+  const spec = channel === "codex" ? await resolveCodexChannelSpec() : CHANNELS[channel];
   const sockPath = sockPathFor(channel);
   const stderrFile = metaPathFor(channel, "stderr");
+  const lockPath = metaPathFor(channel, "start.lock");
   fs.mkdirSync(MUX_DIR, {recursive: true, mode: 0o700});
-  if (await canConnect(sockPath)) process.exit(0);
+  const releaseStartupLock = await acquireStartupLock(lockPath);
+  if (!releaseStartupLock) {
+    if (await canConnect(sockPath).catch(() => false)) process.exit(0);
+    process.stderr.write(`等待 ${channel} 启动锁超时\n`);
+    process.exit(1);
+  }
+  if (await canConnect(sockPath)) {
+    releaseStartupLock();
+    process.exit(0);
+  }
   try { fs.unlinkSync(sockPath); } catch {}
   try { fs.unlinkSync(stderrFile); } catch {}
 
@@ -96,29 +240,124 @@ async function runDaemon(channel) {
   for (const [k, v] of Object.entries(childEnv)) {
     if (v === undefined) delete childEnv[k];
   }
-  const child = spawn(spec.cmd, spec.args, {
-    cwd,
-    env: childEnv,
-    stdio: ["pipe", "pipe", "pipe"],
-    detached: process.platform !== "win32",
-  });
-  function signalChild(signal) {
-    if (!child.pid) return;
-    try {
-      if (process.platform === "win32") child.kill(signal);
-      else process.kill(-child.pid, signal);
-    } catch (error) { if (error.code !== "ESRCH") process.stderr.write(`停止 ${channel} 子进程失败：${error.message}\n`); }
-  }
 
+  const supportsClientState = channel === "agent-hub" || channel === "claude" || channel === "gateway" ||
+    (channel === "test" && process.env.GALIAIS_MUX_TEST_CLIENT_STATE === "1");
+  let child = null;
+  let childRl = null;
+  let terminating = false;
+  let respawnTimer = null;
+  let crashTimes = [];
   let activeClient = null;
   let initReqId = null;
+  let cachedInitRequest = null;
+  let silentReinitId = null;
+  let reinitTimer = null;
+  let recovering = false;
   const queuedInitWaiters = [];
   let cachedInitResult = null;
+  let gatewayEndpoint = null;
+  let gatewayProviders = null;
+  const gatewaySyncRequests = new Map();
   let keepAlive = true;
+  let screenOff = false;
+  let activeTurn = false;
+  const activeSessions = new Map();
+  const workRequests = new Map();
+  let guardLockActive = false;
+  let lastGuardRenewAt = 0;
   let orphanTimer = null;
   let ringBytes = 0;
   const ring = []; // JSON strings buffered while client is detached
   const pendingServerReqs = new Map(); // String(id) -> raw JSON line
+
+  function taskScope(msg) {
+    const p = msg.params || {};
+    const session = p.threadId || p.sessionId || p.session_id;
+    return session ? `${p.agentId || channel}:${session}` : null;
+  }
+
+  function trackWork(msg, direction) {
+    const signal = classifyTurnSignal(msg, direction);
+    const scope = taskScope(msg);
+    const turnId = String(msg.params?.turnId || msg.params?.turn?.id || "");
+    if (signal === "start") {
+      if (scope) activeSessions.set(scope, turnId || activeSessions.get(scope) || "");
+      if (direction === "in" && Object.hasOwn(msg, "id")) workRequests.set(String(msg.id), scope);
+    } else if (signal === "end") {
+      if (scope && (!turnId || !activeSessions.get(scope) || activeSessions.get(scope) === turnId)) activeSessions.delete(scope);
+    }
+    if (direction === "out" && !msg.method && Object.hasOwn(msg, "id")) {
+      const requestId = String(msg.id);
+      const requestScope = workRequests.get(requestId);
+      if (msg.error && requestScope && activeSessions.get(requestScope) === "") activeSessions.delete(requestScope);
+      workRequests.delete(requestId);
+    }
+    activeTurn = activeSessions.size > 0 || workRequests.size > 0;
+    syncGuardWakeLock();
+  }
+
+  function clearWork() {
+    activeSessions.clear();
+    workRequests.clear();
+    activeTurn = false;
+    syncGuardWakeLock();
+  }
+
+  function publishNotice(method, params) {
+    const line = JSON.stringify({method, params: {channel, ...params}});
+    if (!sendClient(activeClient, line)) pushRing(line);
+  }
+
+  function signalChild(signal) {
+    const cur = child;
+    if (!cur?.pid) return;
+    try {
+      if (process.platform === "win32") cur.kill(signal);
+      else process.kill(-cur.pid, signal);
+    } catch (error) { if (error.code !== "ESRCH") process.stderr.write(`停止 ${channel} 子进程失败：${error.message}\n`); }
+  }
+
+  function sendToChild(rawLine) {
+    if (child?.stdin?.writable) {
+      try {
+        child.stdin.write(rawLine + "\n");
+        return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  function pushClientStateToBackend() {
+    if (!supportsClientState || cachedInitResult === null) return;
+    sendToChild(JSON.stringify({
+      method: "galiais/clientState",
+      params: {attached: Boolean(activeClient), screenOff: Boolean(screenOff)},
+    }));
+  }
+
+  /**
+   * 低耗能按需内核 WakeLock 协同：
+   * - 客户端已附着时由 Android 前台服务管理 WakeLock，此处不重复加锁；
+   * - 客户端断开（杀后台/划卡）且存在活跃任务时，向 Root guard.ctl 申请有限租约内核 WakeLock；
+   * - 任务结束、客户端重连或进程退出时立即释放，空闲期 0 WakeLock 真深睡。
+   */
+  function syncGuardWakeLock(forceRenew = false) {
+    const needKernelLock = Boolean(activeTurn && !activeClient && !terminating);
+    if (needKernelLock) {
+      const now = Date.now();
+      if (!guardLockActive || forceRenew || now - lastGuardRenewAt >= GUARD_RENEW_INTERVAL_MS) {
+        if (notifyPowerGuard(`TURN_START ${channel} ${GUARD_TURN_TTL_SEC}`)) {
+          guardLockActive = true;
+          lastGuardRenewAt = now;
+        }
+      }
+    } else if (guardLockActive) {
+      notifyPowerGuard(`TURN_END ${channel}`);
+      guardLockActive = false;
+      lastGuardRenewAt = 0;
+    }
+  }
 
   function scheduleOrphanStop() {
     clearTimeout(orphanTimer);
@@ -147,55 +386,199 @@ async function runDaemon(channel) {
     }
   }
 
-  const rl = createInterface({input: child.stdout, crlfDelay: Infinity});
-  rl.on("line", line => {
-    if (!line.trim()) return;
-    let msg;
-    try { msg = JSON.parse(line); } catch { return; }
-
-    // 缓存首次 initialize 握手响应，并唤醒并发等待的初始化请求
-    if (initReqId !== null && msg.id === initReqId && msg.result) {
-      cachedInitResult = msg.result;
-      initReqId = null;
-      while (queuedInitWaiters.length > 0) {
-        const waiter = queuedInitWaiters.shift();
-        sendClient(waiter.socket, JSON.stringify({jsonrpc: "2.0", id: waiter.id, result: cachedInitResult}));
-      }
-    }
-
-    // 跟踪未决反向审批请求，以便重连客户端仍能收到并处理
-    if (Object.hasOwn(msg, "id") && typeof msg.method === "string") {
-      pendingServerReqs.set(String(msg.id), line);
-    } else if (msg.method === "serverRequest/resolved" && msg.params?.requestId !== undefined) {
-      pendingServerReqs.delete(String(msg.params.requestId));
-    } else if (msg.method === "galiais/requestResolved" && msg.params?.id !== undefined) {
-      pendingServerReqs.delete(String(msg.params.id));
-    }
-
-    if (!sendClient(activeClient, line)) {
-      // 无活跃客户端时仅缓存通知流（反向审批已独立保存在 pendingServerReqs）
-      if (!Object.hasOwn(msg, "id") && typeof msg.method === "string") {
-        pushRing(line);
-      }
-    }
-  });
-
   let stderrTail = "";
-  function persistStderrTail(extra = "") {
-    if (extra) stderrTail = (stderrTail + extra).slice(-4096);
+  let stderrDirty = false;
+  let stderrFlushTimer = null;
+  function flushStderrTail() {
+    if (stderrFlushTimer) {
+      clearTimeout(stderrFlushTimer);
+      stderrFlushTimer = null;
+    }
+    if (!stderrDirty) return;
+    stderrDirty = false;
     const trimmed = stderrTail.trim();
     if (!trimmed) return;
     try { fs.writeFileSync(stderrFile, trimmed, {mode: 0o600}); } catch {}
   }
-
-  child.stderr.on("data", chunk => {
-    const text = chunk.toString("utf8");
-    persistStderrTail(text);
-    if (text.includes("No usable sandbox")) {
-      const warn = JSON.stringify({method: "galiais/platformWarning", params: {channel, message: "引擎仍要求当前设备不支持的沙箱，请检查引擎配置"}});
-      if (!sendClient(activeClient, warn)) pushRing(warn);
+  function persistStderrTail(extra = "", immediate = false) {
+    if (extra) {
+      stderrTail = (stderrTail + extra).slice(-4096);
+      stderrDirty = true;
     }
-  });
+    if (immediate) {
+      flushStderrTail();
+      return;
+    }
+    if (stderrDirty && !stderrFlushTimer) {
+      stderrFlushTimer = setTimeout(flushStderrTail, 250);
+      stderrFlushTimer.unref?.();
+    }
+  }
+
+  function spawnBackendChild(isAutoHeal = false) {
+    const proc = spawn(spec.cmd, spec.args, {
+      cwd,
+      env: childEnv,
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    child = proc;
+    if (proc.pid) notifyPowerGuard(`HARDEN ${proc.pid}`);
+
+    const rl = createInterface({input: proc.stdout, crlfDelay: Infinity});
+    childRl = rl;
+    rl.on("line", line => {
+      if (child !== proc || !line.trim()) return;
+      let msg;
+      try { msg = JSON.parse(line); } catch { return; }
+
+      // 新进程握手完成后再发布恢复状态，初始化信息必须同步给客户端。
+      if (silentReinitId !== null && msg.id === silentReinitId) {
+        silentReinitId = null;
+        clearTimeout(reinitTimer);
+        if (msg.result) {
+          cachedInitResult = {...msg.result, galiaisGeneration: `${proc.pid}-${Date.now()}`};
+          if (channel === "gateway") gatewayEndpoint = {port: msg.result.port, token: msg.result.token};
+          sendToChild(JSON.stringify({method: "initialized", params: {}}));
+          pushClientStateToBackend();
+          recovering = false;
+          while (queuedInitWaiters.length > 0) {
+            const waiter = queuedInitWaiters.shift();
+            sendClient(waiter.socket, JSON.stringify({id: waiter.id, result: cachedInitResult}));
+          }
+          if (activeClient && !activeClient.destroyed) {
+            while (ring.length > 0) {
+              const buffered = ring.shift();
+              ringBytes -= Buffer.byteLength(buffered);
+              sendClient(activeClient, buffered);
+            }
+          }
+          publishNotice("galiais/daemonRecovered", {info: cachedInitResult});
+        } else {
+          persistStderrTail("后端恢复握手失败\n", true);
+          signalChild("SIGKILL");
+        }
+        return;
+      }
+
+      // 缓存首次 initialize 握手响应，并唤醒并发等待的初始化请求（含失败响应清理，防 initReqId 永久卡死）
+      if (initReqId !== null && msg.id === initReqId) {
+        initReqId = null;
+        if (msg.result !== undefined) {
+          cachedInitResult = {...msg.result, galiaisGeneration: `${proc.pid}-${Date.now()}`};
+          if (channel === "gateway") gatewayEndpoint = {port: msg.result.port, token: msg.result.token};
+          line = JSON.stringify({...msg, result: cachedInitResult});
+          sendToChild(JSON.stringify({method: "initialized", params: {}}));
+          while (queuedInitWaiters.length > 0) {
+            const waiter = queuedInitWaiters.shift();
+            sendClient(waiter.socket, JSON.stringify({jsonrpc: "2.0", id: waiter.id, result: cachedInitResult}));
+          }
+          pushClientStateToBackend();
+        } else if (msg.error !== undefined) {
+          while (queuedInitWaiters.length > 0) {
+            const waiter = queuedInitWaiters.shift();
+            sendClient(waiter.socket, JSON.stringify({jsonrpc: "2.0", id: waiter.id, error: msg.error}));
+          }
+        }
+      }
+
+      if (!msg.method && Object.hasOwn(msg, "id")) {
+        const config = gatewaySyncRequests.get(String(msg.id));
+        if (config && !msg.error) gatewayProviders = config;
+        gatewaySyncRequests.delete(String(msg.id));
+      }
+      trackWork(msg, "out");
+
+      // 跟踪未决反向审批请求，以便重连客户端仍能收到并处理
+      if (Object.hasOwn(msg, "id") && typeof msg.method === "string") {
+        pendingServerReqs.set(String(msg.id), line);
+      } else if (msg.method === "serverRequest/resolved" && msg.params?.requestId !== undefined) {
+        pendingServerReqs.delete(String(msg.params.requestId));
+      } else if (msg.method === "galiais/requestResolved" && msg.params?.id !== undefined) {
+        pendingServerReqs.delete(String(msg.params.id));
+      }
+
+      if (!sendClient(activeClient, line)) {
+        // 无活跃客户端时仅缓存通知流（反向审批已独立保存在 pendingServerReqs）
+        if (!Object.hasOwn(msg, "id") && typeof msg.method === "string") {
+          pushRing(line);
+        }
+      }
+    });
+
+    proc.stderr.on("data", chunk => {
+      if (child !== proc) return;
+      const text = chunk.toString("utf8");
+      persistStderrTail(text);
+      if (text.includes("No usable sandbox")) {
+        const warn = JSON.stringify({method: "galiais/platformWarning", params: {channel, message: "引擎仍要求当前设备不支持的沙箱，请检查引擎配置"}});
+        if (!sendClient(activeClient, warn)) pushRing(warn);
+      }
+    });
+
+    proc.once("exit", (code, signal) => {
+      if (child !== proc) return;
+      persistStderrTail("", true);
+      try { rl.close(); } catch {}
+      signalChild("SIGKILL");
+      child = null;
+      const wasActiveTurn = activeTurn;
+      clearWork();
+      clearTimeout(reinitTimer);
+      silentReinitId = null;
+
+      // 仅在已完成首启握手、keepAlive 开启且非测试通道时执行有界退避自愈，避免首启崩溃吞错或死循环耗电
+      const canAutoHeal = !terminating && keepAlive &&
+        (channel !== "test" || process.env.GALIAIS_MUX_TEST_AUTO_HEAL === "1") &&
+        (cachedInitResult !== null || recovering);
+      if (canAutoHeal) {
+        const now = Date.now();
+        crashTimes = crashTimes.filter(t => now - t < AUTO_HEAL_WINDOW_MS);
+        if (crashTimes.length < AUTO_HEAL_MAX_RESTARTS) {
+          const delayMs = AUTO_HEAL_BACKOFFS_MS[Math.min(crashTimes.length, AUTO_HEAL_BACKOFFS_MS.length - 1)];
+          crashTimes.push(now);
+          pendingServerReqs.clear();
+          gatewaySyncRequests.clear();
+          recovering = true;
+          cachedInitResult = null;
+          publishNotice("galiais/daemonRestarting", {code: code ?? null, signal: signal ?? null, hadActiveTurn: wasActiveTurn, backoffMs: delayMs});
+          clearTimeout(respawnTimer);
+          respawnTimer = setTimeout(() => {
+            respawnTimer = null;
+            if (terminating) return;
+            spawnBackendChild(true);
+          }, delayMs);
+          return;
+        }
+      }
+
+      cleanup();
+      process.exit(code ?? 1);
+    });
+
+    proc.once("error", error => {
+      if (child !== proc) return;
+      persistStderrTail(`无法启动 ${channel}：${error.message}\n`, true);
+      clearWork();
+      cleanup();
+      process.stderr.write(`无法启动 ${channel}：${error.message}\n`);
+      process.exit(1);
+    });
+
+    if (isAutoHeal && cachedInitRequest) {
+      silentReinitId = `galiais-reinit-${Date.now()}`;
+      const reinitPacket = {...cachedInitRequest, id: silentReinitId};
+      if (channel === "gateway" && gatewayEndpoint) {
+        reinitPacket.params = {...reinitPacket.params, galiaisRestoreGateway: {...gatewayEndpoint, config: gatewayProviders}};
+      }
+      sendToChild(JSON.stringify(reinitPacket));
+      reinitTimer = setTimeout(() => {
+        if (child === proc && silentReinitId !== null) signalChild("SIGKILL");
+      }, 30_000);
+    }
+  }
+
+  spawnBackendChild(false);
 
   const server = net.createServer(socket => {
     const clientRl = createInterface({input: socket, crlfDelay: Infinity});
@@ -215,6 +598,9 @@ async function runDaemon(channel) {
           delete msg.params.galiaisKeepAlive;
           line = JSON.stringify(msg);
         }
+        cachedInitRequest = msg;
+        syncGuardWakeLock();
+        pushClientStateToBackend();
       } else if (activeClient !== socket) {
         return;
       }
@@ -230,8 +616,26 @@ async function runDaemon(channel) {
         return;
       }
 
+      if (msg.method === "galiais/powerState") {
+        // App 汇总的是所有通道状态，不能用它覆盖本通道的任务集合。
+        activeTurn = activeSessions.size > 0 || workRequests.size > 0;
+        if (typeof msg.params?.screenOff === "boolean") {
+          screenOff = msg.params.screenOff;
+          pushClientStateToBackend();
+        }
+        syncGuardWakeLock();
+        if (Object.hasOwn(msg, "id")) {
+          sendClient(socket, JSON.stringify({id: msg.id, result: {activeTurn, screenOff, guardLockActive}}));
+        }
+        return;
+      }
+
       // 二次重连时直接复用已初始化引擎，避免重复 initialize 报错并冲刷断线期间积压通知
       if (msg.method === "initialize" && Object.hasOwn(msg, "id")) {
+        if (recovering) {
+          queuedInitWaiters.push({socket, id: msg.id});
+          return;
+        }
         if (cachedInitResult !== null) {
           sendClient(socket, JSON.stringify({jsonrpc: "2.0", id: msg.id, result: cachedInitResult}));
           while (ring.length > 0) {
@@ -253,25 +657,45 @@ async function runDaemon(channel) {
         return;
       }
 
+      if (recovering) {
+        if (Object.hasOwn(msg, "id") && msg.method) {
+          sendClient(socket, JSON.stringify({id: msg.id, error: {code: -32001, message: "引擎正在恢复，请稍后重试；之前任务的执行结果需要核对"}}));
+        }
+        return;
+      }
+      trackWork(msg, "in");
+
       // 客户端回复了反向审批请求 -> 从未决表移除
       if (Object.hasOwn(msg, "id") && !Object.hasOwn(msg, "method")) {
         pendingServerReqs.delete(String(msg.id));
       }
 
-      if (child.stdin.writable) {
-        child.stdin.write(line + "\n");
+      if (channel === "gateway" && msg.method === "providers/sync" && Object.hasOwn(msg, "id")) {
+        gatewaySyncRequests.set(String(msg.id), msg.params);
       }
+      sendToChild(line);
     });
 
     const detach = () => {
-      if (activeClient === socket) { activeClient = null; scheduleOrphanStop(); }
+      if (activeClient === socket) {
+        activeClient = null;
+        scheduleOrphanStop();
+        pushClientStateToBackend();
+        syncGuardWakeLock(true);
+      }
     };
     socket.once("close", detach);
     socket.once("error", detach);
   });
 
   const cleanup = () => {
+    releaseStartupLock();
     clearTimeout(orphanTimer);
+    clearTimeout(respawnTimer);
+    clearTimeout(reinitTimer);
+    flushStderrTail();
+    clearWork();
+    try { childRl?.close(); } catch {}
     try { server.close(); } catch {}
     // 旧进程退出时不能删除后来启动的同名通道。
     let ownsChannel = false;
@@ -283,19 +707,8 @@ async function runDaemon(channel) {
     }
   };
 
-  child.once("exit", code => {
-    persistStderrTail();
-    signalChild("SIGKILL");
-    cleanup();
-    process.exit(code ?? 1);
-  });
-  child.once("error", error => {
-    persistStderrTail(`无法启动 ${channel}：${error.message}\n`);
-    cleanup();
-    process.stderr.write(`无法启动 ${channel}：${error.message}\n`);
-    process.exit(1);
-  });
   server.once("error", error => {
+    releaseStartupLock();
     signalChild("SIGTERM");
     process.stderr.write(`无法监听 ${channel}：${error.message}\n`);
     process.exit(1);
@@ -309,6 +722,8 @@ async function runDaemon(channel) {
       const pending = generationFile + `.${process.pid}.next`;
       fs.writeFileSync(pending, RUNTIME_GENERATION, {mode: 0o600});
       fs.renameSync(pending, generationFile);
+      releaseStartupLock();
+      notifyPowerGuard(`HARDEN ${process.pid}`);
     } catch (error) {
       cleanup();
       signalChild("SIGTERM");
@@ -317,14 +732,21 @@ async function runDaemon(channel) {
     }
   });
 
-  let terminating = false;
   for (const sig of ["SIGTERM", "SIGINT"]) {
     process.once(sig, () => {
       if (terminating) return;
       terminating = true;
       clearTimeout(orphanTimer);
+      clearTimeout(respawnTimer);
+      clearTimeout(reinitTimer);
+      clearWork();
       try { server.close(); } catch {}
       signalChild("SIGTERM");
+      if (!child) {
+        cleanup();
+        process.exit(0);
+        return;
+      }
       // 等子进程完全退出（或超时强杀）后再清理 sock/pid，避免并发重启产生双实例
       setTimeout(() => signalChild("SIGKILL"), 3500).unref();
       setTimeout(() => { cleanup(); process.exit(0); }, 4800).unref();

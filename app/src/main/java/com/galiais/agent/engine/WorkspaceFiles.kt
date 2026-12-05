@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import android.util.Base64
@@ -13,14 +15,17 @@ import com.galiais.agent.engine.fs.UnifiedFileRepository
 import org.json.JSONArray
 import java.io.File
 
+@Immutable
 data class FileEntry(val name: String, val path: String, val directory: Boolean)
 
 sealed interface FilePreview {
+    @Immutable
     data class Text(val content: String, val truncated: Boolean) : FilePreview
     data class Image(val bytes: ByteArray, val mime: String) : FilePreview
     data class Binary(val bytes: Int) : FilePreview
 }
 
+@Immutable
 data class GitCommit(val hash: String, val subject: String, val author: String, val relTime: String)
 
 data class GitOverview(val isRepo: Boolean, val statusText: String, val diffs: List<FileDiff>)

@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /** 已配对的远程电脑主机信息（脱敏：不含原始配对令牌明文）。 */
+@Immutable
 data class PcHostInfo(
     val id: String,
     val name: String,
@@ -114,6 +117,7 @@ data class PcHostInfo(
 }
 
 /** 新增或编辑远程电脑主机的表单模型，支持直接解析 solbraid-pc-agent.mjs 输出的配对 JSON。 */
+@Immutable
 data class PcHostDraft(
     val id: String = "",
     val name: String = "",
@@ -206,6 +210,7 @@ data class PcHostDraft(
     }
 }
 
+@Immutable
 data class PcPingResult(
     val ok: Boolean,
     val via: String = "",
@@ -218,6 +223,7 @@ data class PcPingResult(
     val error: String = "",
 )
 
+@Immutable
 data class PcMonitorInfo(
     val index: Int,
     val primary: Boolean,
@@ -250,6 +256,7 @@ data class PcScreenFrame(
     val capturedAtMs: Long = System.currentTimeMillis(),
 )
 
+@Immutable
 data class PcDiscoveredHost(
     val address: String,
     val port: Int,
@@ -298,6 +305,7 @@ data class PcDiscoveredHost(
     }
 }
 
+@Immutable
 data class PcBuildTarget(
     val os: String,
     val arch: String,
@@ -326,6 +334,7 @@ data class PcBuildTarget(
     }
 }
 
+@Immutable
 data class PcBuildStatus(
     val toolchainInstalled: Boolean,
     val goVersion: String,
@@ -349,6 +358,7 @@ data class PcBuildStatus(
     }
 }
 
+@Immutable
 data class PcBuildProgress(
     val stage: String,
     val percent: Int,
@@ -356,6 +366,7 @@ data class PcBuildProgress(
     val target: String = "",
 )
 
+@Immutable
 data class PcRemoteFileEntry(
     val name: String,
     val path: String,
@@ -374,6 +385,7 @@ data class PcRemoteFileEntry(
     }
 }
 
+@Immutable
 data class PcProcessItem(
     val pid: Int,
     val name: String,
@@ -390,6 +402,7 @@ data class PcProcessItem(
     }
 }
 
+@Immutable
 data class PcSystemInfo(
     val hostname: String,
     val platform: String,
@@ -412,6 +425,7 @@ data class PcSystemInfo(
     }
 }
 
+@Immutable
 data class PcWindowItem(
     val hwnd: String,
     val title: String,
@@ -438,6 +452,7 @@ data class PcWindowItem(
     }
 }
 
+@Immutable
 data class PcAuditEntry(
     val ts: Long,
     val action: String,
@@ -464,6 +479,7 @@ data class PcAuditEntry(
     }
 }
 
+@Immutable
 data class PcHighRiskApproval(
     val id: String,
     val hostId: String,

@@ -1,8 +1,11 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class ProviderParameterField(
     val key: String,
     val label: String,
@@ -35,6 +38,7 @@ val providerParameterFields = listOf(
 )
 
 /** Immutable JSON strings keep Compose edits and persisted provider metadata independent. */
+@Immutable
 data class ProviderRequestOptions(
     val streamMode: String = "auto",
     val parametersJson: String = "{}",

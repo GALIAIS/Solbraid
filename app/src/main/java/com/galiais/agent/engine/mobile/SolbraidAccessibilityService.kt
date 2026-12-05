@@ -202,12 +202,13 @@ class SolbraidAccessibilityService : AccessibilityService() {
             val checked = node.isChecked
             val focused = node.isFocused
             val enabled = node.isEnabled
+            val isPassword = node.isPassword
             val validRect = rect.right > rect.left && rect.bottom > rect.top
-            if (validRect && (text.isNotEmpty() || desc.isNotEmpty() || clickable || editable || scrollable || focused)) {
+            if (validRect && (text.isNotEmpty() || desc.isNotEmpty() || clickable || editable || scrollable || focused || isPassword)) {
                 nodes += UiTreeNode(
                     index = idx++,
-                    text = text.take(160),
-                    contentDesc = desc.take(160),
+                    text = if (isPassword) "[REDACTED_PASSWORD]" else text.take(160),
+                    contentDesc = if (isPassword) "[REDACTED_PASSWORD]" else desc.take(160),
                     resourceId = resId,
                     className = cls,
                     packageName = nodePkg,
@@ -221,6 +222,7 @@ class SolbraidAccessibilityService : AccessibilityService() {
                     checked = checked,
                     focused = focused,
                     enabled = enabled,
+                    isPassword = isPassword,
                 )
             }
             val count = node.childCount

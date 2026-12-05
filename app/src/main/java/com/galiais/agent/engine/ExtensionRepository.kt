@@ -48,6 +48,9 @@ class ExtensionRepository(
     private val hookTestsFlow = MutableStateFlow<Map<String, HookTestResult>>(emptyMap())
     val hookTests: StateFlow<Map<String, HookTestResult>> = hookTestsFlow.asStateFlow()
 
+    private val builtinMcpModeFlow = MutableStateFlow("native")
+    val builtinMcpMode: StateFlow<String> = builtinMcpModeFlow.asStateFlow()
+
     private fun commit(transform: (ExtensionRegistry) -> ExtensionRegistry) {
         val next = transform(registryFlow.value)
         registryFlow.value = next
@@ -87,6 +90,30 @@ class ExtensionRepository(
         } finally {
             syncingFlow.value = false
         }
+    }
+
+    suspend fun refreshBuiltinMcpMode(): String {
+        if (!runtime.snapshot.value.ready || !runtime.hubAvailable) return builtinMcpModeFlow.value
+        val res = runtime.hubRequest("extensions/getBuiltinMcpMode", jsonOf(), timeoutMs = 10_000)
+        val mode = if (res.optString("mode") == "compat") "compat" else "native"
+        builtinMcpModeFlow.value = mode
+        return mode
+    }
+
+    suspend fun setBuiltinMcpMode(mode: String): String = syncMutex.withLock {
+        check(runtime.snapshot.value.ready && runtime.hubAvailable) { "运行环境未就绪，请稍后切换" }
+        val normalized = if (mode == "compat") "compat" else "native"
+        val res = runtime.hubRequest("extensions/setBuiltinMcpMode", jsonOf("mode" to normalized), timeoutMs = 20_000)
+        val effective = if (res.optString("mode") == "compat") "compat" else "native"
+        builtinMcpModeFlow.value = effective
+        if (res.optBoolean("codexConfigChanged", true)) {
+            onReloadCodexMcp()
+        }
+        onNotify(
+            if (effective == "native") "已切换为原生零子进程直连（下次新会话起无内置 stdio MCP 开销）"
+            else "已开启旧版内置 MCP 兼容模式（已同步投影至三大引擎）",
+        )
+        effective
     }
 
     // ── MCP 管理 ─────────────────────────────────────────────────────────────

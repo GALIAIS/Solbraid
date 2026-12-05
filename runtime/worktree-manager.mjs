@@ -268,11 +268,17 @@ export async function mergeWorktree({repoRoot, worktreePath, branch, baseBranch,
     if (!merged.ok) {
       const conflicts = (await git(["diff", "--name-only", "--diff-filter=U"], repoRoot, 8_000)).stdout
         .trim().split(/\r?\n/).filter(Boolean);
-      // 自动回滚冲突暂存状态，避免主仓库残留脏索引/MERGE_HEAD 阻塞后续所有工单
+      // 自动回滚冲突暂存状态，避免主仓库残留脏索引/MERGE_HEAD/SQUASH_MSG 阻塞后续所有工单
       if (squash) {
         await checkedGit(["reset", "--merge"], repoRoot, 15_000);
+        await fs.rm(path.join(repoRoot, ".git", "SQUASH_MSG"), {force: true}).catch(() => {});
       } else {
-        await checkedGit(["merge", "--abort"], repoRoot, 15_000);
+        const hasMergeHead = await git(["rev-parse", "-q", "--verify", "MERGE_HEAD"], repoRoot, 5_000);
+        if (hasMergeHead.ok) {
+          await checkedGit(["merge", "--abort"], repoRoot, 15_000);
+        } else {
+          await checkedGit(["reset", "--merge"], repoRoot, 15_000);
+        }
       }
       return {ok: false, conflicts, message: `合并存在冲突，已自动还原主工作区并保留工单分支（${branch}），请解决冲突后重试。${merged.stderr.trim()}`};
     }
@@ -283,8 +289,11 @@ export async function mergeWorktree({repoRoot, worktreePath, branch, baseBranch,
         const c = await git(["commit", "-m", msg], repoRoot, 20_000);
         if (!c.ok) {
           await checkedGit(["reset", "--merge"], repoRoot, 15_000);
+          await fs.rm(path.join(repoRoot, ".git", "SQUASH_MSG"), {force: true}).catch(() => {});
           return {ok: false, conflicts: [], message: `合并提交失败，已自动回滚主工作区并保留工单分支（${branch}）：${c.stderr.trim()}`};
         }
+      } else {
+        await fs.rm(path.join(repoRoot, ".git", "SQUASH_MSG"), {force: true}).catch(() => {});
       }
     }
     try {

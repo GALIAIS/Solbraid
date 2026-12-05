@@ -439,7 +439,8 @@ export function decodeTextBuffer(buf, encodingOverride = "") {
   } else if (enc === "utf-16le") {
     rawText = payload.toString("utf16le");
   } else if (enc === "utf-16be") {
-    const swapped = Buffer.from(payload);
+    const evenLen = payload.length - (payload.length & 1);
+    const swapped = Buffer.from(payload.subarray(0, evenLen));
     swapped.swap16();
     rawText = swapped.toString("utf16le");
   } else if (enc === "iso-8859-1") {
@@ -788,8 +789,25 @@ export function defaultCheckpointRoot() {
   return path.join(process.env.HOME || "/home/agent", ".galiais", "checkpoints");
 }
 
+const pruneQueues = new Map();
+
 export async function pruneCheckpointRoot(
   checkpointRoot = defaultCheckpointRoot(),
+  {maxPerSession = DEFAULT_CHECKPOINT_MAX_PER_SESSION, maxTotalBytes = DEFAULT_CHECKPOINT_MAX_TOTAL_BYTES} = {},
+) {
+  const key = path.resolve(checkpointRoot);
+  const prev = pruneQueues.get(key) || Promise.resolve();
+  const run = prev.catch(() => {}).then(() => pruneCheckpointRootImpl(checkpointRoot, {maxPerSession, maxTotalBytes}));
+  pruneQueues.set(key, run);
+  try {
+    return await run;
+  } finally {
+    if (pruneQueues.get(key) === run) pruneQueues.delete(key);
+  }
+}
+
+async function pruneCheckpointRootImpl(
+  checkpointRoot,
   {maxPerSession = DEFAULT_CHECKPOINT_MAX_PER_SESSION, maxTotalBytes = DEFAULT_CHECKPOINT_MAX_TOTAL_BYTES} = {},
 ) {
   let sessionDirs;
@@ -860,13 +878,19 @@ export async function captureFileCheckpoint(targetPath, {
   } else {
     try {
       const st = await fs.stat(targetPath);
-      if (st.isFile() && st.size <= 4 * 1024 * 1024) {
+      if (st.isFile()) {
+        if (st.size > 4 * 1024 * 1024) {
+          // 超过 4MB 的已有文件不做破坏性快照，严禁错误标记 existed=false 导致撤回时误删用户文件
+          return null;
+        }
         existed = true;
         mode = st.mode & 0o7777;
         const buf = await fs.readFile(targetPath);
         sizeBytes = buf.length;
         sha256 = crypto.createHash("sha256").update(buf).digest("hex");
         await fs.writeFile(dataPath, buf, {mode: 0o600});
+      } else {
+        return null;
       }
     } catch (e) {
       if (e.code !== "ENOENT") throw e;
@@ -933,17 +957,21 @@ export async function revertFileCheckpoint({
   if (!chosen) {
     throw new Error(`未找到可回滚的文件检查点：${filePath || checkpointId}`);
   }
+  if (chosen.skippedTooLarge) {
+    throw new Error(`该检查点因文件超过 4MB 未备份正文，已阻止破坏性回滚：${chosen.filePath}`);
+  }
   const sDir = path.join(checkpointRoot, sanitizeCheckpointSessionId(chosen.sessionId || sessionId));
   const dataPath = path.join(sDir, `${chosen.id}.bak`);
   const target = path.resolve(chosen.filePath);
 
+  // 必须在触发新检查点/清理之前先把待恢复的 .bak 读入内存，防止并发 prune 删掉正要恢复的快照
+  const restoredBuf = chosen.existed ? await fs.readFile(dataPath) : null;
   const undoCheckpoint = await captureFileCheckpoint(target, {checkpointRoot, sessionId: chosen.sessionId || sessionId}).catch(() => null);
 
   if (!chosen.existed) {
     await fs.rm(target, {force: true});
     return {reverted: true, action: "deleted", filePath: target, checkpointId: chosen.id, undoCheckpointId: undoCheckpoint?.id || null};
   }
-  const restoredBuf = await fs.readFile(dataPath);
   const targetMode = Number.isInteger(chosen.mode) ? chosen.mode : 0o644;
   await writeBufferAtomic(target, restoredBuf, targetMode);
   return {reverted: true, action: "restored", filePath: target, checkpointId: chosen.id, undoCheckpointId: undoCheckpoint?.id || null};
@@ -1095,15 +1123,22 @@ export async function safeCreateFile(targetPath, content = "", options = {}) {
     return {created: true, overwritten: exists, path: w.path, mode: w.mode, encoding, lineEnding, sha256: w.sha256, checkpointId: w.checkpoint?.id || null};
   }
 
-  // fail_if_exists 或 auto_rename 均使用底层 O_CREAT | O_EXCL 原子独占创建
+  // fail_if_exists 或 auto_rename 均使用底层 O_CREAT | O_EXCL 原子独占创建；auto_rename 在并发 EEXIST 时自动重试选名
   let fh;
-  try {
-    fh = await fs.open(finalPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
-  } catch (e) {
-    if (e.code === "EEXIST") {
-      throw new Error(`EEXIST: 目标文件已存在，为防覆写原内容已阻止创建（可改用 safeEditFile 或传入 conflictPolicy="auto_rename" / "overwrite_with_backup"）：${finalPath}`);
+  for (let attempt = 0; attempt < (policy === "auto_rename" ? 16 : 1); attempt++) {
+    try {
+      fh = await fs.open(finalPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
+      break;
+    } catch (e) {
+      if (e.code === "EEXIST") {
+        if (policy === "auto_rename" && attempt + 1 < 16) {
+          finalPath = await pickUnique(targetPath);
+          continue;
+        }
+        throw new Error(`EEXIST: 目标文件已存在，为防覆写原内容已阻止创建（可改用 safeEditFile 或传入 conflictPolicy="auto_rename" / "overwrite_with_backup"）：${finalPath}`);
+      }
+      throw e;
     }
-    throw e;
   }
   try {
     if (outBuf.length > 0) await fh.writeFile(outBuf);
@@ -1180,17 +1215,28 @@ async function streamPatchLargeLineRange(resolvedTarget, {
       inStream.once("error", fail);
       rl.once("error", fail);
       outStream.once("error", fail);
-      if (encoding === "utf-8-bom") outStream.write(Buffer.from([0xef, 0xbb, 0xbf]));
+      let waitingDrain = false;
+      const writeWithBackpressure = data => {
+        if (!outStream.write(data) && !waitingDrain) {
+          waitingDrain = true;
+          rl.pause();
+          outStream.once("drain", () => {
+            waitingDrain = false;
+            if (!failed) rl.resume();
+          });
+        }
+      };
+      if (encoding === "utf-8-bom") writeWithBackpressure(Buffer.from([0xef, 0xbb, 0xbf]));
       rl.on("line", rawLine => {
         lineNo++;
         const line = (lineNo === 1 && encoding === "utf-8-bom" && rawLine.charCodeAt(0) === 0xfeff) ? rawLine.slice(1) : rawLine;
         if (lineNo < startLine || lineNo > endLine) {
-          outStream.write(line + nlSeq);
+          writeWithBackpressure(line + nlSeq);
         } else {
           if (removedLines.length < 200) removedLines.push(line);
           if (!replaced) {
             replaced = true;
-            if (replacementChunk) outStream.write(replacementChunk);
+            if (replacementChunk) writeWithBackpressure(replacementChunk);
           }
         }
       });

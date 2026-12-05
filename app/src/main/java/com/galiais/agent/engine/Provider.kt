@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -53,6 +55,7 @@ enum class ProviderAuthMode(val id: String, val label: String) {
 }
 
 /** 支持多协议端点、密钥池故障转移、计费与费率倍数的统一服务商配置。 */
+@Immutable
 data class CustomProvider(
     val id: String,
     val name: String,
@@ -219,6 +222,7 @@ data class CustomProvider(
 }
 
 /** 跨服务商路由组：按故障转移 / 轮询 / 最低费率自动调度多个服务商与模型。 */
+@Immutable
 data class RoutingTarget(
     val providerId: String,
     val model: String,
@@ -234,6 +238,7 @@ data class RoutingTarget(
     }
 }
 
+@Immutable
 data class RoutingGroup(
     val id: String,
     val name: String,
@@ -267,6 +272,7 @@ data class RoutingGroup(
 }
 
 /** 协议网关返回的单个服务商实时运行健康快照（密钥冷却与自适应鉴权学习状态）。 */
+@Immutable
 data class ProviderHealthSnapshot(
     val providerId: String,
     val enabled: Boolean = true,

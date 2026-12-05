@@ -38,6 +38,8 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
     private val isClosed get() = closeCause.get() != null
     private val failureReported = AtomicBoolean(false)
     private val started = AtomicBoolean(false)
+    private val recovering = AtomicBoolean(false)
+    private val backendGeneration = AtomicLong()
     private val launched = CompletableFuture<Unit>()
     private val writer = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(64))
     private val reader = Executors.newFixedThreadPool(2)
@@ -110,6 +112,7 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
     @Synchronized fun request(method: String, params: JSONObject? = null, timeoutMs: Long = 120_000): CompletableFuture<Any?> {
         ensureOpen()
         check(process != null) { "引擎尚未启动" }
+        check(!recovering.get()) { "引擎正在恢复，请稍后重试" }
         require(method.isNotBlank() && method.length <= 200) { "引擎方法无效" }
         require(isValidRpcTimeoutMs(timeoutMs)) { "引擎超时范围无效" }
         check(pending.size < 64) { "等待中的引擎请求过多，请稍后再试" }
@@ -135,6 +138,7 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
     fun reject(id: Any, code: Int, message: String) = send(JSONObject().put("id", id).put("error", JSONObject().put("code", code).put("message", message)))
     private fun send(packet: JSONObject) {
         ensureOpen()
+        val generation = backendGeneration.get()
         val bytes = (packet.toString() + "\n").toByteArray(Charsets.UTF_8)
         require(bytes.size <= 16 * 1024 * 1024) { "引擎消息超过 16 MB" }
         val size = bytes.size.toLong()
@@ -146,6 +150,7 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
             writer.execute {
                 try {
                     ensureOpen()
+                    if (generation != backendGeneration.get()) return@execute
                     val output = process?.outputStream ?: error("引擎尚未启动")
                     output.write(bytes); output.flush()
                 } catch (error: Exception) { if (!isClosed) failure(error.message ?: "发送引擎消息失败") }
@@ -154,7 +159,19 @@ class CliRpcConnection(private val context: Context, private val event: (JSONObj
         } catch (error: Exception) { queuedBytes.addAndGet(-size); throw error }
     }
     private fun receive(packet: JSONObject) {
-        if (packet.has("method")) { event(packet); return }
+        if (packet.has("method")) {
+            when (packet.optString("method")) {
+                "galiais/daemonRestarting" -> {
+                    recovering.set(true)
+                    backendGeneration.incrementAndGet()
+                    val error = IllegalStateException("引擎已重启，操作结果未知；请核对任务状态后重试")
+                    pending.values.toList().forEach { it.completeExceptionally(error) }
+                }
+                "galiais/daemonRecovered" -> recovering.set(false)
+            }
+            event(packet)
+            return
+        }
         val id = packet.opt("id")?.toString() ?: error("引擎响应缺少 ID")
         val future = pending.remove(id) ?: return
         val error = packet.optJSONObject("error")
