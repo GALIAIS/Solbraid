@@ -1,8 +1,9 @@
 package com.galiais.agent.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -13,10 +14,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -32,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -132,17 +138,39 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
         actions = {
             TextButton(onClick = {
                 set { ThemePresetCatalog.randomHarmoniousMix(it) }
-            }) { Text("随机", color = G.accent, fontWeight = FontWeight.SemiBold) }
+            }) {
+                Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("混搭", color = G.accent, fontWeight = FontWeight.SemiBold)
+            }
             TextButton(onClick = { confirmReset = true }) { Text("重置", color = G.inkMuted, fontWeight = FontWeight.Medium) }
         },
     ) {
+        val nextMode = when (t.mode) {
+            "light" -> "dark"
+            "dark" -> "system"
+            else -> if (G.dark) "light" else "dark"
+        }
+        val modePillLabel = when (t.mode) {
+            "light" -> "浅色"
+            "dark" -> "深色"
+            else -> if (G.dark) "自动·深" else "自动·浅"
+        }
         Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(G.canvas).border(0.6.dp, G.borderStrong, CircleShape))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(G.surface).border(0.6.dp, G.borderStrong, CircleShape))
+                Box(Modifier.size(8.dp).clip(CircleShape).background(G.accent))
+            }
             Text(
-                text = matchedPreset?.let { "预览 · ${it.name}" } ?: "预览 · 自定义混搭",
+                text = matchedPreset?.name ?: "自定义混搭",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = G.ink,
@@ -151,7 +179,13 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                 modifier = Modifier.weight(1f),
             )
             TagPill(
-                text = if (showPreview) "收起预览" else "展开预览",
+                text = modePillLabel,
+                fg = G.ink,
+                bg = G.surfaceSubtle,
+                onClick = { set { it.copy(mode = nextMode) } },
+            )
+            TagPill(
+                text = if (showPreview) "收起" else "预览",
                 fg = G.inkMuted,
                 bg = G.surfaceSubtle,
                 onClick = { showPreview = !showPreview },
@@ -160,7 +194,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
         }
         AnimatedExpandable(expanded = showPreview) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                ThemePreview()
+                ThemePreview(activeTab = activeTab)
             }
         }
         SegmentedPillBar(
@@ -177,11 +211,11 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                 .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
         ) {
-            Crossfade(targetState = activeTab, animationSpec = tween(120), label = "themeTab") { tab ->
+            KeepAliveTabHost(activeTab = activeTab, modifier = Modifier.fillMaxWidth()) { tab ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                     when (tab) {
                         "presets" -> {
-                            SectionLabel("主题预设（24 套${if (customThemes.isNotEmpty()) " + ${customThemes.size} 收藏" else ""}）")
+                            SectionLabel("主题预设（${ThemePresetCatalog.PRESETS.size} 套${if (customThemes.isNotEmpty()) " + ${customThemes.size} 收藏" else ""}）")
                             GaliaisScrollableTabBar(
                                 options = categories.map { it to it },
                                 selected = selectedCategory,
@@ -192,9 +226,9 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (selectedCategory == "我的收藏" || selectedCategory == "全部") {
-                                    items(customThemes, key = { "custom:${it.id}" }) { slot ->
+                                    items(customThemes, key = { "custom:${it.id}" }, contentType = { "custom-preset" }) { slot ->
                                         val dark = slot.config.mode == "dark" || (slot.config.mode == "system" && G.dark)
-                                        val previewColors = galiaisColors(slot.config, dark)
+                                        val previewColors = remember(slot.config, dark) { galiaisColors(slot.config, dark) }
                                         val matched = t == slot.config
                                         ThemePresetCard(
                                             title = slot.name,
@@ -204,6 +238,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                             accent = previewColors.accent,
                                             selected = matched,
                                             modeTag = when (slot.config.mode) { "dark" -> "深"; "light" -> "浅"; else -> "自" },
+                                            presetConfig = slot.config,
                                             onClick = { if (!matched) set { slot.config } },
                                             onDelete = {
                                                 app.settings.deleteCustomTheme(slot.id)
@@ -212,7 +247,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                         )
                                     }
                                 }
-                                items(filteredPresets, key = { "preset:${it.id}" }) { preset ->
+                                items(filteredPresets, key = { "preset:${it.id}" }, contentType = { "preset" }) { preset ->
                                     val matched = matchedPreset?.id == preset.id
                                     ThemePresetCard(
                                         title = preset.name,
@@ -222,6 +257,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                         accent = Color(preset.previewAccent.toInt()),
                                         selected = matched,
                                         modeTag = when (preset.config.mode) { "dark" -> "深"; "light" -> "浅"; else -> "自" },
+                                        presetConfig = preset.config,
                                         onClick = {
                                             if (!matched) set {
                                                 preset.config.copy(fontScale = it.fontScale, codeFontScale = it.codeFontScale)
@@ -264,25 +300,25 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             else GaliaisColorSection(t, set, onCustom = { hexTarget = "accent" })
                         }
                         "style" -> {
-                            SectionLabel("7 大外观维度自由混搭")
+                            SectionLabel("外观定制")
                             CrispCard {
-                                AxisChipBlock("1. 底部导航形态", "切换 5 种底栏结构，分体模式自带快捷新建钮", navBarOptions, D.navBarStyle) { v -> set { it.copy(navBarStyle = v) } }
+                                AxisChipBlock("底部导航", "5 种底栏形态", navBarOptions, D.navBarStyle) { v -> set { it.copy(navBarStyle = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("2. 卡片容器材质", "调整卡片微光边、工业硬影、柔影或分组填充", cardOptions, D.cardStyle) { v -> set { it.copy(cardStyle = v) } }
+                                AxisChipBlock("卡片材质", "边框、阴影与填充", cardOptions, D.cardStyle) { v -> set { it.copy(cardStyle = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("3. 画布环境纹理", "在纯净底色上叠加点阵、纸感微光或顶部光晕", textureOptions, t.canvasTexture) { v -> set { it.copy(canvasTexture = v) } }
+                                AxisChipBlock("画布纹理", "点阵、纸感与光晕", textureOptions, t.canvasTexture) { v -> set { it.copy(canvasTexture = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("4. 按钮几何形态", "控制主次按钮的圆角轮廓与色块质感", buttonOptions, t.buttonStyle) { v -> set { it.copy(buttonStyle = v) } }
+                                AxisChipBlock("按钮形态", "轮廓与色块风格", buttonOptions, t.buttonStyle) { v -> set { it.copy(buttonStyle = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("5. 审批拦截卡片", "高风险命令确认卡的视觉强调方式", approvalOptions, t.approvalStyle) { v -> set { it.copy(approvalStyle = v) } }
+                                AxisChipBlock("审批卡片", "确认卡片视觉样式", approvalOptions, t.approvalStyle) { v -> set { it.copy(approvalStyle = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("6. 会话列表布局", "切换独立卡片、IDE 纵线折叠树或首尾拼接", listLayoutOptions, t.listLayout) { v -> set { it.copy(listLayout = v) } }
+                                AxisChipBlock("会话列表", "卡片、树形或拼接", listLayoutOptions, t.listLayout) { v -> set { it.copy(listLayout = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("7. 字体排印性格", "调整标题与标签的字形风格", typoOptions, t.typographyStyle) { v -> set { it.copy(typographyStyle = v) } }
+                                AxisChipBlock("字体风格", "标题与标签字形", typoOptions, t.typographyStyle) { v -> set { it.copy(typographyStyle = v) } }
                             }
                             SectionLabel("圆角与密度")
                             CrispCard {
-                                OptionBlock("圆角尺度", "微调所有卡片、输入框与标签的圆润程度") {
+                                OptionBlock("圆角尺度", "卡片、输入框与标签圆角") {
                                     SegmentedPillBar(
                                         options = listOf(0.4f to "锐利", 0.75f to "精密", 1f to "标准", 1.3f to "圆润"),
                                         selected = listOf(0.4f, 0.75f, 1f, 1.3f).minBy { abs(it - t.corner) },
@@ -290,7 +326,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                     )
                                 }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                OptionBlock("界面密度", "调整列表、卡片与消息的内外间距") {
+                                OptionBlock("界面密度", "列表与卡片间距") {
                                     SegmentedPillBar(
                                         options = listOf("compact" to "紧凑", "standard" to "标准", "relaxed" to "宽松"),
                                         selected = t.density,
@@ -310,10 +346,10 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             CrispCard {
                                 OptionBlock("代码配色", "作用于代码块、终端输出与文件预览") {
                                     LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        item(key = "auto") {
+                                        item(key = "auto", contentType = "code-theme") {
                                             CodeThemeCard(CodePalettes.resolve("auto", t.isMaterial, G.dark), "自动", t.codeTheme == "auto") { set { it.copy(codeTheme = "auto") } }
                                         }
-                                        items(CodePalettes.all, key = { it.id }) { p ->
+                                        items(CodePalettes.all, key = { it.id }, contentType = { "code-theme" }) { p ->
                                             CodeThemeCard(p, p.label, t.codeTheme == p.id) { set { it.copy(codeTheme = p.id) } }
                                         }
                                     }
@@ -344,8 +380,8 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
 
     if (confirmReset) {
         GaliaisConfirmDialog(
-            title = "恢复默认外观设置？",
-            message = "将重置当前色彩、7 维外观与排版设置，已收藏的主题槽位不受影响。",
+            title = "恢复默认外观？",
+            message = "将重置色彩、外观与排版设置，不影响已收藏的主题。",
             confirmText = "恢复默认",
             danger = true,
             onConfirm = {
@@ -372,13 +408,16 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
     }
 
     hexTarget?.let { target ->
-        val initial = if (target == "seed") t.seedColor else (t.accent.takeIf { it != 0L } ?: 0xFF6E7BF2)
+        val isSeed = target == "seed"
+        val initial = if (isSeed) t.seedColor else (t.accent.takeIf { it != 0L } ?: 0xFF6E7BF2)
         HexColorDialog(
-            title = if (target == "seed") "自定义主题色" else "自定义强调色",
+            title = if (isSeed) "自定义主题色" else "自定义强调色",
             initial = initial,
             onDismiss = { hexTarget = null },
+            themeConfig = t,
+            isSeed = isSeed,
         ) { color ->
-            if (target == "seed") set { it.copy(seedColor = color, dynamicColor = false) } else set { it.copy(accent = color) }
+            if (isSeed) set { it.copy(seedColor = color, dynamicColor = false) } else set { it.copy(accent = color) }
             hexTarget = null
         }
     }
@@ -392,7 +431,23 @@ private fun AxisChipBlock(
     selected: String,
     onSelect: (String) -> Unit,
 ) {
-    OptionBlock(title, subtitle) {
+    val activeLabel = options.firstOrNull { it.first == selected }?.second
+    OptionBlock(
+        title = title,
+        subtitle = subtitle,
+        trailing = activeLabel?.let { label ->
+            {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = G.accent,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+    ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -411,7 +466,7 @@ private fun MaterialColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeCon
     CrispCard {
         SettingsToggleRow(
             title = "动态取色（Material You）",
-            subtitle = if (dynamicAvailable) "跟随系统壁纸自动生成配色" else "需要 Android 12 及以上，当前设备使用主题色",
+            subtitle = if (dynamicAvailable) "跟随系统壁纸生成配色" else "需 Android 12+",
             checked = dynamicActive,
             enabled = dynamicAvailable,
             onCheckedChange = { v -> set { it.copy(dynamicColor = v) } },
@@ -453,7 +508,7 @@ private fun MaterialColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeCon
 @Composable
 private fun GaliaisColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeConfig) -> Unit, onCustom: () -> Unit) {
     CrispCard {
-        OptionBlock("强调色（12 种精选 + 自定义 HEX）", "用于主按钮、选中态、开关、光晕与焦点边框") {
+        OptionBlock("强调色", "主按钮、选中态与焦点边框") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 ThemePresetCatalog.ACCENT_SWATCHES.forEach { (color, label) ->
                     ColorSwatch(
@@ -473,7 +528,17 @@ private fun GaliaisColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeConf
             }
         }
         Hairline(Modifier.padding(vertical = 14.dp))
-        OptionBlock("浅色纸基（6 种）", "浅色模式下的背景画布与卡片基底") {
+        OptionBlock(
+            title = "浅色纸基",
+            subtitle = "浅色模式背景与卡片底色",
+            trailing = {
+                if (!G.dark) {
+                    TagPill("当前生效", fg = G.accent, bg = G.accentContainer)
+                } else {
+                    TagPill("切至浅色", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { set { it.copy(mode = "light") } })
+                }
+            },
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToneOptionCard("暖宣纸", Color(0xFFF8F6F1), Color.White, Color(0xFFE3DFD6), t.paper == "warm", { set { it.copy(paper = "warm") } }, Modifier.weight(1f))
@@ -488,7 +553,17 @@ private fun GaliaisColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeConf
             }
         }
         Hairline(Modifier.padding(vertical = 14.dp))
-        OptionBlock("深色基底（6 种）", "深色模式下的背景画布，纯黑适合 OLED 省电") {
+        OptionBlock(
+            title = "深色基底",
+            subtitle = "深色模式背景底色，纯黑适合 OLED",
+            trailing = {
+                if (G.dark) {
+                    TagPill("当前生效", fg = G.accent, bg = G.accentContainer)
+                } else {
+                    TagPill("切至深色", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { set { it.copy(mode = "dark") } })
+                }
+            },
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToneOptionCard("曜石黑", Color(0xFF0B0C10), Color(0xFF14161D), Color(0xFF292D3B), t.darkTone == "obsidian", { set { it.copy(darkTone = "obsidian") } }, Modifier.weight(1f))
@@ -506,9 +581,21 @@ private fun GaliaisColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeConf
 }
 
 @Composable
-private fun OptionBlock(title: String, subtitle: String? = null, content: @Composable () -> Unit) {
+private fun OptionBlock(
+    title: String,
+    subtitle: String? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
     Column(Modifier.fillMaxWidth()) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
+            trailing?.invoke()
+        }
         subtitle?.let {
             Spacer(Modifier.height(2.dp))
             Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)

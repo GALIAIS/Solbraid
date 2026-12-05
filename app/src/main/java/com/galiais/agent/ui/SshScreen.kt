@@ -88,14 +88,18 @@ fun SshScreen(
     onOpenEnvironmentHub: () -> Unit,
     onOpenTerminal: (cwd: String, sshHost: SshHostConfig?) -> Unit = { _, _ -> },
     onOpenTerminalSession: (sessionId: String) -> Unit = {},
+    onNavigateAgent: ((String) -> Unit)? = null,
+    onOpenComputerUse: (() -> Unit)? = null,
 ) {
     val runtime by app.runtime.snapshot.collectAsState()
+    val remoteConnState by app.remoteConnections.state.collectAsState()
     val settings by app.settings.state.collectAsState()
     val hosts by app.envSsh.sshHosts.collectAsState()
     val keys by app.envSsh.sshKeys.collectAsState()
     val savedTunnels by app.envSsh.savedTunnels.collectAsState()
     val activeTunnels by app.envSsh.activeTunnels.collectAsState()
     val liveSessions by app.envSsh.nativeTerminals.sessions.collectAsState()
+    val sessionsByHostId = remember(liveSessions) { liveSessions.groupBy { it.sshHost?.id } }
     val hostTests by app.envSsh.hostTests.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
@@ -273,7 +277,7 @@ fun SshScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            items(liveSessions, key = { it.id }) { sess ->
+                            items(liveSessions, key = { it.id }, contentType = { "live-session" }) { sess ->
                                 val st by sess.status.collectAsState()
                                 val dotColor = when (st) {
                                     TermSessionStatus.CONNECTING -> G.warning
@@ -316,7 +320,7 @@ fun SshScreen(
             }
 
             if (!runtime.ready) {
-                item(key = "ssh-runtime-notice") {
+                item(key = "ssh-runtime-notice", contentType = "notice") {
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -329,7 +333,7 @@ fun SshScreen(
                 }
             }
 
-            item(key = "ssh-sections") {
+            item(key = "ssh-sections", contentType = "sections") {
                 Column(verticalArrangement = Arrangement.spacedBy(D.space(8.dp))) {
                     PluginSlotBannerColumn(
                         app = app,
@@ -341,6 +345,7 @@ fun SshScreen(
                     SegmentedPillBar(
                         options = listOf(
                             "hosts" to "主机 (${hosts.size})",
+                            "agents" to "远连 (${remoteConnState.endpoints.size})",
                             "tunnels" to "隧道 (${activeTunnels.size}/${savedTunnels.size})",
                             "keys" to "密钥 (${keys.size})",
                         ),
@@ -351,8 +356,19 @@ fun SshScreen(
             }
 
             when (section) {
+                "agents" -> {
+                    item(key = "ssh-remote-agents", contentType = "remote-panel") {
+                        RemoteConnectionsPanel(
+                            app = app,
+                            defaultCwd = settings.defaultCwd,
+                            runtimeReady = runtime.ready,
+                            onNavigateAgent = onNavigateAgent,
+                            onOpenComputerUse = onOpenComputerUse,
+                        )
+                    }
+                }
                 "hosts" -> {
-                    item(key = "ssh-hosts-toolbar") {
+                    item(key = "ssh-hosts-toolbar", contentType = "toolbar") {
                         // 内联主机搜索、快捷连接与新增入口。
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -402,32 +418,33 @@ fun SshScreen(
                         }
                     }
                     if (hostGroups.isNotEmpty()) {
-                        item(key = "ssh-hosts-groups") {
+                        item(key = "ssh-hosts-groups", contentType = "group-chips") {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                item(key = "ssh-all-groups") {
+                                item(key = "ssh-all-groups", contentType = "chip") {
                                     SelectableChip("全部 (${hosts.size})", selected = reconciledGroupFilter.isEmpty(), onClick = { hostGroupFilter = "" })
                                 }
-                                items(hostGroups, key = { "ssh-group-$it" }) { group ->
+                                items(hostGroups, key = { "ssh-group-$it" }, contentType = { "chip" }) { group ->
                                     SelectableChip(group, selected = reconciledGroupFilter == group, onClick = { hostGroupFilter = if (reconciledGroupFilter == group) "" else group })
                                 }
                             }
                         }
                     }
                     if (visibleHosts.isEmpty()) {
-                        item(key = "ssh-hosts-empty") {
-                            CrispCard(padding = PaddingValues(14.dp)) {
-                                Text(
-                                    if (hosts.isEmpty()) "添加主机后即可连接终端、浏览远程文件或设置端口转发。" else "未找到匹配「$hostSearchQuery」的主机。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = G.inkMuted,
-                                )
-                            }
+                        item(key = "ssh-hosts-empty", contentType = "empty") {
+                            EmptyStateView(
+                                icon = GaliaisIcons.Server,
+                                title = if (hosts.isEmpty()) "尚未添加 SSH 主机" else "未找到匹配的主机",
+                                description = if (hosts.isEmpty()) "添加主机后即可连接终端、浏览远程文件或配置端口转发。" else "未找到匹配「$hostSearchQuery」的主机。",
+                                actionLabel = if (hosts.isEmpty()) "+ 添加主机" else null,
+                                onAction = if (hosts.isEmpty()) ({ creatingHost = true }) else null,
+                                compact = true,
+                            )
                         }
                     }
                     items(visibleHosts, key = { "ssh-host-${it.id}" }, contentType = { "host" }) { host ->
                         val test = hostTests[host.id]
                         val testing = testingIds[host.id] == true
-                        val hostSessions = liveSessions.filter { it.sshHost?.id == host.id }
+                        val hostSessions = sessionsByHostId[host.id].orEmpty()
                         val hostSessionStatuses = hostSessions.map { session ->
                             key(session.id) {
                                 val status by session.status.collectAsState()
@@ -686,8 +703,8 @@ fun SshScreen(
                         item(key = "ssh-tunnels-empty") {
                             CrispCard(padding = PaddingValues(13.dp)) {
                                 Text(
-                                    if (hosts.isEmpty()) "请先在「主机」页添加至少一台 SSH 服务器，即可创建本地转发（-L）、远端转发（-R）或 SOCKS5 动态代理隧道（-D）。"
-                                    else "暂无隧道配置。创建 -L 本地转发后，可直接配合内置预览在手机打开远端 Web 服务或数据库端口。",
+                                    if (hosts.isEmpty()) "请先在「主机」页添加 SSH 主机。"
+                                    else "暂无隧道，可创建本地/远端转发或 SOCKS5 代理。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )

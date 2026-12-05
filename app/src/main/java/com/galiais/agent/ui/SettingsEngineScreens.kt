@@ -3,8 +3,6 @@ package com.galiais.agent.ui
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -169,7 +167,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             CrispCard(background = G.surfaceSubtle) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        "运行环境未启动，启动后可拉取远端模型、实测 Ping 及查看密钥冷却状态。",
+                        "运行环境未启动，启动后可拉取模型与连通性测试。",
                         style = MaterialTheme.typography.bodySmall,
                         color = G.inkMuted,
                         modifier = Modifier.weight(1f),
@@ -224,14 +222,14 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         }
 
         Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 260.dp)) {
-            Crossfade(targetState = activeTab, animationSpec = tween(120), label = "providersTab") { currentTab ->
+            KeepAliveTabHost(activeTab = activeTab, modifier = Modifier.fillMaxWidth()) { currentTab ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                     if (currentTab == "groups") {
             if (settings.routingGroups.isEmpty()) {
                 EmptyStateView(
                     icon = GaliaisIcons.SwapHoriz,
                     title = "尚未创建路由组",
-                    description = "将服务商和模型组成一组，按主备、轮询或最低费率选择。",
+                    description = "按主备、轮询或最低费率编排多节点路由。",
                     actionLabel = "新建路由组",
                     onAction = { addingGroup = true },
                 )
@@ -251,18 +249,9 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         isAgy = isAgy,
                         onEdit = { editingGroup = group },
                         onDelete = { deletingGroup = group },
-                        onToggleCodex = {
-                            app.settings.setCodexProvider(if (isCodex) null else vid)
-                            app.conversations.notify(if (isCodex) "Codex 已切回 OpenAI 官方" else "Codex 默认路由已设为「${group.name}」")
-                        },
-                        onToggleClaude = {
-                            app.settings.setClaudeProvider(if (isClaude) null else vid)
-                            app.conversations.notify(if (isClaude) "Claude Code 已切回 Anthropic 官方" else "Claude Code 默认路由已设为「${group.name}」")
-                        },
-                        onToggleAgy = {
-                            app.settings.setAgentProvider("antigravity", if (isAgy) null else vid)
-                            app.conversations.notify(if (isAgy) "Antigravity 已切回官方配置" else "Antigravity 默认路由已设为「${group.name}」")
-                        },
+                        onToggleCodex = { app.settings.setCodexProvider(if (isCodex) null else vid) },
+                        onToggleClaude = { app.settings.setClaudeProvider(if (isClaude) null else vid) },
+                        onToggleAgy = { app.settings.setAgentProvider("antigravity", if (isAgy) null else vid) },
                     )
                 }
             }
@@ -270,7 +259,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             EmptyStateView(
                 icon = GaliaisIcons.Plug,
                 title = "尚未添加服务商",
-                description = "配置自定义 API 端点、模型与密钥，支持 OpenAI / Anthropic / Gemini 及插件协议。",
+                description = "配置自定义 API 端点、模型与密钥。",
                 actionLabel = "添加服务商",
                 onAction = { addingProvider = true },
             )
@@ -376,18 +365,9 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         },
                         onDelete = { deletingProvider = provider },
                         onDismissStatus = { testStatus.remove(provider.id) },
-                        onToggleCodex = {
-                            app.settings.setCodexProvider(if (isCodexDefault) null else provider.id)
-                            app.conversations.notify(if (isCodexDefault) "Codex 已切回 OpenAI 官方" else "Codex 默认服务商已设为「${provider.name}」")
-                        },
-                        onToggleClaude = {
-                            app.settings.setClaudeProvider(if (isClaudeDefault) null else provider.id)
-                            app.conversations.notify(if (isClaudeDefault) "Claude Code 已切回 Anthropic 官方" else "Claude Code 默认服务商已设为「${provider.name}」")
-                        },
-                        onToggleAgy = {
-                            app.settings.setAgentProvider("antigravity", if (isAgyDefault) null else provider.id)
-                            app.conversations.notify(if (isAgyDefault) "Antigravity 已切回官方配置" else "Antigravity 默认服务商已设为「${provider.name}」")
-                        },
+                        onToggleCodex = { app.settings.setCodexProvider(if (isCodexDefault) null else provider.id) },
+                        onToggleClaude = { app.settings.setClaudeProvider(if (isClaudeDefault) null else provider.id) },
+                        onToggleAgy = { app.settings.setAgentProvider("antigravity", if (isAgyDefault) null else provider.id) },
                     )
                 }
             }
@@ -526,8 +506,7 @@ private fun RoutingGroupEditorDialog(
     val pickedProvider = providers.firstOrNull { it.id == pickProviderId }
 
     GaliaisSheetScaffold(
-        title = if (initial == null) "新建服务商路由组" else "编辑路由组",
-        subtitle = "跨服务商编排主备故障转移、权重轮询或最低费率策略",
+        title = if (initial == null) "新建路由组" else "编辑路由组",
         onDismiss = onDismiss,
         footer = {
             SecondaryPillButton("取消", onClick = onDismiss)
@@ -558,9 +537,9 @@ private fun RoutingGroupEditorDialog(
                 )
                 Text(
                     when (strategy) {
-                        "round_robin" -> "按节点权重轮询分发请求，点下方权重标签可循环切换 1x–5x。"
-                        "cheapest" -> "优先路由到免费、订阅套餐与低倍率节点，故障时自动回退下一节点。"
-                        else -> "按列表顺序依次请求，遇到限流或服务端异常时自动故障转移到下一节点。"
+                        "round_robin" -> "按权重轮询，点击权重标签可切换 1x–5x。"
+                        "cheapest" -> "优先低费率节点，故障自动回退。"
+                        else -> "按序请求，异常时自动故障转移。"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkMuted,
@@ -586,8 +565,8 @@ private fun RoutingGroupEditorDialog(
                     if (pickedProvider != null && (!pickedProvider.enabled || (pickedProvider.authMode != ProviderAuthMode.NONE && !pickedProvider.hasApiKey))) {
                         Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
                             Text(
-                                if (!pickedProvider.enabled) "提示：「${pickedProvider.name}」当前已停用，请求会被路由组跳过。"
-                                else "提示：「${pickedProvider.name}」尚未设置 API Key，请求可能会鉴权失败。",
+                                if (!pickedProvider.enabled) "「${pickedProvider.name}」已停用，路由时将跳过。"
+                                else "「${pickedProvider.name}」未设置 API Key。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = G.warning,
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -626,7 +605,7 @@ private fun RoutingGroupEditorDialog(
         if (targets.isNotEmpty()) {
             CrispCard(padding = PaddingValues(13.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("已编排节点序列（${targets.size}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                    Text("路由节点（${targets.size}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
                     targets.forEachIndexed { idx, t ->
                         val p = providers.firstOrNull { it.id == t.providerId }
                         val pName = p?.name ?: t.providerId
@@ -799,15 +778,27 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             Text("已保存账号会话（${accountSessions.size}，点击快切）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 accountSessions.forEach { sess ->
+                                    val baseLabel = buildString {
+                                        append(sess.email ?: sess.label)
+                                        if (!sess.workspaceName.isNullOrBlank()) {
+                                            append(" · ")
+                                            append(sess.workspaceName)
+                                        }
+                                    }
                                     TagPill(
-                                        text = (sess.email ?: sess.label) + if (sess.active) " (当前)" else "",
+                                        text = baseLabel + if (sess.active) " (当前)" else "",
                                         fg = if (sess.active) G.onAccent else G.ink,
                                         bg = if (sess.active) G.codex else G.surfaceSubtle,
                                         border = if (sess.active) null else G.border,
                                         onClick = if (!sess.active) ({
                                             report("切换账号失败") {
-                                                app.conversations.codex.switchAccountSession(sess.id)
-                                                app.conversations.notify("已切换 Codex 账号：${sess.email ?: sess.label}")
+                                                val authUrl = app.conversations.codex.switchAccountSession(sess.id, sess.accountId)
+                                                if (!authUrl.isNullOrBlank()) {
+                                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl))) }
+                                                    app.conversations.notify("请在浏览器中完成工作区 SSO 授权")
+                                                } else {
+                                                    app.conversations.notify("已切换 Codex 账号：$baseLabel")
+                                                }
                                             }
                                         }) else null,
                                     )
@@ -815,9 +806,10 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             }
                         }
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryPillButton(
-                            text = "ChatGPT 设备码登录",
+                            text = "设备码登录",
+                            solid = true,
                             enabled = runtime.ready && loginFlow?.running != true,
                             onClick = {
                                 report("启动设备码登录失败") {
@@ -828,9 +820,10 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                     }
                                 }
                             },
+                            modifier = Modifier.weight(1f),
                         )
                         SecondaryPillButton(
-                            text = "浏览器 OAuth 登录",
+                            text = "浏览器 OAuth",
                             enabled = runtime.ready && loginFlow?.running != true,
                             onClick = {
                                 report("启动 OAuth 登录失败") {
@@ -840,9 +833,10 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                     }
                                 }
                             },
+                            modifier = Modifier.weight(1f),
                         )
                     }
-                    loginFlow?.let { flow ->
+                    loginFlow?.takeIf { it.running || it.error != null }?.let { flow ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = D.shape(10.dp),
@@ -850,54 +844,78 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             border = BorderStroke(0.75.dp, if (flow.error != null) G.danger.copy(alpha = 0.35f) else G.codex.copy(alpha = 0.35f)),
                         ) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    when {
-                                        flow.error != null -> "授权失败：${flow.error}"
-                                        flow.type == "chatgptDeviceCode" -> "正在等待 ChatGPT 设备码授权…"
-                                        else -> "请在浏览器中完成 ChatGPT 登录授权…"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (flow.error != null) G.danger else G.codex,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                                flow.userCode?.let { code ->
-                                    Surface(shape = D.shape(8.dp), color = G.surface) {
-                                        Row(
-                                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            SelectionContainer(Modifier.weight(1f)) {
-                                                Text(code, fontFamily = Mono, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = G.ink, letterSpacing = 1.5.sp)
-                                            }
-                                            TagPill("复制代码", fg = G.accent, bg = G.accentContainer, onClick = {
-                                                scope.launch {
-                                                    clipboard.setClipEntry(ClipData.newPlainText("deviceCode", code).toClipEntry())
-                                                    app.conversations.notify("已复制设备码：$code")
-                                                }
-                                            })
-                                        }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        when {
+                                            flow.error != null -> "授权失败：${flow.error}"
+                                            flow.type == "chatgptDeviceCode" -> "等待设备码授权…"
+                                            else -> "请在浏览器完成授权…"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (flow.error != null) G.danger else G.codex,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (!flow.running) {
+                                        TagPill("关闭", fg = G.inkMuted, bg = G.surface, onClick = { app.conversations.codex.dismissLoginError() })
                                     }
                                 }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    flow.authUrl?.let { url ->
-                                        PrimaryPillButton(if (flow.userCode != null) "复制并打开验证页" else "打开授权页面", onClick = {
-                                            scope.launch {
-                                                flow.userCode?.let { clipboard.setClipEntry(ClipData.newPlainText("deviceCode", it).toClipEntry()) }
+                                if (flow.running) {
+                                    flow.userCode?.let { code ->
+                                        Surface(shape = D.shape(8.dp), color = G.surface) {
+                                            Row(
+                                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                SelectionContainer(Modifier.weight(1f)) {
+                                                    Text(code, fontFamily = Mono, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = G.ink, letterSpacing = 1.5.sp)
+                                                }
+                                                TagPill("复制代码", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                    scope.launch {
+                                                        clipboard.setClipEntry(ClipData.newPlainText("deviceCode", code).toClipEntry())
+                                                        app.conversations.notify("已复制设备码：$code")
+                                                    }
+                                                })
                                             }
-                                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                                        })
-                                        SecondaryPillButton("复制链接", onClick = {
-                                            scope.launch {
-                                                clipboard.setClipEntry(ClipData.newPlainText("authUrl", url).toClipEntry())
-                                                app.conversations.notify("已复制授权链接")
-                                            }
-                                        })
+                                        }
                                     }
-                                    if (flow.running) {
-                                        SecondaryPillButton("取消登录", danger = true, onClick = {
-                                            report("取消登录失败") { app.conversations.codex.cancelLogin() }
-                                        })
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        flow.authUrl?.let { url ->
+                                            PrimaryPillButton(
+                                                text = if (flow.userCode != null) "复制并打开验证页" else "打开授权页面",
+                                                solid = true,
+                                                onClick = {
+                                                    scope.launch {
+                                                        flow.userCode?.let { clipboard.setClipEntry(ClipData.newPlainText("deviceCode", it).toClipEntry()) }
+                                                    }
+                                                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            flow.authUrl?.let { url ->
+                                                SecondaryPillButton(
+                                                    text = "复制链接",
+                                                    onClick = {
+                                                        scope.launch {
+                                                            clipboard.setClipEntry(ClipData.newPlainText("authUrl", url).toClipEntry())
+                                                            app.conversations.notify("已复制授权链接")
+                                                        }
+                                                    },
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                            }
+                                            SecondaryPillButton(
+                                                text = "取消登录",
+                                                danger = true,
+                                                onClick = {
+                                                    report("取消登录失败") { app.conversations.codex.cancelLogin() }
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -923,7 +941,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             report("Codex 登录失败") { app.conversations.codex.loginWithApiKey(key); app.conversations.notify("Codex 已登录") }
                         },
                     )
-                    Text("ChatGPT Plus/Pro/Team 订阅账号推荐设备码登录；API Key 将由本地 Codex 保存。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                    Text("订阅账号推荐设备码登录；API Key 仅保存在本机。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
                     ModelPickerRow("默认模型", settings.codexModel, codexModels) { app.settings.setCodexModel(it) }
                 } else {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.codexTint) {
@@ -974,19 +992,19 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                     app.settings.setApprovalPolicy("on-request")
                     app.settings.setApprovalsReviewer("user")
                 }
-                RadioChoiceRow("严格审批（除可信只读命令外均询问）", activePosture == "untrusted") {
+                RadioChoiceRow("严格审批（除只读外均确认）", activePosture == "untrusted") {
                     app.settings.setApprovalPolicy("untrusted")
                     app.settings.setApprovalsReviewer("user")
                 }
-                RadioChoiceRow("AI 自动审校（Guardian 风险子代理）", activePosture == "auto_review") {
+                RadioChoiceRow("AI 自动审校", activePosture == "auto_review") {
                     app.settings.setApprovalPolicy("on-request")
                     app.settings.setApprovalsReviewer("auto_review")
                 }
-                RadioChoiceRow("完全访问（不询问直接执行，谨慎开启）", activePosture == "never") {
+                RadioChoiceRow("完全访问（跳过确认，慎用）", activePosture == "never") {
                     app.settings.setApprovalPolicy("never")
                     app.settings.setApprovalsReviewer("user")
                 }
-                Text("下一轮消息起生效，也可在对话输入框左下角随时按会话切换。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                Text("下轮生效，可在对话中按会话切换。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
             }
         }
 
@@ -999,14 +1017,14 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(rl.label, style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
                                 Text(
-                                    "${rl.usedPercent}%" + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
+                                    rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
                                     fontFamily = Mono,
                                     fontSize = 11.5.sp,
                                     color = if (rl.usedPercent >= 85) G.danger else G.inkMuted,
                                 )
                             }
                             LinearProgressIndicator(
-                                progress = { (rl.usedPercent / 100f).coerceIn(0f, 1f) },
+                                progress = { rl.progressFraction() },
                                 modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
                                 color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else G.codex,
                                 trackColor = G.surfaceSubtle,
@@ -1081,7 +1099,6 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                     report("切换技能失败") {
                                         app.conversations.codex.setSkillEnabled(sk, checked)
                                         skills = skills.map { if (it.name == sk.name && it.path == sk.path) it.copy(enabled = checked) else it }
-                                        app.conversations.notify("${if (checked) "已启用" else "已停用"}技能 ${sk.name}")
                                     }
                                 })
                             }
@@ -1130,7 +1147,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                         scope.launch {
                                             try {
                                                 if (pl.installed) app.conversations.codex.uninstallNativePlugin(pl.id)
-                                                else app.conversations.codex.installNativePlugin(pl.id)
+                                                else app.conversations.codex.installNativePlugin(pl)
                                                 nativePlugins = app.conversations.codex.listNativePlugins()
                                                 app.conversations.notify(if (pl.installed) "已卸载插件 ${pl.name}" else "已安装插件 ${pl.name}")
                                             } catch (e: Exception) {
@@ -1204,6 +1221,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
     val runtime by app.runtime.snapshot.collectAsState()
     val settings by app.settings.state.collectAsState()
     val authMap by app.conversations.hub.authStates.collectAsState()
+    val authCompletedVersion by app.conversations.hub.authCompletedVersion.collectAsState()
     val claudeAuthState = authMap["claude"]
     val scope = rememberCoroutineScope()
     var claudeModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
@@ -1221,18 +1239,18 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
         try { block() } catch (e: Exception) { app.conversations.notify("$action：${e.message}") }
     }
 
-    LaunchedEffect(runtime.ready, refreshTick, claudeAuthState?.done) {
+    LaunchedEffect(runtime.ready, refreshTick, authCompletedVersion, claudeAuthState?.done) {
         claudeAuthStatus = if (runtime.ready) {
             runCatching { app.conversations.hub.queryAuthStatus("claude") }.getOrNull()
         } else null
     }
 
     var claudeLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(runtime.ready, refreshTick, settings.claudeProviderId, settings.provider(settings.claudeProviderId), claudeAuthState?.done, settings.hasClaudeKey, settings.hasClaudeOauthToken) {
+    LaunchedEffect(runtime.ready, refreshTick, authCompletedVersion, settings.claudeProviderId, settings.provider(settings.claudeProviderId), claudeAuthState?.done, settings.hasClaudeKey, settings.hasClaudeOauthToken) {
         if (!runtime.ready) { claudeModels = emptyList(); claudeMcpServers = emptyList(); claudeAgents = emptyList(); return@LaunchedEffect }
         claudeLoading = true
         try {
-            claudeModels = app.conversations.claude.models(null, forceRefresh = refreshTick > 0 || claudeAuthState?.done == true)
+            claudeModels = app.conversations.claude.models(null, forceRefresh = refreshTick > 0 || authCompletedVersion > 0 || claudeAuthState?.done == true)
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) { app.conversations.notify("读取 Claude Code 模型选项失败：${error.message}") }
         claudeMcpServers = try { app.conversations.claude.mcpServers(null) } catch (_: Exception) { claudeMcpServers }
@@ -1264,7 +1282,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
         }
         CrispCard { CliUpdateControls(app, "claude") }
         AgentConfigurationEntry(app, "claude")
-        AgentMultiAccountPoolCard(app = app, agentId = "claude", refreshTrigger = refreshTick, onAccountChanged = { refreshTick++ })
+        AgentMultiAccountPoolCard(app = app, agentId = "claude", refreshTrigger = refreshTick + authCompletedVersion, onAccountChanged = { refreshTick++ })
         ProviderModelEffortsCard(app, "claude")
         SectionLabel("模型与接入方式")
         CrispCard {
@@ -1281,7 +1299,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                         }
                         settings.hasClaudeOauthToken -> "已保存长效 OAuth Token"
                         settings.hasClaudeKey -> "已保存 Anthropic API Key"
-                        else -> "未登录（支持 Claude Pro/Max OAuth 或 API Key）"
+                        else -> "未登录"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -1303,39 +1321,50 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                     )
                     when (claudeAuthTab) {
                         "oauth" -> {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 PrimaryPillButton(
                                     text = if (claudeAuthState?.running == true) "等待授权完成…" else "Claude.ai OAuth 登录",
+                                    solid = true,
                                     enabled = runtime.ready && claudeAuthState?.running != true,
                                     onClick = { report("启动 Claude OAuth 失败") { app.conversations.hub.startCliAuth("claude", "oauth") } },
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                                SecondaryPillButton(
-                                    text = "setup-token 订阅登录",
-                                    enabled = runtime.ready && claudeAuthState?.running != true,
-                                    onClick = { report("启动 setup-token 失败") { app.conversations.hub.startCliAuth("claude", "setup-token") } },
-                                )
-                                if (runtime.ready && claudeAuthStatus?.loggedIn == true) {
-                                    SecondaryPillButton("退出登录", danger = true, onClick = {
-                                        report("退出登录失败") {
-                                            app.conversations.hub.logoutAuth("claude")
-                                            refreshTick++
-                                            app.conversations.notify("已退出 Claude 账号")
-                                        }
-                                    })
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SecondaryPillButton(
+                                        text = "setup-token 登录",
+                                        enabled = runtime.ready && claudeAuthState?.running != true,
+                                        onClick = { report("启动 setup-token 失败") { app.conversations.hub.startCliAuth("claude", "setup-token") } },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (runtime.ready && claudeAuthStatus?.loggedIn == true) {
+                                        SecondaryPillButton(
+                                            text = "退出登录",
+                                            danger = true,
+                                            onClick = {
+                                                report("退出登录失败") {
+                                                    app.conversations.hub.logoutAuth("claude")
+                                                    refreshTick++
+                                                    app.conversations.notify("已退出 Claude 账号")
+                                                }
+                                            },
+                                            modifier = Modifier.weight(0.8f),
+                                        )
+                                    }
                                 }
                             }
-                            if (claudeAuthState != null) {
+                            if (claudeAuthState?.shouldShowPanel == true) {
                                 CliInteractiveAuthCard(
                                     app = app,
                                     agentId = "claude",
                                     authState = claudeAuthState,
                                     onCancel = { report("取消登录失败") { app.conversations.hub.cancelAuth("claude") } },
+                                    onDismiss = { app.conversations.hub.dismissAuthState("claude") },
                                 )
                             }
                         }
                         "token" -> {
                             Text(
-                                if (settings.hasClaudeOauthToken) "长效 OAuth Token（CLAUDE_CODE_OAUTH_TOKEN）已加密保存" else "粘贴由 claude setup-token 生成的长效 OAuth Token",
+                                if (settings.hasClaudeOauthToken) "已保存长效 OAuth Token" else "粘贴 claude setup-token 生成的 Token",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.hasClaudeOauthToken) G.success else G.inkMuted,
                             )
@@ -1368,7 +1397,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                         }
                         else -> {
                             Text(
-                                if (settings.hasClaudeKey) "Anthropic API Key 已加密保存" else "使用 Anthropic API Key 连接官方或自定义端点",
+                                if (settings.hasClaudeKey) "已保存 Anthropic API Key" else "输入 Anthropic API Key",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.hasClaudeKey) G.success else G.inkMuted,
                             )
@@ -1390,7 +1419,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                         report("保存失败") {
                                             app.settings.setClaudeApiKey(claudeKey)
                                             claudeKey = ""
-                                            app.conversations.notify("已加密保存，新打开的 Claude 会话生效")
+                                            app.conversations.notify("已保存，新会话生效")
                                         }
                                     },
                                 )
@@ -1437,7 +1466,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                             })
                         }
                     }
-                    Text("凭证仅加密保存在本机 Keystore，打开会话时传给 Claude Code。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                    Text("凭据仅加密保存在本机。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
                 } else {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.claudeTint) {
                         Text(
@@ -1469,47 +1498,41 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                 }
                 Hairline()
                 AgentOptionChips(
-                    title = "Prompt 缓存窗口（ANTHROPIC_PROMPT_CACHE_TTL）",
-                    options = listOf(null to "默认（自动）", "5m" to "5 分钟", "1h" to "1 小时（长对话省费）"),
+                    title = "Prompt 缓存窗口",
+                    options = listOf(null to "默认", "5m" to "5 分钟", "1h" to "1 小时"),
                     selected = settings.claudePromptCacheTtl,
-                    onSelect = {
-                        app.settings.setClaudePromptCacheTtl(it)
-                        app.conversations.notify("Prompt 缓存窗口已设为：${it ?: "默认"}")
-                    },
+                    onSelect = app.settings::setClaudePromptCacheTtl,
                 )
                 SettingsToggleRow(
-                    title = "Git 提交附带 Co-Authored-By 归属",
-                    subtitle = "关闭后提交信息不再附加 Claude 署名。",
+                    title = "Git 提交附加署名",
+                    subtitle = "在提交信息中附带 Co-Authored-By",
                     checked = settings.claudeCommitAttribution,
                     onCheckedChange = { app.settings.setClaudeCommitAttribution(it) },
                 )
             }
         }
 
-        SectionLabel("Artifacts 富交互产物")
+        SectionLabel("Artifacts 产物")
         CrispCard {
             SettingsToggleRow(
-                title = "启用 Claude Artifacts 模式",
-                subtitle = "允许生成交互网页、SVG、Mermaid 图表、React 组件与 LaTeX 论文，并在离线产物工作台渲染与导出 PDF。",
+                title = "启用 Artifacts 产物",
+                subtitle = "支持生成并预览网页、图表、组件与文档",
                 checked = settings.artifactsModeEnabled,
-                onCheckedChange = {
-                    app.settings.setArtifactsModeEnabled(it)
-                    app.conversations.notify(if (it) "已开启 Artifacts 交互产物模式（新会话生效）" else "已关闭 Artifacts 交互产物模式")
-                },
+                onCheckedChange = app.settings::setArtifactsModeEnabled,
             )
         }
 
         SectionLabel("默认权限模式")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RadioChoiceRow("默认询问（高风险操作逐次确认）", settings.claudePermissionMode == "default") { app.settings.setClaudePermissionMode("default") }
-                RadioChoiceRow("自动允许编辑（文件改动自动放行）", settings.claudePermissionMode == "acceptEdits") { app.settings.setClaudePermissionMode("acceptEdits") }
-                RadioChoiceRow("计划模式（分析与方案规划）", settings.claudePermissionMode == "plan") { app.settings.setClaudePermissionMode("plan") }
+                RadioChoiceRow("默认询问（高风险操作确认）", settings.claudePermissionMode == "default") { app.settings.setClaudePermissionMode("default") }
+                RadioChoiceRow("自动允许编辑（放行文件修改）", settings.claudePermissionMode == "acceptEdits") { app.settings.setClaudePermissionMode("acceptEdits") }
+                RadioChoiceRow("计划模式（先规划再执行）", settings.claudePermissionMode == "plan") { app.settings.setClaudePermissionMode("plan") }
                 if (claudeModelOption?.supportsAutoMode == true) {
-                    RadioChoiceRow("AI 自动审校（自动判定操作权限）", settings.claudePermissionMode == "auto") { app.settings.setClaudePermissionMode("auto") }
+                    RadioChoiceRow("AI 自动审校", settings.claudePermissionMode == "auto") { app.settings.setClaudePermissionMode("auto") }
                 }
-                RadioChoiceRow("完全访问（跳过权限检查，谨慎开启）", settings.claudePermissionMode == "bypassPermissions") { app.settings.setClaudePermissionMode("bypassPermissions") }
-                Text("新建会话使用此模式；已有会话可在对话输入框左下角即时切换。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                RadioChoiceRow("完全访问（跳过确认，慎用）", settings.claudePermissionMode == "bypassPermissions") { app.settings.setClaudePermissionMode("bypassPermissions") }
+                Text("新会话默认使用，对话中可随时切换。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
             }
         }
 
@@ -1522,7 +1545,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                         TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
                     }
                     if (claudeMcpServers.isEmpty()) {
-                        Text("暂无活动 MCP 服务。打开 Claude Code 会话后可查看。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("暂无活动 MCP 服务，打开会话后查看。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     } else {
                         claudeMcpServers.forEach { s ->
                             var mcpPermOverride by remember(s.name) { mutableStateOf<String?>(null) }
@@ -1551,7 +1574,6 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                         report("切换 MCP 失败") {
                                             app.conversations.claude.toggleMcpServer(s.name, checked)
                                             refreshTick++
-                                            app.conversations.notify("${if (checked) "已启用" else "已停用"} MCP ${s.name}")
                                         }
                                     })
                                 }
@@ -1567,7 +1589,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                                     report("设置 MCP 权限覆写失败") {
                                                         val warn = app.conversations.claude.setMcpPermissionOverride(s.name, mode)
                                                         mcpPermOverride = mode
-                                                        app.conversations.notify(warn?.takeIf { it.isNotBlank() } ?: "MCP ${s.name} 权限已设为：$label")
+                                                        warn?.takeIf { it.isNotBlank() }?.let(app.conversations::notify)
                                                     }
                                                 },
                                             )
@@ -1597,7 +1619,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
         SectionLabel("已信任的项目目录")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("信任目录后，Claude Code 可加载其中的项目配置与钩子。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("信任后可加载目录内的项目配置与钩子。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 if (settings.trustedProjects.isEmpty()) {
                     Text("暂无已信任的目录。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
                 } else {
@@ -1709,14 +1731,16 @@ private fun ModelPickerRow(label: String, current: String?, options: List<ModelO
     }
 }
 
-/** 通用 CLI 交互式 OAuth 授权助手卡片：支持捕获授权链接、设备码复制与 PTY 授权码粘贴回传。 */
+/** 通用 CLI 交互式 OAuth 授权助手卡片：授权成功后自动隐藏，仅在进行中或授权失败时展示。 */
 @Composable
 fun CliInteractiveAuthCard(
     app: GaliaisApplication,
     agentId: String,
     authState: AgentAuthState,
     onCancel: () -> Unit,
+    onDismiss: () -> Unit = { app.conversations.hub.dismissAuthState(agentId) },
 ) {
+    if (!authState.shouldShowPanel) return
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -1725,17 +1749,12 @@ fun CliInteractiveAuthCard(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = D.shape(10.dp),
-        color = when {
-            authState.done && authState.ok == true -> G.successTint
-            authState.done && authState.ok == false -> G.dangerTint
-            else -> G.surfaceSubtle
-        },
+        color = if (authState.done && authState.ok != true) G.dangerTint else G.surfaceSubtle,
         border = BorderStroke(
             0.75.dp,
             when {
                 authState.needsInput -> G.accent
-                authState.done && authState.ok == true -> G.success.copy(alpha = 0.4f)
-                authState.done && authState.ok == false -> G.danger.copy(alpha = 0.4f)
+                authState.done && authState.ok != true -> G.danger.copy(alpha = 0.4f)
                 else -> G.border
             },
         ),
@@ -1744,62 +1763,62 @@ fun CliInteractiveAuthCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     when {
-                        authState.running && authState.needsInput -> "需要粘贴授权码 / 回调内容"
-                        authState.running -> "交互式 OAuth 授权进行中…"
-                        authState.ok == true -> "授权登录已完成"
-                        else -> "授权流程已结束"
+                        authState.running && authState.needsInput -> "请粘贴授权码"
+                        authState.running -> "等待授权完成…"
+                        else -> "授权未完成"
                     },
                     style = MaterialTheme.typography.titleSmall,
                     color = when {
                         authState.needsInput -> G.accent
-                        authState.done && authState.ok == true -> G.success
-                        authState.done && authState.ok == false -> G.danger
+                        authState.done && authState.ok != true -> G.danger
                         else -> G.ink
                     },
                     modifier = Modifier.weight(1f),
                 )
                 if (authState.running) {
                     TagPill("取消", fg = G.danger, bg = G.dangerTint, onClick = onCancel)
+                } else {
+                    TagPill("关闭", fg = G.inkMuted, bg = G.surface, onClick = onDismiss)
                 }
             }
-            authState.deviceCode?.let { code ->
-                Surface(shape = D.shape(8.dp), color = G.surface) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SelectionContainer(Modifier.weight(1f)) {
-                            Text(code, fontFamily = Mono, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = G.ink, letterSpacing = 1.2.sp)
+            if (authState.running) {
+                authState.deviceCode?.let { code ->
+                    Surface(shape = D.shape(8.dp), color = G.surface) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SelectionContainer(Modifier.weight(1f)) {
+                                Text(code, fontFamily = Mono, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = G.ink, letterSpacing = 1.2.sp)
+                            }
+                            TagPill("复制代码", fg = G.accent, bg = G.accentContainer, onClick = {
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipData.newPlainText("deviceCode", code).toClipEntry())
+                                    app.conversations.notify("已复制设备码：$code")
+                                }
+                            })
                         }
-                        TagPill("复制代码", fg = G.accent, bg = G.accentContainer, onClick = {
+                    }
+                }
+                authState.url?.let { loginUrl ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PrimaryPillButton("打开授权链接", onClick = {
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl))) }
+                                .onFailure { app.conversations.notify("无法打开浏览器：${it.message}") }
+                        })
+                        SecondaryPillButton("复制链接", onClick = {
                             scope.launch {
-                                clipboard.setClipEntry(ClipData.newPlainText("deviceCode", code).toClipEntry())
-                                app.conversations.notify("已复制设备码：$code")
+                                clipboard.setClipEntry(ClipData.newPlainText("authUrl", loginUrl).toClipEntry())
+                                app.conversations.notify("已复制授权链接")
                             }
                         })
                     }
                 }
-            }
-            authState.url?.let { loginUrl ->
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PrimaryPillButton("打开授权链接", onClick = {
-                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl))) }
-                            .onFailure { app.conversations.notify("无法打开浏览器：${it.message}") }
-                    })
-                    SecondaryPillButton("复制链接", onClick = {
-                        scope.launch {
-                            clipboard.setClipEntry(ClipData.newPlainText("authUrl", loginUrl).toClipEntry())
-                            app.conversations.notify("已复制授权链接")
-                        }
-                    })
-                }
-            }
-            if (authState.running) {
                 OutlinedTextField(
                     value = inputDraft,
                     onValueChange = { inputDraft = it },
-                    label = { Text(if (authState.needsInput) "粘贴浏览器返回的授权码或回调链接" else "交互输入（授权码 / 确认 y / 回调链接）") },
+                    label = { Text(if (authState.needsInput) "粘贴授权码或回调链接" else "输入授权码 / 回调链接") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
@@ -1808,7 +1827,7 @@ fun CliInteractiveAuthCard(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
-                        text = "发送到终端",
+                        text = "提交",
                         enabled = inputDraft.isNotBlank(),
                         onClick = {
                             val text = inputDraft.trim()

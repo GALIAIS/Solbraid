@@ -738,7 +738,14 @@ fun CodeEditorDialog(
                 totalFileBytes = updatedNode.size
                 largeFileMtimeMs = updatedNode.lastModifiedMs
                 val refreshedStaged = fm.stageReadableFile(fileRef)
+                val previousStaged = largeStagedFile
                 largeStagedFile = refreshedStaged
+                if (previousStaged != null && previousStaged.absolutePath != refreshedStaged.absolutePath) {
+                    val viewerRoot = java.io.File(app.cacheDir, "file-viewer").canonicalPath
+                    if (runCatching { previousStaged.canonicalPath.startsWith(viewerRoot + java.io.File.separator) }.getOrDefault(false)) {
+                        runCatching { previousStaged.delete() }
+                    }
+                }
                 val refreshedIdx = withContext(Dispatchers.IO) { TextCodec.buildSparseLineIndex(refreshedStaged, encoding = pageEncoding) }
                 largeLineIndex = refreshedIdx
                 largePage = withContext(Dispatchers.IO) {
@@ -758,6 +765,18 @@ fun CodeEditorDialog(
     }
 
     LaunchedEffect(fileRef) { loadDocument() }
+    DisposableEffect(fileRef) {
+        onDispose {
+            val staged = largeStagedFile
+            largeStagedFile = null
+            if (staged != null) {
+                val viewerRoot = java.io.File(app.cacheDir, "file-viewer").canonicalPath
+                if (runCatching { staged.canonicalPath.startsWith(viewerRoot + java.io.File.separator) }.getOrDefault(false)) {
+                    runCatching { staged.delete() }
+                }
+            }
+        }
+    }
 
     val requestClose = { requestDiscardingEdits(onDismiss) }
 
@@ -1501,8 +1520,10 @@ fun CodeEditorDialog(
                     Text("编辑期间磁盘文件已变化（红色 - 为磁盘最新，绿色 + 为你的修改）：", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     Surface(Modifier.fillMaxWidth().heightIn(max = 260.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp), contentPadding = PaddingValues(8.dp)) {
-                            if (diffLines == null) item { Text("正在计算差异…", color = G.codeMuted) }
-                            items(diffLines.orEmpty()) { (prefix, content) ->
+                            if (diffLines == null) item(key = "loading", contentType = "loading") { Text("正在计算差异…", color = G.codeMuted) }
+                            val resolved = diffLines.orEmpty()
+                            items(resolved.size, key = { it }, contentType = { "diff-line" }) { idx ->
+                                val (prefix, content) = resolved[idx]
                                 val col = when (prefix) { '+' -> G.diffAddedInk; '-' -> G.diffRemovedInk; else -> G.codeMuted }
                                 val bg = when (prefix) { '+' -> G.diffAddedBg; '-' -> G.diffRemovedBg; else -> androidx.compose.ui.graphics.Color.Transparent }
                                 CodeContent(AnnotatedString("$prefix $content", SpanStyle(color = col)), modifier = Modifier.background(bg), baseSize = 11f, contentPadding = 4.dp)
@@ -1541,7 +1562,8 @@ fun CodeEditorDialog(
                     Text("当前文件未提取到类、函数或标题符号。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        items(symbols) { sym ->
+                        items(symbols.size, key = { idx -> "${symbols[idx].line}:${symbols[idx].label}:$idx" }, contentType = { "symbol" }) { idx ->
+                            val sym = symbols[idx]
                             Surface(
                                 onClick = { showOutline = false; jumpToLine(sym.line) },
                                 shape = D.shape(8.dp),

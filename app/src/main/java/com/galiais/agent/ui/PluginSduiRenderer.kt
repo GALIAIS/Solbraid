@@ -780,7 +780,7 @@ internal fun PluginSduiNode(
         }
         "list" -> LazyColumn(modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             val entries = node.arr("items")
-            items(entries.length()) { index ->
+            items(entries.length(), key = { idx -> entries.optJSONObject(idx)?.optString("id")?.takeIf { it.isNotBlank() } ?: idx }, contentType = { "sdui-item" }) { index ->
                 val item = entries.optJSONObject(index) ?: return@items
                 val act = item.optJSONObject("action")
                 Row(

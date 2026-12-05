@@ -267,8 +267,8 @@ internal fun ChatAgentsDrawerOverlay(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text("委派与子代理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
                         Text(
-                            if (snapshot.totalActiveCount > 0) "${snapshot.totalActiveCount} 个运行中 · 右滑可收起"
-                            else "当前无运行中子代理 · 右滑可收起",
+                            if (snapshot.totalActiveCount > 0) "${snapshot.totalActiveCount} 个运行中"
+                            else "无运行中子代理",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (snapshot.awaitingApprovalCount > 0) G.warning else G.inkMuted,
                         )
@@ -327,15 +327,15 @@ internal fun ChatAgentsDrawerOverlay(
                     }
 
                     if (!delegationEnabled) {
-                        item(key = "delegation-disabled") {
+                        item(key = "delegation-disabled", contentType = "notice") {
                             Text("跨 Agent 委派当前未开启，可在设置中启用。", style = MaterialTheme.typography.bodySmall, color = G.warning)
                         }
                     }
 
                     // 1. 待审批委派请求
                     if (snapshot.pendingDelegations.isNotEmpty()) {
-                        item(key = "sec-pending") { SectionLabel("等待审批 · ${snapshot.pendingDelegations.size}") }
-                        items(snapshot.pendingDelegations, key = { "pend-${it.engine.id}-${it.requestId}" }) { req ->
+                        item(key = "sec-pending", contentType = "section") { SectionLabel("等待审批 · ${snapshot.pendingDelegations.size}") }
+                        items(snapshot.pendingDelegations, key = { "pend-${it.engine.id}-${it.requestId}" }, contentType = { "pending-delegation" }) { req ->
                             PendingDelegationDrawerCard(
                                 request = req,
                                 onConfigure = {
@@ -349,9 +349,9 @@ internal fun ChatAgentsDrawerOverlay(
                     // 2. 本会话运行中委派与子 Agent
                     val runningCount = snapshot.runningDelegations.size + snapshot.runningOrphanChildren.size + snapshot.runningNativeSubagents.size
                     if (runningCount > 0) {
-                        item(key = "sec-running") { SectionLabel("本会话运行中 · $runningCount") }
+                        item(key = "sec-running", contentType = "section") { SectionLabel("本会话运行中 · $runningCount") }
                     }
-                    items(snapshot.runningDelegations, key = { "run-${it.itemId}" }) { run ->
+                    items(snapshot.runningDelegations, key = { "run-${it.itemId}" }, contentType = { "running-delegation" }) { run ->
                         RunningDelegationDrawerCard(
                             run = run,
                             nowMs = nowMs,
@@ -363,7 +363,7 @@ internal fun ChatAgentsDrawerOverlay(
                             onCancel = { onCancelDelegation(run.parent, run.itemId) },
                         )
                     }
-                    items(snapshot.runningOrphanChildren, key = { "orphan-${it.summary.key.route}" }) { child ->
+                    items(snapshot.runningOrphanChildren, key = { "orphan-${it.summary.key.route}" }, contentType = { "child-row" }) { child ->
                         ChildSessionDrawerRow(
                             child = child,
                             isCurrent = child.summary.key == snapshot.currentKey,
@@ -373,7 +373,7 @@ internal fun ChatAgentsDrawerOverlay(
                             },
                         )
                     }
-                    items(snapshot.runningNativeSubagents, key = { "nat-run-${it.id}" }) { entry ->
+                    items(snapshot.runningNativeSubagents, key = { "nat-run-${it.id}" }, contentType = { "native-subagent" }) { entry ->
                         NativeSubagentDrawerCard(
                             entry = entry,
                             canOpenClaudeInspector = snapshot.rootKey.engine == EngineKind.CLAUDE,
@@ -386,8 +386,8 @@ internal fun ChatAgentsDrawerOverlay(
 
                     // 3. 其他会话中正在运行的委派 Agent
                     if (snapshot.otherRunningDelegations.isNotEmpty()) {
-                        item(key = "sec-other-running") { SectionLabel("其他会话运行中 · ${snapshot.otherRunningDelegations.size}") }
-                        items(snapshot.otherRunningDelegations, key = { "other-${it.itemId}" }) { run ->
+                        item(key = "sec-other-running", contentType = "section") { SectionLabel("其他会话运行中 · ${snapshot.otherRunningDelegations.size}") }
+                        items(snapshot.otherRunningDelegations, key = { "other-${it.itemId}" }, contentType = { "running-delegation" }) { run ->
                             RunningDelegationDrawerCard(
                                 run = run,
                                 nowMs = nowMs,
@@ -404,27 +404,24 @@ internal fun ChatAgentsDrawerOverlay(
 
                     // 4. 空状态
                     if (snapshot.totalActiveCount == 0 && snapshot.historyCount == 0) {
-                        item(key = "empty-agents") {
-                            CrispCard {
-                                Text("暂无运行中的委派或子代理", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                                Text(
-                                    "当主 Agent 委派任务或启动内置子代理（Claude Agent / Codex 协作 / Antigravity 子代理）时，会在这里实时显示进度并支持一键切换查看。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = G.inkMuted,
-                                )
-                                Text("默认路由：$routeSummary", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
-                                SecondaryPillButton("配置子代理路由", onClick = {
+                        item(key = "empty-agents", contentType = "empty") {
+                            EmptyStateView(
+                                icon = GaliaisIcons.Sparkles,
+                                title = "暂无运行中的委派或子代理",
+                                description = "任务委派或启动子代理后将在此实时显示进度。\n默认路由：$routeSummary",
+                                actionLabel = "配置子代理路由",
+                                onAction = {
                                     drawerState.close()
                                     onOpenDelegationConfig()
-                                })
-                            }
+                                },
+                            )
                         }
                     }
 
                     // 5. 本会话历史子会话与已完成原生子代理
                     if (snapshot.historyCount > 0) {
-                        item(key = "sec-history") { SectionLabel("已结束 · ${snapshot.historyCount}") }
-                        items(snapshot.finishedChildren, key = { "hist-child-${it.summary.key.route}" }) { child ->
+                        item(key = "sec-history", contentType = "section") { SectionLabel("已结束 · ${snapshot.historyCount}") }
+                        items(snapshot.finishedChildren, key = { "hist-child-${it.summary.key.route}" }, contentType = { "child-row" }) { child ->
                             ChildSessionDrawerRow(
                                 child = child,
                                 isCurrent = child.summary.key == snapshot.currentKey,
@@ -434,7 +431,7 @@ internal fun ChatAgentsDrawerOverlay(
                                 },
                             )
                         }
-                        items(snapshot.finishedNativeSubagents, key = { "hist-nat-${it.id}" }) { entry ->
+                        items(snapshot.finishedNativeSubagents, key = { "hist-nat-${it.id}" }, contentType = { "native-subagent" }) { entry ->
                             NativeSubagentDrawerCard(
                                 entry = entry,
                                 canOpenClaudeInspector = snapshot.rootKey.engine == EngineKind.CLAUDE,
@@ -447,7 +444,7 @@ internal fun ChatAgentsDrawerOverlay(
                     }
 
                     if (snapshot.rootKey.engine == EngineKind.CLAUDE) {
-                        item(key = "claude-native-btn") {
+                        item(key = "claude-native-btn", contentType = "footer-action") {
                             SecondaryPillButton(
                                 text = "查看 Claude 原生子代理日志",
                                 onClick = {

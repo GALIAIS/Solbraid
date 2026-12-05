@@ -587,4 +587,13 @@ object GaliaisIcons {
             stroke = "M9.5,12 H14.5 M10.5,7.4 H7.2 A4.6,4.6 0 0 0 7.2,16.6 H10.5 M13.5,7.4 H16.8 A4.6,4.6 0 0 1 16.8,16.6 H13.5",
         )
     }
+    /** 扫码 / 二维码 */
+    val QrCode: ImageVector by lazy {
+        duo(
+            name = "QrCode",
+            secondary = "M4,4 H10 V10 H4 Z M14,4 H20 V10 H14 Z M4,14 H10 V20 H4 Z",
+            stroke = "M4,4 H10 V10 H4 Z M14,4 H20 V10 H14 Z M4,14 H10 V20 H4 Z M14,14 H16.5 M19.5,14 V16.5 M14,17 V20 H17 M19.5,19.5 H20",
+            primaryFill = "M6.2,6.2 H7.8 V7.8 H6.2 Z M16.2,6.2 H17.8 V7.8 H16.2 Z M6.2,16.2 H7.8 V17.8 H6.2 Z",
+        )
+    }
 }

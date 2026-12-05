@@ -125,6 +125,9 @@ internal fun validateFileSearchRegex(query: String, useRegex: Boolean): String? 
 }
 
 /** 全功能四域文件管理器主页面（Editorial Craft 轻盈分层架构 + 单手拇指 FAB + 全格式查看与专业代码编辑）。 */
+private val SAF_ROOT_RE = Regex("^saf://[^/]+$")
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif")
+
 @Composable
 fun FilesScreen(
     app: GaliaisApplication,
@@ -416,7 +419,7 @@ fun FilesScreen(
     val parentPath = remember(path) {
         if (path.startsWith("saf://")) path.substringBeforeLast('/') else normalizeVfsPath(path).substringBeforeLast('/').ifEmpty { "/" }
     }
-    val canGoParent = path != "/" && !path.matches(Regex("^saf://[^/]+$"))
+    val canGoParent = remember(path) { path != "/" && !SAF_ROOT_RE.matches(path) }
     BackHandler(enabled = selectionMode || searching || activeTab.backStack.isNotEmpty() || canGoParent) {
         when {
             selectionMode -> selectedPaths = emptySet()
@@ -434,7 +437,7 @@ fun FilesScreen(
     val dirEntries = remember(visibleEntries) { visibleEntries.filter { it.isDirectory } }
     val fileEntries = remember(visibleEntries) { visibleEntries.filter { !it.isDirectory } }
     val siblingImages = remember(entries) {
-        entries.filter { !it.isDirectory && it.extension in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif") }.map { it.ref }
+        entries.filter { !it.isDirectory && it.extension in IMAGE_EXTENSIONS }.map { it.ref }
     }
 
     Box(modifier.fillMaxSize().galiaisCanvasBackground()) {
@@ -637,7 +640,7 @@ fun FilesScreen(
                             }
                         }
                     }
-                    itemsIndexed(searchResults, key = { idx, h -> "${h.path}:${h.lineNumber}:$idx" }) { _, hit ->
+                    itemsIndexed(searchResults, key = { idx, h -> "${h.path}:${h.lineNumber}:$idx" }, contentType = { _, _ -> "search-hit" }) { _, hit ->
                         val hitRef = FileRef(hit.scope, hit.path)
                         CrispCard(
                             padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
@@ -800,7 +803,7 @@ fun FilesScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(visibleEntries, key = { it.path }) { node ->
+                        items(visibleEntries, key = { it.path }, contentType = { if (it.isDirectory) "grid-dir" else "grid-file" }) { node ->
                             val sel = node.path in selectedPaths
                             MediaGridTile(
                                 app = app,
@@ -836,7 +839,7 @@ fun FilesScreen(
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp + floatingNavBottom),
                     ) {
                         if (visibleEntries.isEmpty() && !loading && error == null) {
-                            item(key = "empty") {
+                            item(key = "empty", contentType = "empty") {
                                 Column(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -849,9 +852,9 @@ fun FilesScreen(
                             }
                         }
                         if (showSectionHeaders) {
-                            item(key = "sec_dirs") { SectionLabel("文件夹 · ${dirEntries.size}") }
+                            item(key = "sec_dirs", contentType = "section") { SectionLabel("文件夹 · ${dirEntries.size}") }
                         }
-                        itemsIndexed(dirEntries, key = { _, n -> "d:${n.path}" }) { idx, node ->
+                        itemsIndexed(dirEntries, key = { _, n -> "d:${n.path}" }, contentType = { _, _ -> "dir-row" }) { idx, node ->
                             GroupedFileItemWrapper(
                                 isFirst = idx == 0,
                                 isLast = idx == dirEntries.lastIndex,
@@ -872,9 +875,9 @@ fun FilesScreen(
                             }
                         }
                         if (showSectionHeaders) {
-                            item(key = "sec_files") { SectionLabel("文件 · ${fileEntries.size}", modifier = Modifier.padding(top = 6.dp)) }
+                            item(key = "sec_files", contentType = "section") { SectionLabel("文件 · ${fileEntries.size}", modifier = Modifier.padding(top = 6.dp)) }
                         }
-                        itemsIndexed(fileEntries, key = { _, n -> "f:${n.path}" }) { idx, node ->
+                        itemsIndexed(fileEntries, key = { _, n -> "f:${n.path}" }, contentType = { _, _ -> "file-row" }) { idx, node ->
                             GroupedFileItemWrapper(
                                 isFirst = idx == 0,
                                 isLast = idx == fileEntries.lastIndex,
@@ -1135,6 +1138,7 @@ fun FilesScreen(
         ExportFileSheet(
             app = app,
             fileRef = ref,
+            actionScope = scope,
             onSaveAsDocument = { r -> pendingSaveAsRef = r; saveAsLauncher.launch(r.name) },
             onDismiss = { exportTarget = null },
         )

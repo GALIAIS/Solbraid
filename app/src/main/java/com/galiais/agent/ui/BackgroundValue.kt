@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -20,7 +21,7 @@ internal fun <T> rememberBackgroundValue(
     return result
 }
 
-/** Streaming views keep their last complete frame while computing the next one, scoped to its owner. */
+/** Streaming views keep their last complete frame while conflating rapid updates without starving in-flight work. */
 @Composable
 internal fun <T> rememberRetainedBackgroundValue(
     initialValue: T,
@@ -29,11 +30,14 @@ internal fun <T> rememberRetainedBackgroundValue(
     calculate: suspend () -> T,
 ): State<T> {
     val result = remember(identity) { mutableStateOf(initialValue) }
-    val mutex = remember(identity) { kotlinx.coroutines.sync.Mutex() }
-    LaunchedEffect(result, *keys) {
-        result.value = withContext(Dispatchers.Default) {
-            mutex.lock()
-            try { calculate() } finally { mutex.unlock() }
+    val requests = remember(identity) { Channel<suspend () -> T>(Channel.CONFLATED) }
+    val revision = remember(*keys) { Any() }
+    LaunchedEffect(result, revision) {
+        requests.trySend(calculate)
+    }
+    LaunchedEffect(result) {
+        for (work in requests) {
+            result.value = withContext(Dispatchers.Default) { work() }
         }
     }
     return result

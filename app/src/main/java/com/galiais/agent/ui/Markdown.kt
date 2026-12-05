@@ -324,7 +324,7 @@ private fun MarkdownBody(
                         )
                     } else if (blocks.size > 40) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 600.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
-                            items(blocks.size) { blockIdx ->
+                            items(blocks.size, key = { it }, contentType = { blocks[it]::class.java.simpleName }) { blockIdx ->
                                 val child = blocks[blockIdx]
                                 val isActiveTail = streaming && isLastSegment && blockIdx == blocks.lastIndex
                                 OptionalSelectionContainer(!streaming) {
@@ -865,7 +865,7 @@ private fun ListBlock(
     }
     if (listItems.size > 40) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)) {
-            items(listItems.size) { renderItem(it) }
+            items(listItems.size, key = { it }, contentType = { "list-item" }) { renderItem(it) }
         }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp)) {
@@ -973,7 +973,7 @@ private fun TableView(table: TableBlock) {
                 }
             } else {
                 LazyColumn(Modifier.width(totalTableWidth).heightIn(max = 420.dp)) {
-                    items(rows.size) { renderTableRow(it) }
+                    items(rows.size, key = { it }, contentType = { if (it == 0) "header" else "row" }) { renderTableRow(it) }
                 }
             }
         }

@@ -37,13 +37,13 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
     val count = draft.configuredCount
     ProviderAccordionCard(
         title = "请求参数",
-        subtitle = "输出传输模式、采样参数与协议级 JSON 覆写",
+        subtitle = "传输模式、采样参数与协议覆写",
         badge = if (count > 0) "已配 $count 项" else null,
         icon = GaliaisIcons.Filter,
         initiallyOpen = initiallyOpen,
     ) {
         Text(
-            "适用于使用此服务商的所有 Agent。留空沿用 Agent 默认值；显式设置在协议转换后生效。",
+            "留空沿用默认值，显式设置优先。",
             style = MaterialTheme.typography.labelSmall,
             color = G.inkSubtle,
         )
@@ -54,7 +54,7 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
             onSelect = { if (enabled) draft.streamMode = it },
         )
         Text(
-            "流式逐步返回内容；非流式等待完整响应后显示，均保留工具调用与用量统计。",
+            "流式逐段返回，非流式完整返回。",
             style = MaterialTheme.typography.labelSmall,
             color = G.inkSubtle,
         )
@@ -91,7 +91,7 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
         val overrideCount = draft.overrides.values.count { it.isNotBlank() }
         ProviderAccordionCard(
             title = "协议参数 JSON",
-            subtitle = "按实际使用的上游协议合并覆盖（JSON Schema / safetySettings 等）",
+            subtitle = "按上游协议合并覆写字段",
             badge = if (overrideCount > 0) "已配 $overrideCount 项" else null,
             icon = GaliaisIcons.Code,
             initiallyOpen = draft.overrides.isNotEmpty(),

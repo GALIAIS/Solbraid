@@ -54,7 +54,7 @@ fun GeneralSettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsToggleRow(
                     title = "启用纯文本编辑器",
-                    subtitle = "关闭语法高亮、内容预览、格式工具栏和符号补全。",
+                    subtitle = "关闭高亮、预览、工具栏与补全",
                     checked = settings.plainTextEditor,
                     onCheckedChange = app.settings::setPlainTextEditor,
                 )
@@ -68,28 +68,28 @@ fun GeneralSettingsScreen(
                             Hairline()
                             SettingsToggleRow(
                                 title = "输入语法高亮",
-                                subtitle = "在输入时突出显示 Markdown、代码、公式、文件引用和命令。",
+                                subtitle = "高亮 Markdown、代码、公式与命令",
                                 checked = settings.editorSyntaxHighlight,
                                 onCheckedChange = app.settings::setEditorSyntaxHighlight,
                             )
                             Hairline()
                             SettingsToggleRow(
                                 title = "自动预览",
-                                subtitle = "输入公式、图表或 Markdown 时显示预览。",
+                                subtitle = "输入公式、图表或 Markdown 时预览",
                                 checked = settings.editorAutoPreview,
                                 onCheckedChange = app.settings::setEditorAutoPreview,
                             )
                             Hairline()
                             SettingsToggleRow(
                                 title = "显示快捷格式工具栏",
-                                subtitle = "在聊天输入框上方显示粗体、代码、代码块、数学公式、引用与全屏编辑快捷按钮。",
+                                subtitle = "在输入框上方显示格式与全屏按钮",
                                 checked = settings.editorFormatToolbar,
                                 onCheckedChange = app.settings::setEditorFormatToolbar,
                             )
                             Hairline()
                             SettingsToggleRow(
                                 title = "括号与引号自动配对",
-                                subtitle = "输入 ( [ { \" ` $ 时自动补全右侧符号并将光标置于中间，纯文本模式下自动禁用。",
+                                subtitle = "自动补全成对括号与引号",
                                 checked = settings.editorAutoPair,
                                 onCheckedChange = app.settings::setEditorAutoPair,
                             )
@@ -97,7 +97,7 @@ fun GeneralSettingsScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("长文本切换为纯文本", style = MaterialTheme.typography.titleSmall, color = G.ink)
                                 Text(
-                                    "输入内容超过所选长度时，暂时关闭格式渲染。",
+                                    "超过所选字数时暂关格式渲染",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )
@@ -114,28 +114,28 @@ fun GeneralSettingsScreen(
                 Hairline()
                 SettingsToggleRow(
                     title = "输入框使用等宽字体",
-                    subtitle = "采用等宽字体编写提示词，方便对齐代码缩进、JSON 与 Markdown 表格。",
+                    subtitle = "对齐代码缩进、JSON 与表格",
                     checked = settings.editorMonospace,
                     onCheckedChange = app.settings::setEditorMonospace,
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "显示输入字数与 Token 估算",
-                    subtitle = "在输入框右上角实时显示字符数、行数与估算 Token 数，并保留全屏编辑入口。",
+                    title = "显示字数与 Token 估算",
+                    subtitle = "在输入框右上角显示字符数与估算 Token",
                     checked = settings.showComposerWordCount,
                     onCheckedChange = app.settings::setShowComposerWordCount,
                 )
                 Hairline()
                 SettingsToggleRow(
                     title = "Enter 直接发送",
-                    subtitle = "使用键盘时按 Enter 发送消息，Shift+Enter 换行。",
+                    subtitle = "Enter 发送，Shift+Enter 换行",
                     checked = settings.enterToSend,
                     onCheckedChange = app.settings::setEnterToSend,
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "自动保留未发送草稿",
-                    subtitle = "退出会话或重启应用后，自动恢复尚未发送的输入草稿。",
+                    title = "保留未发送草稿",
+                    subtitle = "切换会话或重启后恢复未发送内容",
                     checked = settings.keepUnsentDrafts,
                     onCheckedChange = app.settings::setKeepUnsentDrafts,
                 )
@@ -147,15 +147,15 @@ fun GeneralSettingsScreen(
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("已发送的用户消息渲染", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("用户消息渲染", style = MaterialTheme.typography.titleSmall, color = G.ink)
                     Text(
                         when (settings.userMessageRenderMode) {
-                            USER_RENDER_ALWAYS_RICH -> "始终自动渲染用户气泡中的 Markdown、代码块与数学公式。"
-                            USER_RENDER_ALWAYS_PLAIN -> "始终以原始纯文本展示用户消息气泡，不做任何解析。"
+                            USER_RENDER_ALWAYS_RICH -> "始终渲染 Markdown、代码块与公式"
+                            USER_RENDER_ALWAYS_PLAIN -> "始终以纯文本显示"
                             else -> if (settings.plainTextEditor) {
-                                "跟随编辑器：当前已启用纯文本编辑器，用户气泡保持原始纯文本。"
+                                "跟随编辑器（当前：纯文本）"
                             } else {
-                                "跟随编辑器：当前为自动渲染模式，用户气泡自动渲染 Markdown、代码与公式。"
+                                "跟随编辑器（当前：自动渲染）"
                             }
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -175,7 +175,7 @@ fun GeneralSettingsScreen(
                 Column(Modifier.fillMaxWidth()) {
                     SettingsToggleRow(
                         title = "助手回复富文本渲染",
-                        subtitle = "开启后自动渲染助手消息的 Markdown、表格、代码块与高亮；关闭则以原始纯文本显示。",
+                        subtitle = "渲染 Markdown、表格与代码块",
                         checked = settings.assistantRichRender,
                         onCheckedChange = app.settings::setAssistantRichRender,
                     )
@@ -186,15 +186,15 @@ fun GeneralSettingsScreen(
                         ) {
                             Hairline()
                             SettingsToggleRow(
-                                title = "聊天流自动内联可视化组件",
-                                subtitle = "开启后在对话中显示图表、网页和公式。关闭后可点卡片查看。",
+                                title = "对话内联可视化组件",
+                                subtitle = "在对话中直接显示图表、网页与公式",
                                 checked = settings.inlineVisualArtifacts,
                                 onCheckedChange = app.settings::setInlineVisualArtifacts,
                             )
                             Hairline()
                             SettingsToggleRow(
                                 title = "自动渲染数学公式",
-                                subtitle = "解析行内 $...$ / \\(...\\) 与块级 $$...$$ / \\[...\\] 数学公式；若经常讨论 Shell \$变量可关闭避免误识别。",
+                                subtitle = "渲染 LaTeX 公式，讨论 Shell 变量时可关闭",
                                 checked = settings.renderMathFormulas,
                                 onCheckedChange = app.settings::setRenderMathFormulas,
                             )
@@ -339,20 +339,15 @@ fun GeneralSettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsToggleRow(
                     title = "工作区文件自动换行",
-                    subtitle = "在文件预览与代码编辑时自动折行；关闭后支持横向滚动保持原始代码排版。",
+                    subtitle = "预览与编辑代码时自动折行",
                     checked = settings.fileEditorWordWrap,
                     onCheckedChange = app.settings::setFileEditorWordWrap,
                 )
                 Hairline()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("编辑器缩进宽度", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                    Text(
-                        "在文件编辑器与全屏提示词编辑器点击缩进按钮时插入的字符。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = G.inkMuted,
-                    )
                     SegmentedPillBar(
-                        options = listOf(2 to "2 空格", 4 to "4 空格", 0 to "Tab 制表符"),
+                        options = listOf(2 to "2 空格", 4 to "4 空格", 0 to "Tab"),
                         selected = settings.editorTabSize,
                         onSelect = app.settings::setEditorTabSize,
                     )
@@ -360,21 +355,21 @@ fun GeneralSettingsScreen(
                 Hairline()
                 SettingsToggleRow(
                     title = "自动跟随新消息",
-                    subtitle = "阅读位置接近底部时，自动滚动到最新输出。",
+                    subtitle = "接近底部时自动滚动到最新内容",
                     checked = settings.autoScroll,
                     onCheckedChange = app.settings::setAutoScroll,
                 )
                 Hairline()
                 SettingsToggleRow(
                     title = "默认展开执行过程",
-                    subtitle = "轮次完成后默认展开「用时」轨迹与思维链摘要。",
+                    subtitle = "完成后默认展开过程与思维链",
                     checked = settings.expandThinking,
                     onCheckedChange = app.settings::setExpandThinking,
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "显示上下文 Token 用量环",
-                    subtitle = "在聊天输入框底栏显示上下文占用进度环。",
+                    title = "显示上下文用量环",
+                    subtitle = "底栏显示上下文占用进度环",
                     checked = settings.showTokenUsage,
                     onCheckedChange = app.settings::setShowTokenUsage,
                 )
@@ -382,15 +377,15 @@ fun GeneralSettingsScreen(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            SecondaryPillButton("恢复常规默认设置", onClick = { confirmReset = true })
+            SecondaryPillButton("恢复默认设置", onClick = { confirmReset = true })
         }
         Spacer(Modifier.height(16.dp))
     }
 
     if (confirmReset) {
         GaliaisConfirmDialog(
-            title = "恢复常规默认设置？",
-            message = "将重置编辑器模式、消息渲染偏好、流式输出动效、自动滚动与输入快捷键为默认值，不影响服务商与工作区数据。",
+            title = "恢复默认设置？",
+            message = "将重置编辑、渲染与交互偏好，不影响服务商与工作区数据。",
             confirmText = "确认恢复",
             danger = true,
             onConfirm = {

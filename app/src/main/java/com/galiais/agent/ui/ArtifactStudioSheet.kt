@@ -52,6 +52,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -311,12 +314,26 @@ fun ArtifactStudioSheet(
         wv.evaluateJavascript("window.SolbraidStudio && window.SolbraidStudio.setViewport(${JSONObject.quote(viewport)});", null)
     }
 
-    // 单实例 WebView 仅在工作台关闭时销毁：切换产物 Tab 或「预览 ↔ 源码」彻底零重建、零闪屏
-    DisposableEffect(Unit) {
+    // 生命周期联动暂停/恢复，单实例 WebView 仅在工作台关闭时销毁：切换产物 Tab 或「预览 ↔ 源码」彻底零重建、零闪屏
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val wv = webViewHolder.view ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             webViewHolder.view?.let { wv ->
-                wv.stopLoading()
-                wv.destroy()
+                runCatching { wv.onPause() }
+                runCatching { wv.removeJavascriptInterface("SolbraidStudioBridge") }
+                runCatching { wv.stopLoading() }
+                runCatching { wv.loadUrl("about:blank") }
+                runCatching { wv.destroy() }
             }
             webViewHolder.view = null
             pageLoaded = false
@@ -970,16 +987,15 @@ fun ConversationArtifactsSheet(
                 SecondaryPillButton("重试", onClick = onRetryHistory)
             }
             if (artifacts.isEmpty() && !loadingHistory) {
-                CrispCard {
-                    Text(
-                        "当前会话还没有产物。可在输入框的「+」菜单中选择模板。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = G.inkMuted,
-                    )
-                }
+                EmptyStateView(
+                    icon = GaliaisIcons.Code,
+                    title = "当前会话还没有产物",
+                    description = "可在输入框的「+」菜单中选择模板快速生成可视化或代码产物。",
+                    compact = true,
+                )
             } else {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(artifacts.size, key = { artifacts[artifacts.lastIndex - it].id }) { index ->
+                    items(artifacts.size, key = { artifacts[artifacts.lastIndex - it].id }, contentType = { "artifact" }) { index ->
                         InlineArtifactCard(artifact = artifacts[artifacts.lastIndex - index], onOpen = { onDismiss(); onOpenArtifact(it) })
                     }
                 }

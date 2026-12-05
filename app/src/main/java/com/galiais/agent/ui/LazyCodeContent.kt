@@ -109,7 +109,7 @@ internal fun LazyCodeContent(
                 }
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(vertical = padding)) {
-                items(visibleRows) { row ->
+                items(visibleRows, key = { it }, contentType = { "code-row" }) { row ->
                     Row(Modifier.fillMaxWidth()) {
                         if (D.codeLineNumbers && !softWrap) {
                             Text(if (rows.isContinuation(row)) "↳" else rows.lineNumber(row).toString(),

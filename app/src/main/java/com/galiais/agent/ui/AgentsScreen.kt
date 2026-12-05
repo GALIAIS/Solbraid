@@ -2,6 +2,7 @@ package com.galiais.agent.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.galiais.agent.BuildConfig
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.AgentCatalog
 import com.galiais.agent.engine.AgentManifest
@@ -51,12 +53,14 @@ fun AgentsScreen(
     modifier: Modifier,
     snackbar: SnackbarHostState? = null,
     onOpenAgent: (String) -> Unit,
+    onOpenDesktopConnect: (() -> Unit)? = null,
     onBack: (() -> Unit)? = null,
 ) {
     val runtime by app.runtime.snapshot.collectAsState()
     val settings by app.settings.state.collectAsState()
     val statuses by app.conversations.hub.statuses.collectAsState()
     val cliStates by app.conversations.cliUpdates.states.collectAsState()
+    val remoteState by app.remoteConnections.state.collectAsState()
     val scope = rememberCoroutineScope()
     var refreshing by remember { mutableStateOf(false) }
     var showAcceleration by remember { mutableStateOf(false) }
@@ -112,32 +116,75 @@ fun AgentsScreen(
             }
         }
 
+        if (onOpenDesktopConnect != null) {
+            val activeCnt = remoteState.activeByEngine.size
+            CrispCard(onClick = onOpenDesktopConnect, padding = PaddingValues(D.space(12.dp))) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(D.shape(10.dp))
+                            .background(if (activeCnt > 0) G.successTint else G.accentContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            GaliaisIcons.QrCode,
+                            contentDescription = null,
+                            tint = if (activeCnt > 0) G.success else G.accent,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("连接电脑桌面端", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            if (activeCnt > 0) {
+                                TagPill("已连 $activeCnt 台", fg = G.success, bg = G.successTint)
+                            }
+                        }
+                        Text("扫码或同账号直连电脑版 Codex / Claude / Antigravity", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+
         SectionHeader(
             title = "内置编码 Agent（${installedAgents.size}）",
-            trailing = { TagPill("下载镜像与代理", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = { showAcceleration = true }) },
+            trailing = { CompactActionButton("镜像与代理", onClick = { showAcceleration = true }) },
         )
-        installedAgents.forEach { agent ->
-            val status = statuses[agent.id]
-            val cliVer = cliStates[agent.id]?.currentVersion?.takeIf { it.isNotBlank() }
-            val provName = settings.provider(settings.defaultProviderIdFor(agent.engineKind))?.name
-            val modelName = settings.defaultModelFor(agent.engineKind)
-            InstalledAgentCard(
-                app = app,
-                manifest = agent,
-                status = status,
-                versionFallback = cliVer,
-                runtimeReady = runtime.ready,
-                providerSummary = buildString {
-                    append(provName ?: when (agent.id) {
-                        "codex" -> "OpenAI 官方"
-                        "claude" -> "Anthropic 官方"
-                        "antigravity" -> "Google 官方"
-                        else -> "Agent 自带配置"
-                    })
-                    if (!modelName.isNullOrBlank()) append(" · $modelName")
-                },
-                onOpenDetail = { onOpenAgent(agent.id) },
-            )
+        CrispCard(padding = PaddingValues(0.dp)) {
+            installedAgents.forEachIndexed { idx, agent ->
+                val status = statuses[agent.id]
+                val bundledVer = when (agent.id) {
+                    "codex" -> BuildConfig.BUNDLED_CODEX_VERSION
+                    "claude" -> BuildConfig.BUNDLED_CLAUDE_VERSION
+                    "antigravity" -> BuildConfig.BUNDLED_ANTIGRAVITY_VERSION
+                    else -> null
+                }
+                val cliVer = cliStates[agent.id]?.currentVersion?.takeIf { it.isNotBlank() } ?: bundledVer
+                val provName = settings.provider(settings.defaultProviderIdFor(agent.engineKind))?.name
+                val modelName = settings.defaultModelFor(agent.engineKind)
+                InstalledAgentRow(
+                    app = app,
+                    manifest = agent,
+                    status = status,
+                    versionFallback = cliVer,
+                    runtimeReady = runtime.ready,
+                    providerSummary = buildString {
+                        append(provName ?: when (agent.id) {
+                            "codex" -> "OpenAI 官方"
+                            "claude" -> "Anthropic 官方"
+                            "antigravity" -> "Google 官方"
+                            else -> "Agent 自带配置"
+                        })
+                        if (!modelName.isNullOrBlank()) append(" · $modelName")
+                    },
+                    onOpenDetail = { onOpenAgent(agent.id) },
+                )
+                if (idx < installedAgents.lastIndex) {
+                    Hairline(Modifier.padding(start = 66.dp))
+                }
+            }
         }
 
         Spacer(Modifier.height(16.dp))
@@ -177,7 +224,7 @@ fun AgentsScreen(
 }
 
 @Composable
-private fun InstalledAgentCard(
+private fun InstalledAgentRow(
     app: GaliaisApplication,
     manifest: AgentManifest,
     status: AgentRuntimeStatus?,
@@ -197,41 +244,45 @@ private fun InstalledAgentCard(
         else -> "就绪"
     }
     val versionStr = (status?.version?.takeIf { it.isNotBlank() } ?: versionFallback)?.take(28)
-    CrispCard(onClick = onOpenDetail, padding = PaddingValues(D.space(14.dp))) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-                AgentAppIcon(engine = manifest.engineKind, size = 40.dp)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            manifest.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = G.ink,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        TagPill(
-                            stateLabel,
-                            fg = if (status?.error != null) G.danger else if (runtimeReady) G.success else G.inkMuted,
-                            bg = if (status?.error != null) G.dangerTint else if (runtimeReady) G.successTint else G.surfaceSubtle,
-                        )
-                    }
-                    Text(providerSummary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDetail)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            AgentAppIcon(engine = manifest.engineKind, size = 40.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        manifest.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = G.ink,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    TagPill(
+                        stateLabel,
+                        fg = if (status?.error != null) G.danger else if (runtimeReady) G.success else G.inkMuted,
+                        bg = if (status?.error != null) G.dangerTint else if (runtimeReady) G.successTint else G.surfaceSubtle,
+                    )
                 }
-                Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
+                Text(providerSummary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                TagPill(if (manifest.id == "antigravity") "Antigravity 原生" else manifest.protocol.badge, fg = accent, bg = tint)
-                versionStr?.let { TagPill(it, fg = G.inkMuted, bg = G.surfaceSubtle) }
-            }
-            status?.let { AgentInstallProgressView(it) }
-            (status?.installError ?: status?.error)?.let {
-                Text(it.lineSequence().first(), style = MaterialTheme.typography.bodySmall, color = G.danger)
-            }
-            CliUpdateControls(app, manifest.id, showCheck = false, showVersionLine = false, onlyWhenActionable = true)
+            Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
         }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            TagPill(if (manifest.id == "antigravity") "Antigravity 原生" else manifest.protocol.badge, fg = accent, bg = tint)
+            versionStr?.let { TagPill(it, fg = G.inkMuted, bg = G.surfaceSubtle) }
+        }
+        status?.let { AgentInstallProgressView(it) }
+        (status?.installError ?: status?.error)?.let {
+            Text(it.lineSequence().first(), style = MaterialTheme.typography.bodySmall, color = G.danger)
+        }
+        CliUpdateControls(app, manifest.id, showCheck = false, showVersionLine = false, onlyWhenActionable = true)
     }
 }
 

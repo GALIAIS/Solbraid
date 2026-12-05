@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -77,10 +76,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.text.NumberFormat
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
+@androidx.compose.runtime.Immutable
 private data class UsageTotals(
     val requests: Int = 0,
     val succeeded: Int = 0,
@@ -116,6 +114,7 @@ private data class UsageTotals(
     val uniqueSessions: Int = 0,
 )
 
+@androidx.compose.runtime.Immutable
 private data class UsageGroupRow(
     val id: String,
     val name: String,
@@ -138,6 +137,7 @@ private data class UsageGroupRow(
     val totalTokens: Long get() = inputTokens + outputTokens
 }
 
+@androidx.compose.runtime.Immutable
 private data class UsageSessionRow(
     val id: String,
     val key: String,
@@ -166,6 +166,7 @@ private data class UsageSessionRow(
     val lastAt: Long,
 )
 
+@androidx.compose.runtime.Immutable
 private data class UsageHeatmapCell(
     val day: String,
     val requests: Int,
@@ -175,6 +176,7 @@ private data class UsageHeatmapCell(
     val level: Int,
 )
 
+@androidx.compose.runtime.Immutable
 private data class UsageRequestRow(
     val ts: Long,
     val agent: String,
@@ -418,6 +420,21 @@ private class UsageViewData(summary: JSONObject) {
 
 private val emptyUsage = UsageViewData(JSONObject())
 
+/** 进程级轻量快照缓存：再次进入用量中心或切换标签时 0ms 即时渲染已有数据，后台静默增量刷新。 */
+private object UsageScreenCache {
+    private const val MAX_ENTRIES = 16
+    private val byQuery = object : LinkedHashMap<List<Any?>, UsageViewData>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<List<Any?>, UsageViewData>?): Boolean =
+            size > MAX_ENTRIES
+    }
+    @Volatile var codexLimits: List<RateLimitSummary> = emptyList()
+    @Volatile var agentQuotasJson: JSONObject? = null
+
+    @Synchronized fun get(key: List<Any?>): UsageViewData? = byQuery[key]
+    @Synchronized fun put(key: List<Any?>, data: UsageViewData) { byQuery[key] = data }
+    @Synchronized fun clearSummaries() { byQuery.clear() }
+}
+
 @Composable
 fun UsageScreen(
     app: GaliaisApplication,
@@ -450,29 +467,31 @@ fun UsageScreen(
     var manualRefresh by remember { mutableIntStateOf(0) }
     val query = listOf(mainTab, period, filterAgent, filterProviderId, filterModel, filterDay,
         filterSessionId, filterSource, failedOnly, debouncedSearch, runtime.ready)
-    var result by remember(query) { mutableStateOf<UsageViewData?>(null) }
+    val initialCached = remember(query) { UsageScreenCache.get(query) }
+    var result by remember { mutableStateOf(initialCached) }
     var error by remember(query) { mutableStateOf<String?>(null) }
-    var loading by remember(query) { mutableStateOf(runtime.ready) }
-    var codexLimits by remember { mutableStateOf<List<RateLimitSummary>>(emptyList()) }
-    var agentQuotasJson by remember { mutableStateOf<JSONObject?>(null) }
+    var loading by remember { mutableStateOf(runtime.ready && initialCached == null) }
+    var codexLimits by remember { mutableStateOf(UsageScreenCache.codexLimits) }
+    var agentQuotasJson by remember { mutableStateOf(UsageScreenCache.agentQuotasJson) }
     var confirmClear by remember { mutableStateOf(false) }
     var inspectRow by remember { mutableStateOf<UsageRequestRow?>(null) }
     var topMenuOpen by remember { mutableStateOf(false) }
 
+    // 实时推送监听：任意 Agent（直连或网关跨进程）每完成单次 API 请求立即触发非饥饿节流刷新（不再等整轮结束）
     LaunchedEffect(app, runtime.ready) {
         if (!runtime.ready) return@LaunchedEffect
-        var previous: Pair<Int, Long>? = null
-        app.conversations.conversations.map { states ->
-            states.values.count { it.running } to states.values.sumOf {
-                (it.tokenUsage?.totalTokens ?: 0L) + (it.tokenUsage?.sessionTotalTokens ?: 0L)
+        var lastRefreshMs = 0L
+        var initialized = false
+        app.conversations.hub.usageLedgerVersion.collect {
+            if (!initialized) {
+                initialized = true
+                return@collect
             }
-        }.distinctUntilChanged().flowOn(Dispatchers.Default).collectLatest { pulse ->
-            val last = previous
-            previous = pulse
-            if (last != null && (pulse.first < last.first || pulse.second != last.second)) {
-                delay(450)
-                tick++
-            }
+            val now = android.os.SystemClock.uptimeMillis()
+            val waitMs = (350L - (now - lastRefreshMs)).coerceAtLeast(0L)
+            if (waitMs > 0L) delay(waitMs)
+            lastRefreshMs = android.os.SystemClock.uptimeMillis()
+            tick++
         }
     }
     LaunchedEffect(searchInput) {
@@ -483,9 +502,20 @@ fun UsageScreen(
     val hasAnyFilter = filterAgent != null || filterProviderId != null || filterModel != null ||
         filterDay != null || filterSessionId != null || filterSource != null || failedOnly || debouncedSearch.isNotEmpty()
 
+    var lastManualRefreshHandled by remember { mutableIntStateOf(0) }
+    var lastLoadedQuery by remember { mutableStateOf<List<Any?>?>(null) }
+
     LaunchedEffect(query, tick, manualRefresh) {
         if (!runtime.ready) return@LaunchedEffect
-        loading = true
+        val isManual = manualRefresh != lastManualRefreshHandled
+        lastManualRefreshHandled = manualRefresh
+        val queryChanged = lastLoadedQuery != query
+        lastLoadedQuery = query
+        if (queryChanged) {
+            UsageScreenCache.get(query)?.let { result = it }
+        }
+        val showSpinner = result == null || isManual
+        if (showSpinner) loading = true
         error = null
         try {
             val response = app.conversations.hub.queryUsageSummary(
@@ -493,7 +523,9 @@ fun UsageScreen(
                 model = filterModel, day = filterDay, sessionId = filterSessionId,
                 source = filterSource, failedOnly = failedOnly, search = debouncedSearch.ifBlank { null },
             )
-            result = withContext(Dispatchers.Default) { UsageViewData(response) }
+            val parsed = withContext(Dispatchers.Default) { UsageViewData(response) }
+            UsageScreenCache.put(query, parsed)
+            result = parsed
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
@@ -502,14 +534,43 @@ fun UsageScreen(
             loading = false
         }
     }
+    // 额度双阶段刷新：先毫秒级读取本地缓存与内存账本 5h/7d 统计，再并行异步刷新 Codex 与 Antigravity 云端配额，绝不卡住首屏
+    LaunchedEffect(runtime.ready, mainTab, tick, manualRefresh) {
+        if (!runtime.ready || mainTab != "overview") return@LaunchedEffect
+        runCatching {
+            app.conversations.hub.refreshAccountQuotas(fast = true).optJSONObject("quotas")
+        }.getOrNull()?.let { fastQuotas ->
+            UsageScreenCache.agentQuotasJson = fastQuotas
+            agentQuotasJson = fastQuotas
+        }
+    }
     LaunchedEffect(runtime.ready, mainTab, manualRefresh) {
         if (!runtime.ready || mainTab != "overview") return@LaunchedEffect
-        try { codexLimits = app.conversations.codex.rateLimits() }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) { codexLimits = emptyList() }
-        try { agentQuotasJson = app.conversations.hub.refreshAccountQuotas().optJSONObject("quotas") }
-        catch (cancel: CancellationException) { throw cancel }
-        catch (_: Exception) {}
+        kotlinx.coroutines.coroutineScope {
+            launch {
+                try {
+                    val limits = app.conversations.codex.rateLimits()
+                    UsageScreenCache.codexLimits = limits
+                    codexLimits = limits
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {}
+            }
+            launch {
+                try {
+                    val liveQuotas = app.conversations.hub.refreshAccountQuotas(
+                        fast = false,
+                        force = manualRefresh > 0,
+                    ).optJSONObject("quotas")
+                    if (liveQuotas != null) {
+                        UsageScreenCache.agentQuotasJson = liveQuotas
+                        agentQuotasJson = liveQuotas
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {}
+            }
+        }
     }
     val data = result ?: emptyUsage
     val liveSessions = if (mainTab == "sessions" || mainTab == "context") {
@@ -617,7 +678,7 @@ fun UsageScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(listOf("today" to "今天", "24h" to "24h", "7d" to "7天", "30d" to "30天", "all" to "全部"), key = { it.first }) { (key, label) ->
+                        items(listOf("today" to "今天", "24h" to "24h", "7d" to "7天", "30d" to "30天", "all" to "全部"), key = { it.first }, contentType = { "period-chip" }) { (key, label) ->
                             SelectableChip(text = label, selected = period == key, onClick = { period = key; filterDay = null })
                         }
                     } }
@@ -747,18 +808,10 @@ fun UsageScreen(
 
     if (confirmClear) {
         val canClearFiltered = hasAnyFilter || period != "all"
-        AlertDialog(
+        GaliaisAlertDialog(
+            title = "清空本地用量账本？",
+            titleColor = G.danger,
             onDismissRequest = { confirmClear = false },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("清空本地用量账本？", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.danger) },
-            text = {
-                Text(
-                    if (canClearFiltered) "可选择仅清除当前筛选/周期条件命中的记录，或清空全部历史账本，此操作不可撤销。"
-                    else "将清除本地保存的全部历史 Token、耗时与费用记录，此操作不可撤销。",
-                    color = G.inkMuted,
-                )
-            },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (canClearFiltered) {
@@ -777,7 +830,7 @@ fun UsageScreen(
                                         failedOnly = failedOnly,
                                         search = debouncedSearch.ifBlank { null },
                                     )
-                                }.onSuccess { res -> clearFilters(); tick++; app.conversations.notify("已清除 ${res.optInt("removed")} 条筛选记录") }
+                                }.onSuccess { res -> UsageScreenCache.clearSummaries(); clearFilters(); tick++; app.conversations.notify("已清除 ${res.optInt("removed")} 条筛选记录") }
                                     .onFailure { app.conversations.notify("清除失败：${it.message}") }
                             }
                         }) { Text("仅清当前筛选", color = G.warning, fontWeight = FontWeight.SemiBold) }
@@ -786,14 +839,21 @@ fun UsageScreen(
                         confirmClear = false
                         scope.launch {
                             runCatching { app.conversations.hub.clearUsageLedger() }
-                                .onSuccess { clearFilters(); tick++; app.conversations.notify("已清空全部本地用量账本") }
+                                .onSuccess { UsageScreenCache.clearSummaries(); clearFilters(); tick++; app.conversations.notify("已清空全部本地用量账本") }
                                 .onFailure { app.conversations.notify("清空失败：${it.message}") }
                         }
                     }) { Text("清空全部", color = G.danger, fontWeight = FontWeight.SemiBold) }
                 }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消", color = G.inkMuted) } },
-        )
+        ) {
+            Text(
+                if (canClearFiltered) "可仅清除当前筛选命中的记录，或清空全部历史账本，不可撤销。"
+                else "将清空全部历史 Token、耗时与费用记录，不可撤销。",
+                style = MaterialTheme.typography.bodyMedium,
+                color = G.inkMuted,
+            )
+        }
     }
 }
 
@@ -948,15 +1008,36 @@ private fun LazyListScope.usageOverview(
                                     color = G.inkMuted,
                                 )
                             }
+                            val quotaWindows = com.galiais.agent.engine.parseAntigravityUsageWindows(q)
                             if (agId == "codex" && codexLimits.isNotEmpty()) {
                                 codexLimits.forEach { rl ->
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
-                                            Text("${rl.usedPercent}%" + (rl.resetsAt?.let { " - 重置 $it" } ?: ""), fontFamily = Mono, fontSize = 11.sp, color = if (rl.usedPercent >= 85) G.danger else G.inkMuted)
+                                            Text(rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""), fontFamily = Mono, fontSize = 11.sp, color = if (rl.usedPercent >= 85) G.danger else G.inkMuted)
                                         }
                                         LinearProgressIndicator(
-                                            progress = { (rl.usedPercent / 100f).coerceIn(0f, 1f) },
+                                            progress = { rl.progressFraction() },
+                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                            color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else agColor,
+                                            trackColor = G.surfaceSubtle,
+                                        )
+                                    }
+                                }
+                            } else if (quotaWindows.isNotEmpty()) {
+                                quotaWindows.forEach { rl ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                            Text(
+                                                rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
+                                                fontFamily = Mono,
+                                                fontSize = 11.sp,
+                                                color = if (rl.usedPercent >= 85) G.danger else G.inkMuted,
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { rl.progressFraction() },
                                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
                                             color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else agColor,
                                             trackColor = G.surfaceSubtle,
@@ -1064,9 +1145,9 @@ private fun LazyListScope.usageOverview(
     }
     item {
         when (breakdownTab) {
-            "agent" -> UsageBreakdownCard("按 Agent 统计（点击下钻请求）", byAgent, onDrillAgent)
-            "model" -> UsageBreakdownCard("按模型统计（点击下钻请求）", byModel, onDrillModel)
-            else -> UsageBreakdownCard("按服务商统计（点击下钻请求）", byProvider, onDrillProvider)
+            "agent" -> UsageBreakdownCard("按 Agent 统计", byAgent, onDrillAgent)
+            "model" -> UsageBreakdownCard("按模型统计", byModel, onDrillModel)
+            else -> UsageBreakdownCard("按服务商统计", byProvider, onDrillProvider)
         }
     }
 }
@@ -1093,19 +1174,18 @@ private fun UsageHeatmapCard(
         mutableStateOf(cells.firstOrNull { it.day == selectedDay })
     }
     val rowWeekdays = remember(cells) {
-        val df = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val cal = java.util.Calendar.getInstance()
         val labels = arrayOf("日", "一", "二", "三", "四", "五", "六")
         (0 until 7).map { idx ->
             val dayStr = cells.getOrNull(idx)?.day
             if (dayStr.isNullOrBlank()) ""
-            else runCatching {
-                cal.time = df.parse(dayStr)!!
+            else UiTimeFormat.parseDateIso(dayStr)?.let { d ->
+                cal.time = d
                 labels[(cal.get(java.util.Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)]
-            }.getOrDefault("")
+            }.orEmpty()
         }
     }
-    SectionLabel("近 12 周活跃热力图（$activeDays 天有请求 · 点击预览单日）")
+    SectionLabel("近 12 周活跃热力图（$activeDays 天活跃）")
     CrispCard(padding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1307,16 +1387,16 @@ private fun LazyListScope.usageRequests(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                item { SelectableChip("仅看异常", selected = failedOnly, onClick = onToggleFailed) }
-                item { SelectableChip("本地网关", selected = selectedSource == "gateway", onClick = { onSelectSource("gateway") }) }
-                item { SelectableChip("官方直连", selected = selectedSource == "direct", onClick = { onSelectSource("direct") }) }
-                items(facetAgents, key = { "ag:$it" }) { a ->
+                item(key = "f-err", contentType = "chip") { SelectableChip("仅看异常", selected = failedOnly, onClick = onToggleFailed) }
+                item(key = "f-gw", contentType = "chip") { SelectableChip("本地网关", selected = selectedSource == "gateway", onClick = { onSelectSource("gateway") }) }
+                item(key = "f-dir", contentType = "chip") { SelectableChip("官方直连", selected = selectedSource == "direct", onClick = { onSelectSource("direct") }) }
+                items(facetAgents, key = { "ag:$it" }, contentType = { "chip" }) { a ->
                     SelectableChip(displayAgentName(a), selected = selectedAgent == a, onClick = { onSelectAgent(a) })
                 }
-                items(facetProviders, key = { "pr:${it.first}" }) { (pid, pname) ->
+                items(facetProviders, key = { "pr:${it.first}" }, contentType = { "chip" }) { (pid, pname) ->
                     SelectableChip(pname, selected = selectedProviderId == pid, onClick = { onSelectProvider(pid, pname) })
                 }
-                items(facetModels.take(10), key = { "md:$it" }) { m ->
+                items(facetModels.take(10), key = { "md:$it" }, contentType = { "chip" }) { m ->
                     SelectableChip(m, selected = selectedModel == m, onClick = { onSelectModel(m) })
                 }
             }
@@ -1324,10 +1404,17 @@ private fun LazyListScope.usageRequests(
         }
     }
     if (rows.isEmpty() && showEmpty) {
-        item { CrispCard { Text("没有匹配的请求", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) } }
+        item(key = "req-empty", contentType = "empty") {
+            EmptyStateView(
+                icon = GaliaisIcons.Search,
+                title = "没有匹配的请求记录",
+                description = "可尝试放宽时间范围或清除当前筛选条件。",
+                compact = true,
+            )
+        }
     }
-    items(rows, contentType = { "request" }) { row ->
-        val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+    items(rows.size, key = { idx -> val r = rows[idx]; "${r.ts}:${r.agent}:${r.model}:$idx" }, contentType = { "request" }) { idx ->
+        val row = rows[idx]
         CrispCard(padding = PaddingValues(0.dp)) {
             val failed = (row.status >= 400 || row.err.isNotBlank()) && row.status != 499
             val cancelled = row.status == 499
@@ -1364,7 +1451,7 @@ private fun LazyListScope.usageRequests(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmt.format(Date(row.ts)), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
+                    Text(UiTimeFormat.formatMonthDayTimeSec(row.ts), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
                     if (row.ttftMs > 0) Text("TTFT ${fmtDurationMs(row.ttftMs)}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
                     if (row.ms > 0) Text(fmtDurationMs(row.ms), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
                     if (row.tps > 0.0) {
@@ -1388,12 +1475,18 @@ private fun LazyListScope.usageSessions(
     onDrillSession: (String, String) -> Unit,
     onOpenConversation: ((ConversationKey) -> Unit)?,
 ) {
-    item { SectionLabel("会话用量 · ${sessions.size} 个会话") }
+    item(key = "sess-sec", contentType = "section") { SectionLabel("会话用量 · ${sessions.size} 个会话") }
     if (sessions.isEmpty()) {
-        item { CrispCard { Text("所选时间范围内暂无会话用量", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) } }
+        item(key = "sess-empty", contentType = "empty") {
+            EmptyStateView(
+                icon = GaliaisIcons.Comments,
+                title = "所选范围内暂无会话用量",
+                description = "发送对话请求后将自动按会话维度统计 Token 与耗时。",
+                compact = true,
+            )
+        }
     }
     items(sessions, key = { it.key }, contentType = { "session" }) { s ->
-        val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
         val live = s.id.takeIf { it.isNotBlank() }?.let { liveById[it] }
         val title = live?.summary?.title?.takeIf { it.isNotBlank() }
             ?: if (s.id.isNotBlank()) "会话 ${s.id.take(10)}" else "未绑定会话请求"
@@ -1443,7 +1536,7 @@ private fun LazyListScope.usageSessions(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "最近 ${fmt.format(Date(s.lastAt))}" + if (s.avgLatencyMs > 0) " · 均耗 ${fmtDurationMs(s.avgLatencyMs)}" else "",
+                        "最近 ${UiTimeFormat.formatMonthDayTime(s.lastAt)}" + if (s.avgLatencyMs > 0) " · 均耗 ${fmtDurationMs(s.avgLatencyMs)}" else "",
                         fontFamily = Mono,
                         fontSize = 10.5.sp,
                         color = G.inkSubtle,
@@ -1659,7 +1752,6 @@ private fun LazyListScope.usageContext(
 }
 @Composable
 private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit, onCopyJson: () -> Unit) {
-    val fmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
     val failed = (row.status >= 400 || row.err.isNotBlank()) && row.status != 499
     val cancelled = row.status == 499
 
@@ -1673,7 +1765,7 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
     ) {
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                UsageDetailKv("时间", fmt.format(Date(row.ts)))
+                UsageDetailKv("时间", UiTimeFormat.formatFullDateTime(row.ts))
                 UsageDetailKv("引擎 / 来源", "${displayAgentName(row.agent)} · ${if (row.source == "direct") "官方直连" else "本地网关"}")
                 UsageDetailKv("数据精度", if (!row.exact) "估算（上游未返回精确 Token）" else if (row.streamed) "实际用量（流式）" else "实际用量（非流式）")
                 UsageDetailKv("服务商", "${row.providerName} (${row.providerId})")

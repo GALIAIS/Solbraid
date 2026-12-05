@@ -394,7 +394,7 @@ fun AddProjectSheet(
                         LazyColumn(
                             modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
                         ) {
-                            if (!loading && subdirs.isEmpty()) item {
+                            if (!loading && subdirs.isEmpty()) item(key = "empty", contentType = "empty") {
                                 Text(
                                     "暂无子文件夹。可新建文件夹或选择当前目录。",
                                     style = MaterialTheme.typography.bodySmall,
@@ -402,7 +402,7 @@ fun AddProjectSheet(
                                     modifier = Modifier.padding(12.dp),
                                 )
                             }
-                            itemsIndexed(subdirs, key = { _, entry -> entry.name }) { idx, entry ->
+                            itemsIndexed(subdirs, key = { _, entry -> entry.name }, contentType = { _, _ -> "subdir" }) { idx, entry ->
                                 val full = browseDir.trimEnd('/') + "/" + entry.name
                                 Row(
                                     modifier = Modifier

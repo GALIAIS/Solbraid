@@ -1,12 +1,10 @@
 package com.galiais.agent.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -57,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -238,7 +236,11 @@ fun GaliaisApp(app: GaliaisApplication) {
                     ) {
                         CompositionLocalProvider(LocalFloatingNavBottomInset provides floatingBarHeightDp) {
                             val modifier = Modifier.fillMaxSize().statusBarsPadding()
-                            Crossfade(targetState = tab, animationSpec = tween(140), label = "homeTabs") { currentTab ->
+                            KeepAliveTabHost(
+                                activeTab = tab,
+                                tabCount = 4 + navTabSlots.size,
+                                modifier = Modifier.fillMaxSize(),
+                            ) { currentTab ->
                                 tabStateHolder.SaveableStateProvider(currentTab) {
                                     when (currentTab) {
                                         0 -> PluginPageTakeoverHost(app = app, replaceSlotName = "home.replace", cwd = settings.defaultCwd, modifier = modifier) {
@@ -260,6 +262,8 @@ fun GaliaisApp(app: GaliaisApplication) {
                                                 onOpenEnvironmentHub = { safeNavigate("settings/env") },
                                                 onOpenTerminal = { dir, host -> openTerminal(dir, host, null, null) },
                                                 onOpenTerminalSession = { sid -> openTerminal(settings.defaultCwd, null, sid, null) },
+                                                onNavigateAgent = { id -> safeNavigate("agent/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}") },
+                                                onOpenComputerUse = { safeNavigate("settings/computeruse") },
                                             )
                                         }
                                         2 -> PluginPageTakeoverHost(app = app, replaceSlotName = "files.replace", cwd = settings.defaultCwd, modifier = modifier) {
@@ -365,7 +369,11 @@ fun GaliaisApp(app: GaliaisApplication) {
                         },
                     ) { padding ->
                         val modifier = Modifier.padding(padding)
-                        Crossfade(targetState = tab, animationSpec = tween(140), label = "homeTabs") { currentTab ->
+                        KeepAliveTabHost(
+                            activeTab = tab,
+                            tabCount = 4 + navTabSlots.size,
+                            modifier = Modifier.fillMaxSize(),
+                        ) { currentTab ->
                             tabStateHolder.SaveableStateProvider(currentTab) {
                                 when (currentTab) {
                                     0 -> PluginPageTakeoverHost(app = app, replaceSlotName = "home.replace", cwd = settings.defaultCwd, modifier = modifier) {
@@ -387,6 +395,8 @@ fun GaliaisApp(app: GaliaisApplication) {
                                             onOpenEnvironmentHub = { safeNavigate("settings/env") },
                                             onOpenTerminal = { dir, host -> openTerminal(dir, host, null, null) },
                                             onOpenTerminalSession = { sid -> openTerminal(settings.defaultCwd, null, sid, null) },
+                                            onNavigateAgent = { id -> safeNavigate("agent/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}") },
+                                            onOpenComputerUse = { safeNavigate("settings/computeruse") },
                                         )
                                     }
                                     2 -> PluginPageTakeoverHost(app = app, replaceSlotName = "files.replace", cwd = settings.defaultCwd, modifier = modifier) {
@@ -469,7 +479,17 @@ fun GaliaisApp(app: GaliaisApplication) {
                     modifier = Modifier.fillMaxSize(),
                     snackbar = snackbar,
                     onOpenAgent = { id -> safeNavigate("agent/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}") },
+                    onOpenDesktopConnect = { safeNavigate("settings/remote") },
                     onBack = ::safePopBack,
+                )
+            }
+            composable("settings/remote") {
+                DesktopConnectScreen(
+                    app = app,
+                    snackbar = snackbar,
+                    onBack = ::safePopBack,
+                    onNavigateAgent = { id -> safeNavigate("agent/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}") },
+                    onOpenComputerUse = { safeNavigate("settings/computeruse") },
                 )
             }
             composable("settings/general") { GeneralSettingsScreen(app, snackbar, onBack = ::safePopBack) }
@@ -696,10 +716,10 @@ fun GaliaisApp(app: GaliaisApplication) {
                 Text(request.details, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 Text(
                     when {
-                        isSelfBuildInstall -> "确认后将自动校验签名并交由看门狗安装重启；若暂不安装，已编译的 APK 会保留在磁盘。"
-                        isSelfBuildRollback -> "确认后将覆盖安装上一稳定版本并重启应用。"
-                        request.returnToApp -> "确认后请在 30 秒内返回目标应用。授权仅限本次操作。"
-                        else -> "授权仅限本次操作。"
+                        isSelfBuildInstall -> "确认后校验签名并安装重启；暂不安装将保留 APK。"
+                        isSelfBuildRollback -> "确认后将恢复上一稳定版本并重启应用。"
+                        request.returnToApp -> "确认后请在 30 秒内返回目标应用，仅本次有效。"
+                        else -> "仅本次操作有效。"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkSubtle,
@@ -720,7 +740,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                 if (req.summary.isNotBlank()) {
                     Text(req.summary, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 }
-                Text("授权仅限本次高危电脑操作生效（60 秒无响应自动拒绝）。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                Text("仅本次操作有效，60 秒无响应自动拒绝。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
             }
         }
         // 全局 SSH 交互式主机指纹确认（TOFU/MITM）与 2FA/OTP/密码质询弹窗
@@ -761,10 +781,13 @@ fun GaliaisBottomBar(
                 ) {
                     val slotW = maxWidth / allTabs.size
                     val pillW = 60.dp.coerceAtMost((slotW - 8.dp).coerceAtLeast(36.dp))
-                    val pillX by animateDpAsState(slotW * safeIndex + (slotW - pillW) / 2, slideSpec, label = "m3Pill")
+                    val pillXState = animateDpAsState(slotW * safeIndex + (slotW - pillW) / 2, slideSpec, label = "m3Pill")
                     Box(
                         modifier = Modifier
-                            .offset(x = pillX, y = 2.dp)
+                            .graphicsLayer {
+                                translationX = pillXState.value.toPx()
+                                translationY = 2.dp.toPx()
+                            }
                             .width(pillW)
                             .height(30.dp)
                             .clip(CircleShape)
@@ -818,10 +841,10 @@ fun GaliaisBottomBar(
                     BoxWithConstraints(Modifier.fillMaxWidth().height(58.dp)) {
                         val dividerTotal = 1.dp * (allTabs.size - 1).coerceAtLeast(0)
                         val slotW = ((maxWidth - dividerTotal) / allTabs.size).coerceAtLeast(0.dp)
-                        val slotX by animateDpAsState((slotW + 1.dp) * safeIndex, slideSpec, label = "hwSlot")
+                        val slotXState = animateDpAsState((slotW + 1.dp) * safeIndex, slideSpec, label = "hwSlot")
                         Box(
                             modifier = Modifier
-                                .offset(x = slotX)
+                                .graphicsLayer { translationX = slotXState.value.toPx() }
                                 .width(slotW)
                                 .fillMaxHeight()
                                 .background(g.surfaceSubtle),
@@ -872,9 +895,15 @@ fun GaliaisBottomBar(
             }
         }
         "split_fab" -> {
+            val scrim = if (previewOnly) Modifier else Modifier.background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, g.canvas.copy(alpha = 0.72f), g.canvas.copy(alpha = 0.96f)),
+                ),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(scrim)
                     .then(navPadMod)
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -886,13 +915,15 @@ fun GaliaisBottomBar(
                     tabItems = allTabs,
                     modifier = Modifier.weight(1f),
                 )
+                val fabShape = if (d.buttonStyle == "chamfer_tactile" || d.cardStyle == "hardware_tactile") RoundedCornerShape(12.dp) else CircleShape
                 Surface(
                     onClick = { onQuickCreate?.invoke() ?: onSelect(0) },
-                    modifier = Modifier.size(58.dp).semantics { contentDescription = "创建项目" },
-                    shape = CircleShape,
+                    modifier = Modifier.size(56.dp).semantics { contentDescription = "创建项目" },
+                    shape = fabShape,
                     color = g.accent,
                     contentColor = g.onAccent,
-                    shadowElevation = if (g.dark) 4.dp else 8.dp,
+                    border = BorderStroke(1.dp, if (g.dark) Color.White.copy(alpha = 0.16f) else g.ink.copy(alpha = 0.10f)),
+                    shadowElevation = if (g.dark) 4.dp else 7.dp,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(GaliaisIcons.Add, contentDescription = null, modifier = Modifier.size(22.dp))
@@ -908,18 +939,21 @@ fun GaliaisBottomBar(
                         modifier = Modifier.fillMaxWidth().height(if (allTabs.size >= 5) 60.dp else 56.dp).padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         val slotW = maxWidth / allTabs.size
-                        val slotX by animateDpAsState(slotW * safeIndex, slideSpec, label = "edPill")
+                        val slotXState = animateDpAsState(slotW * safeIndex, slideSpec, label = "edPill")
+                        val edShape = d.segmentedInnerShape
                         Box(
                             modifier = Modifier
-                                .offset(x = slotX + 3.dp)
+                                .graphicsLayer { translationX = (slotXState.value + 3.dp).toPx() }
                                 .width((slotW - 6.dp).coerceAtLeast(0.dp))
                                 .fillMaxHeight()
-                                .clip(d.shape(12.dp))
-                                .background(g.surfaceSubtle),
+                                .clip(edShape)
+                                .background(g.accentContainer)
+                                .border(0.75.dp, g.accent.copy(alpha = if (g.dark) 0.34f else 0.24f), edShape),
                         )
                         Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                             allTabs.forEachIndexed { index, item ->
                                 val active = safeIndex == index
+                                val activeFg = g.onAccentContainer
                                 val interaction = remember { MutableInteractionSource() }
                                 Box(
                                     modifier = Modifier
@@ -932,12 +966,12 @@ fun GaliaisBottomBar(
                                 ) {
                                     if (allTabs.size >= 5) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                                            Icon(item.icon, contentDescription = null, tint = if (active) g.accent else g.inkSubtle, modifier = Modifier.size(17.dp))
+                                            Icon(item.icon, contentDescription = null, tint = if (active) activeFg else g.inkSubtle, modifier = Modifier.size(17.dp))
                                             Text(
                                                 item.label,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (active) g.accent else g.inkSubtle,
+                                                color = if (active) activeFg else g.inkSubtle,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
@@ -945,12 +979,12 @@ fun GaliaisBottomBar(
                                         }
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            Icon(item.icon, contentDescription = null, tint = if (active) g.accent else g.inkSubtle, modifier = Modifier.size(18.dp))
+                                            Icon(item.icon, contentDescription = null, tint = if (active) activeFg else g.inkSubtle, modifier = Modifier.size(18.dp))
                                             Text(
                                                 item.label,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                                color = if (active) g.accent else g.inkSubtle,
+                                                color = if (active) activeFg else g.inkSubtle,
                                                 maxLines = 1,
                                                 softWrap = false,
                                                 overflow = TextOverflow.Ellipsis,
@@ -965,10 +999,16 @@ fun GaliaisBottomBar(
             }
         }
         else -> {
-            // floating_glass（默认）
+            // floating_glass（默认）：底部渐变遮罩防滚动文字穿帮透底
+            val scrim = if (previewOnly) Modifier else Modifier.background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, g.canvas.copy(alpha = 0.72f), g.canvas.copy(alpha = 0.96f)),
+                ),
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(scrim)
                     .then(navPadMod)
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
@@ -991,33 +1031,37 @@ private fun FloatingDockTrack(
     modifier: Modifier = Modifier,
 ) {
     val g = G
+    val d = D
+    val dockShape = d.floatingNavShape
+    val innerShape = if (d.buttonStyle == "chamfer_tactile" || d.cardStyle == "hardware_tactile") RoundedCornerShape(5.dp) else dockShape
     Surface(
         modifier = modifier.shadow(
-            elevation = if (g.dark) 4.dp else 6.dp,
-            shape = CircleShape,
+            elevation = if (g.dark) 5.dp else 7.dp,
+            shape = dockShape,
             clip = false,
             ambientColor = softShadowAmbient(g),
             spotColor = softShadowSpot(g),
         ),
-        shape = CircleShape,
-        color = g.surface.copy(alpha = if (g.dark) 0.78f else 0.84f),
-        border = BorderStroke(1.dp, g.borderStrong.copy(alpha = if (g.dark) 0.72f else 0.85f)),
+        shape = dockShape,
+        color = g.surfaceElevated.copy(alpha = if (g.dark) 0.90f else 0.93f),
+        border = BorderStroke(1.dp, g.borderStrong.copy(alpha = if (g.dark) 0.80f else 0.86f)),
         shadowElevation = 0.dp,
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(4.dp).height(50.dp)) {
             val slotW = maxWidth / tabItems.size
-            val pillX by animateDpAsState(
+            val pillXState = animateDpAsState(
                 targetValue = slotW * selectedIndex,
                 animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f),
                 label = "dockSlider",
             )
             Box(
                 modifier = Modifier
-                    .offset(x = pillX)
+                    .graphicsLayer { translationX = pillXState.value.toPx() }
                     .width(slotW)
                     .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(g.accentContainer),
+                    .clip(innerShape)
+                    .background(g.accentContainer)
+                    .border(0.75.dp, g.accent.copy(alpha = if (g.dark) 0.36f else 0.24f), innerShape),
             )
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -1030,7 +1074,7 @@ private fun FloatingDockTrack(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(CircleShape)
+                            .clip(innerShape)
                             .semantics { selected = active }
                             .clickable(interactionSource = interaction, indication = null, role = Role.Tab) { onSelect(index) }
                             .padding(horizontal = 3.dp),

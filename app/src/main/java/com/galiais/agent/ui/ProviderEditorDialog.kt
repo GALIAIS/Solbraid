@@ -391,7 +391,7 @@ fun ProviderEditorDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("常用预设模板", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(PROVIDER_QUICK_PRESETS, key = { it.id }) { preset ->
+                            items(PROVIDER_QUICK_PRESETS, key = { it.id }, contentType = { "preset-chip" }) { preset ->
                                 val active = baseUrl.trim().trimEnd('/').equals(preset.baseUrl.trimEnd('/'), ignoreCase = true)
                                 SelectableChip(
                                     text = preset.label,
@@ -500,15 +500,15 @@ fun ProviderEditorDialog(
                     pluginTranslators.firstOrNull { "plugin:${it.id}" == customProtocolId }
                 }
                 Text(
-                    if (customProtocolId.startsWith("plugin:")) "通过本地插件控制通道实时翻译 Codex / Claude / 兼容接口协议（$customProtocolId）"
-                    else if (autoDetectProtocol) "填写服务商地址和 API Key，保存或检测时自动配置接口。" else protocol.hint,
+                    if (customProtocolId.startsWith("plugin:")) "由插件协议转换（$customProtocolId）"
+                    else if (autoDetectProtocol) "填写地址与 API Key 后自动匹配协议。" else protocol.hint,
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkSubtle,
                 )
                 if (customProtocolId.startsWith("plugin:") && activePluginTranslator == null) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
                         Text(
-                            "当前绑定的插件协议（$customProtocolId）未加载，所属插件可能已卸载、停用或处于安全模式；请重新启用对应插件或在上方切换为其他协议。",
+                            "插件协议（$customProtocolId）未加载，请启用对应插件或切换协议。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.warning,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -729,7 +729,7 @@ fun ProviderEditorDialog(
                         border = BorderStroke(0.5.dp, G.border),
                     ) {
                         Text(
-                            "尚未选择模型。点击下方「拉取并选择模型」从服务商按需勾选需要的模型，或手动添加模型 ID。",
+                            "尚未选择模型，可拉取列表勾选或手动添加。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -800,7 +800,7 @@ fun ProviderEditorDialog(
                     }
                 }
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton(
                         text = "拉取并选择模型",
                         enabled = runtime.ready && !busy && baseUrl.isNotBlank(),
@@ -822,18 +822,19 @@ fun ProviderEditorDialog(
                                         }
                                     }
                                     if (list.isEmpty()) {
-                                        statusText = "连接正常（${ms}ms），未获取到模型列表，可手动填写模型 ID"
+                                        statusText = "连接正常（${ms}ms），未返回模型列表，可手动添加"
                                         statusError = false
                                     } else {
                                         lastRemoteCatalog = list
                                         fetchedModels = list
-                                        statusText = "${prepared.protocol.shortLabel} - 已拉取 ${list.size} 个可用模型 (${ms}ms)，请按需勾选"
+                                        statusText = "已拉取 ${list.size} 个模型（${ms}ms），请按需勾选"
                                         statusError = false
                                     }
                                 } catch (error: Exception) { statusText = "连接失败：${error.message}"; statusError = true }
                                 busy = false
                             }
                         },
+                        modifier = Modifier.weight(1f),
                     )
                     SecondaryPillButton(
                         text = "推理实测 Ping",
@@ -853,6 +854,7 @@ fun ProviderEditorDialog(
                                 busy = false
                             }
                         },
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
@@ -893,13 +895,13 @@ fun ProviderEditorDialog(
                 val mapCount = remember(modelMapText) { parseModelMap(modelMapText).size }
                 ProviderAccordionCard(
                     title = "模型别名映射",
-                    subtitle = "将客户端请求的模型名自动改写为上游模型（支持 * 通配符）",
+                    subtitle = "将请求模型名改写为上游模型（支持 *）",
                     badge = if (mapCount > 0) "已配 $mapCount 条" else null,
                     icon = GaliaisIcons.SwapHoriz,
                     initiallyOpen = modelMapText.isNotBlank(),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("每行填写「原模型 -> 目标模型」，支持通配符 *。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("每行「原模型 -> 目标模型」，支持 *。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         val firstModel = models.firstOrNull().orEmpty()
                         if (firstModel.isNotBlank()) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -933,13 +935,12 @@ fun ProviderEditorDialog(
                 ).count { it.isNotBlank() }
                 ProviderAccordionCard(
                     title = "多协议直通端点",
-                    subtitle = "留空则由主协议自动翻译；服务商提供独立端点时可填写",
+                    subtitle = "留空自动转换，可填写独立协议地址",
                     badge = if (extraEndpointCount > 0) "已配 $extraEndpointCount 个" else null,
                     icon = GaliaisIcons.Link,
                     initiallyOpen = false,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("留空时使用主协议转换。服务商提供其他协议的独立地址时，可在此填写。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         if (protocol != ProviderProtocol.OPENAI_RESPONSES) {
                             OutlinedTextField(value = responsesUrl, onValueChange = { responsesUrl = it.trim() }, label = { Text("OpenAI Responses 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
@@ -962,8 +963,8 @@ fun ProviderEditorDialog(
                 val hasAdvancedCustom = backupKeys.isNotEmpty() || headersText.isNotBlank() || queryText.isNotBlank() || extraBodyJson.isNotBlank() || billingKind.isNotBlank()
                 val advBadgeCount = listOf(backupKeys.isNotEmpty(), billingKind.isNotBlank(), extraBodyJson.isNotBlank(), headersText.isNotBlank(), queryText.isNotBlank()).count { it }
                 ProviderAccordionCard(
-                    title = "多 Key 池 · 计费与请求定制",
-                    subtitle = "备用 Key 轮换、用量计费倍率、默认请求体与请求头",
+                    title = "多 Key 池与请求定制",
+                    subtitle = "备用 Key、计费倍率、请求体与请求头",
                     badge = if (advBadgeCount > 0) "已配 $advBadgeCount 项" else null,
                     icon = GaliaisIcons.Gear,
                     initiallyOpen = hasAdvancedCustom,
@@ -971,7 +972,7 @@ fun ProviderEditorDialog(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (authMode != ProviderAuthMode.NONE) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("备用 API Key 池（${backupKeys.size} 个，遇 429/5xx 自动冷却切换）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text("备用 Key 池（${backupKeys.size}，异常自动切换）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                                 if (backupKeys.isNotEmpty()) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         backupKeys.forEachIndexed { idx, secret ->
@@ -1057,7 +1058,7 @@ fun ProviderEditorDialog(
                             isError = extraBodyJsonError != null,
                             supportingText = {
                                 Text(
-                                    extraBodyJsonError ?: "只补充 Agent 未提供的字段。需要覆盖参数时，请使用上方请求参数设置。",
+                                    extraBodyJsonError ?: "仅补充缺省字段；需覆盖请用上方请求参数。",
                                     color = if (extraBodyJsonError != null) G.danger else G.inkMuted,
                                 )
                             },
@@ -1199,28 +1200,28 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            item {
+            item(key = "selected-only", contentType = "chip") {
                 SelectableChip(
                     text = "仅看已选 (${selected.size})",
                     selected = selectedOnly,
                     onClick = { selectedOnly = !selectedOnly },
                 )
             }
-            items(dynamicFamilies) { family ->
+            items(dynamicFamilies, key = { "fam:$it" }, contentType = { "chip" }) { family ->
                 SelectableChip(
                     text = family,
                     selected = query.equals(family, ignoreCase = true),
                     onClick = { query = if (query.equals(family, ignoreCase = true)) "" else family },
                 )
             }
-            item {
+            item(key = "select-all", contentType = "action") {
                 TagPill("全选筛选结果", fg = G.accent, bg = G.accentContainer, onClick = {
                     val existingSelection = selected.toHashSet()
                     selected.addAll(filtered.filterNot(existingSelection::contains))
                 })
             }
             if (selected.isNotEmpty()) {
-                item {
+                item(key = "clear-all", contentType = "action") {
                     TagPill("取消全选", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = { selected.clear() })
                 }
             }
@@ -1229,7 +1230,7 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
             modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            items(filtered, key = { it }) { id ->
+            items(filtered, key = { it }, contentType = { "model-row" }) { id ->
                 val checked = id in selected
                 val alreadyAdded = id in existing
                 Row(

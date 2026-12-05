@@ -320,7 +320,7 @@ fun DiffView(
                 }
             } else {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = if (expanded) 460.dp else 240.dp).padding(vertical = 4.dp)) {
-                    items(visibleCount) { row -> renderDiffRow(row) }
+                    items(visibleCount, key = { it }, contentType = { "diff-row" }) { row -> renderDiffRow(row) }
                 }
             }
             if (parsed.size > initialLimit) {

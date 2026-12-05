@@ -96,10 +96,11 @@ fun ComputerUseBuildTab(
                 style = MaterialTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (buildStatus?.toolchainInstalled != true) {
                     PrimaryPillButton(
-                        text = if (busyOp) "安装中…" else "安装 Go 交叉编译工具链",
+                        text = if (busyOp) "安装中…" else "安装 Go 工具链",
+                        solid = true,
                         enabled = runtimeReady && !busyOp,
                         onClick = {
                             busyOp = true
@@ -109,10 +110,12 @@ fun ComputerUseBuildTab(
                                 finally { busyOp = false }
                             }
                         },
+                        modifier = Modifier.weight(1f),
                     )
                 } else {
                     PrimaryPillButton(
                         text = if (busyOp) "编译中…" else "编译全部 6 架构",
+                        solid = true,
                         enabled = runtimeReady && !busyOp,
                         onClick = {
                             busyOp = true
@@ -122,6 +125,7 @@ fun ComputerUseBuildTab(
                                 finally { busyOp = false }
                             }
                         },
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 SecondaryPillButton("刷新状态", enabled = runtimeReady && !busyOp, onClick = {

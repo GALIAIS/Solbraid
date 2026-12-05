@@ -1,11 +1,14 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONObject
 
 /**
  * 外观主题配置：支持 24 套大师预设与 7 大正交外观维度自由拼装，同时兼容 Material 3 动态取色。
  * 所有字段均有白名单与范围校验，旧版配置 JSON 可无损平滑迁移。
  */
+@Immutable
 data class ThemeConfig(
     val style: String = STYLE_GALIAIS,
     val mode: String = "system",
@@ -148,6 +151,7 @@ data class ThemeConfig(
 }
 
 /** 用户保存的自定义混搭主题槽位。 */
+@Immutable
 data class CustomThemeSlot(
     val id: String,
     val name: String,

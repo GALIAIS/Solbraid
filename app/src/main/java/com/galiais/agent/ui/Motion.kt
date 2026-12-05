@@ -248,8 +248,11 @@ fun ElapsedTimerText(startedAt: Long, color: Color = G.inkMuted, modifier: Modif
     var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(startedAt) {
         while (true) {
-            now = System.currentTimeMillis()
-            delay(100)
+            val current = System.currentTimeMillis()
+            now = current
+            val elapsed = (current - startedAt).coerceAtLeast(0L)
+            // 超过 60 秒后仅展示秒级精度，自动降频至 1000ms，减少长任务期间无意义的 10Hz 重组
+            delay(if (elapsed < 60_000L) 200L else 1000L)
         }
     }
     val elapsedMs = (now - startedAt).coerceAtLeast(0L)

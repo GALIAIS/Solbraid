@@ -5,6 +5,7 @@ import com.galiais.agent.engine.ItemStatus
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.ui.SyntaxHighlight
 import com.galiais.agent.ui.TurnBlockIncrementalCache
+import com.galiais.agent.ui.UiTimeFormat
 import com.galiais.agent.ui.diffStats
 import com.galiais.agent.ui.firstChangedNewLine
 import com.galiais.agent.ui.reasoningPreview
@@ -146,5 +147,19 @@ class PerfAndFlickerTest {
         val cached = SyntaxHighlight.peekCached(sampleCode, "kotlin")
         assertNotNull(cached)
         assertSame(highlighted, cached)
+    }
+
+    @Test
+    fun uiTimeFormatThreadSafeRoundTripAndFormatting() {
+        val sampleDay = "2026-12-04"
+        val parsed = UiTimeFormat.parseDateIso(sampleDay)
+        assertNotNull(parsed)
+        val millis = parsed!!.time
+        assertEquals(sampleDay, UiTimeFormat.formatDateIso(millis))
+        assertTrue(UiTimeFormat.formatMonthDayTime(millis).contains("-"))
+        assertTrue(UiTimeFormat.formatMonthDayTimeSec(millis).contains(":"))
+        assertTrue(UiTimeFormat.formatTimeSec(millis).count { it == ':' } == 2)
+        assertTrue(UiTimeFormat.formatFullDateTime(millis).startsWith(sampleDay))
+        assertEquals(null, UiTimeFormat.parseDateIso("not-a-date"))
     }
 }

@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -17,6 +18,8 @@ import com.galiais.agent.engine.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+private val SENSITIVE_CONFIG_KEY_RE = Regex("(?i)key|token|secret|password")
 
 @Composable
 fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
@@ -38,7 +41,7 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     CrispCard {
         Text("服务商模型能力 · ${provider.name}", style = MaterialTheme.typography.titleSmall, color = G.ink)
         Text(model, style = MaterialTheme.typography.bodyMedium, color = G.ink)
-        Text("自动使用模型报告的推理档位；无法获取时使用协议建议。这里保存的设置会覆盖自动结果，三个 Agent 共用。全部取消可隐藏推理选项。",
+        Text("保存后覆盖自动识别的推理档位，三端共用；全取消可隐藏选项。",
             style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             REASONING_EFFORT_VALUES.filterNot { it == "none" || it == "minimal" }.forEach { value ->
@@ -148,7 +151,7 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
     }
     Surface(Modifier.fillMaxSize(), color = G.canvas) {
         SubPageScaffold(title = "${AgentCatalog.find(agentId)?.name ?: agentId} 配置", onBack = close, loading = busy) {
-            Text("这里直接编辑 Agent 的原生配置。会话中明确选择的服务商、模型和权限优先于文件默认值。保存后新启动的 Agent 进程读取配置；已有会话可能仍沿用原设置。",
+            Text("编辑原生配置文件；会话内手动选择优先生效，保存后新会话生效。",
                 style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
             if (!runtime.ready) {
                 PrimaryPillButton("启动运行环境", enabled = runtime.bound && !runtime.busy, onClick = app.runtime::start)
@@ -157,18 +160,36 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     if (next != null && next != scope) change { scope = next }
                 }
                 if (scope == "project") {
-                    OutlinedTextField(cwdDraft, { cwdDraft = it }, label = { Text("项目绝对路径") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = cwdDraft,
+                        onValueChange = { cwdDraft = it },
+                        label = { Text("项目绝对路径") },
+                        singleLine = true,
+                        enabled = !busy,
+                        shape = D.fieldShape,
+                        colors = galiaisTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     SecondaryPillButton("读取项目配置", enabled = !busy && cwdDraft.isNotBlank(), onClick = { change { cwd = cwdDraft.trim() } })
                 }
                 SectionLabel("配置文件")
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(files) { entry ->
+                    items(files, key = { it.optString("file") }, contentType = { "config-file" }) { entry ->
                         val name = entry.optString("file")
                         SecondaryPillButton((if (name == file) "✓ " else "") + name + if (entry.optBoolean("exists")) "" else "（新建）",
-                            enabled = !busy, onClick = { openFile(name) })
+                            enabled = !busy, onClick = { openFile(name) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
-                OutlinedTextField(fileDraft, { fileDraft = it }, label = { Text("配置文件相对路径") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = fileDraft,
+                    onValueChange = { fileDraft = it },
+                    label = { Text("配置文件相对路径") },
+                    singleLine = true,
+                    enabled = !busy,
+                    shape = D.fieldShape,
+                    colors = galiaisTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 Text("可新建规则、命令或子代理文件：$directories", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 SecondaryPillButton("打开／新建", enabled = !busy && fileDraft.isNotBlank(), onClick = { openFile(fileDraft.trim()) })
             }
@@ -185,49 +206,85 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     }
                 }
                 if (visual && doc.optString("format") != "text") {
-                    Text("修改字段后会重新排版。TOML 注释请在源码模式保留；所有修改均可先查看源码再保存。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("表单修改会重排格式；保留注释请在源码模式编辑。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(fields) { field ->
-                        CrispCard(onClick = { if (!busy) fieldEditor = field }) {
-                            Text(field.optString("pointer"), style = MaterialTheme.typography.labelMedium, color = G.ink)
-                            val sensitive = Regex("(?i)key|token|secret|password").containsMatchIn(field.optString("pointer"))
-                            Text(if (sensitive) "••••••（点击编辑）" else field.optString("value").take(180),
-                                style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3)
+                        items(fields, key = { it.optString("pointer") }, contentType = { "config-field" }) { field ->
+                            CrispCard(onClick = { if (!busy) fieldEditor = field }) {
+                                Text(field.optString("pointer"), style = MaterialTheme.typography.labelMedium, color = G.ink)
+                                val sensitive = SENSITIVE_CONFIG_KEY_RE.containsMatchIn(field.optString("pointer"))
+                                Text(if (sensitive) "••••••（点击编辑）" else field.optString("value").take(180),
+                                    style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3)
+                            }
                         }
-                    }
                     }
                     SecondaryPillButton("添加配置字段", enabled = !busy, onClick = { fieldEditor = jsonOf("pointer" to "/", "kind" to "string", "value" to "") })
                 } else {
-                    OutlinedTextField(draft, { draft = it }, label = { Text("${doc.optString("format").uppercase()} 内容") },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 500.dp), textStyle = LocalTextStyle.current.copy(fontFamily = Mono), enabled = !busy)
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        label = { Text("${doc.optString("format").uppercase()} 内容") },
+                        shape = D.fieldShape,
+                        colors = galiaisTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 500.dp),
+                        textStyle = LocalTextStyle.current.copy(fontFamily = Mono),
+                        enabled = !busy,
+                    )
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryPillButton("保存", enabled = !busy && (dirty || !doc.optBoolean("exists")), onClick = {
-                        run { accept(app.runtime.hubRequest("agentConfig/write", params())); message = "已保存；旧版本已备份。新启动的 Agent 进程生效。" }
-                    })
-                    SecondaryPillButton("校验", enabled = !busy, onClick = {
-                        run { app.runtime.hubRequest("agentConfig/validate", params()); message = "格式校验通过；具体选项是否受支持由当前 Agent 版本检查。" }
-                    })
-                    SecondaryPillButton("重新读取", enabled = !busy, onClick = { openFile(file) })
-                    SecondaryPillButton("恢复上次保存前", enabled = !busy && doc.optBoolean("hasBackup"), onClick = { restorePrompt = true })
-                    SecondaryPillButton("重新加载 Agent", enabled = !busy && !dirty, onClick = {
-                        if (agentId == "antigravity") run {
-                            app.runtime.hubRequest("agentConfig/reload", jsonOf("agentId" to agentId))
-                            message = "已释放旧进程，下次发送消息读取新配置"
-                        } else app.conversations.cliUpdates.reloadEngine(agentId)
-                    })
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryPillButton(
+                        text = "保存配置",
+                        solid = true,
+                        enabled = !busy && (dirty || !doc.optBoolean("exists")),
+                        onClick = {
+                            run { accept(app.runtime.hubRequest("agentConfig/write", params())); message = "已保存并备份旧版，新会话生效。" }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryPillButton("校验", enabled = !busy, onClick = {
+                            run { app.runtime.hubRequest("agentConfig/validate", params()); message = "格式校验通过。" }
+                        }, modifier = Modifier.weight(1f))
+                        SecondaryPillButton("重新读取", enabled = !busy, onClick = { openFile(file) }, modifier = Modifier.weight(1f))
+                        SecondaryPillButton("恢复备份", enabled = !busy && doc.optBoolean("hasBackup"), onClick = { restorePrompt = true }, modifier = Modifier.weight(1f))
+                    }
+                    SecondaryPillButton(
+                        text = "重新加载 Agent 使配置生效",
+                        enabled = !busy && !dirty,
+                        onClick = {
+                            if (agentId == "antigravity") run {
+                                app.runtime.hubRequest("agentConfig/reload", jsonOf("agentId" to agentId))
+                                message = "已释放旧进程，下次发送消息读取新配置"
+                            } else app.conversations.cliUpdates.reloadEngine(agentId)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
         }
     }
-    if (pending != null) AlertDialog(onDismissRequest = { pending = null }, title = { Text("放弃未保存的修改？") },
-        text = { Text("当前草稿尚未写入配置文件。") },
-        confirmButton = { TextButton(onClick = { val action = pending; pending = null; action?.invoke() }) { Text("放弃修改") } },
-        dismissButton = { TextButton(onClick = { pending = null }) { Text("继续编辑") } })
-    if (restorePrompt) AlertDialog(onDismissRequest = { restorePrompt = false }, title = { Text("恢复上一个版本？") },
-        text = { Text("将替换当前配置和未保存草稿，当前磁盘版本会备份。") },
-        confirmButton = { TextButton(onClick = { restorePrompt = false; run { accept(app.runtime.hubRequest("agentConfig/restore", params())); message = "已恢复上一个版本" } }) { Text("恢复") } },
-        dismissButton = { TextButton(onClick = { restorePrompt = false }) { Text("取消") } })
+    if (pending != null) {
+        GaliaisConfirmDialog(
+            title = "放弃未保存的修改？",
+            message = "当前草稿尚未写入配置文件。",
+            confirmText = "放弃修改",
+            danger = true,
+            dismissText = "继续编辑",
+            onConfirm = { val action = pending; pending = null; action?.invoke() },
+            onDismiss = { pending = null },
+        )
+    }
+    if (restorePrompt) {
+        GaliaisConfirmDialog(
+            title = "恢复上一个版本？",
+            message = "将替换当前配置和未保存草稿，当前磁盘版本会备份。",
+            confirmText = "恢复",
+            onConfirm = {
+                restorePrompt = false
+                run { accept(app.runtime.hubRequest("agentConfig/restore", params())); message = "已恢复上一个版本" }
+            },
+            onDismiss = { restorePrompt = false },
+        )
+    }
     fieldEditor?.let { field ->
         ConfigFieldDialog(field, busy, error, onDismiss = { fieldEditor = null }) { pointer, kind, value, remove ->
             run {
@@ -243,14 +300,54 @@ private fun ConfigFieldDialog(field: JSONObject, busy: Boolean, error: String, o
     var pointer by remember(field) { mutableStateOf(field.optString("pointer")) }
     var kind by remember(field) { mutableStateOf(field.optString("kind")) }
     var value by remember(field) { mutableStateOf(field.optString("value")) }
-    AlertDialog(onDismissRequest = { if (!busy) onDismiss() }, title = { Text("编辑配置字段") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-            if (error.isNotEmpty()) Text(error, color = G.danger, style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(pointer, { pointer = it }, label = { Text("字段路径，如 /permissions/allow") }, enabled = !busy)
-            AgentOptionChips("类型", listOf("string" to "文本", "boolean" to "开关", "literal" to "数值／数组／对象"), kind) { if (it != null) { kind = it; if (it == "boolean") value = "false" } }
-            if (kind == "boolean") Switch(checked = value == "true", onCheckedChange = { value = it.toString() }, enabled = !busy)
-            else OutlinedTextField(value, { value = it }, label = { Text(if (kind == "string") "值" else "原格式的值，如 1000 或 [\"read\"]") }, enabled = !busy, modifier = Modifier.heightIn(max = 300.dp))
+    GaliaisAlertDialog(
+        title = "编辑配置字段",
+        onDismissRequest = { if (!busy) onDismiss() },
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = { onApply(pointer, kind, value, false) }) {
+                Text("应用到草稿", color = if (!busy) G.accent else G.inkSubtle, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(enabled = !busy, onClick = { onApply(pointer, kind, value, true) }) {
+                    Text("删除字段", color = if (!busy) G.danger else G.inkSubtle)
+                }
+                TextButton(enabled = !busy, onClick = onDismiss) {
+                    Text("取消", color = G.inkMuted)
+                }
+            }
+        },
+    ) {
+        if (error.isNotEmpty()) Text(error, color = G.danger, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = pointer,
+            onValueChange = { pointer = it },
+            label = { Text("字段路径，如 /permissions/allow") },
+            enabled = !busy,
+            singleLine = true,
+            shape = D.fieldShape,
+            colors = galiaisTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        AgentOptionChips("类型", listOf("string" to "文本", "boolean" to "开关", "literal" to "数值／数组／对象"), kind) {
+            if (it != null) {
+                kind = it
+                if (it == "boolean") value = "false"
+            }
         }
-    }, confirmButton = { TextButton(enabled = !busy, onClick = { onApply(pointer, kind, value, false) }) { Text("应用到草稿") } },
-        dismissButton = { Row { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }; TextButton(enabled = !busy, onClick = { onApply(pointer, kind, value, true) }) { Text("删除字段") } } })
+        if (kind == "boolean") {
+            GaliaisSwitch(checked = value == "true", onCheckedChange = { value = it.toString() }, enabled = !busy)
+        } else {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text(if (kind == "string") "值" else "原格式的值，如 1000 或 [\"read\"]") },
+                enabled = !busy,
+                shape = D.fieldShape,
+                colors = galiaisTextFieldColors(),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+            )
+        }
+    }
 }

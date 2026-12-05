@@ -33,7 +33,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -337,7 +336,7 @@ fun ConversationListScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = if (searching) 2.dp else D.space(4.dp), bottom = D.space(6.dp)),
                     horizontalArrangement = Arrangement.spacedBy(D.space(6.dp)),
                 ) {
-                    items(filterChips, key = { it.key }) { chip ->
+                    items(filterChips, key = { it.key }, contentType = { "filter-chip" }) { chip ->
                         SelectableChip(
                             text = "${chip.label} ${chip.count}",
                             selected = selectedFilter == chip.key,
@@ -354,16 +353,20 @@ fun ConversationListScreen(
             HeaderProgressSlot(loading || (runtime.ready && !initialSyncDone))
 
             val floatingNavBottom = LocalFloatingNavBottomInset.current
+            val linkedRequests = remember(requests) { requests.filter { it.conversation != null } }
+            val orphanRequests = remember(requests) { requests.filter { it.conversation == null } }
+            val hasActiveTickets = remember(tickets) { tickets.any { it.active } }
+            val showAttentionStrip = runtime.ready && (linkedRequests.isNotEmpty() || hasActiveTickets)
+            val runtimeCardState = remember(runtime, settings.effectiveRuntimeMode) {
+                if (runtime.idle && runtime.mode != settings.effectiveRuntimeMode) runtime.copy(mode = settings.effectiveRuntimeMode) else runtime
+            }
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 96.dp + floatingNavBottom),
                 verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
             ) {
-                val linkedRequests = requests.filter { it.conversation != null }
-                val orphanRequests = requests.filter { it.conversation == null }
-                val showAttentionStrip = runtime.ready && (linkedRequests.isNotEmpty() || tickets.any { it.active })
                 if (showAttentionStrip) {
-                    item(key = "attention-inbox") {
+                    item(key = "attention-inbox", contentType = "attention_inbox") {
                         AttentionInboxStrip(
                             app = app,
                             requests = requests,
@@ -373,7 +376,7 @@ fun ConversationListScreen(
                         )
                     }
                 }
-                items(visibleHomeBanners, key = { "home-slot-${it.first}-${it.second}" }) { (pid, sid, payload) ->
+                items(visibleHomeBanners, key = { "home-slot-${it.first}-${it.second}" }, contentType = { "plugin_banner" }) { (pid, sid, payload) ->
                     PluginSduiBannerCard(
                         app = app,
                         pluginId = pid,
@@ -386,9 +389,9 @@ fun ConversationListScreen(
                     )
                 }
                 if (!runtime.ready) {
-                    item {
+                    item(key = "runtime-card", contentType = "runtime_card") {
                         RuntimeCard(
-                            runtime = runtime.copy(mode = if (runtime.idle) settings.effectiveRuntimeMode else runtime.mode),
+                            runtime = runtimeCardState,
                             onStart = app.runtime::start,
                             onStop = app.runtime::stop,
                             installed = environment.isInstalledFor(settings.effectiveRuntimeMode),
@@ -397,7 +400,7 @@ fun ConversationListScreen(
                 }
 
                 if (!showAttentionStrip && linkedRequests.isNotEmpty()) {
-                    item {
+                    item(key = "linked-approvals", contentType = "linked_approvals") {
                         ApprovalCardContainer(badgeText = "${linkedRequests.size} 个请求等待确认") {
                             linkedRequests.take(3).forEach { request ->
                                 Row(
@@ -425,12 +428,12 @@ fun ConversationListScreen(
                     }
                 }
 
-                items(orphanRequests, key = { "orphan-${it.engine.id}-${it.requestId}" }) { request ->
+                items(orphanRequests, key = { "orphan-${it.engine.id}-${it.requestId}" }, contentType = { "orphan_request" }) { request ->
                     RequestCard(request, onConfigureDelegation = { configureDelegation = it }) { decision -> app.conversations.resolve(request, decision) }
                 }
 
                 if (allowsCodexSearch && query.isNotBlank() && (searchingCodex || extraCodexSearchHits.isNotEmpty())) {
-                    item(key = "codex-fulltext-header") {
+                    item(key = "codex-fulltext-header", contentType = "search_header") {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -444,7 +447,7 @@ fun ConversationListScreen(
                             )
                         }
                     }
-                    items(extraCodexSearchHits, key = { "codex-hit-${it.key.route}" }) { hit ->
+                    items(extraCodexSearchHits, key = { "codex-hit-${it.key.route}" }, contentType = { "conversation_row" }) { hit ->
                         ConversationRow(
                             app = app,
                             summary = hit,
@@ -648,7 +651,7 @@ fun ConversationListScreen(
                     }
                 }
                 if (visibleHomeFooters.isNotEmpty()) {
-                    items(visibleHomeFooters, key = { "home-footer:${it.first}:${it.second}" }) { (pid, sid, payload) ->
+                    items(visibleHomeFooters, key = { "home-footer:${it.first}:${it.second}" }, contentType = { "plugin-footer" }) { (pid, sid, payload) ->
                         PluginSduiBannerCard(
                             app = app,
                             pluginId = pid,
@@ -758,20 +761,20 @@ private fun EmptyWorkspaceWelcome(showAntigravity: Boolean = false, onLaunch: (E
         QuickEngineCard(
             engine = EngineKind.CODEX,
             title = "使用 Codex",
-            subtitle = "支持任务执行、代码审查和运行中补充指令",
+            subtitle = "代码执行、审查与运行中引导",
             onClick = { onLaunch(EngineKind.CODEX) },
         )
         QuickEngineCard(
             engine = EngineKind.CLAUDE,
             title = "使用 Claude Code",
-            subtitle = "支持任务执行、计划模式和会话分支",
+            subtitle = "计划模式、权限分级与会话分支",
             onClick = { onLaunch(EngineKind.CLAUDE) },
         )
         if (showAntigravity) {
             QuickEngineCard(
                 engine = EngineKind.of("antigravity"),
                 title = "使用 Antigravity",
-                subtitle = "支持多模型代理编排、工具链与代码编辑",
+                subtitle = "思考强度、五档权限与产物工作台",
                 onClick = { onLaunch(EngineKind.of("antigravity")) },
             )
         }
@@ -914,28 +917,33 @@ fun RuntimeCard(
             Spacer(Modifier.height(8.dp))
             Text(
                 if (isProot)
-                    "将从安装包准备免 Root 运行环境。环境安装无需下载，在线模型需要网络连接。"
+                    "从安装包准备免 Root 运行环境，在线模型需联网。"
                 else
-                    "将从安装包准备 Root 运行环境，需要 Root 权限。在线模型需要网络连接。",
+                    "从安装包准备 Root 运行环境（需 Root 权限），在线模型需联网。",
                 style = MaterialTheme.typography.bodySmall,
                 color = G.inkSubtle,
             )
         }
         if (runtime.maintenance) return@CrispCard
         Spacer(Modifier.height(12.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (runtime.busy || runtime.ready) {
+        if (runtime.busy || runtime.ready) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 if (runtime.ready && onRestart != null) {
-                    SecondaryPillButton("重启环境", onClick = onRestart)
+                    SecondaryPillButton("重启环境", onClick = onRestart, modifier = Modifier.weight(1f))
                 }
-                SecondaryPillButton("停止运行环境", onClick = onStop, enabled = runtime.state != "stopping")
-            } else {
-                PrimaryPillButton(
-                    text = if (runtime.state == "error") "重新启动" else if (!installed) "安装运行环境" else "启动运行环境",
-                    onClick = onStart,
-                    enabled = runtime.bound,
-                )
+                SecondaryPillButton("停止运行环境", onClick = onStop, enabled = runtime.state != "stopping", modifier = Modifier.weight(1f))
             }
+        } else {
+            PrimaryPillButton(
+                text = if (runtime.state == "error") "重新启动" else if (!installed) "安装运行环境" else "启动运行环境",
+                solid = true,
+                onClick = onStart,
+                enabled = runtime.bound,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -1120,54 +1128,42 @@ private fun ConversationRow(
     }
     if (tagging) {
         var tagDraft by remember(summary.tag) { mutableStateOf(summary.tag.orEmpty()) }
-        AlertDialog(
+        GaliaisAlertDialog(
+            title = "设置 Claude 会话标签",
             onDismissRequest = { tagging = false },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("设置 Claude 会话标签", color = G.ink) },
-            text = {
-                OutlinedTextField(
-                    value = tagDraft,
-                    onValueChange = { tagDraft = it.take(40) },
-                    placeholder = { Text("留空则清除标签，如 bugfix / release", color = G.inkSubtle) },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val clean = tagDraft.trim().takeIf { it.isNotEmpty() }
-                    tagging = false
-                    scope.launch {
-                        runCatching { app.conversations.claude.tag(summary.key, clean) }
-                            .onSuccess {
-                                app.conversations.refresh()
-                                app.conversations.notify(if (clean != null) "已设置标签 #$clean" else "已清除会话标签")
-                            }
-                            .onFailure { app.conversations.notify("设置标签失败：${it.message}") }
-                    }
-                }) { Text("保存", color = G.accent, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = { TextButton(onClick = { tagging = false }) { Text("取消", color = G.inkMuted) } },
-        )
-    }
-    if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("删除会话？", color = G.ink) },
-            text = { Text("将删除「${summary.title}」的 ${summary.key.engine.label} 会话记录，不会删除工作区文件。此操作不能撤销。", color = G.inkMuted) },
-            confirmButton = {
-                TextButton(onClick = { app.conversations.delete(summary.key); deleting = false }) {
-                    Text("删除", color = G.danger, fontWeight = FontWeight.SemiBold)
+            confirmText = "保存",
+            onConfirm = {
+                val clean = tagDraft.trim().takeIf { it.isNotEmpty() }
+                tagging = false
+                scope.launch {
+                    runCatching { app.conversations.claude.tag(summary.key, clean) }
+                        .onSuccess {
+                            app.conversations.refresh()
+                            app.conversations.notify(if (clean != null) "已设置标签 #$clean" else "已清除会话标签")
+                        }
+                        .onFailure { app.conversations.notify("设置标签失败：${it.message}") }
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { deleting = false }) { Text("取消", color = G.inkMuted) }
-            },
+        ) {
+            OutlinedTextField(
+                value = tagDraft,
+                onValueChange = { tagDraft = it.take(40) },
+                placeholder = { Text("留空则清除标签，如 bugfix / release", color = G.inkSubtle) },
+                singleLine = true,
+                shape = D.fieldShape,
+                colors = galiaisTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+    if (deleting) {
+        GaliaisConfirmDialog(
+            title = "删除会话？",
+            message = "将删除「${summary.title}」的 ${summary.key.engine.label} 会话记录，不会删除工作区文件。此操作不能撤销。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = { app.conversations.delete(summary.key); deleting = false },
+            onDismiss = { deleting = false },
         )
     }
 }
@@ -1175,30 +1171,22 @@ private fun ConversationRow(
 @Composable
 fun TextInputDialog(title: String, initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
     var value by remember { mutableStateOf(initial) }
-    AlertDialog(
+    GaliaisAlertDialog(
+        title = title,
         onDismissRequest = onDismiss,
-        containerColor = G.surface,
-        shape = D.dialogShape,
-        title = { Text(title, color = G.ink) },
-        text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it.take(200) },
-                singleLine = true,
-                shape = D.fieldShape,
-                colors = galiaisTextFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(value.trim()) }, enabled = value.isNotBlank()) {
-                Text("确定", color = if (value.isNotBlank()) G.ink else G.inkSubtle, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) }
-        },
-    )
+        confirmText = "确定",
+        confirmEnabled = value.isNotBlank(),
+        onConfirm = { onConfirm(value.trim()) },
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { value = it.take(200) },
+            singleLine = true,
+            shape = D.fieldShape,
+            colors = galiaisTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1449,7 +1437,7 @@ private fun NewConversationSheet(
             if (!arenaMode && needsKey) {
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.warningTint) {
                     Text(
-                        "未检测到已保存的 Claude API Key / OAuth Token。若你已在终端完成 OAuth 登录可直接创建；否则请在设置中配置凭据或选择自定义服务商。",
+                        "未检测到 Claude 凭据；若已在终端登录可直接创建，或在设置中配置凭据与服务商。",
                         color = G.warning,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp),
@@ -1459,7 +1447,7 @@ private fun NewConversationSheet(
             if (!arenaMode && selectedProvider != null && !selectedProvider.isRoutingGroup && selectedProvider.authMode != ProviderAuthMode.NONE && !selectedProvider.hasApiKey) {
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.warningTint) {
                     Text(
-                        "服务商「${selectedProvider.name}」尚未填写 API Key，发送消息可能鉴权失败；可先前往「设置 → 服务商」补充密钥。",
+                        "「${selectedProvider.name}」未设置 API Key，请前往「设置 → 服务商」补充。",
                         color = G.warning,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(10.dp),
@@ -1529,6 +1517,6 @@ fun relativeTime(millis: Long): String {
         delta < 3600 -> "${delta / 60} 分钟前"
         delta < 86_400 -> "${delta / 3600} 小时前"
         delta < 86_400 * 30 -> "${delta / 86_400} 天前"
-        else -> java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.CHINA).format(java.util.Date(millis))
+        else -> UiTimeFormat.formatDateIso(millis)
     }
 }

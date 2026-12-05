@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -124,15 +125,10 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     )
                 }
                 SettingsToggleRow(
-                    title = "允许在本机构建和更新 APK",
-                    subtitle = "默认关闭。开启后可在手机端直接用本地 JDK + Android SDK 编译 Solbraid APK，并通过独立 Root 看门狗校验首帧心跳（崩溃自动回滚）。",
+                    title = "启用本机构建与更新",
+                    subtitle = "使用本机 JDK 与 Android SDK 编译安装 APK，崩溃自动回滚",
                     checked = saved.enabled,
-                    onCheckedChange = { enabled ->
-                        persistAndSync(
-                            saved.copy(enabled = enabled),
-                            toast = if (enabled) "已开启本机构建" else "已关闭本机构建",
-                        )
-                    },
+                    onCheckedChange = { enabled -> persistAndSync(saved.copy(enabled = enabled)) },
                     icon = GaliaisIcons.Cpu,
                 )
             }
@@ -145,15 +141,15 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         SettingsToggleRow(
-                            title = "允许 Agent 通过 MCP 触发本地编译",
-                            subtitle = "关闭时，Agent 调用 solbraid_self_build(build) 会被直接拦截，仅允许查看状态或由你在此页面手动触发编译。",
+                            title = "允许 Agent 触发编译",
+                            subtitle = "关闭时仅允许在此页手动编译",
                             checked = saved.allowAgentBuild,
                             onCheckedChange = { persistAndSync(saved.copy(allowAgentBuild = it)) },
                         )
                         Hairline()
                         SettingsToggleRow(
-                            title = "允许 Agent 触发看门狗安装 APK",
-                            subtitle = "开启后 Agent 可调用 build_and_apply 一步完成编译与安装，并遵循下方「安装确认策略」。",
+                            title = "允许 Agent 触发安装",
+                            subtitle = "编译后按下方策略执行安装",
                             checked = saved.allowAgentApply,
                             onCheckedChange = { persistAndSync(saved.copy(allowAgentApply = it)) },
                         )
@@ -162,12 +158,12 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("Agent 安装确认策略", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                                Text("安装确认策略", style = MaterialTheme.typography.labelMedium, color = G.ink)
                                 SegmentedPillBar(
                                     options = listOf(
-                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_DIALOG to "弹窗一键确认",
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_DIALOG to "弹窗确认",
                                         com.galiais.agent.engine.SELF_BUILD_CONFIRM_AUTO to "自动安装",
-                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_MANUAL to "仅手动确认",
+                                        com.galiais.agent.engine.SELF_BUILD_CONFIRM_MANUAL to "仅手动",
                                     ),
                                     selected = saved.installConfirmMode,
                                     onSelect = { persistAndSync(saved.copy(installConfirmMode = it)) },
@@ -175,11 +171,11 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 Text(
                                     when (saved.installConfirmMode) {
                                         com.galiais.agent.engine.SELF_BUILD_CONFIRM_AUTO ->
-                                            "全自动模式：Agent 编译并通过单测与签名校验后，等待当前回复完整结束再自动移交看门狗安装重启，无需手动确认也不会中断对话。"
+                                            "校验通过并等待当前回复结束后自动安装重启。"
                                         com.galiais.agent.engine.SELF_BUILD_CONFIRM_MANUAL ->
-                                            "严格模式：编译后保留 APK，需由你在对话中明确授权或在此页手动触发安装。"
+                                            "仅保留编译后的 APK，需手动触发安装。"
                                         else ->
-                                            "推荐模式：Agent 编译完成后自动弹出应用内确认弹窗，轻点「立即安装并重启」即可，无需打字回复。"
+                                            "编译完成后弹窗确认，再执行安装重启。"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = G.inkMuted,
@@ -188,15 +184,15 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         }
                         Hairline()
                         SettingsToggleRow(
-                            title = "编译前运行单元测试（testDebugUnitTest）",
-                            subtitle = "强烈建议开启：任意单测失败将立即中止打包，防止错误代码进入安装阶段。",
+                            title = "编译前运行单元测试",
+                            subtitle = "测试失败时中止打包",
                             checked = saved.runUnitTests,
                             onCheckedChange = { persistAndSync(saved.copy(runUnitTests = it)) },
                         )
                         Hairline()
                         SettingsToggleRow(
-                            title = "安装后启用首帧心跳看门狗（崩溃自动回滚）",
-                            subtitle = "监控新版本启动。启动超时或崩溃时，尝试恢复上一个可用版本。",
+                            title = "启动健康检查与自动回滚",
+                            subtitle = "新版本启动超时或崩溃时自动回滚",
                             checked = saved.watchdogEnabled,
                             onCheckedChange = { persistAndSync(saved.copy(watchdogEnabled = it)) },
                         )
@@ -281,7 +277,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             colors = galiaisTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("使用已安装版本的原签名密钥。配置文件包含 storeFile、storePassword、keyAlias、keyPassword；请存放在项目外的私有目录。安装前会校验证书。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("签名配置文件（含 storeFile、密码与别名）请存放在项目外私有目录，安装前校验证书。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         OutlinedTextField(
                             value = repoDir,
                             onValueChange = { repoDir = it },
@@ -361,9 +357,9 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             when {
-                                runtime.busy -> "本地运行环境正在准备中，就绪后自动完成工具链体检…"
-                                !runtime.ready -> "本地运行环境未就绪，启动后即可自动检测工具链状态并执行本地编译。"
-                                else -> "Agent 服务暂未连接，重启运行环境即可恢复工具链体检与编译能力。"
+                                runtime.busy -> "运行环境准备中…"
+                                !runtime.ready -> "运行环境未启动，启动后可检测工具链并编译。"
+                                else -> "服务暂未连接，请重启运行环境。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
@@ -418,35 +414,10 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     Text(busyLabel!!, style = MaterialTheme.typography.bodySmall, color = G.accent)
                 }
                 val canOperate = saved.enabled && runtime.ready && app.runtime.hubAvailable && busyLabel == null
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryPillButton(
-                        text = "刷新体检",
-                        enabled = runtime.ready && app.runtime.hubAvailable && busyLabel == null,
-                        onClick = { refreshStatus(silent = false) },
-                    )
-                    SecondaryPillButton(
-                        text = "初始化工具链",
-                        enabled = canOperate,
-                        onClick = {
-                            scope.launch {
-                                busyLabel = "正在初始化 ARM64 工具链与离线资产…"
-                                try {
-                                    val res = app.runtime.hubRequest("selfBuild/bootstrap", jsonOf("repoDir" to saved.repoDir), timeoutMs = 480_000)
-                                    statusJson = res
-                                    lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
-                                    app.conversations.notify("工具链初始化完成")
-                                } catch (cancel: CancellationException) {
-                                    throw cancel
-                                } catch (e: Exception) {
-                                    app.conversations.notify("初始化失败：${e.message}")
-                                } finally {
-                                    busyLabel = null
-                                }
-                            }
-                        },
-                    )
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
                         text = "编译并安装 APK",
+                        solid = true,
                         enabled = canOperate,
                         onClick = {
                             scope.launch {
@@ -470,51 +441,89 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 }
                             }
                         },
+                        modifier = Modifier.fillMaxWidth().height(44.dp),
                     )
-                    SecondaryPillButton(
-                        text = "仅编译 APK",
-                        enabled = canOperate,
-                        onClick = {
-                            scope.launch {
-                                busyLabel = "正在手机端本地执行 Gradle 编译…"
-                                try {
-                                    val res = app.runtime.hubRequest(
-                                        "selfBuild/build",
-                                        jsonOf("repoDir" to saved.repoDir, "variant" to saved.variant, "abis" to saved.targetAbis),
-                                        timeoutMs = 920_000,
-                                    )
-                                    lastApkPath = res.optString("apkPath").takeIf { it.isNotBlank() }
-                                    lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
-                                    val sec = (res.optLong("durationMs") / 1000L).coerceAtLeast(1)
-                                    app.conversations.notify("本地编译成功（耗时 ${sec}s）：${lastApkPath ?: "已输出"}")
-                                } catch (cancel: CancellationException) {
-                                    throw cancel
-                                } catch (e: Exception) {
-                                    app.conversations.notify("本地编译失败：${e.message}")
-                                } finally {
-                                    busyLabel = null
-                                }
-                            }
-                        },
-                    )
-                    if (!lastApkPath.isNullOrBlank()) {
-                        PrimaryPillButton(
-                            text = "安装刚编译的 APK",
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryPillButton(
+                            text = "仅编译 APK",
                             enabled = canOperate,
-                            onClick = { confirmDialog = "apply" },
+                            onClick = {
+                                scope.launch {
+                                    busyLabel = "正在手机端本地执行 Gradle 编译…"
+                                    try {
+                                        val res = app.runtime.hubRequest(
+                                            "selfBuild/build",
+                                            jsonOf("repoDir" to saved.repoDir, "variant" to saved.variant, "abis" to saved.targetAbis),
+                                            timeoutMs = 920_000,
+                                        )
+                                        lastApkPath = res.optString("apkPath").takeIf { it.isNotBlank() }
+                                        lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
+                                        val sec = (res.optLong("durationMs") / 1000L).coerceAtLeast(1)
+                                        app.conversations.notify("本地编译成功（耗时 ${sec}s）：${lastApkPath ?: "已输出"}")
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (e: Exception) {
+                                        app.conversations.notify("本地编译失败：${e.message}")
+                                    } finally {
+                                        busyLabel = null
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryPillButton(
+                            text = "初始化工具链",
+                            enabled = canOperate,
+                            onClick = {
+                                scope.launch {
+                                    busyLabel = "正在初始化 ARM64 工具链与离线资产…"
+                                    try {
+                                        val res = app.runtime.hubRequest("selfBuild/bootstrap", jsonOf("repoDir" to saved.repoDir), timeoutMs = 480_000)
+                                        statusJson = res
+                                        lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
+                                        app.conversations.notify("工具链初始化完成")
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (e: Exception) {
+                                        app.conversations.notify("初始化失败：${e.message}")
+                                    } finally {
+                                        busyLabel = null
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryPillButton(
+                            text = "刷新体检",
+                            enabled = runtime.ready && app.runtime.hubAvailable && busyLabel == null,
+                            onClick = { refreshStatus(silent = false) },
+                            modifier = Modifier.weight(0.85f),
                         )
                     }
-                    if (statusJson?.optBoolean("hasBackup") == true) {
-                        SecondaryPillButton(
-                            text = "回滚上一稳定版",
-                            enabled = canOperate,
-                            danger = true,
-                            onClick = { confirmDialog = "rollback" },
-                        )
+                    if (!lastApkPath.isNullOrBlank() || statusJson?.optBoolean("hasBackup") == true) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (!lastApkPath.isNullOrBlank()) {
+                                SecondaryPillButton(
+                                    text = "安装刚编译 APK",
+                                    enabled = canOperate,
+                                    onClick = { confirmDialog = "apply" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (statusJson?.optBoolean("hasBackup") == true) {
+                                SecondaryPillButton(
+                                    text = "回滚上一稳定版",
+                                    enabled = canOperate,
+                                    danger = true,
+                                    onClick = { confirmDialog = "rollback" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
                     }
                 }
                 if (!saved.enabled) {
-                    Text("总开关当前已关闭，所有初始化、编译、安装与回滚操作已锁定。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                    Text("请先开启上方总开关。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
                 }
                 if (!lastOutputTail.isNullOrBlank()) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
@@ -534,13 +543,13 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     if (confirmDialog == "apply" && !lastApkPath.isNullOrBlank()) {
         val isProot = settings.effectiveRuntimeMode == com.galiais.agent.engine.RUNTIME_MODE_PROOT
         GaliaisConfirmDialog(
-            title = "确认安装自编译 APK？",
+            title = "安装自编译 APK？",
             message = if (isProot) {
-                "当前处于免 Root（PRoot）模式，即将通过 Android 原生系统安装器安装：$lastApkPath\n\n点击确认后将弹出系统安装界面，请按系统提示完成覆盖安装。"
+                "将通过系统安装器安装：$lastApkPath"
             } else {
-                "即将通过独立 Root 进程安装：$lastApkPath\n\n安装过程会重启 Solbraid 并中断当前前台页面。" +
-                    if (saved.watchdogEnabled) "已启用首帧心跳看门狗（${saved.watchdogTimeoutSec}s），若启动异常将自动回滚上一版本。"
-                    else "注意：当前看门狗已关闭，异常时需手动回滚。"
+                "将安装 $lastApkPath 并重启应用。" +
+                    if (saved.watchdogEnabled) "已启用自动回滚（${saved.watchdogTimeoutSec}s）。"
+                    else "当前未启用自动回滚，异常时需手动回滚。"
             },
             confirmText = if (isProot) "打开系统安装器" else "确认安装并重启",
             onConfirm = {

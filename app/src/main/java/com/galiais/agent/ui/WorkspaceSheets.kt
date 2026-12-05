@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -236,57 +235,49 @@ fun GitOverviewSheet(
     }
 
     if (showBranchDialog) {
-        AlertDialog(
+        GaliaisAlertDialog(
+            title = "切换或新建分支",
             onDismissRequest = { showBranchDialog = false },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("切换或新建分支", color = G.ink) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(branches, key = { it }) { b ->
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                showBranchDialog = false
-                                if (b != currentBranch) runGitOp("切换分支 $b") { files.gitCheckout(cwd, b, createNew = false) }
-                            },
-                            shape = D.shape(8.dp),
-                            color = if (b == currentBranch) G.accentContainer else G.surfaceSubtle,
-                        ) {
-                            Text(
-                                (if (b == currentBranch) "● " else "  ") + b,
-                                fontFamily = Mono,
-                                fontSize = 13.sp,
-                                color = if (b == currentBranch) G.accent else G.ink,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                            )
-                        }
+            confirmText = "新建并切换",
+            confirmEnabled = newBranchInput.isNotBlank(),
+            dismissText = "关闭",
+            onConfirm = {
+                val target = newBranchInput.trim()
+                newBranchInput = ""
+                showBranchDialog = false
+                runGitOp("新建分支 $target") { files.gitCheckout(cwd, target, createNew = true) }
+            },
+        ) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(branches, key = { it }, contentType = { "branch" }) { b ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            showBranchDialog = false
+                            if (b != currentBranch) runGitOp("切换分支 $b") { files.gitCheckout(cwd, b, createNew = false) }
+                        },
+                        shape = D.shape(8.dp),
+                        color = if (b == currentBranch) G.accentContainer else G.surfaceSubtle,
+                    ) {
+                        Text(
+                            (if (b == currentBranch) "● " else "  ") + b,
+                            fontFamily = Mono,
+                            fontSize = 13.sp,
+                            color = if (b == currentBranch) G.accent else G.ink,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        )
                     }
-                    }
-                    OutlinedTextField(
-                        value = newBranchInput,
-                        onValueChange = { newBranchInput = it },
-                        label = { Text("新分支名称") },
-                        singleLine = true,
-                        shape = D.fieldShape,
-                        colors = galiaisTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newBranchInput.isNotBlank(),
-                    onClick = {
-                        val target = newBranchInput.trim()
-                        newBranchInput = ""
-                        showBranchDialog = false
-                        runGitOp("新建分支 $target") { files.gitCheckout(cwd, target, createNew = true) }
-                    },
-                ) { Text("新建并切换", color = G.accent, fontWeight = FontWeight.SemiBold) }
-            },
-            dismissButton = { TextButton(onClick = { showBranchDialog = false }) { Text("关闭", color = G.inkMuted) } },
-        )
+            }
+            OutlinedTextField(
+                value = newBranchInput,
+                onValueChange = { newBranchInput = it },
+                label = { Text("新分支名称") },
+                singleLine = true,
+                shape = D.fieldShape,
+                colors = galiaisTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 

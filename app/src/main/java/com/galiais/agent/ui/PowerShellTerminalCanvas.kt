@@ -46,6 +46,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -313,6 +316,8 @@ internal fun PowerShellTerminalCanvas(
     val latestOnFocusPane by rememberUpdatedState(onFocusPane)
     val latestOnRequestIme by rememberUpdatedState(onRequestImeFocus)
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+
     // 外部代码跳转回滚位置时（如搜索/提示符跳转/回到底部按钮），无缝同步浮点平滑偏移
     LaunchedEffect(scrollOffsetLines, engine) {
         if (!scrollAnim.isRunning && floor(scrollAnim.value).toInt() != scrollOffsetLines) {
@@ -320,12 +325,14 @@ internal fun PowerShellTerminalCanvas(
         }
     }
 
-    // 内联动态 GIF / WebP 帧动画刷新驱动（仅当视口可见动图时运行，平时零能耗）
-    LaunchedEffect(decodedImages) {
+    // 内联动态 GIF / WebP 帧动画刷新驱动（仅在前台 RESUMED 且视口存在动图时运行，退后台自动零能耗暂停）
+    LaunchedEffect(decodedImages, lifecycleOwner) {
         if (!hasAnimatedImages || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return@LaunchedEffect
-        while (decodedImages.values.any { (it.drawable as? AnimatedImageDrawable)?.isRunning == true }) {
-            delay(42L)
-            animFrameTick++
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (decodedImages.values.any { (it.drawable as? AnimatedImageDrawable)?.isRunning == true }) {
+                delay(42L)
+                animFrameTick++
+            }
         }
     }
 
@@ -363,16 +370,18 @@ internal fun PowerShellTerminalCanvas(
         engine.sendFocus(focusedPane)
     }
 
-    // 3. 光标平滑闪烁（严格尊重 DECSCUSR / CSI ?12l 静止光标指令）
-    LaunchedEffect(focusedPane, inputEnabled, scrollOffsetLines, snapshot.cursorBlink) {
+    // 3. 光标平滑闪烁（仅在前台 RESUMED 运行且严格尊重 DECSCUSR / CSI ?12l 静止光标指令）
+    LaunchedEffect(focusedPane, inputEnabled, scrollOffsetLines, snapshot.cursorBlink, lifecycleOwner) {
         if (!focusedPane || !inputEnabled || scrollOffsetLines != 0 || !snapshot.cursorBlink) {
             cursorBlinkOn = true
             return@LaunchedEffect
         }
-        cursorBlinkOn = true
-        while (true) {
-            delay(540L)
-            cursorBlinkOn = !cursorBlinkOn
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            cursorBlinkOn = true
+            while (true) {
+                delay(540L)
+                cursorBlinkOn = !cursorBlinkOn
+            }
         }
     }
 

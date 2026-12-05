@@ -140,16 +140,14 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     TagPill(text = "运行模式：$modeLabel", fg = G.accent, bg = G.accentContainer)
                 }
                 SettingsToggleRow(
-                    title = "允许 AI 操控本机屏幕与应用",
-                    subtitle = "Agent 可按已授权的权限读取屏幕、操作应用和访问剪贴板。",
+                    title = "允许 AI 操控手机",
+                    subtitle = "按授权权限读取屏幕、操作应用与剪贴板",
                     checked = cfg.enabled,
-                    onCheckedChange = { enabled ->
-                        updateCfg(cfg.copy(enabled = enabled), if (enabled) "已开启手机操控" else "已关闭手机操控")
-                    },
+                    onCheckedChange = { enabled -> updateCfg(cfg.copy(enabled = enabled)) },
                     icon = GaliaisIcons.Smartphone,
                 )
-                SettingsToggleRow(title = "控制当前屏幕", subtitle = "关闭时使用独立副屏。需要 Android 14 及以上，以及 Root 或 Shizuku。", checked = cfg.allowForeground,
-                    onCheckedChange = { updateCfg(cfg.copy(allowForeground = it), "已切换操作屏幕") })
+                SettingsToggleRow(title = "控制当前屏幕", subtitle = "关闭则使用独立副屏（需 Android 14+ 且 Root/Shizuku）", checked = cfg.allowForeground,
+                    onCheckedChange = { updateCfg(cfg.copy(allowForeground = it)) })
             }
         }
 
@@ -177,33 +175,33 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         "无障碍服务",
                         status.accessibilityConnected,
                         when {
-                            status.accessibilityConnected -> "已连接，可读取控件和执行手势。截屏需要 Android 11 或更高版本。"
-                            status.accessibilitySettingEnabled -> "正在重连。若持续未连接，请重新开启服务。"
-                            else -> "请在系统无障碍设置中开启「Solbraid AI 手机操控」"
+                            status.accessibilityConnected -> "已连接（截屏需 Android 11+）"
+                            status.accessibilitySettingEnabled -> "正在重连，持续失败请重新开启"
+                            else -> "请在系统设置中开启无障碍服务"
                         },
                     ),
                     Triple(
                         "通知读取与回复",
                         status.notificationListenerConnected,
                         when {
-                            status.notificationListenerConnected -> "已连接，可读取通知和验证码，并回复支持快捷回复的消息"
-                            status.rootAvailable || (status.shizukuAlive && status.shizukuGranted) -> "未开启 · 可点下方「授权通知监听」或前往系统通知使用权开启"
-                            else -> "未开启 · 前往系统设置授予「Solbraid 通知读取与回复」即可启用"
+                            status.notificationListenerConnected -> "已连接，可读取通知、验证码并回复"
+                            status.rootAvailable || (status.shizukuAlive && status.shizukuGranted) -> "未开启，可点击下方授权"
+                            else -> "未开启，请前往系统设置授权"
                         },
                     ),
                     Triple(
-                        "悬浮急停与系统设置权限",
+                        "悬浮急停与系统设置",
                         status.accessibilityConnected || status.overlayPermissionGranted,
                         buildString {
                             append(
                                 when {
-                                    status.accessibilityConnected -> "胶囊就绪（无障碍专属浮层）"
-                                    status.overlayPermissionGranted -> "胶囊就绪（悬浮窗权限）"
+                                    status.accessibilityConnected -> "胶囊就绪（无障碍浮层）"
+                                    status.overlayPermissionGranted -> "胶囊就绪（悬浮窗）"
                                     else -> "通知栏急停常驻"
                                 },
                             )
-                            append(" · 修改系统设置：")
-                            append(if (status.writeSettingsGranted || status.rootAvailable) "已就绪" else "未授权（可选，免 Root 调亮度/旋转）")
+                            append(" · 系统设置写入：")
+                            append(if (status.writeSettingsGranted || status.rootAvailable) "已就绪" else "未授权（可选）")
                         },
                     ),
                 )
@@ -225,75 +223,102 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         }
                     }
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryPillButton(
-                        text = if (status.accessibilityConnected) "管理无障碍服务" else "开启免 Root 无障碍",
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }.onFailure { app.conversations.notify("无法打开无障碍设置：${it.message}") }
-                        },
-                    )
-                    if (status.shizukuAlive && !status.shizukuGranted) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryPillButton(
-                            text = "授权 Shizuku",
+                            text = if (status.accessibilityConnected) "管理无障碍服务" else "开启免 Root 无障碍",
+                            solid = !status.accessibilityConnected,
                             onClick = {
-                                if (!app.mobileUse.requestShizukuPermission()) {
-                                    app.conversations.notify("无法发起 Shizuku 授权，请确认 Shizuku 版本 >= v11")
-                                }
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }.onFailure { app.conversations.notify("无法打开无障碍设置：${it.message}") }
                             },
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                    if (!status.notificationListenerConnected) {
-                        SecondaryPillButton(
-                            text = if (status.rootAvailable || (status.shizukuAlive && status.shizukuGranted)) "授权通知监听" else "开启通知使用权",
-                            onClick = {
-                                if (status.rootAvailable || (status.shizukuAlive && status.shizukuGranted)) {
-                                    scope.launch {
-                                        runCatching {
-                                            app.mobileUse.execute("notification", JSONObject().put("operation", "auto_grant"))
-                                            app.conversations.notify("已自动开启通知监听服务")
-                                        }.onFailure { app.conversations.notify("自动授权失败：${it.message}") }
+                        if (status.shizukuAlive && !status.shizukuGranted) {
+                            PrimaryPillButton(
+                                text = "授权 Shizuku",
+                                onClick = {
+                                    if (!app.mobileUse.requestShizukuPermission()) {
+                                        app.conversations.notify("无法发起 Shizuku 授权，请确认 Shizuku 版本 >= v11")
                                     }
-                                } else {
-                                    runCatching {
-                                        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    }.onFailure { app.conversations.notify("无法打开通知使用权设置：${it.message}") }
-                                }
-                            },
-                        )
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            SecondaryPillButton(
+                                text = "刷新状态",
+                                onClick = {
+                                    app.runtime.probeRoot(force = true)
+                                    app.mobileUse.refreshStatus()
+                                },
+                            )
+                        }
                     }
-                    if (!status.writeSettingsGranted && !status.rootAvailable) {
-                        SecondaryPillButton(
-                            text = "系统设置写入（可选）",
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }.onFailure { app.conversations.notify("无法打开系统设置写入页：${it.message}") }
-                            },
-                        )
+                    val hasOptionalActions = !status.notificationListenerConnected ||
+                        (!status.writeSettingsGranted && !status.rootAvailable) ||
+                        (!status.overlayPermissionGranted && !status.accessibilityConnected) ||
+                        (status.shizukuAlive && !status.shizukuGranted)
+                    if (hasOptionalActions) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!status.notificationListenerConnected) {
+                                CompactActionButton(
+                                    text = if (status.rootAvailable || (status.shizukuAlive && status.shizukuGranted)) "授权通知监听" else "开启通知使用权",
+                                    tonal = true,
+                                    onClick = {
+                                        if (status.rootAvailable || (status.shizukuAlive && status.shizukuGranted)) {
+                                            scope.launch {
+                                                runCatching {
+                                                    app.mobileUse.execute("notification", JSONObject().put("operation", "auto_grant"))
+                                                    app.conversations.notify("已自动开启通知监听服务")
+                                                }.onFailure { app.conversations.notify("自动授权失败：${it.message}") }
+                                            }
+                                        } else {
+                                            runCatching {
+                                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                            }.onFailure { app.conversations.notify("无法打开通知使用权设置：${it.message}") }
+                                        }
+                                    },
+                                )
+                            }
+                            if (!status.writeSettingsGranted && !status.rootAvailable) {
+                                CompactActionButton(
+                                    text = "系统设置写入",
+                                    onClick = {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                            )
+                                        }.onFailure { app.conversations.notify("无法打开系统设置写入页：${it.message}") }
+                                    },
+                                )
+                            }
+                            if (!status.overlayPermissionGranted && !status.accessibilityConnected) {
+                                CompactActionButton(
+                                    text = "授予悬浮窗",
+                                    onClick = {
+                                        runCatching {
+                                            val intent = Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            context.startActivity(intent)
+                                        }.onFailure { app.conversations.notify("无法打开悬浮窗设置：${it.message}") }
+                                    },
+                                )
+                            }
+                            if (status.shizukuAlive && !status.shizukuGranted) {
+                                CompactActionButton(
+                                    text = "刷新状态",
+                                    onClick = {
+                                        app.runtime.probeRoot(force = true)
+                                        app.mobileUse.refreshStatus()
+                                    },
+                                )
+                            }
+                        }
                     }
-                    if (!status.overlayPermissionGranted && !status.accessibilityConnected) {
-                        SecondaryPillButton(
-                            text = "授予悬浮窗（可选）",
-                            onClick = {
-                                runCatching {
-                                    val intent = Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}"),
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    context.startActivity(intent)
-                                }.onFailure { app.conversations.notify("无法打开悬浮窗设置：${it.message}") }
-                            },
-                        )
-                    }
-                    SecondaryPillButton("刷新状态", onClick = {
-                        app.runtime.probeRoot(force = true)
-                        app.mobileUse.refreshStatus()
-                    })
                 }
             }
         }
@@ -314,7 +339,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     onSelect = { updateCfg(cfg.copy(preferredBackend = it)) },
                 )
                 Text(
-                    "自动模式按当前操作选择可用驱动。独立副屏需要 Root 或 Shizuku。",
+                    "自动选择可用驱动；副屏需 Root 或 Shizuku。",
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkMuted,
                 )
@@ -331,41 +356,36 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 )
                 Text(
                     when (cfg.safetyMode) {
-                        MOBILE_SAFETY_STRICT -> "每次点击、滑动、输入、按键、应用操作和剪贴板写入均需在手机上确认。"
-                        MOBILE_SAFETY_UNRESTRICTED -> "允许操作系统安装器和权限对话框。可通过悬浮按钮紧急停止。"
-                        else -> "拦截识别到的支付、银行、权限授权、应用安装器和 Root 管理器界面。"
+                        MOBILE_SAFETY_STRICT -> "所有交互操作均需逐次确认。"
+                        MOBILE_SAFETY_UNRESTRICTED -> "允许操作安装器与权限弹窗，可随时急停。"
+                        else -> "自动拦截支付、银行、安装器与授权界面。"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = G.inkMuted,
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "允许 AI 读取与回复手机通知",
-                    subtitle = "开启后 Agent 可查询通知栏消息、自动提取验证码及免切屏直接回复（需开启通知监听服务）。",
+                    title = "允许读取与回复通知",
+                    subtitle = "可读取通知、提取验证码并直接回复",
                     checked = cfg.allowNotifications,
                     onCheckedChange = { updateCfg(cfg.copy(allowNotifications = it)) },
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = "允许 Agent 执行 Android 系统命令",
-                    subtitle = "需要 Root 或 Shizuku。启用后，Agent 可读取系统日志、修改系统设置并运行 Shell 命令。",
+                    title = "允许执行系统命令",
+                    subtitle = "需 Root/Shizuku，可读写日志、系统设置与 Shell",
                     checked = cfg.allowHostShell,
-                    onCheckedChange = {
-                        updateCfg(
-                            cfg.copy(allowHostShell = it),
-                            if (it) "已开启宿主底层命令权限（请留意安全）" else "已关闭宿主底层命令权限",
-                        )
-                    },
+                    onCheckedChange = { updateCfg(cfg.copy(allowHostShell = it)) },
                 )
                 Hairline()
                 SettingsToggleRow(
                     title = "显示悬浮急停按钮",
-                    subtitle = "AI 执行截屏或交互动作时在屏幕右上角显示「点此停止」胶囊（空闲 7 秒自动隐去），同时通知栏常驻急停按钮。",
+                    subtitle = "操作时右上角显示急停胶囊，通知栏常驻停止按钮",
                     checked = cfg.showOverlayPill,
                     onCheckedChange = { updateCfg(cfg.copy(showOverlayPill = it)) },
                 )
                 Hairline()
-                Text("截屏传给 AI 的最大宽度（控制 Token 成本）", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                Text("截屏最大宽度", style = MaterialTheme.typography.labelMedium, color = G.ink)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(540 to "540px · 省流", 720 to "720px · 均衡", 1080 to "1080px · 高清").forEach { (w, lbl) ->
                         SelectableChip(

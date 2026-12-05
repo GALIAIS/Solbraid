@@ -58,6 +58,7 @@ internal data class SessionAgentsDrawerSnapshot(
 }
 
 private val AGENT_HINT_ID_RE = Regex("""(?:agentId|agent_id|conversationId|conversation_id)["']?\s*[:=]\s*["']?([A-Za-z0-9_-]{3,})""", RegexOption.IGNORE_CASE)
+private val COLLAPSE_WS_RE = Regex("\\s+")
 
 private val NON_EXEC_SUBAGENT_TOOLS = setOf(
     "define_subagent",
@@ -108,7 +109,7 @@ internal fun extractNativeSubagent(item: TimelineItem.ToolCall): NativeSubagentE
     val rawPlain = item.input.trim().takeIf { it.isNotEmpty() && !it.startsWith("{") && it != "null" }
 
     val title = desc ?: role ?: cleanName.removePrefix("子代理").trim().ifBlank { cleanName }
-    val summary = (prompt ?: desc ?: rawPlain ?: "").replace(Regex("\\s+"), " ").trim().take(220)
+    val summary = (prompt ?: desc ?: rawPlain ?: "").replace(COLLAPSE_WS_RE, " ").trim().take(220)
     val source = when {
         lower == "agent" || lower == "task" -> NativeSubagentSource.CLAUDE
         lower == "invoke_subagent" || lower == "swarm" -> NativeSubagentSource.ANTIGRAVITY

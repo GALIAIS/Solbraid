@@ -578,7 +578,7 @@ private fun NativePdfViewer(file: File) {
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(pageCount) { idx ->
+                items(pageCount, key = { it }, contentType = { "pdf-page" }) { idx ->
                     var bmp by remember(file, idx, scale) { mutableStateOf<Bitmap?>(pageCache.get(idx)) }
                     DisposableEffect(file, idx, scale) {
                         onDispose { bmp = null }

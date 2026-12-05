@@ -6,6 +6,11 @@ import com.galiais.agent.engine.fs.FileScope
 import com.galiais.agent.engine.fs.normalizeVfsPath
 import java.net.URLDecoder
 
+private val FILE_LINK_LINE_SUFFIX_RE = Regex(":([1-9][0-9]*)(?::[1-9][0-9]*)?(?:-[1-9][0-9]*(?::[1-9][0-9]*)?)?$")
+private val FILE_LINK_SCHEME_RE = Regex("^[A-Za-z][A-Za-z0-9+.-]*:")
+private val FILE_LINK_LINE_NUM_RE = Regex("^(?:L)?([1-9][0-9]*)(?:$|[-:,])", RegexOption.IGNORE_CASE)
+
+@androidx.compose.runtime.Immutable
 data class FileRevealRequest(val ref: FileRef, val line: Int? = null)
 
 /** Markdown destinations can be local URIs, absolute paths or project-relative paths. */
@@ -21,9 +26,9 @@ internal fun parseFileLinkTarget(url: String): Pair<String, String?>? {
     val hash = destination.indexOf('#')
     val rawPath = if (hash >= 0) destination.substring(0, hash) else destination
     val fragment = if (hash >= 0) destination.substring(hash + 1).takeIf { it.isNotBlank() } else null
-    val lineSuffix = Regex(":([1-9][0-9]*)(?::[1-9][0-9]*)?(?:-[1-9][0-9]*(?::[1-9][0-9]*)?)?$").find(rawPath)
+    val lineSuffix = FILE_LINK_LINE_SUFFIX_RE.find(rawPath)
     val pathPart = if (lineSuffix != null) rawPath.substring(0, lineSuffix.range.first) else rawPath
-    if (pathPart.isBlank() || pathPart.startsWith('?') || Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(pathPart)) return null
+    if (pathPart.isBlank() || pathPart.startsWith('?') || FILE_LINK_SCHEME_RE.containsMatchIn(pathPart)) return null
     // URLDecoder implements form encoding; '+' in a file name is a literal plus.
     val decoded = runCatching { URLDecoder.decode(pathPart.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return null
     if (decoded.any { it == '\u0000' || it == '\n' || it == '\r' } || decoded.startsWith("//")) return null
@@ -40,7 +45,7 @@ internal fun resolveChatFileLink(path: String, lineSpec: String?, cwd: String): 
     val scope = if (absolute == "/sdcard" || absolute.startsWith("/sdcard/") || absolute == "/storage" || absolute.startsWith("/storage/")) {
         FileScope.ANDROID_STORAGE
     } else FileScope.LINUX_WORKSPACE
-    val line = Regex("^(?:L)?([1-9][0-9]*)(?:$|[-:,])", RegexOption.IGNORE_CASE)
+    val line = FILE_LINK_LINE_NUM_RE
         .find(lineSpec.orEmpty())?.groupValues?.get(1)?.toIntOrNull()
     return FileRevealRequest(FileRef(scope, absolute), line)
 }

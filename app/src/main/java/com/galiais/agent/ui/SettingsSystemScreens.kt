@@ -85,7 +85,7 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         CrispCard {
             SettingsToggleRow(
                 title = "允许跨 Agent 委派",
-                subtitle = "允许创建独立子会话；遵循会话授权，未信任的 Claude 工作目录仍需确认。",
+                subtitle = "允许创建独立子会话，遵循会话权限与目录信任",
                 checked = settings.delegationEnabled,
                 onCheckedChange = app.settings::setDelegationEnabled,
             )
@@ -119,12 +119,6 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 }
             }
         }
-        Text(
-            "编辑器、滚动和快捷键可在「设置 → 常规」调整。",
-            style = MaterialTheme.typography.labelSmall,
-            color = G.inkMuted,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
     }
 }
 

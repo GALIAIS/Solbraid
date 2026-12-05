@@ -90,8 +90,8 @@ internal fun DelegationConfigSheet(
         },
     ) {
             Text(
-                if (resuming) "续跑保留子会话上下文，不能切换 Agent 或服务商；可调整模型和推理强度。"
-                else "未指定的参数继承父会话；跨 Agent 时使用目标默认配置。会话配置整组替换全局默认，单次指定再覆盖所选配置。仅影响新的委派。",
+                if (resuming) "续跑保留子会话上下文，仅可调整模型与推理强度。"
+                else "留空项继承父会话或目标默认配置，仅对新委派生效。",
                 style = MaterialTheme.typography.bodySmall, color = G.inkMuted,
             )
             SectionLabel("Agent")
@@ -126,7 +126,7 @@ internal fun DelegationConfigSheet(
             if (hasTargetContext) {
                 if (loading) Text("正在读取模型…", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
                 else if (models.isEmpty()) {
-                    Text(catalogError ?: "暂无模型列表；可手动输入模型 ID，实际能力在启动时校验。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(catalogError ?: "暂无模型列表，可手动输入模型 ID。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
                     SecondaryPillButton("刷新模型", onClick = { refresh++ })
                 }
                 val matches = models.filter { model.isBlank() || it.id.contains(model, true) || it.label.contains(model, true) }
@@ -136,7 +136,7 @@ internal fun DelegationConfigSheet(
                     }
                 }
                 if (matches.size > 12) Text("输入模型名称筛选其余 ${matches.size - 12} 项。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
-            } else Text("选择 Agent 后可读取模型列表；也可留空，按实际父会话继承。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+            } else Text("选择 Agent 后可读取模型，留空则继承父会话。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
             SectionLabel("推理强度")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SelectableChip("继承 / 自动", effort == null, onClick = { effort = null }, role = Role.RadioButton)
@@ -157,10 +157,10 @@ internal fun DelegationConfigSheet(
             if (request != null) {
                 Text("工作目录：$cwd", style = MaterialTheme.typography.bodySmall, color = G.ink)
                 if (target == EngineKind.CLAUDE) Text(
-                    "允许即信任此工作目录。Claude 项目配置和钩子可能执行命令；仅批准你信任的项目。",
+                    "允许即信任此工作目录，项目配置与钩子可能执行命令。",
                     style = MaterialTheme.typography.bodySmall, color = G.warning,
                 )
-                if (!resuming) SettingsToggleRow("记为本会话配置", "本次连接内有效；仅记住路由，不自动批准后续请求。", saveForSession, { saveForSession = it })
+                if (!resuming) SettingsToggleRow("记为本会话配置", "仅记住路由，不自动批准后续请求", saveForSession, { saveForSession = it })
             }
             if (!resuming) SecondaryPillButton("全部继承父会话", onClick = { agentId = null; providerId = null; model = ""; effort = null })
     }
@@ -279,49 +279,60 @@ fun DelegationsSheet(
     GaliaisSheet(onDismissRequest = onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
+            item(key = "header", contentType = "header") {
                 Text("子代理", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                Text("可随时进入运行中的子会话查看进度、处理审批，再返回父会话。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("可进入运行中的子会话查看进度或处理审批。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
             }
-            if (parent?.summary?.parent == null) item {
+            if (parent?.summary?.parent == null) item(key = "route-config", contentType = "route-card") {
                 CrispCard {
                     Text(if (overrides.containsKey(parentKey)) "本会话配置" else "跟随全局默认", style = MaterialTheme.typography.titleSmall, color = G.ink)
                     Text(formatDelegationRouteSummary(overrides[parentKey], settings, parentKey.engine, parent?.model), style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryPillButton("选择 Agent / 模型", onClick = { edit = true })
-                        if (overrides.containsKey(parentKey)) SecondaryPillButton("跟随全局默认", onClick = { app.conversations.delegation.setSessionOverride(parentKey, null) })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryPillButton("选择 Agent / 模型", onClick = { edit = true }, modifier = Modifier.weight(1f))
+                        if (overrides.containsKey(parentKey)) {
+                            SecondaryPillButton("跟随全局默认", onClick = { app.conversations.delegation.setSessionOverride(parentKey, null) }, modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }
-            if (!settings.delegationEnabled) item { Text("委派已关闭，可在「工作区与会话」设置中启用。", color = G.warning, style = MaterialTheme.typography.bodySmall) }
-            if (runs.isNotEmpty()) item { SectionLabel("运行中 · ${runs.size}") }
-            items(runs, key = { "run-${it.itemId}" }) { run ->
+            if (!settings.delegationEnabled) item(key = "disabled-warn", contentType = "notice") { Text("委派已关闭，可在「工作区与会话」设置中启用。", color = G.warning, style = MaterialTheme.typography.bodySmall) }
+            if (runs.isNotEmpty()) item(key = "sec-runs", contentType = "section") { SectionLabel("运行中 · ${runs.size}") }
+            items(runs, key = { "run-${it.itemId}" }, contentType = { "run-card" }) { run ->
                 CrispCard {
                     Text(run.description ?: run.task.take(100), maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall, color = G.ink)
                     Text(listOfNotNull(run.target.label, run.model, run.effort, formatDelegationDuration(now - run.startedAtMs)).joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     Text(run.liveActivity ?: "正在处理任务", style = MaterialTheme.typography.bodySmall, color = if (run.awaitingApproval) G.warning else G.ink)
                     Text("工具 ${run.toolCount} · 文件 ${run.fileEditCount}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PrimaryPillButton(if (run.awaitingApproval) "进入并处理审批" else if (run.child == null) "正在创建…" else "进入子会话",
-                            enabled = run.child != null, onClick = { run.child?.let { onDismiss(); onOpenConversation(it) } })
-                        SecondaryPillButton("取消此任务", danger = true, onClick = { app.conversations.cancelDelegation(parentKey, run.itemId) })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryPillButton(
+                            text = if (run.awaitingApproval) "进入并处理审批" else if (run.child == null) "正在创建…" else "进入子会话",
+                            enabled = run.child != null,
+                            onClick = { run.child?.let { onDismiss(); onOpenConversation(it) } },
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryPillButton("取消", danger = true, onClick = { app.conversations.cancelDelegation(parentKey, run.itemId) })
                     }
                 }
             }
-            if (children.isNotEmpty()) item { SectionLabel("子会话记录 · ${children.size}") }
-            items(children, key = { "child-${it.summary.key.route}" }) { child ->
+            if (children.isNotEmpty()) item(key = "sec-children", contentType = "section") { SectionLabel("子会话记录 · ${children.size}") }
+            items(children, key = { "child-${it.summary.key.route}" }, contentType = { "child-card" }) { child ->
                 CrispCard(onClick = { onDismiss(); onOpenConversation(child.summary.key) }) {
                     Text(child.summary.title, style = MaterialTheme.typography.titleSmall, color = G.ink)
                     Text(listOfNotNull(child.summary.key.engine.label, child.model, if (child.running) "运行中" else "查看记录 →").joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
-            if (runs.isEmpty() && children.isEmpty()) item {
-                Text("尚无委派记录。让 Agent 将独立子任务交给子代理后，进度会出现在这里。", color = G.inkMuted, style = MaterialTheme.typography.bodyMedium)
+            if (runs.isEmpty() && children.isEmpty()) item(key = "empty", contentType = "empty") {
+                EmptyStateView(
+                    icon = GaliaisIcons.Sparkles,
+                    title = "暂无委派记录",
+                    description = "委派任务后将在此实时显示子代理进度与历史记录。",
+                    compact = true,
+                )
             }
-            if (parentKey.engine == EngineKind.CLAUDE) item { SecondaryPillButton("Claude 原生子代理记录", onClick = { onDismiss(); onOpenNative() }) }
-            item { SecondaryPillButton("关闭", onClick = onDismiss) }
+            if (parentKey.engine == EngineKind.CLAUDE) item(key = "claude-native", contentType = "footer") { SecondaryPillButton("Claude 原生子代理记录", onClick = { onDismiss(); onOpenNative() }, modifier = Modifier.fillMaxWidth()) }
+            item(key = "close-btn", contentType = "footer") { SecondaryPillButton("关闭", onClick = onDismiss, modifier = Modifier.fillMaxWidth()) }
         }
     }
 }
