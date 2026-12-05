@@ -79,6 +79,14 @@
             android:name=".VmRuntimeActionReceiver"
             android:exported="false" />
         <receiver
+            android:name=".engine.UsbPcBridgeReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="com.galiais.agent.ACTION_PC_USB_ATTACHED" />
+            </intent-filter>
+        </receiver>
+        <receiver
             android:name=".RuntimeBootReceiver"
             android:exported="true"
             android:enabled="true">

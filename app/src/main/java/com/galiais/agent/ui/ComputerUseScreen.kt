@@ -78,6 +78,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
     val auditEntries by app.computerUse.auditEntries.collectAsState()
     val liveFrame by app.computerUse.liveFrame.collectAsState()
     val discoveredHosts by app.computerUse.discoveredHosts.collectAsState()
+    val usbDetectedHosts by app.computerUse.usbDetectedHosts.collectAsState()
     val sshHosts by app.envSsh.sshHosts.collectAsState()
     val settings by app.settings.state.collectAsState()
     val scope = rememberCoroutineScope()
@@ -90,6 +91,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
     var pastePairOpen by remember { mutableStateOf(false) }
     var lanScanOpen by remember { mutableStateOf(false) }
     var lanScanning by remember { mutableStateOf(false) }
+    var usbScanning by remember { mutableStateOf(false) }
     var showGuide by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PcHostInfo?>(null) }
     var filesSheetHost by remember { mutableStateOf<PcHostInfo?>(null) }
@@ -119,6 +121,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
     LaunchedEffect(runtime.ready) {
         if (runtime.ready) {
             runCatching { app.computerUse.refreshHosts() }
+            runCatching { app.computerUse.discoverUsbHosts(autoNotify = false) }
             runCatching { app.computerUse.refreshAudit() }
             runCatching { app.computerUse.refreshBuildStatus() }
         }
@@ -177,6 +180,30 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
         }
     }
 
+    fun triggerUsbScan() {
+        if (usbScanning || !runtime.ready) return
+        usbScanning = true
+        scope.launch {
+            try {
+                val found = app.computerUse.discoverUsbHosts(autoNotify = false)
+                if (found.isEmpty()) {
+                    app.conversations.notify("未检测到 USB 直连电脑，请确认数据线已连接且电脑代理已启动")
+                } else {
+                    val first = found.first()
+                    if (first.verified && first.matchedHostId.isNotBlank()) {
+                        app.conversations.notify("已通过 USB 自动识别并连接：${first.displayName} (${first.latencyMs}ms)")
+                    } else {
+                        app.conversations.notify("发现 USB 电脑：${first.displayName}，点击卡片即可一键配对")
+                    }
+                }
+            } catch (e: Exception) {
+                app.conversations.notify("USB 探测失败：${e.message}")
+            } finally {
+                usbScanning = false
+            }
+        }
+    }
+
     SubPageScaffold(
         title = "电脑操控",
         onBack = onBack,
@@ -186,10 +213,10 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
         contentPadding = PaddingValues(0.dp),
         actions = {
             if (runtime.ready) {
-                TagPill(
+                CompactActionButton(
                     text = if (emergencyStop) "已急停" else "急停",
-                    fg = if (emergencyStop) G.onAccent else G.danger,
-                    bg = if (emergencyStop) G.danger else G.dangerTint,
+                    danger = true,
+                    primary = emergencyStop,
                     onClick = {
                         scope.launch {
                             runCatching { app.computerUse.setEmergencyStop(!emergencyStop) }
@@ -256,7 +283,70 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
         when (activeSection) {
             "hosts" -> {
+                if (usbDetectedHosts.isNotEmpty()) {
+                    CrispCard(
+                        background = G.successTint,
+                        borderColor = G.success.copy(alpha = 0.45f),
+                        padding = PaddingValues(12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "已通过 USB 自动识别电脑 (${usbDetectedHosts.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = G.success,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TagPill(if (usbScanning) "刷新中…" else "刷新", fg = G.success, bg = G.surface, onClick = ::triggerUsbScan)
+                            }
+                            usbDetectedHosts.forEachIndexed { idx, u ->
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            u.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = G.ink,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        if (u.verified && u.matchedHostId.isNotBlank()) {
+                                            TagPill("USB 直连 · ${u.latencyMs}ms", fg = G.success, bg = G.surface)
+                                        } else {
+                                            TagPill("未配对 · :${u.port}", fg = G.accent, bg = G.accentContainer)
+                                        }
+                                    }
+                                    Text(
+                                        "127.0.0.1:${u.port} · ${u.os}/${u.arch.ifBlank { "auto" }} · ${if (u.engine == "native-go") "原生引擎" else "Node 代理"}",
+                                        fontFamily = Mono,
+                                        fontSize = 11.sp,
+                                        color = G.inkMuted,
+                                    )
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (u.verified && u.matchedHostId.isNotBlank()) {
+                                            CompactActionButton("进入 USB 遥控", primary = true, onClick = {
+                                                selectedHostId = u.matchedHostId
+                                                section = "remote"
+                                                refreshFrameOnce(u.matchedHostId)
+                                            })
+                                        } else {
+                                            CompactActionButton("一键预填配对", primary = true, onClick = {
+                                                prefillDraft = u.toDraft()
+                                                creatingHost = true
+                                            })
+                                            CompactActionButton("粘贴配对 JSON", onClick = { pastePairOpen = true })
+                                        }
+                                    }
+                                }
+                                if (idx < usbDetectedHosts.lastIndex) Hairline()
+                            }
+                        }
+                    }
+                }
                 SectionHeader("已配对电脑") {
+                    CompactActionButton(if (usbScanning) "识别中" else "扫 USB", enabled = runtime.ready && !usbScanning, onClick = ::triggerUsbScan)
                     CompactActionButton("扫局域网", enabled = runtime.ready, onClick = ::triggerLanScan)
                     CompactActionButton("指引", onClick = { showGuide = true })
                     CompactActionButton("粘贴", enabled = runtime.ready, onClick = { pastePairOpen = true })
@@ -322,7 +412,12 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         },
                                     )
                                     if (runtime.ready) {
-                                        TagPill(if (pinging) "探测中…" else "测速", fg = G.accent, bg = G.accentContainer, onClick = {
+                                        CompactActionButton("进入遥控", primary = true, onClick = {
+                                            selectedHostId = h.id
+                                            section = "remote"
+                                            refreshFrameOnce(h.id)
+                                        })
+                                        CompactActionButton(if (pinging) "探测中…" else "测速", tonal = true, onClick = {
                                             if (!pinging) {
                                                 pingingIds[h.id] = true
                                                 scope.launch {
@@ -331,18 +426,12 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                                 }
                                             }
                                         })
-                                        TagPill("进入遥控", fg = G.onAccent, bg = G.accent, onClick = {
-                                            selectedHostId = h.id
-                                            section = "remote"
-                                            refreshFrameOnce(h.id)
-                                        })
-                                        TagPill("远程文件", fg = G.ink, bg = G.surfaceSubtle, onClick = { filesSheetHost = h })
-                                        TagPill("进程系统", fg = G.ink, bg = G.surfaceSubtle, onClick = { sysSheetHost = h })
+                                        CompactActionButton("远程文件", onClick = { filesSheetHost = h })
+                                        CompactActionButton("进程系统", onClick = { sysSheetHost = h })
                                         if (h.transport == "ssh") {
-                                            TagPill(
+                                            CompactActionButton(
                                                 text = if (h.sshTunnelActive) "停隧道" else "启隧道",
-                                                fg = if (h.sshTunnelActive) G.success else G.inkMuted,
-                                                bg = if (h.sshTunnelActive) G.successTint else G.surfaceSubtle,
+                                                tonal = h.sshTunnelActive,
                                                 onClick = {
                                                     scope.launch {
                                                         runCatching { app.computerUse.toggleSshTunnel(h.id, !h.sshTunnelActive) }
@@ -352,17 +441,17 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                             )
                                         }
                                         if (h.mac.isNotBlank()) {
-                                            TagPill("远程开机", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = {
+                                            CompactActionButton("远程开机", onClick = {
                                                 scope.launch { runCatching { app.computerUse.wakeHost(h.id) }.onFailure { app.conversations.notify("WoL 发送失败：${it.message}") } }
                                             })
                                         }
                                     }
                                     if (!h.isDefault && runtime.ready) {
-                                        TagPill("设默认", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = {
+                                        CompactActionButton("设默认", onClick = {
                                             scope.launch { runCatching { app.computerUse.setDefaultHost(h.id) } }
                                         })
                                     }
-                                    TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = { pendingDelete = h })
+                                    CompactActionButton("删除", danger = true, onClick = { pendingDelete = h })
                                 }
                             }
                             if (idx < hosts.lastIndex) Hairline()

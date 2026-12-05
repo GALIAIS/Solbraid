@@ -9,6 +9,14 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
+)
+
+var (
+	netCacheMu   sync.Mutex
+	netCachedVal []NetIfaceInfo
+	netCachedAt  time.Time
 )
 
 // AgentConfig holds runtime configuration persisted in config.json.
@@ -27,6 +35,7 @@ type AgentConfig struct {
 	KeyFile         string `json:"keyFile,omitempty"`
 	DiscoveryPort   int    `json:"discoveryPort,omitempty"`
 	DisableDiscover bool   `json:"disableDiscovery,omitempty"`
+	DisableUsbWatch bool   `json:"disableUsbWatch,omitempty"`
 }
 
 // MonitorInfo describes an attached desktop monitor in virtual screen coordinates.
@@ -109,6 +118,14 @@ type OSBackend interface {
 }
 
 func collectNetworks() []NetIfaceInfo {
+	netCacheMu.Lock()
+	if !netCachedAt.IsZero() && time.Since(netCachedAt) < 30*time.Second {
+		cp := append([]NetIfaceInfo(nil), netCachedVal...)
+		netCacheMu.Unlock()
+		return cp
+	}
+	netCacheMu.Unlock()
+
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
@@ -145,7 +162,12 @@ func collectNetworks() []NetIfaceInfo {
 			fallback = append(fallback, n)
 		}
 	}
-	return append(preferred, fallback...)
+	res := append(preferred, fallback...)
+	netCacheMu.Lock()
+	netCachedVal = res
+	netCachedAt = time.Now()
+	netCacheMu.Unlock()
+	return append([]NetIfaceInfo(nil), res...)
 }
 
 func collectSystemInfo() map[string]any {

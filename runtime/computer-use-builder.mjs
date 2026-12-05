@@ -271,7 +271,8 @@ export async function buildNativeAgent({home, os: targetOs, arch: targetArch, al
     const tmpOut = `${outPath}.building`;
     const started = Date.now();
     await new Promise((resolve, reject) => {
-      const child = spawn(tc.goBin, ["build", "-trimpath", "-ldflags=-s -w", "-o", tmpOut, "."], {
+      const ldflags = t.os === "windows" ? "-ldflags=-s -w -H=windowsgui" : "-ldflags=-s -w";
+      const child = spawn(tc.goBin, ["build", "-trimpath", ldflags, "-o", tmpOut, "."], {
         cwd: srcDir,
         env: {
           ...process.env,
@@ -475,8 +476,8 @@ export async function deployNativeOverSsh({
     const tlsPsArg = autoTls ? ",'--auto-tls'" : "";
     const tlsCliFlag = autoTls ? "--auto-tls" : "";
     const startBlock = installService
-      ? `& $exe --host '${listenHost}' --port ${safePort} --permission '${safePerm}' ${tlsCliFlag} --install-service | Out-Null; schtasks.exe /Run /TN SolbraidDesktopAgent 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { Start-Process -FilePath $exe -ArgumentList @('--host','${listenHost}','--port','${safePort}','--permission','${safePerm}'${tlsPsArg}) -WindowStyle Hidden }`
-      : `Start-Process -FilePath $exe -ArgumentList @('--host','${listenHost}','--port','${safePort}','--permission','${safePerm}'${tlsPsArg}) -WindowStyle Hidden`;
+      ? `& $exe --host '${listenHost}' --port ${safePort} --permission '${safePerm}' ${tlsCliFlag} --install-service | Out-Null; schtasks.exe /Run /TN SolbraidDesktopAgent 2>$null | Out-Null; if ($LASTEXITCODE -ne 0) { Start-Process -FilePath $exe -ArgumentList @('--host','${listenHost}','--port','${safePort}','--permission','${safePerm}','--tray'${tlsPsArg}) -WindowStyle Hidden }`
+      : `Start-Process -FilePath $exe -ArgumentList @('--host','${listenHost}','--port','${safePort}','--permission','${safePerm}','--tray'${tlsPsArg}) -WindowStyle Hidden`;
     const psStart = `$exe = Join-Path $HOME '.solbraid-pc-agent\\bin\\solbraid-desktop.exe'; $pair = ($input | & $exe --host '${listenHost}' --port ${safePort} --token-stdin --permission '${safePerm}' ${tlsCliFlag} --print-pair-json); ${startBlock}; Write-Output $pair`;
     const {stdout: pairOut} = await execFileWithStdin(
       "ssh",

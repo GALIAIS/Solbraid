@@ -220,9 +220,9 @@ function waitTcpReady(host, port, timeoutMs = 8000) {
   });
 }
 
-const PC_HTTP_AGENT = new http.Agent({keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 16, maxFreeSockets: 4});
-const PC_HTTPS_AGENT_STRICT = new https.Agent({keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 16, maxFreeSockets: 4, rejectUnauthorized: true});
-const PC_HTTPS_AGENT_INSECURE = new https.Agent({keepAlive: true, keepAliveMsecs: 15_000, maxSockets: 16, maxFreeSockets: 4, rejectUnauthorized: false});
+const PC_HTTP_AGENT = new http.Agent({keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16, maxFreeSockets: 8, noDelay: true});
+const PC_HTTPS_AGENT_STRICT = new https.Agent({keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16, maxFreeSockets: 8, noDelay: true, rejectUnauthorized: true});
+const PC_HTTPS_AGENT_INSECURE = new https.Agent({keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 16, maxFreeSockets: 8, noDelay: true, rejectUnauthorized: false});
 const PC_PINNED_TLS_AGENTS = new Map();
 const MAX_STREAM_TRANSFER_BYTES = 256 * 1024 * 1024;
 const FILE_CHUNK_BYTES = 512 * 1024;
@@ -273,9 +273,10 @@ function getPinnedTlsAgent(pinnedFp, timeoutMs) {
   if (agent) return agent;
   agent = new PinnedTlsAgent(pinnedFp, {
     keepAlive: true,
-    keepAliveMsecs: 15_000,
+    keepAliveMsecs: 30_000,
     maxSockets: 8,
-    maxFreeSockets: 2,
+    maxFreeSockets: 4,
+    noDelay: true,
     timeout: timeoutMs,
   });
   if (PC_PINNED_TLS_AGENTS.size >= 16) {
@@ -351,11 +352,131 @@ function httpJsonRequest(urlStr, {method = "POST", headers = {}, body = "", time
       } catch (err) { req.destroy(err); }
     };
     req.once("socket", socket => {
+      socket.setNoDelay?.(true);
       if (isHttps && socket.secureConnecting) socket.once("secureConnect", send);
       else if (socket.connecting) socket.once("connect", send);
       else send();
     });
   });
+}
+
+function probeLoopbackGet(scheme, port, pathname, timeoutMs = 1200) {
+  return new Promise(resolve => {
+    const isHttps = scheme === "https";
+    const mod = isHttps ? https : http;
+    let settled = false;
+    const done = val => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const req = mod.request({
+      protocol: `${scheme}:`,
+      hostname: "127.0.0.1",
+      port,
+      path: pathname,
+      method: "GET",
+      agent: isHttps ? PC_HTTPS_AGENT_INSECURE : PC_HTTP_AGENT,
+      headers: {connection: "keep-alive"},
+      timeout: timeoutMs,
+      ...(isHttps ? {rejectUnauthorized: false} : {}),
+    }, res => {
+      const cert = isHttps ? res.socket?.getPeerCertificate?.() : null;
+      const peerFp = String(cert?.fingerprint256 || "").replace(/:/g, "").toUpperCase();
+      const chunks = [];
+      let total = 0;
+      res.on("data", c => {
+        total += c.length;
+        if (total > 262_144) { req.destroy(); done(null); return; }
+        chunks.push(c);
+      });
+      res.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let json = null;
+        try { json = raw ? JSON.parse(raw) : null; } catch {}
+        done({status: res.statusCode || 0, json, peerFp});
+      });
+      res.on("error", () => done(null));
+    });
+    req.once("socket", socket => { socket.setNoDelay?.(true); });
+    req.on("timeout", () => { req.destroy(); done(null); });
+    req.on("error", () => done(null));
+    req.end();
+  });
+}
+
+async function probeUsbLocalPort(port, timeoutMs = 1200) {
+  const attempts = [
+    ["http", "/usb-hello"],
+    ["https", "/usb-hello"],
+    ["http", "/health"],
+    ["https", "/health"],
+  ];
+  for (const [scheme, pathname] of attempts) {
+    const res = await probeLoopbackGet(scheme, port, pathname, timeoutMs);
+    if (!res || res.status !== 200 || !res.json || res.json.ok !== true) continue;
+    const j = res.json;
+    const looksLikeSolbraid = j.magic === "SOLBRAID_USB_V1" || Boolean(j.hostname && (j.engine || j.permissionLevel));
+    if (!looksLikeSolbraid) continue;
+    const tls = scheme === "https" || Boolean(j.tls);
+    const tlsFingerprint = String(j.tlsFingerprint || res.peerFp || "").replace(/:/g, "").toUpperCase();
+    const hostname = String(j.hostname || j.name || "desktop");
+    return {
+      address: "127.0.0.1",
+      port: Number(j.port) || port,
+      id: String(j.id || hostname.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "desktop"),
+      name: String(j.name || hostname),
+      hostname,
+      os: String(j.os || j.platform || "auto"),
+      arch: String(j.arch || ""),
+      lanAddress: String(j.lanAddress || ""),
+      mac: String(j.mac || ""),
+      tls,
+      tlsFingerprint,
+      pairId: String(j.pairId || ""),
+      permissionLevel: String(j.permissionLevel || "operate"),
+      engine: String(j.engine || "native-go"),
+      version: String(j.version || ""),
+      emergencyStopActive: Boolean(j.emergencyStopActive),
+      usbDevices: Array.isArray(j.usbDevices) ? j.usbDevices : [],
+    };
+  }
+  return null;
+}
+
+function normFp(fp) {
+  return String(fp || "").replace(/:/g, "").trim().toUpperCase();
+}
+
+function matchSavedHostForUsb(discovered, hosts) {
+  if (!Array.isArray(hosts) || hosts.length === 0) return null;
+  const dFp = normFp(discovered.tlsFingerprint);
+  const dPair = String(discovered.pairId || "").trim().toLowerCase();
+  const dMac = String(discovered.mac || "").trim().toLowerCase();
+  const dId = String(discovered.id || "").trim().toLowerCase();
+  const dHost = String(discovered.hostname || "").trim().toLowerCase();
+
+  if (dFp) {
+    const byFp = hosts.find(h => normFp(h.tlsFingerprint) === dFp);
+    if (byFp) return byFp;
+  }
+  if (dPair) {
+    const byPair = hosts.find(h => String(h.pairId || "").trim().toLowerCase() === dPair);
+    if (byPair) return byPair;
+  }
+  if (dMac) {
+    const byMac = hosts.find(h => String(h.mac || "").trim().toLowerCase() === dMac);
+    if (byMac) return byMac;
+  }
+  return hosts.find(h => {
+    const hId = String(h.id || "").trim().toLowerCase();
+    const hName = String(h.name || "").trim().toLowerCase();
+    const samePort = (Number(h.port) || 29840) === discovered.port;
+    if (hId && dId && hId === dId && samePort) return true;
+    if (hName && dHost && hName === dHost && samePort) return true;
+    if (h.transport === "usb" && samePort) return true;
+    return false;
+  }) || null;
 }
 
 /** 创建手机端 Computer Use 中枢（Root chroot 与免 Root PRoot 通用）。 */
@@ -365,6 +486,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
   const auditFile = path.join(rootDir, "audit.jsonl");
   const sshTunnels = new Map(); // hostId -> { child, localPort, remotePort, sshAlias, startedAt }
   const sshTunnelStarting = new Map(); // hostId -> Promise<number>
+  const usbFastPath = new Map(); // hostId -> { port, tls, tlsFingerprint, verifiedAt }
   const axBaselines = new AxBaselineStore();
   let stateCache = null;
   let stopGeneration = 0;
@@ -538,12 +660,11 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     return found;
   }
 
-  async function callPcRpc(host, method, params = {}, timeoutMs = 35_000, beforeSend = () => {}) {
-    const ep = await resolveEndpoint(host);
+  async function callPcRpcDirect(host, ep, method, params = {}, timeoutMs = 35_000, beforeSend = () => {}, overrideTlsFp = "") {
     const requestId = randomUUID();
     const bodyStr = JSON.stringify({id: requestId, method, params, responseAuth: 1});
     const authHeaders = signPcRequest(host.token, bodyStr);
-    if (host.transport === "relay" && host.relaySecret) {
+    if (ep.via === "relay" && host.relaySecret) {
       const rts = String(Date.now());
       const rnonce = randomBytes(12).toString("hex");
       const pid = String(host.pairId || host.id);
@@ -557,36 +678,57 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
       body: bodyStr,
       beforeSend,
       timeoutMs,
-      tlsFingerprint: host.tlsFingerprint || "",
+      tlsFingerprint: overrideTlsFp || host.tlsFingerprint || "",
       rejectUnauthorized: host.tlsInsecure === true ? false : true,
     });
     if (!res.json?.signature && (res.status === 401 || res.status === 403)) {
-      throw new Error("认证失败，请检查配对令牌、中继密钥和设备时间");
+      throw Object.assign(new Error("认证失败，请检查配对令牌、中继密钥和设备时间"), {rpcPolicyError: true});
     }
     const envelope = res.json;
     if (typeof envelope?.payload !== "string" || typeof envelope.signature !== "string") {
-      throw new Error("电脑代理未返回签名响应，请更新电脑代理并检查中继配置");
+      throw Object.assign(new Error("电脑代理未返回签名响应，请更新电脑代理并检查中继配置"), {rpcPolicyError: true});
     }
     const expected = createHmac("sha256", host.token)
       .update(`response.${authHeaders["x-solbraid-nonce"]}.${res.status}.${envelope.payload}`, "utf8").digest("hex");
     const actual = Buffer.from(envelope.signature, "utf8");
     const signature = Buffer.from(expected, "utf8");
     if (actual.length !== signature.length || !timingSafeEqual(actual, signature)) {
-      throw new Error("电脑代理响应签名无效，已拒绝该结果");
+      throw Object.assign(new Error("电脑代理响应签名无效，已拒绝该结果"), {rpcPolicyError: true});
     }
     try { res.json = JSON.parse(envelope.payload); }
-    catch { throw new Error("电脑代理响应格式无效"); }
-    if (res.json?.id !== requestId) throw new Error("电脑代理响应与请求不匹配");
+    catch { throw Object.assign(new Error("电脑代理响应格式无效"), {rpcPolicyError: true}); }
+    if (res.json?.id !== requestId) throw Object.assign(new Error("电脑代理响应与请求不匹配"), {rpcPolicyError: true});
     if (res.status === 401 || res.status === 403) {
-      throw new Error(`电脑代理鉴权被拒绝 (HTTP ${res.status})：${res.json?.error || "请检查配对令牌或电脑端权限档位"}`);
+      throw Object.assign(new Error(`电脑代理鉴权被拒绝 (HTTP ${res.status})：${res.json?.error || "请检查配对令牌或电脑端权限档位"}`), {rpcPolicyError: true});
     }
     if (res.status < 200 || res.status >= 300 || !res.json) {
-      throw new Error(`电脑代理返回异常 (HTTP ${res.status})：${res.json?.error || res.raw.slice(0, 300)}`);
+      throw Object.assign(new Error(`电脑代理返回异常 (HTTP ${res.status})：${res.json?.error || res.raw.slice(0, 300)}`), {rpcPolicyError: true});
     }
     if (res.json.ok !== true) {
-      throw new Error(res.json.error || "电脑端执行失败");
+      throw Object.assign(new Error(res.json.error || "电脑端执行失败"), {rpcPolicyError: true});
     }
     return {via: ep.via, data: res.json.data};
+  }
+
+  async function callPcRpc(host, method, params = {}, timeoutMs = 35_000, beforeSend = () => {}) {
+    // 若非 USB 配置的已配对电脑当前已通过 USB 插线建立可信直连隧道，则优先走零延迟 USB 通道并在拔线后自动回退。
+    const usbLink = host.transport !== "usb" ? usbFastPath.get(host.id) : null;
+    if (usbLink) {
+      const scheme = usbLink.tls ? "https" : "http";
+      const usbEp = {
+        rpcUrl: `${scheme}://127.0.0.1:${usbLink.port}/rpc`,
+        healthUrl: `${scheme}://127.0.0.1:${usbLink.port}/health`,
+        via: "usb(auto)",
+      };
+      try {
+        return await callPcRpcDirect(host, usbEp, method, params, timeoutMs, beforeSend, usbLink.tls ? (host.tlsFingerprint || usbLink.tlsFingerprint) : "");
+      } catch (err) {
+        if (err?.rpcPolicyError) throw err;
+        usbFastPath.delete(host.id);
+      }
+    }
+    const ep = await resolveEndpoint(host);
+    return await callPcRpcDirect(host, ep, method, params, timeoutMs, beforeSend);
   }
 
   async function resolveSafeTransferPath(rawLocalPath, {allowMissing}) {
@@ -762,6 +904,74 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     if (act === "discover_lan") {
       const discovered = await discoverLanDesktops({timeoutMs: params.timeoutMs || 1600, port: params.discoveryPort || 29841});
       return {ok: true, hosts: discovered};
+    }
+
+    if (act === "discover_usb") {
+      const timeoutMs = Math.max(400, Math.min(5000, Number(params.timeoutMs) || 1200));
+      const portSet = new Set([29840]);
+      if (Array.isArray(params.ports)) {
+        for (const p of params.ports) {
+          const n = Number(p);
+          if (Number.isInteger(n) && n >= 1 && n <= 65535) portSet.add(n);
+        }
+      }
+      for (const h of st.hosts) {
+        const n = Number(h.port);
+        if (Number.isInteger(n) && n >= 1 && n <= 65535) portSet.add(n);
+      }
+      const probes = await Promise.all([...portSet].map(p => probeUsbLocalPort(p, timeoutMs)));
+      const found = probes.filter(Boolean);
+      const activeMatchedIds = new Set();
+      const results = [];
+
+      for (const item of found) {
+        const matched = matchSavedHostForUsb(item, st.hosts);
+        let verified = false;
+        let latencyMs = 0;
+        if (matched && !st.emergencyStop) {
+          const started = Date.now();
+          const scheme = item.tls ? "https" : "http";
+          const usbEp = {
+            rpcUrl: `${scheme}://127.0.0.1:${item.port}/rpc`,
+            healthUrl: `${scheme}://127.0.0.1:${item.port}/health`,
+            via: "usb(auto)",
+          };
+          try {
+            await callPcRpcDirect(
+              matched,
+              usbEp,
+              "agent/ping",
+              {},
+              Math.max(timeoutMs, 2500),
+              () => {},
+              item.tls ? (matched.tlsFingerprint || item.tlsFingerprint) : "",
+            );
+            verified = true;
+            latencyMs = Date.now() - started;
+            activeMatchedIds.add(matched.id);
+            usbFastPath.set(matched.id, {
+              port: item.port,
+              tls: item.tls,
+              tlsFingerprint: item.tlsFingerprint || matched.tlsFingerprint || "",
+              verifiedAt: Date.now(),
+            });
+          } catch {}
+        }
+        results.push({
+          ...item,
+          matchedHostId: verified && matched ? matched.id : "",
+          matchedHostName: verified && matched ? matched.name : "",
+          verified,
+          latencyMs,
+        });
+      }
+      for (const hid of [...usbFastPath.keys()]) {
+        if (!activeMatchedIds.has(hid)) usbFastPath.delete(hid);
+      }
+      if (results.length > 0) {
+        onNotify("computerUse/usbDetected", {hosts: results, matchedHostIds: [...activeMatchedIds]});
+      }
+      return {ok: true, hosts: results, matchedHostIds: [...activeMatchedIds]};
     }
 
     if (act === "build_status") {

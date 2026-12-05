@@ -1239,6 +1239,10 @@ class AgentHubController(val repo: ConversationRepository) {
             (runtime.app as? com.galiais.agent.GaliaisApplication)?.computerUse?.onBuildProgress(params)
             return
         }
+        if (method == "computerUse/usbDetected") {
+            (runtime.app as? com.galiais.agent.GaliaisApplication)?.computerUse?.onUsbDetectedEvent(params)
+            return
+        }
         if (method == "toolchains/progress") {
             (runtime.app as? com.galiais.agent.GaliaisApplication)?.toolchains?.onProgressEvent(params)
             return

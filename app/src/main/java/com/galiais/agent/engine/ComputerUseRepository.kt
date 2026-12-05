@@ -305,6 +305,72 @@ data class PcDiscoveredHost(
     }
 }
 
+/** 通过 USB (adb reverse 127.0.0.1) 自动识别到的电脑代理。 */
+@Immutable
+data class PcUsbDetectedHost(
+    val id: String,
+    val address: String = "127.0.0.1",
+    val port: Int = 29840,
+    val name: String = "",
+    val hostname: String = "",
+    val os: String = "auto",
+    val arch: String = "",
+    val lanAddress: String = "",
+    val mac: String = "",
+    val tls: Boolean = false,
+    val tlsFingerprint: String = "",
+    val pairId: String = "",
+    val permissionLevel: String = "operate",
+    val engine: String = "native-go",
+    val version: String = "",
+    val matchedHostId: String = "",
+    val matchedHostName: String = "",
+    val verified: Boolean = false,
+    val latencyMs: Int = 0,
+) {
+    val displayName: String
+        get() = matchedHostName.ifBlank { name.ifBlank { hostname.ifBlank { "USB 电脑 ($port)" } } }
+
+    fun toDraft(token: String = "") = PcHostDraft(
+        id = id,
+        name = name.ifBlank { hostname.ifBlank { "USB 电脑" } },
+        os = os.ifBlank { "auto" },
+        transport = "usb",
+        address = "127.0.0.1",
+        port = port,
+        tls = tls,
+        tlsFingerprint = tlsFingerprint,
+        mac = mac,
+        permissionLevel = permissionLevel.ifBlank { "operate" },
+        token = token,
+        setDefault = true,
+    )
+
+    companion object {
+        fun fromJson(o: JSONObject) = PcUsbDetectedHost(
+            id = o.optString("id"),
+            address = o.optString("address", "127.0.0.1"),
+            port = o.optInt("port", 29840),
+            name = o.optString("name"),
+            hostname = o.optString("hostname"),
+            os = o.optString("os", "auto"),
+            arch = o.optString("arch"),
+            lanAddress = o.optString("lanAddress"),
+            mac = o.optString("mac"),
+            tls = o.optBoolean("tls", false),
+            tlsFingerprint = o.optString("tlsFingerprint"),
+            pairId = o.optString("pairId"),
+            permissionLevel = o.optString("permissionLevel", "operate"),
+            engine = o.optString("engine", "native-go"),
+            version = o.optString("version"),
+            matchedHostId = o.optString("matchedHostId"),
+            matchedHostName = o.optString("matchedHostName"),
+            verified = o.optBoolean("verified", false),
+            latencyMs = o.optInt("latencyMs", 0),
+        )
+    }
+}
+
 @Immutable
 data class PcBuildTarget(
     val os: String,
@@ -524,6 +590,15 @@ class ComputerUseRepository(
     private val discoveredFlow = MutableStateFlow<List<PcDiscoveredHost>>(emptyList())
     val discoveredHosts: StateFlow<List<PcDiscoveredHost>> = discoveredFlow.asStateFlow()
 
+    private val usbDetectedFlow = MutableStateFlow<List<PcUsbDetectedHost>>(emptyList())
+    val usbDetectedHosts: StateFlow<List<PcUsbDetectedHost>> = usbDetectedFlow.asStateFlow()
+
+    private val usbProbeMutex = Mutex()
+    @Volatile
+    private var lastUsbNotifiedKey: String = ""
+    @Volatile
+    private var lastUsbNotifiedAt: Long = 0L
+
     private val buildStatusFlow = MutableStateFlow<PcBuildStatus?>(null)
     val buildStatus: StateFlow<PcBuildStatus?> = buildStatusFlow.asStateFlow()
 
@@ -704,6 +779,74 @@ class ComputerUseRepository(
         val list = res.arr("hosts").objects().map(PcDiscoveredHost::fromJson)
         discoveredFlow.value = list
         return list
+    }
+
+    /** 探测经由 USB (adb reverse 127.0.0.1) 连接的电脑代理，自动识别已配对主机或提示配对新电脑。 */
+    suspend fun discoverUsbHosts(autoNotify: Boolean = false, timeoutMs: Int = 1200): List<PcUsbDetectedHost> = usbProbeMutex.withLock {
+        if (!runtime.hubAvailable) return@withLock emptyList()
+        val res = runtime.hubRequest("computerUse/hosts", jsonOf("action" to "discover_usb", "timeoutMs" to timeoutMs), timeoutMs = 8_000)
+        val list = res.arr("hosts").objects().map(PcUsbDetectedHost::fromJson)
+        usbDetectedFlow.value = list
+        if (list.isEmpty()) {
+            lastUsbNotifiedKey = ""
+            return@withLock list
+        }
+        val pingUpdates = mutableMapOf<String, PcPingResult>()
+        for (h in list) {
+            if (h.verified && h.matchedHostId.isNotBlank()) {
+                pingUpdates[h.matchedHostId] = PcPingResult(
+                    ok = true,
+                    via = "usb(auto)",
+                    latencyMs = h.latencyMs,
+                    platform = h.os,
+                    hostname = h.hostname,
+                    permissionLevel = h.permissionLevel,
+                )
+            }
+        }
+        if (pingUpdates.isNotEmpty()) {
+            pingsFlow.value = pingsFlow.value + pingUpdates
+        }
+        if (autoNotify) {
+            val first = list.first()
+            val sig = "${first.id}:${first.port}:${first.matchedHostId}:${first.verified}"
+            val now = System.currentTimeMillis()
+            if (sig != lastUsbNotifiedKey || now - lastUsbNotifiedAt > 15_000L) {
+                lastUsbNotifiedKey = sig
+                lastUsbNotifiedAt = now
+                if (first.verified && first.matchedHostId.isNotBlank()) {
+                    onNotify("已通过 USB 自动识别并连接电脑：${first.displayName} (${first.latencyMs}ms)")
+                } else {
+                    onNotify("检测到 USB 已连接电脑：${first.displayName}，打开「电脑操控」即可一键配对")
+                }
+            }
+        }
+        list
+    }
+
+    /** 插线广播或 PC 唤醒触发的防抖 USB 自动识别（首次未就绪时 1.8 秒后自动重试一次等待 adb reverse 生效）。 */
+    fun probeUsbHostsAsync(autoNotify: Boolean = true, initialDelayMs: Long = 0L) {
+        scope.launch {
+            if (initialDelayMs > 0L) kotlinx.coroutines.delay(initialDelayMs)
+            if (!runtime.hubAvailable) return@launch
+            val first = runCatching { discoverUsbHosts(autoNotify = autoNotify) }.getOrDefault(emptyList())
+            if (first.isEmpty()) {
+                kotlinx.coroutines.delay(1800L)
+                if (runtime.hubAvailable) {
+                    runCatching { discoverUsbHosts(autoNotify = autoNotify) }
+                }
+            }
+        }
+    }
+
+    fun clearUsbDetectedHosts() {
+        usbDetectedFlow.value = emptyList()
+        lastUsbNotifiedKey = ""
+    }
+
+    fun onUsbDetectedEvent(o: JSONObject) {
+        val list = o.arr("hosts").objects().map(PcUsbDetectedHost::fromJson)
+        usbDetectedFlow.value = list
     }
 
     suspend fun refreshBuildStatus(): PcBuildStatus? {
