@@ -16,7 +16,7 @@ class RuntimeKeepAliveTest {
     fun parseChrootKeepAliveStatusParsesChannelsAndFlags() {
         val raw = """
             [debug] probing cgroup
-            {"guardRunning":true,"guardPid":4321,"kernelWakelockHeld":false,"activeTurnChannels":"","kernelWakelockSupported":true,"dozeWhitelisted":true,"phantomKillerExempt":true,"bootDirAvailable":true,"bootScriptInstalled":false,"liveCount":2,"cgroupEscaped":true,"sampleCgroup":"0::/","oomProtected":true,"channels":[{"name":"codex","pid":1001,"oomScoreAdj":-500,"cgroup":"0::/","escaped":true,"rssKb":51200},{"name":"agent-hub","pid":1002,"oomScoreAdj":-500,"cgroup":"0::/","escaped":true,"rssKb":30720}]}
+            {"systemHardeningEnabled":true,"appProcessHardened":true,"appPid":1288,"appOomScoreAdj":-700,"sysWhitelisted":true,"zeroBrickSafe":true,"bootCircuitTripped":false,"guardRunning":true,"guardPid":4321,"kernelWakelockHeld":false,"activeTurnChannels":"","kernelWakelockSupported":true,"dozeWhitelisted":true,"phantomKillerExempt":true,"bootDirAvailable":true,"bootScriptInstalled":false,"liveCount":2,"cgroupEscaped":true,"sampleCgroup":"0::/","oomProtected":true,"channels":[{"name":"codex","pid":1001,"oomScoreAdj":-500,"cgroup":"0::/","escaped":true,"rssKb":51200},{"name":"agent-hub","pid":1002,"oomScoreAdj":-500,"cgroup":"0::/","escaped":true,"rssKb":30720}]}
         """.trimIndent()
         val base = KeepAliveDiagnostics(
             mode = RUNTIME_MODE_ROOT,
@@ -25,6 +25,13 @@ class RuntimeKeepAliveTest {
         )
         val parsed = parseChrootKeepAliveStatus(raw, base)
         assertNull(parsed.error)
+        assertTrue(parsed.systemHardeningEnabled)
+        assertTrue(parsed.appProcessHardened)
+        assertEquals(1288, parsed.appPid)
+        assertEquals(-700, parsed.appOomScoreAdj)
+        assertTrue(parsed.sysWhitelisted)
+        assertTrue(parsed.zeroBrickSafe)
+        assertFalse(parsed.bootCircuitTripped)
         assertTrue(parsed.guardRunning)
         assertEquals(4321, parsed.guardPid)
         assertFalse(parsed.kernelWakelockHeld)
@@ -107,14 +114,14 @@ class RuntimeKeepAliveTest {
     }
 
     @Test
-    fun adbShellBoostCommandContainsDozeAppOpsAndPhantomKillerRules() {
+    fun adbShellBoostCommandContainsAppScopedDozeAndAppOpsWithoutGlobalDeviceConfig() {
         val cmd = RuntimeKeepAliveManager.adbShellBoostCommand("com.galiais.agent")
         assertTrue(cmd.contains("dumpsys deviceidle whitelist +com.galiais.agent"))
         assertTrue(cmd.contains("cmd appops set com.galiais.agent RUN_IN_BACKGROUND allow"))
         assertTrue(cmd.contains("cmd appops set com.galiais.agent RUN_ANY_IN_BACKGROUND allow"))
         assertTrue(cmd.contains("cmd appops set com.galiais.agent WAKE_LOCK allow"))
-        assertTrue(cmd.contains("max_phantom_processes 2147483647"))
-        assertTrue(cmd.contains("settings_enable_monitor_phantom_procs false"))
+        assertFalse(cmd.contains("max_phantom_processes"))
+        assertFalse(cmd.contains("settings_enable_monitor_phantom_procs"))
     }
 
     @Test

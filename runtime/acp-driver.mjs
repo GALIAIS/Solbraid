@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import path from "node:path";
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
@@ -450,6 +451,16 @@ export class AcpDriver {
     this.child = child;
     this.closed = false;
     this.lastActivity = Date.now();
+    if (process.platform === "linux" && child.pid) {
+      let fd = -1;
+      try {
+        const muxDir = process.env.GALIAIS_MUX_DIR || path.join(process.env.HOME || "/home/agent", ".galiais", "mux");
+        fd = fsSync.openSync(path.join(muxDir, "guard.ctl"), fsSync.constants.O_WRONLY | fsSync.constants.O_NONBLOCK);
+        fsSync.writeSync(fd, `HARDEN ${child.pid}\n`);
+      } catch {} finally {
+        if (fd >= 0) { try { fsSync.closeSync(fd); } catch {} }
+      }
+    }
 
     const rl = createInterface({input: child.stdout, crlfDelay: Infinity});
     rl.on("line", line => {

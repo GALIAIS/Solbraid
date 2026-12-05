@@ -252,8 +252,13 @@ class VmRuntimeService : Service() {
                         startPowerGuard = startGuard,
                     )
                 } else {
+                    RuntimeKeepAliveManager.setRootSystemHardeningSync(
+                        context = this@VmRuntimeService,
+                        enabled = false,
+                        disablePhantomKiller = disablePhantom,
+                        startPowerGuard = startGuard,
+                    )
                     if (startGuard) RuntimeKeepAliveManager.setRootPowerGuardSync(this@VmRuntimeService, true)
-                    RuntimeKeepAliveManager.hardenRunningDaemonsSync(this@VmRuntimeService)
                 }
             }
         }

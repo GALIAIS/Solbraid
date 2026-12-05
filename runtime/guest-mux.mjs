@@ -254,6 +254,8 @@ async function runDaemon(channel) {
   let silentReinitId = null;
   let reinitTimer = null;
   let recovering = false;
+  let lastCrashCode = null;
+  let lastCrashSignal = null;
   const queuedInitWaiters = [];
   let cachedInitResult = null;
   let gatewayEndpoint = null;
@@ -271,21 +273,36 @@ async function runDaemon(channel) {
   const ring = []; // JSON strings buffered while client is detached
   const pendingServerReqs = new Map(); // String(id) -> raw JSON line
 
-  function taskScope(msg) {
+  function taskScope(msg, signal) {
+    const method = typeof msg?.method === "string" ? msg.method : "";
+    if (method === "selfBuild/build" || method === "selfBuild/buildAndApply" || method === "toolchain/install") {
+      return null;
+    }
     const p = msg.params || {};
     const session = p.threadId || p.sessionId || p.session_id;
-    return session ? `${p.agentId || channel}:${session}` : null;
+    if (session) return `${p.agentId || channel}:${session}`;
+    return signal ? `${p.agentId || channel}:default` : null;
   }
 
   function trackWork(msg, direction) {
     const signal = classifyTurnSignal(msg, direction);
-    const scope = taskScope(msg);
+    const scope = taskScope(msg, signal);
     const turnId = String(msg.params?.turnId || msg.params?.turn?.id || "");
     if (signal === "start") {
       if (scope) activeSessions.set(scope, turnId || activeSessions.get(scope) || "");
       if (direction === "in" && Object.hasOwn(msg, "id")) workRequests.set(String(msg.id), scope);
     } else if (signal === "end") {
-      if (scope && (!turnId || !activeSessions.get(scope) || activeSessions.get(scope) === turnId)) activeSessions.delete(scope);
+      if (scope) {
+        if (!turnId || !activeSessions.get(scope) || activeSessions.get(scope) === turnId) {
+          activeSessions.delete(scope);
+        }
+        const defaultScope = `${msg.params?.agentId || channel}:default`;
+        if (scope.endsWith(":default") && activeSessions.size === 1) {
+          activeSessions.clear();
+        } else if (activeSessions.has(defaultScope) && activeSessions.size === 1) {
+          activeSessions.delete(defaultScope);
+        }
+      }
     }
     if (direction === "out" && !msg.method && Object.hasOwn(msg, "id")) {
       const requestId = String(msg.id);
@@ -453,7 +470,7 @@ async function runDaemon(channel) {
               sendClient(activeClient, buffered);
             }
           }
-          publishNotice("galiais/daemonRecovered", {info: cachedInitResult});
+          publishNotice("galiais/daemonRecovered", {code: lastCrashCode, signal: lastCrashSignal, info: cachedInitResult});
         } else {
           persistStderrTail("后端恢复握手失败\n", true);
           signalChild("SIGKILL");
@@ -541,6 +558,8 @@ async function runDaemon(channel) {
           gatewaySyncRequests.clear();
           recovering = true;
           cachedInitResult = null;
+          lastCrashCode = code ?? null;
+          lastCrashSignal = signal ?? null;
           publishNotice("galiais/daemonRestarting", {code: code ?? null, signal: signal ?? null, hadActiveTurn: wasActiveTurn, backoffMs: delayMs});
           clearTimeout(respawnTimer);
           respawnTimer = setTimeout(() => {

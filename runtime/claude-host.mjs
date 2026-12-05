@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import {randomUUID} from "node:crypto";
@@ -107,6 +108,18 @@ function disposeAllPrewarmedSpares() {
   for (const key of [...prewarmedSpares.keys()]) disposePrewarmedSpare(key);
 }
 
+function notifyPowerGuardHarden(targetPid = process.pid) {
+  if (process.platform !== "linux" || !targetPid) return;
+  let fd = -1;
+  try {
+    const muxDir = process.env.GALIAIS_MUX_DIR || path.join(process.env.HOME || "/home/agent", ".galiais", "mux");
+    fd = fsSync.openSync(path.join(muxDir, "guard.ctl"), fsSync.constants.O_WRONLY | fsSync.constants.O_NONBLOCK);
+    fsSync.writeSync(fd, `HARDEN ${targetPid}\n`);
+  } catch {} finally {
+    if (fd >= 0) { try { fsSync.closeSync(fd); } catch {} }
+  }
+}
+
 async function prewarmClaudeSpare({cwd = "/home/agent/workspace"} = {}) {
   if (typeof sdk?.prewarm !== "function" || closing) return {ok: false, supported: false};
   const resolvedCwd = await directory(cwd).catch(() => "/home/agent");
@@ -133,6 +146,7 @@ async function prewarmClaudeSpare({cwd = "/home/agent/workspace"} = {}) {
     const timer = setTimeout(() => disposePrewarmedSpare(resolvedCwd), PREWARM_TTL_MS);
     timer.unref?.();
     prewarmedSpares.set(resolvedCwd, {spare, createdAt: Date.now(), cwd: resolvedCwd, timer});
+    notifyPowerGuardHarden(process.pid);
     return {ok: true, supported: true, reused: false, cwd: resolvedCwd};
   } catch (err) {
     return {ok: false, supported: true, error: err?.message || String(err)};
@@ -739,6 +753,7 @@ async function openSession(params) {
       session.query = session.warm.query(session.input);
       session.warm = undefined;
     }
+    notifyPowerGuardHarden(process.pid);
     session.reading = (async()=>{
       try {
         for await (const message of session.query) {
