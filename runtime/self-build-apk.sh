@@ -411,7 +411,7 @@ cmd_apply() {
     [ "$confirmed" = "true" ] || { echo "ERROR: 安全护栏：安装并重启 App 必须显式传入 --yes" >&2; exit 1; }
     [ -n "$apk" ] && [ -f "$apk" ] || { echo "ERROR: 无效 APK 路径：$apk" >&2; exit 1; }
 
-    node "$SCRIPT_DIR/plugin-mcp.mjs" --self-build-apply "$apk"
+    node "$SCRIPT_DIR/solbraid-cli.mjs" self-build apply --apk "$apk" --confirm
 }
 
 cmd_rollback() {
@@ -424,7 +424,7 @@ cmd_rollback() {
     done
     [ "$confirmed" = "true" ] || { echo "ERROR: 安全护栏：回滚并重启 App 必须显式传入 --yes" >&2; exit 1; }
 
-    node "$SCRIPT_DIR/plugin-mcp.mjs" --self-build-rollback
+    node "$SCRIPT_DIR/solbraid-cli.mjs" self-build rollback
 }
 
 sub="${1:-status}"

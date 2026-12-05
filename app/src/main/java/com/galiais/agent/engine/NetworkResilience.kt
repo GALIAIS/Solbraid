@@ -11,7 +11,183 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal const val MAX_AGENT_NETWORK_RETRIES = 3
 
 internal const val NETWORK_CONTINUATION_PROMPT =
-    "上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求，无需重复已完成步骤。"
+    "上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求，严禁重复已完成的推理、步骤或已输出的回复内容。"
+
+private val WHITESPACE_COLLAPSE_RE = Regex("\\s+")
+
+/** 判断某条用户消息是否属于断连自动续跑下发的内部合成提示词（不应在聊天时间线中渲染为真实用户气泡）。 */
+internal fun isSyntheticNetworkContinuationPrompt(text: String?): Boolean {
+    val s = text?.trim().orEmpty()
+    return s.startsWith("上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求") ||
+        s.startsWith("上一轮请求在流式传输或生成大工具调用时连接中断")
+}
+
+private fun isCommittedTurnBoundaryItem(item: TimelineItem): Boolean =
+    item is TimelineItem.CommandRun ||
+        item is TimelineItem.FileEdit ||
+        item is TimelineItem.ToolCall ||
+        item is TimelineItem.Delegation ||
+        item is TimelineItem.Plan ||
+        item is TimelineItem.InteractionReceipt
+
+/**
+ * 当单步流式请求因断连/EOF 触发内部重试或外层重连时，回滚当前未提交步骤（即最后一个已落地工具/计划卡之后）
+ * 产生的全部思考块与半截回复文本，保留前序已落地工具步骤的思考与输出，杜绝多次重试叠加成重复推理墙和重复回复。
+ *
+ * [uncommittedItemIds] 用于显式标出尚未真正提交/执行的流式条目（如 Claude 流式 `tool_use` 占位卡或
+ * Codex 尚未收到 `item/completed` 的流式条目）：这些条目既不会充当已提交边界，也会随回滚一并移除。
+ */
+internal fun discardUncommittedTurnStepItems(
+    items: List<TimelineItem>,
+    discardThought: Boolean = true,
+    discardMessage: Boolean = true,
+    uncommittedItemIds: Set<String> = emptySet(),
+): List<TimelineItem> {
+    val lastUserIdx = items.indexOfLast { it is TimelineItem.UserMessage }
+    if (lastUserIdx < 0 || lastUserIdx >= items.lastIndex) return items
+    val lastCommittedIdx = items.withIndex().indexOfLast { (idx, item) ->
+        idx > lastUserIdx &&
+            isCommittedTurnBoundaryItem(item) &&
+            item.id !in uncommittedItemIds
+    }.coerceAtLeast(lastUserIdx)
+    var changed = false
+    val out = ArrayList<TimelineItem>(items.size)
+    for (idx in items.indices) {
+        val item = items[idx]
+        if (idx <= lastUserIdx) {
+            out += item
+            continue
+        }
+        if (item.id in uncommittedItemIds) {
+            changed = true
+            continue
+        }
+        if (idx <= lastCommittedIdx) {
+            out += item
+            continue
+        }
+        val drop = when (item) {
+            is TimelineItem.Reasoning -> discardThought
+            is TimelineItem.AgentMessage -> discardMessage
+            else -> false
+        }
+        if (drop) {
+            changed = true
+        } else {
+            out += item
+        }
+    }
+    return if (changed) out else items
+}
+
+/**
+ * 对回合内已完结的推理块与助手回复执行幂等去重：
+ * 1) 过滤文本完全相同的重复 Reasoning 块；
+ * 2) 同一步骤（中间无已落地工具/计划卡）内，若截断前缀思考被更完整的重试思考包含（前缀长度 >= 24），保留完整版本并移除残缺前缀；
+ * 3) 助手回复仅按消息 ID 合并重放，不裁剪不同消息中的重复文本。
+ *
+ * [allTurns]=false 时仅处理最后一个真实用户回合（适合流式热路径）；[allTurns]=true 时逐轮清洗整页历史。
+ */
+internal fun deduplicateTurnReasoningAndReplies(
+    items: List<TimelineItem>,
+    allTurns: Boolean = false,
+): List<TimelineItem> {
+    if (items.size <= 1) return items
+    if (!allTurns) {
+        val lastUserIdx = items.indexOfLast { it is TimelineItem.UserMessage }
+        if (lastUserIdx < 0 || lastUserIdx >= items.lastIndex) return items
+        val tail = items.subList(lastUserIdx + 1, items.size)
+        val dedupedTail = deduplicateTurnSlice(tail)
+        if (dedupedTail === tail) return items
+        val out = ArrayList<TimelineItem>(lastUserIdx + 1 + dedupedTail.size)
+        for (i in 0..lastUserIdx) out += items[i]
+        out.addAll(dedupedTail)
+        return out
+    }
+    var changed = false
+    val out = ArrayList<TimelineItem>(items.size)
+    var segmentStart = 0
+    for (i in items.indices) {
+        if (items[i] is TimelineItem.UserMessage) {
+            if (i > segmentStart) {
+                val seg = items.subList(segmentStart, i)
+                val deduped = deduplicateTurnSlice(seg)
+                if (deduped !== seg) changed = true
+                out.addAll(deduped)
+            }
+            out += items[i]
+            segmentStart = i + 1
+        }
+    }
+    if (segmentStart < items.size) {
+        val seg = items.subList(segmentStart, items.size)
+        val deduped = deduplicateTurnSlice(seg)
+        if (deduped !== seg) changed = true
+        out.addAll(deduped)
+    }
+    return if (changed) out else items
+}
+
+private fun deduplicateTurnSlice(slice: List<TimelineItem>): List<TimelineItem> {
+    if (slice.size <= 1) return slice
+    val seenReasoning = HashSet<String>()
+    val stepReasoningEntries = ArrayList<Pair<Int, String>>()
+    val agentMessageIndices = HashMap<String, Int>()
+    var changed = false
+    val out = ArrayList<TimelineItem?>(slice.size)
+    for (item in slice) {
+        when (item) {
+            is TimelineItem.Reasoning -> {
+                if (item.streaming) {
+                    out += item
+                } else {
+                    val norm = item.summaryText.trim().replace(WHITESPACE_COLLAPSE_RE, " ")
+                    if (norm.isEmpty()) {
+                        out += item
+                    } else if (norm in seenReasoning) {
+                        changed = true
+                    } else if (norm.length >= 24 && stepReasoningEntries.any { (_, priorNorm) -> priorNorm.startsWith(norm) }) {
+                        // 当前块是同一步骤已有更完整思考的截断前缀，直接丢弃。
+                        changed = true
+                    } else {
+                        // 若同一步骤此前残留了被本块完整覆盖的截断前缀，移除旧残缺前缀并保留更完整的重试版本。
+                        val superseded = stepReasoningEntries.filter { (_, priorNorm) ->
+                            priorNorm.length >= 24 && norm.startsWith(priorNorm)
+                        }
+                        if (superseded.isNotEmpty()) {
+                            for ((priorIdx, _) in superseded) {
+                                out[priorIdx] = null
+                            }
+                            stepReasoningEntries.removeAll(superseded.toSet())
+                            changed = true
+                        }
+                        seenReasoning.add(norm)
+                        stepReasoningEntries.add(out.size to norm)
+                        out += item
+                    }
+                }
+            }
+            is TimelineItem.AgentMessage -> {
+                val priorIndex = item.id.takeIf { it.isNotBlank() }?.let(agentMessageIndices::get)
+                if (priorIndex == null) {
+                    if (item.id.isNotBlank()) agentMessageIndices[item.id] = out.size
+                    out += item
+                } else {
+                    val prior = out[priorIndex] as? TimelineItem.AgentMessage
+                    if (prior?.streaming != false || !item.streaming) out[priorIndex] = item
+                    changed = true
+                }
+            }
+            else -> {
+                if (isCommittedTurnBoundaryItem(item)) {
+                    stepReasoningEntries.clear()
+                }
+                out += item
+            }
+        }
+    }
+    return if (changed) out.filterNotNull() else slice
+}
 
 private val NON_RETRYABLE_ERROR_RE = Regex(
     """\b(400|401|402|403|404|422)\b|invalid[_\s-]?api[_\s-]?key|unauthorized|forbidden|authentication\s*(error|failed)|permission[_\s-]?denied|insufficient[_\s-]?quota|credit\s*balance|billing|payment\s*required|context[_\s-]?length|maximum\s*context|prompt\s*is\s*too\s*long|invalid[_\s-]?request|model[_\s-]?not[_\s-]?found|not[_\s-]?found[_\s-]?error|user[_\s-]?(cancel|interrupt|abort)|aborted\s*by\s*user|turn\s*interrupted|session\s*interrupted|interrupted\s*by\s*user|cancelled\s*by\s*user|canceled\s*by\s*user""",

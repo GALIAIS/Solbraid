@@ -1,5 +1,7 @@
 package com.galiais.agent.engine.mobile
 
+import androidx.compose.runtime.Immutable
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -22,6 +24,7 @@ enum class DeferredInstallPhase {
     INSTALLING,
 }
 
+@Immutable
 data class PendingSelfBuildInstall(
     val id: String,
     val guestApkPath: String,

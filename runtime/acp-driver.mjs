@@ -539,7 +539,7 @@ export class AcpDriver {
   clearPromptWatcher(id) {
     const watcher = this.promptWatchers.get(id);
     if (!watcher) return;
-    if (watcher.stallTimer) clearInterval(watcher.stallTimer);
+    if (watcher.stallTimer) clearTimeout(watcher.stallTimer);
     this.promptWatchers.delete(id);
   }
 
@@ -589,8 +589,12 @@ export class AcpDriver {
       this.pending.delete(msg.id);
       if (entry.timer) clearTimeout(entry.timer);
       this.clearPromptWatcher(msg.id);
-      if (msg.error) entry.reject(new Error(msg.error.message || `ACP error ${msg.error.code}`));
-      else entry.resolve(msg.result);
+      if (msg.error) {
+        const rpcErr = new Error(msg.error.message || `ACP error ${msg.error.code}`);
+        if (msg.error.code !== undefined) rpcErr.code = msg.error.code;
+        if (msg.error.data !== undefined) rpcErr.data = msg.error.data;
+        entry.reject(rpcErr);
+      } else entry.resolve(msg.result);
       return;
     }
     if (Object.hasOwn(msg, "id") && typeof msg.method === "string") {
@@ -738,12 +742,14 @@ export class AcpDriver {
       env: {...this.env, ...extraEnv},
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const entry = {id, child, output: "", truncated: false, exited: false, exitCode: null, signal: null, exitPromise: null};
+    const entry = {id, child, output: "", outputBytes: 0, truncated: false, exited: false, exitCode: null, signal: null, exitPromise: null};
     const append = chunk => {
       const str = chunk.toString("utf8");
       entry.output += str;
-      if (Buffer.byteLength(entry.output, "utf8") > limit) {
+      entry.outputBytes += Buffer.byteLength(str, "utf8");
+      if (entry.outputBytes > limit) {
         entry.output = entry.output.slice(-Math.floor(limit * 0.85));
+        entry.outputBytes = Buffer.byteLength(entry.output, "utf8");
         entry.truncated = true;
       }
     };
@@ -880,6 +886,19 @@ export class AcpDriver {
     return null;
   }
 
+  async forkSession(sessionId, cwd, mcpServers = [], additionalDirectories = []) {
+    await this.start();
+    if (!this.agentCapabilities?.sessionCapabilities?.fork) return null;
+    const extraDirs = Array.isArray(additionalDirectories) ? additionalDirectories.filter(Boolean) : [];
+    const params = {
+      sessionId,
+      cwd: cwd || this.cwd,
+      mcpServers,
+      ...(extraDirs.length && this.agentCapabilities?.sessionCapabilities?.additionalDirectories ? {additionalDirectories: extraDirs} : {}),
+    };
+    return await this.request("session/fork", params, 60_000);
+  }
+
   async prompt(sessionId, promptBlocks, options = {}) {
     await this.start();
     const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 0;
@@ -894,36 +913,43 @@ export class AcpDriver {
         reject(new Error("ACP 请求超时：session/prompt"));
       }, timeoutMs) : null;
       this.pending.set(id, {resolve, reject, timer});
+      const watcher = {
+        sessionId: String(sessionId || ""),
+        lastProgressAt: Date.now(),
+        activeTools: new Set(),
+        stallTimer: null,
+      };
+      this.promptWatchers.set(id, watcher);
       if (stallTimeoutMs > 0) {
-        const watcher = {
-          sessionId: String(sessionId || ""),
-          lastProgressAt: Date.now(),
-          activeTools: new Set(),
-          stallTimer: null,
+        const scheduleStallCheck = (delayMs) => {
+          watcher.stallTimer = setTimeout(() => {
+            watcher.stallTimer = null;
+            if (!this.pending.has(id)) {
+              this.clearPromptWatcher(id);
+              return;
+            }
+            // 等待用户审批/提问或正在执行工具（如编译/命令）时不判定为模型流卡死
+            if (this.activeClientRequests > 0 || watcher.activeTools.size > 0 || this.hasRunningTerminal()) {
+              watcher.lastProgressAt = Date.now();
+              scheduleStallCheck(Math.min(stallTimeoutMs, 30_000));
+              return;
+            }
+            const elapsed = Date.now() - watcher.lastProgressAt;
+            if (elapsed >= stallTimeoutMs) {
+              this.clearPromptWatcher(id);
+              const entry = this.pending.get(id);
+              if (!entry) return;
+              this.pending.delete(id);
+              if (entry.timer) clearTimeout(entry.timer);
+              try { this.notify("session/cancel", {sessionId}); } catch {}
+              entry.reject(new AcpStreamStallError(stallTimeoutMs));
+              return;
+            }
+            scheduleStallCheck(Math.max(40, stallTimeoutMs - elapsed));
+          }, Math.max(40, delayMs));
+          watcher.stallTimer.unref?.();
         };
-        const checkIntervalMs = Math.min(5_000, Math.max(40, Math.floor(stallTimeoutMs / 4)));
-        watcher.stallTimer = setInterval(() => {
-          if (!this.pending.has(id)) {
-            this.clearPromptWatcher(id);
-            return;
-          }
-          // 等待用户审批/提问或正在执行工具（如编译/命令）时不判定为模型流卡死
-          if (this.activeClientRequests > 0 || watcher.activeTools.size > 0 || this.hasRunningTerminal()) {
-            watcher.lastProgressAt = Date.now();
-            return;
-          }
-          if (Date.now() - watcher.lastProgressAt >= stallTimeoutMs) {
-            this.clearPromptWatcher(id);
-            const entry = this.pending.get(id);
-            if (!entry) return;
-            this.pending.delete(id);
-            if (entry.timer) clearTimeout(entry.timer);
-            try { this.notify("session/cancel", {sessionId}); } catch {}
-            entry.reject(new AcpStreamStallError(stallTimeoutMs));
-          }
-        }, checkIntervalMs);
-        watcher.stallTimer.unref?.();
-        this.promptWatchers.set(id, watcher);
+        scheduleStallCheck(stallTimeoutMs);
       }
       try {
         this.write({jsonrpc: "2.0", id, method: "session/prompt", params: {sessionId, prompt: promptBlocks}});
@@ -1003,4 +1029,69 @@ export class AcpDriver {
     }
     this.failAll(new Error("Agent 已停止"));
   }
+}
+
+/**
+ * 从 Antigravity `stream-json` `step_update` 中无重复地提取单步增量文本：
+ * - 优先消费真正的增量字段（`*_delta`），并同步累积进 `emittedMap`；
+ * - 若只提供累计全量字段（如 `su.thinking` / `su.text` 在 RUNNING 与 DONE 各推一次），
+ *   则只返回超出已发前缀的新增后缀，杜绝同一思考步骤被整段翻倍叠加。
+ */
+export function extractStepUpdateDelta(emittedMap, stepKey, deltaValue, cumulativeValue) {
+  const key = String(stepKey ?? "0");
+  const prev = emittedMap.get(key) || "";
+  if (typeof deltaValue === "string" && deltaValue.length > 0) {
+    emittedMap.set(key, prev + deltaValue);
+    return deltaValue;
+  }
+  if (typeof cumulativeValue === "string" && cumulativeValue.length > 0) {
+    if (cumulativeValue === prev) return "";
+    if (prev && cumulativeValue.startsWith(prev)) {
+      emittedMap.set(key, cumulativeValue);
+      return cumulativeValue.slice(prev.length);
+    }
+    if (prev && prev.startsWith(cumulativeValue)) return "";
+    emittedMap.set(key, cumulativeValue);
+    return cumulativeValue;
+  }
+  return "";
+}
+
+/**
+ * 对回合落盘前的 `timelineOrder` 执行幂等思考块清洗：
+ * 1) 过滤文本完全一致的重复思考；
+ * 2) 同一步骤（中间无 tool/plan/receipt）内，若更完整的重试思考以此前残缺思考（长度 >= 24）为前缀，保留更完整版本并移除残缺前缀。
+ */
+export function deduplicateTimelineThoughts(entries) {
+  if (!Array.isArray(entries) || entries.length <= 1) return entries || [];
+  const seen = new Set();
+  const stepThoughts = [];
+  const out = [];
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (entry.type === "thought") {
+      const cleaned = String(entry.ref?.text || "").trim();
+      if (!cleaned) continue;
+      const norm = cleaned.replace(/\s+/g, " ");
+      if (seen.has(norm)) continue;
+      if (norm.length >= 24 && stepThoughts.some(st => st.norm.startsWith(norm))) {
+        continue;
+      }
+      for (let i = stepThoughts.length - 1; i >= 0; i--) {
+        if (stepThoughts[i].norm.length >= 24 && norm.startsWith(stepThoughts[i].norm)) {
+          out[stepThoughts[i].outIdx] = null;
+          stepThoughts.splice(i, 1);
+        }
+      }
+      seen.add(norm);
+      stepThoughts.push({outIdx: out.length, norm});
+      out.push(entry);
+    } else {
+      if (entry.type === "tool" || entry.type === "plan" || entry.type === "receipt") {
+        stepThoughts.length = 0;
+      }
+      out.push(entry);
+    }
+  }
+  return out.filter(Boolean);
 }

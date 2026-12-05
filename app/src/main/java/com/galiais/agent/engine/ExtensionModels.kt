@@ -1,9 +1,12 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 统一托管 MCP 服务器配置（单源定义，自动投影到 Codex / Claude / 外部 ACP Agent）。 */
+@Immutable
 data class ManagedMcpServer(
     val id: String,
     val name: String,
@@ -57,6 +60,7 @@ data class ManagedMcpServer(
 }
 
 /** 统一托管技能条目（遵循开放 SKILL.md 标准，零拷贝软链到各 Agent 发现目录）。 */
+@Immutable
 data class ManagedSkill(
     val id: String,
     val name: String,
@@ -100,6 +104,7 @@ data class ManagedSkill(
     }
 }
 
+@Immutable
 data class PluginSecretSpec(val key: String, val label: String, val hint: String = "") {
     fun toJson(): JSONObject = JSONObject().put("key", key).put("label", label).put("hint", hint)
     companion object {
@@ -111,6 +116,7 @@ data class PluginSecretSpec(val key: String, val label: String, val hint: String
     }
 }
 
+@Immutable
 data class PluginCommand(val name: String, val description: String, val promptTemplate: String) {
     fun toJson(): JSONObject = JSONObject().put("name", name).put("description", description).put("promptTemplate", promptTemplate)
     companion object {
@@ -123,6 +129,7 @@ data class PluginCommand(val name: String, val description: String, val promptTe
 }
 
 /** 原子化插件包：捆绑 MCP、Skills 与快捷斜杠指令，支持一键启停与干净卸载。 */
+@Immutable
 data class ManagedPlugin(
     val id: String,
     val name: String,
@@ -164,6 +171,7 @@ data class ManagedPlugin(
 }
 
 /** 资源库托管全局/项目级指令块（自动无损同步至 CLAUDE.md / AGENTS.md / GEMINI.md，保留手写内容）。 */
+@Immutable
 data class ManagedInstruction(
     val id: String,
     val title: String,
@@ -203,6 +211,7 @@ data class ManagedInstruction(
 }
 
 /** 资源库托管子代理定义（自动投影到 .claude/agents / .codex/agents / .agents/agents，支持完整 Frontmatter）。 */
+@Immutable
 data class ManagedSubagent(
     val id: String,
     val name: String,
@@ -256,6 +265,7 @@ data class ManagedSubagent(
 }
 
 /** 资源库托管生命周期钩子（支持全部 8 类官方生命周期事件、超时控制、作用域与现场试运行）。 */
+@Immutable
 data class ManagedHook(
     val id: String,
     val name: String,
@@ -289,6 +299,7 @@ data class ManagedHook(
     }
 }
 
+@Immutable
 data class ExtensionRegistry(
     val mcpServers: List<ManagedMcpServer> = emptyList(),
     val skills: List<ManagedSkill> = emptyList(),
@@ -327,11 +338,13 @@ data class ExtensionRegistry(
     }
 }
 
+@Immutable
 data class McpToolInfo(
     val name: String,
     val description: String = "",
 )
 
+@Immutable
 data class McpProbeResult(
     val ok: Boolean,
     val latencyMs: Int = 0,
@@ -340,6 +353,7 @@ data class McpProbeResult(
     val message: String = "",
 )
 
+@Immutable
 data class HookTestResult(
     val ok: Boolean,
     val exitCode: Int = -1,
@@ -349,6 +363,7 @@ data class HookTestResult(
     val stderr: String = "",
 )
 
+@Immutable
 data class SkillCompanionFile(
     val relPath: String,
     val absPath: String,
@@ -363,24 +378,28 @@ private fun JSONObject.toStringMap(): Map<String, String> {
 
 // ── Solbraid Host 插件微内核运行态 DTO（对接 runtime/plugin-kernel.mjs） ─────
 
+@Immutable
 data class HostPluginCommand(
     val name: String,
     val description: String,
     val hasHandler: Boolean = true,
 )
 
+@Immutable
 data class HostPluginPanel(
     val id: String,
     val title: String,
     val description: String = "",
 )
 
+@Immutable
 data class HostPluginLog(
     val ts: Long,
     val level: String,
     val message: String,
 )
 
+@Immutable
 data class HostPluginComposerAction(
     val pluginId: String,
     val id: String,
@@ -401,6 +420,7 @@ data class HostPluginComposerAction(
     }
 }
 
+@Immutable
 data class HostPluginSourceSnapshot(
     val id: String,
     val pluginId: String,
@@ -421,6 +441,7 @@ data class HostPluginSourceSnapshot(
     }
 }
 
+@Immutable
 data class HostPluginSurface(
     val pluginId: String,
     val id: String,
@@ -437,6 +458,7 @@ data class HostPluginSurface(
     }
 }
 
+@Immutable
 data class HostPluginUiSlot(
     val pluginId: String,
     val id: String,
@@ -486,6 +508,7 @@ data class HostPluginUiSlot(
     }
 }
 
+@Immutable
 data class HostPluginTranslator(
     val pluginId: String,
     val id: String,
@@ -504,6 +527,7 @@ data class HostPluginTranslator(
     }
 }
 
+@Immutable
 data class HostPluginSduiPayload(
     val pluginId: String,
     val surfaceId: String,
@@ -524,6 +548,7 @@ data class HostPluginSduiPayload(
     }
 }
 
+@Immutable
 data class HostPluginInfo(
     val id: String,
     val name: String,
@@ -621,6 +646,7 @@ data class HostPluginInfo(
     }
 }
 
+@Immutable
 data class HostAgentDriver(
     val id: String,
     val name: String,
@@ -631,6 +657,7 @@ data class HostAgentDriver(
     val pluginId: String = "",
 )
 
+@Immutable
 data class HostPluginSnapshot(
     val generationId: String = "",
     val generationSeq: Int = 0,
@@ -689,6 +716,7 @@ data class HostPluginSnapshot(
     }
 }
 
+@Immutable
 data class HostPluginCommandResult(
     val kind: String, // "prompt" | "artifact" | "notice"
     val prompt: String = "",

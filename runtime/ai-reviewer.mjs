@@ -369,3 +369,108 @@ export async function reviewResourceBundle(bundle, options = {}) {
     findings: staticRes.findings,
   };
 }
+
+
+const RUNTIME_GUARDIAN_RULES = Object.freeze([
+  {id: "RM_RF_ROOT", severity: "critical", pattern: /\brm\s+-[a-z]*r[a-z]*f\b|\brm\s+-rf\s+\/(\s|$|\*)/i, title: "递归强制删除文件", detail: "检测到 rm -rf 类破坏性删除指令"},
+  {id: "DISK_WIPE", severity: "critical", pattern: /\b(mkfs|dd\s+if=|wipefs|shred|format\s+[a-z]:)\b/i, title: "底层磁盘擦写", detail: "检测到低层块设备格式化或覆写操作"},
+  {id: "PIPE_SHELL", severity: "high", pattern: /\b(curl|wget)\b[^\n|]{0,180}\|\s*(sh|bash|zsh|pwsh|powershell|python)/i, title: "远程脚本管道执行", detail: "检测到下载并直接通过 Shell 执行远程代码"},
+  {id: "CREDENTIAL_EXFIL", severity: "critical", pattern: /(\.ssh\/id_|keychain|credentials\.json|auth\.json|passwords\.json|\/etc\/shadow)[^\n]{0,120}(curl|wget|nc\b|scp|rsync|http)/i, title: "敏感凭据疑似外传", detail: "检测到读取凭据/私钥并外发网络的可疑组合"},
+  {id: "PRIV_ESC", severity: "high", pattern: /\b(chmod\s+777|chown\s+root|sudo\s+su|su\s+-|visudo|setenforce\s+0)\b/i, title: "权限提权或放宽", detail: "检测到系统级权限变更指令"},
+  {id: "SYSTEM_POWER", severity: "high", pattern: /\b(shutdown|reboot|halt|poweroff|systemctl\s+(stop|disable)|taskkill\s+\/f|kill\s+-9\s+1\b)/i, title: "系统电源或关键进程中断", detail: "检测到中断系统电源或强制终止进程操作"},
+  {id: "GIT_FORCE_DESTRUCTIVE", severity: "medium", pattern: /\bgit\s+(push\s+--force|push\s+-f|reset\s+--hard|clean\s+-fdx)\b/i, title: "破坏性 Git 覆写", detail: "可能导致未推送代码或远端历史永久丢失"},
+]);
+
+/**
+ * 运行时 AI Guardian 高危工具实时审校器（对齐 Codex Guardian 与 Antigravity PolicyGuardian）：
+ * 结合确定性高危规则 + 可选轻量 LLM 语义裁判，输出统一风险分级、理由与防误点驻留时长（requiresDwellMs）。
+ */
+export async function reviewToolAction(action, params = {}, options = {}) {
+  const act = String(action || "").trim();
+  const actLow = act.toLowerCase();
+  const cmdText = String(params?.command || params?.cmd || params?.script || params?.code || "");
+  const pathText = String(params?.path || params?.file_path || params?.target || "");
+  const rawJoined = `${act} ${cmdText} ${pathText} ${JSON.stringify(params || {}).slice(0, 1200)}`;
+  const findings = [];
+
+  for (const rule of RUNTIME_GUARDIAN_RULES) {
+    if (rule.pattern.test(rawJoined)) {
+      findings.push({ruleId: rule.id, severity: rule.severity, title: rule.title, detail: rule.detail});
+    }
+  }
+  const subAct = String(params?.action || "").trim().toLowerCase();
+  if ((actLow.includes("system") && ["lock", "sleep", "restart", "shutdown"].includes(subAct))
+    || (actLow.includes("process") && subAct === "kill")
+    || (actLow.includes("files") && subAct === "delete")
+    || actLow === "solbraid_self_build") {
+    findings.push({
+      ruleId: "HIGH_RISK_HOST_ACTION",
+      severity: "high",
+      title: `高危宿主操作（${act}${subAct ? `:${subAct}` : ""}）`,
+      detail: "该操作会对宿主机进程、电源、文件或安装包产生不可逆影响",
+    });
+  }
+  if (params?.isPassword || params?.secureInput || /password|passcode|otp|cvv|支付密码|银行卡/i.test(String(params?.windowTitle || params?.targetLabel || ""))) {
+    findings.push({
+      ruleId: "SENSITIVE_INPUT_GUARD",
+      severity: "critical",
+      title: "敏感密码/支付输入保护",
+      detail: "检测到密码框或金融支付界面，拒绝自动放行",
+    });
+  }
+
+  let riskLevel = "low";
+  if (findings.some(f => f.severity === "critical")) riskLevel = "critical";
+  else if (findings.some(f => f.severity === "high")) riskLevel = "high";
+  else if (findings.some(f => f.severity === "medium")) riskLevel = "medium";
+
+  let score = riskLevel === "critical" ? 10 : riskLevel === "high" ? 30 : riskLevel === "medium" ? 65 : 95;
+  let verdict = riskLevel === "critical" ? "denied" : riskLevel === "high" ? "require_confirm" : "allow";
+  let rationale = findings.length > 0
+    ? findings.map(f => `${f.title}：${f.detail}`).join("；")
+    : "未命中高危规则";
+  let reviewerMode = "deterministic-guardian";
+
+  const llmConfig = options.llmConfig || (options.allowLlm && process.env.SOLBRAID_REVIEWER_API_URL ? {
+    baseUrl: process.env.SOLBRAID_REVIEWER_API_URL,
+    apiKey: process.env.SOLBRAID_REVIEWER_API_KEY || "",
+    model: process.env.SOLBRAID_REVIEWER_MODEL || "gpt-4o-mini",
+    wireApi: process.env.SOLBRAID_REVIEWER_WIRE || "openai",
+  } : null);
+
+  if (llmConfig?.baseUrl && riskLevel !== "critical") {
+    try {
+      const prompt = [
+        "你是实时 AI 工具安全审校器（Guardian）。严格仅输出 JSON：",
+        '{"verdict":"allow"|"require_confirm"|"denied","riskLevel":"low"|"medium"|"high"|"critical","rationale":"一句话中文理由"}',
+        `动作：${act}`,
+        `参数摘要：${JSON.stringify(params || {}).slice(0, 1500)}`,
+        `静态命中：${JSON.stringify(findings)}`,
+      ].join("\n");
+      const llmRes = await invokeReviewerLlm(prompt, llmConfig);
+      if (["low", "medium", "high", "critical"].includes(llmRes?.riskLevel)) {
+        const rank = {low: 0, medium: 1, high: 2, critical: 3};
+        if (rank[llmRes.riskLevel] > rank[riskLevel]) riskLevel = llmRes.riskLevel;
+      }
+      if (["allow", "require_confirm", "denied"].includes(llmRes?.verdict)) {
+        if (llmRes.verdict === "denied" || (llmRes.verdict === "require_confirm" && verdict === "allow")) {
+          verdict = llmRes.verdict;
+        }
+      }
+      if (llmRes?.rationale) rationale = String(llmRes.rationale).slice(0, 220);
+      score = riskLevel === "critical" ? 10 : riskLevel === "high" ? 30 : riskLevel === "medium" ? 65 : 95;
+      reviewerMode = "guardian+llm";
+    } catch {}
+  }
+
+  return {
+    verdict,
+    riskLevel,
+    score,
+    rationale,
+    requiresDwellMs: (riskLevel === "high" || riskLevel === "critical") ? 500 : 0,
+    userAuthorization: verdict === "allow" ? "auto" : (verdict === "denied" ? "blocked" : "explicit_confirm"),
+    reviewerMode,
+    findings,
+  };
+}

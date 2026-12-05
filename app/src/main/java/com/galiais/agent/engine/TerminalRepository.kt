@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
@@ -11,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
+@Immutable
 data class TerminalSession(
     val id: String,
     val cwd: String,
@@ -37,6 +40,7 @@ data class TerminalSession(
     }
 }
 
+@Immutable
 data class TerminalOutput(val id: String, val sequence: Long, val dataBase64: String) {
     fun toJson() = jsonOf("ptyId" to id, "sequence" to sequence, "dataBase64" to dataBase64)
 }

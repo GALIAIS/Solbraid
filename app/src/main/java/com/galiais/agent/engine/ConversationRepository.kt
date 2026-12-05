@@ -120,8 +120,8 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
 
     private fun publishConversations(next: Map<ConversationKey, ConversationState>, syncSummaryList: Boolean = true) {
         conversationsFlow.value = next
-        refreshAnyAgentRunning()
         if (syncSummaryList) {
+            refreshAnyAgentRunning()
             val sorted = next.values.map { it.summary.copy(running = it.running) }.sortedByDescending { it.updatedAt }
             if (sorted != summariesFlow.value) summariesFlow.value = sorted
         }
@@ -196,6 +196,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     private var refreshJob: Job? = null
     private val providerSyncMutex = kotlinx.coroutines.sync.Mutex()
     private var syncedProvidersFingerprint: String? = null
+    private val recoveryReloadKeys = mutableMapOf<String, Set<ConversationKey>>()
 
     fun adapter(kind: EngineKind): EngineAdapter = when (kind.id) {
         "codex" -> codex
@@ -206,7 +207,10 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     init {
         scope.launch {
             runtime.events.collect { event ->
-                try { adapter(event.engine).onEvent(event) }
+                try {
+                    if (event.method in setOf("galiais/daemonRestarting", "galiais/daemonRecovered")) handleDaemonRecovery(event)
+                    else adapter(event.engine).onEvent(event)
+                }
                 catch (error: Exception) { Log.e("GALIAIS", "处理 ${event.engine.label} 事件失败：${event.method}", error); notify("处理引擎事件失败：${error.message}") }
             }
         }
@@ -276,6 +280,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                     initialSyncDoneFlow.value = false
                     deltaFlushJob?.cancel(); flushAllStreamingDeltas()
                     syncedProvidersFingerprint = null
+                    recoveryReloadKeys.clear()
                     delegation.reset(); superAgent.resetActiveJobs(); envSsh.resetRuntimeState(); cliUpdates.disconnected(); codex.reset(); claude.reset(); hub.reset()
                     requestsFlow.value = emptyList()
                     val modeChanged = lastReadyMode != null && settings.state.value.effectiveRuntimeMode != lastReadyMode
@@ -301,13 +306,17 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             }
         }
         scope.launch {
+            // 仅在有活跃 Agent 推理/执行回合时持有 CPU 唤醒锁与高性能 Wi-Fi 锁，避免空开终端或空闲 SSH 隧道 24/7 阻止设备深睡；
+            // 同时监听 runtime.ready 变迁，确保运行环境刚就绪或重连时立即同步锁状态。
             kotlinx.coroutines.flow.combine(
                 conversationsFlow.map { all -> all.values.any { it.running } }.distinctUntilChanged(),
-                envSsh.nativeTerminals.hasActiveSession,
-                envSsh.activeTunnels.map { list -> list.any { it.status == "running" } }.distinctUntilChanged(),
-            ) { anyTurn, anyTerm, anyTunnel -> anyTurn || anyTerm || anyTunnel }
+                runtime.snapshot.map { it.ready }.distinctUntilChanged(),
+            ) { anyTurn, ready -> anyTurn to ready }
                 .distinctUntilChanged()
-                .collect { keepAlive -> runtime.setActiveTurnRunning(keepAlive) }
+                .collect { (anyTurn, ready) ->
+                    if (ready) runtime.setActiveTurnRunning(anyTurn)
+                    else if (!anyTurn) runtime.setActiveTurnRunning(false)
+                }
         }
     }
 
@@ -492,14 +501,14 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         bucket.buffer.append(delta)
         val now = System.currentTimeMillis()
         val lastFlush = lastFlushAtMs[key] ?: 0L
-        // 首字直通（静默超过 64ms 且刚开启新缓冲）或单次缓冲超过 2KB 时立即提交，兼顾极速首字与内存上限
-        if (bucket.buffer.length >= 2048 || (isNewBucket && (now - lastFlush) >= 64L)) {
+        // 首字直通（静默超过 80ms 且刚开启新缓冲）或单次缓冲超过 2KB 时立即提交，其余按 50ms（~20fps）合批，避免流式高频重组拖慢滑入与滚动
+        if (bucket.buffer.length >= 2048 || (isNewBucket && (now - lastFlush) >= 80L)) {
             flushStreamingDeltas(key)
             return
         }
         if (deltaFlushJob?.isActive != true) {
             deltaFlushJob = scope.launch {
-                delay(24L)
+                delay(50L)
                 flushAllStreamingDeltas()
             }
         }
@@ -803,7 +812,9 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         if (reload) loadingJobs.remove(key)?.cancel()
         else if (loadingJobs[key]?.isActive == true) return
         val job = launchOperation("打开会话失败") {
-            update(key) { it.copy(loadingEarlier = false, historyError = null) }
+            if (current?.loadingEarlier == true || current?.historyError != null) {
+                update(key) { it.copy(loadingEarlier = false, historyError = null) }
+            }
             try {
                 withEngineOperation(key.engine.id) { adapter(key.engine).load(key) }
             } catch (cancel: CancellationException) {
@@ -1346,13 +1357,6 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         require(policy in CODEX_APPROVAL_POLICIES && reviewer in CODEX_APPROVAL_REVIEWERS)
         update(key) { it.copy(approvalPolicy = policy, approvalsReviewer = reviewer) }
         persistOptions(key)
-        val label = when {
-            policy == "never" -> "完全访问"
-            reviewer == "auto_review" -> "AI 自动审校"
-            policy == "untrusted" -> "严格审批"
-            else -> "按需审批"
-        }
-        notify("Codex 本会话已切换为「$label」（下一轮生效）")
     }
 
     fun setReasoningSummary(key: ConversationKey, summary: String) = launchOperation("切换推理摘要失败") {
@@ -1360,8 +1364,6 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         if (key.engine == EngineKind.CLAUDE) claude.setReasoningSummary(key, summary)
         else update(key) { it.copy(reasoningSummary = summary) }
         persistOptions(key)
-        val label = when (summary) { "concise" -> "简明"; "detailed" -> "详细"; "none" -> "关闭"; else -> "自动" }
-        notify("推理摘要已设为「$label」")
     }
 
     fun setServiceTier(key: ConversationKey, tier: String?) {
@@ -1459,24 +1461,8 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         if (key.engine == EngineKind.CLAUDE) {
             claude.setPermissionMode(key, mode)
             persistOptions(key)
-            val label = when (mode) {
-                "acceptEdits" -> "自动允许编辑"
-                "plan" -> "计划模式"
-                "auto" -> "AI 自动审校"
-                "bypassPermissions" -> "完全访问"
-                else -> "默认询问"
-            }
-            notify("Claude Code 已切换为「$label」")
         } else if (AgentCatalog.capabilitiesOf(key.engine).modes) {
             hub.adapterFor(key.engine).setMode(key, mode)
-            val modeLabel = if (key.engine.id == "antigravity") when (mode) {
-                "accept-edits" -> "自动允许编辑"
-                "auto" -> "智能自动"
-                "plan" -> "计划模式"
-                "bypass" -> "完全访问"
-                else -> "默认询问"
-            } else mode
-            notify("${key.engine.label} 已切换为「$modeLabel」")
         }
     }
     fun compact(key: ConversationKey) = launchOperation("压缩上下文失败") {
@@ -1501,6 +1487,44 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     }
     fun cancelDelegation(parent: ConversationKey, itemId: String? = null) =
         launchOperation("取消委派失败") { delegation.cancel(parent, itemId) }
+    private suspend fun handleDaemonRecovery(event: EngineEvent) {
+        val channel = event.params.optString("channel")
+        if (event.method == "galiais/daemonRestarting") {
+            when (channel) {
+                "gateway" -> syncedProvidersFingerprint = null
+                "codex" -> codex.reset()
+                "claude" -> claude.reset()
+                "agent-hub" -> { hub.reset(); envSsh.resetRuntimeState() }
+            }
+            fun affected(kind: EngineKind) = kind.id == channel ||
+                (channel == "agent-hub" && kind.id !in setOf("codex", "claude"))
+            requestsFlow.value = requestsFlow.value.filterNot { affected(it.engine) }
+            flushAllStreamingDeltas()
+            conversationsFlow.value.keys.filter { affected(it.engine) }.forEach { key ->
+                if (key == activeConversationKey || state(key)?.running == true) {
+                    recoveryReloadKeys[channel] = recoveryReloadKeys[channel].orEmpty() + key
+                }
+                loadingJobs.remove(key)?.cancel()
+                loadedOrder.remove(key)
+                update(key) { it.copy(running = false, activeTurnId = null, loaded = false,
+                    items = it.items.map { item -> item.finishStreaming(System.currentTimeMillis()) },
+                    loadingEarlier = false, historyCursor = null) }
+                upsertItem(key, TimelineItem.Notice("engine-restarted", "引擎已重启，请核对上一轮执行结果", error = true))
+            }
+        } else {
+            if (channel == "gateway" || channel == "codex") syncProviderConfigurations(force = true)
+            if (channel == "gateway") hub.configureAndProbe()
+            if (channel == "agent-hub") {
+                hub.configureAndProbe()
+                envSsh.syncAllOnReady()
+                extensions.syncNow()
+                syncSelfBuildConfigNow()
+            }
+            refresh()
+            recoveryReloadKeys.remove(channel).orEmpty().forEach { open(it, reload = true) }
+        }
+    }
+
     /** 将自定义服务商的凭据与路由组同步到本地网关。 */
     suspend fun syncProvidersNow(force: Boolean = false) = providerSyncMutex.withLock {
         if (!runtime.snapshot.value.ready) return@withLock

@@ -1,9 +1,12 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONArray
 import org.json.JSONObject
 
 /** 单条托管环境变量（支持全局或按项目生效、Keystore 加密 Secret 与独立开关）。 */
+@Immutable
 data class EnvVarEntry(
     val id: String,
     val key: String,
@@ -35,6 +38,7 @@ data class EnvVarEntry(
     }
 }
 
+@Immutable
 data class ShellAlias(val name: String, val command: String) {
     fun toJson(): JSONObject = JSONObject().put("name", name).put("command", command)
     companion object {
@@ -42,6 +46,7 @@ data class ShellAlias(val name: String, val command: String) {
     }
 }
 
+@Immutable
 data class GitIdentityConfig(
     val userName: String = "",
     val userEmail: String = "",
@@ -65,6 +70,7 @@ data class GitIdentityConfig(
 }
 
 /** 完整开发环境配置：环境变量、加密 Secret、自定义 PATH、Shell 别名/启动片段与 Git 全局身份。 */
+@Immutable
 data class EnvironmentHubConfig(
     val vars: List<EnvVarEntry> = emptyList(),
     val extraPaths: List<String> = emptyList(),
@@ -98,10 +104,12 @@ data class EnvironmentHubConfig(
     }
 }
 
+@Immutable
 data class RuntimeEnvEntry(val key: String, val value: String, val masked: Boolean)
 
 data class ProjectDotEnvSnapshot(val exists: Boolean, val content: String, val revision: String)
 
+@Immutable
 data class EnvPresetTemplate(val title: String, val key: String, val defaultValue: String, val secret: Boolean, val note: String)
 
 val curatedEnvPresets: List<EnvPresetTemplate> = listOf(
@@ -192,6 +200,7 @@ fun validateEnvEntry(entry: EnvVarEntry) {
 
 // ── SSH 套件模型 ──────────────────────────────────────────────────────────────
 
+@Immutable
 data class SshKeyInfo(
     val name: String,
     val path: String,
@@ -214,6 +223,7 @@ data class SshKeyInfo(
     }
 }
 
+@Immutable
 data class SshKnownHost(val id: String, val hosts: String, val keyType: String, val fingerprint: String, val marker: String)
 
 data class SftpTransfer(
@@ -231,8 +241,10 @@ data class SftpTransfer(
     }
 }
 
+@Immutable
 data class SftpTextDocument(val content: String, val revision: String)
 
+@androidx.compose.runtime.Immutable
 data class SshHostConfig(
     val id: String,
     val alias: String,
@@ -285,6 +297,7 @@ data class SshHostConfig(
     }
 }
 
+@Immutable
 data class SshHostTestResult(
     val ok: Boolean,
     val latencyMs: Int = 0,
@@ -292,6 +305,7 @@ data class SshHostTestResult(
     val error: String = "",
 )
 
+@Immutable
 data class SshTunnelPreset(
     val id: String,
     val name: String,
@@ -332,6 +346,7 @@ data class SshTunnelPreset(
     }
 }
 
+@Immutable
 data class SshActiveTunnel(
     val id: String,
     val hostId: String,
@@ -360,6 +375,7 @@ data class SshActiveTunnel(
     }
 }
 
+@Immutable
 data class SshRemoteEntry(
     val name: String,
     val path: String,
@@ -380,6 +396,7 @@ data class SshRemoteEntry(
     }
 }
 
+@Immutable
 data class SshExecResult(
     val exitCode: Int,
     val stdout: String,

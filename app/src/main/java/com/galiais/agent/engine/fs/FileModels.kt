@@ -1,5 +1,7 @@
 package com.galiais.agent.engine.fs
 
+import androidx.compose.runtime.Immutable
+
 import com.galiais.agent.engine.DEFAULT_WORKSPACE
 import org.json.JSONObject
 import java.util.UUID
@@ -24,6 +26,7 @@ enum class FileScope(
 }
 
 /** 唯一跨存储域文件引用。 */
+@Immutable
 data class FileRef(
     val scope: FileScope,
     val path: String,
@@ -94,6 +97,7 @@ class FileAlreadyExistsVfsException(
 ) : IllegalStateException(message)
 
 /** 基于修改时间、文件大小与内容 SHA-256 的精确修订锚点（解决同秒等长替换误判）。 */
+@Immutable
 data class FileRevision(
     val mtimeMs: Long,
     val sizeBytes: Long,
@@ -120,6 +124,7 @@ data class FileRevision(
 }
 
 /** 超大文件流式搜索命中项。 */
+@Immutable
 data class LargeSearchHit(
     val lineNumber: Int,
     val byteOffset: Long,
@@ -128,6 +133,7 @@ data class LargeSearchHit(
 )
 
 /** 文件或目录的完整元数据节点。 */
+@Immutable
 data class FileNode(
     val scope: FileScope,
     val path: String,
@@ -152,6 +158,7 @@ data class FileNode(
 }
 
 /** 挂载点信息。 */
+@Immutable
 data class MountInfo(
     val mountPoint: String,
     val fsType: String,
@@ -160,6 +167,7 @@ data class MountInfo(
 )
 
 /** 目录递归统计结果。 */
+@Immutable
 data class DirStats(
     val totalBytes: Long,
     val fileCount: Int,
@@ -167,6 +175,7 @@ data class DirStats(
 )
 
 /** 文件哈希摘要结果。 */
+@Immutable
 data class FileHashes(
     val md5: String,
     val sha1: String,
@@ -175,6 +184,7 @@ data class FileHashes(
 )
 
 /** 浏览器多标签页状态。 */
+@Immutable
 data class FileTab(
     val id: String = UUID.randomUUID().toString().take(8),
     val scope: FileScope,
@@ -193,6 +203,7 @@ data class FileTab(
 
 enum class ClipboardMode { COPY, CUT }
 
+@Immutable
 data class FileClipboard(
     val mode: ClipboardMode,
     val items: List<FileRef>,
@@ -231,6 +242,7 @@ enum class MediaFilter(val label: String) {
 enum class TransferPhase { RUNNING, COMPLETED, FAILED, CANCELLED }
 
 /** 后台流式传输任务状态。 */
+@Immutable
 data class TransferJob(
     val id: String = UUID.randomUUID().toString().take(8),
     val title: String,
@@ -253,6 +265,7 @@ data class TransferJob(
 }
 
 /** 书签条目。 */
+@Immutable
 data class FileBookmark(
     val id: String,
     val title: String,
@@ -282,6 +295,7 @@ data class FileBookmark(
 }
 
 /** SAF 持久化挂载的外部目录。 */
+@Immutable
 data class MountedSafTree(
     val id: String,
     val uriString: String,
@@ -302,6 +316,7 @@ data class MountedSafTree(
 }
 
 /** 搜索结果（兼容文件名搜索与全文内容 Grep 搜索）。 */
+@Immutable
 data class SearchHit(
     val scope: FileScope,
     val path: String,
@@ -313,6 +328,7 @@ data class SearchHit(
 )
 
 /** 磁盘占用分析行。 */
+@Immutable
 data class DiskUsageEntry(
     val name: String,
     val path: String,
@@ -322,6 +338,7 @@ data class DiskUsageEntry(
 )
 
 /** 回收站记录。 */
+@Immutable
 data class TrashEntry(
     val id: String,
     val originalScope: FileScope,
@@ -361,6 +378,7 @@ data class TrashEntry(
 }
 
 /** 压缩包内部条目。 */
+@Immutable
 data class ArchiveItem(
     val path: String,
     val isDirectory: Boolean,
@@ -370,6 +388,7 @@ data class ArchiveItem(
 )
 
 /** APK 静态信息摘要。 */
+@Immutable
 data class ApkInspectInfo(
     val packageName: String,
     val appLabel: String,

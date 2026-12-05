@@ -18,6 +18,7 @@ async function withCrossProcessLedgerLock(fn) {
   const {DatabaseSync} = await import("node:sqlite");
   const db = new DatabaseSync(ledgerLockDb);
   try {
+    db.exec("PRAGMA busy_timeout = 5000");
     const deadline = Date.now() + LOCK_WAIT_TIMEOUT_MS;
     for (;;) {
       try {
@@ -25,11 +26,12 @@ async function withCrossProcessLedgerLock(fn) {
         break;
       } catch (error) {
         if (error.errcode !== 5 || Date.now() >= deadline) throw error;
-        await new Promise(resolve => setTimeout(resolve, 20 + Math.random() * 40));
+        await new Promise(resolve => setTimeout(resolve, 100 + Math.random() * 150));
       }
     }
     return await fn();
   } finally {
+    try { db.exec("COMMIT"); } catch { try { db.exec("ROLLBACK"); } catch {} }
     db.close();
   }
 }
@@ -81,9 +83,13 @@ export function estimateCostUsd(model, usage = {}, priceRate = 1.0, billingKind 
   const outTok = Math.max(0, Number(usage.out || 0));
   const cacheRead = Math.max(0, Number(usage.cacheRead || 0));
   const cacheWrite = Math.max(0, Number(usage.cacheWrite || 0));
-  // 统一口径：inTok 为总输入（未缓存输入 + cacheRead + cacheWrite），扣除两者避免缓存部分被重复计费
+  const cacheWrite1h = Math.min(cacheWrite, Math.max(0, Number(usage.cacheWrite1h || 0)));
+  const cacheWrite5m = Math.max(0, cacheWrite - cacheWrite1h);
+  // 统一口径：inTok 为总输入（未缓存输入 + cacheRead + cacheWrite），扣除两者避免缓存部分被重复计费；
+  // 1h 提示缓存写入按 2.0x 输入价（仅限存在缓存写入倍率的模型），5m 按 prices[3]（如 Anthropic 1.25x）。
   const uncachedIn = Math.max(0, inTok - cacheRead - cacheWrite);
-  const raw = (uncachedIn * prices[0] + outTok * prices[1] + cacheRead * prices[2] + cacheWrite * prices[0] * prices[3]) / 1_000_000;
+  const cacheWrite1hRatio = prices[3] > 1.0 ? 2.0 : prices[3];
+  const raw = (uncachedIn * prices[0] + outTok * prices[1] + cacheRead * prices[2] + cacheWrite5m * prices[0] * prices[3] + cacheWrite1h * prices[0] * cacheWrite1hRatio) / 1_000_000;
   return Number((raw * rate).toFixed(6));
 }
 
@@ -115,19 +121,43 @@ function resolveGenMs(entry) {
 
 let appendTail = Promise.resolve();
 const recordedDedupeKeys = new Set();
+const usageListeners = new Set();
+
+export function subscribeUsageUpdates(listener) {
+  if (typeof listener !== "function") return () => {};
+  usageListeners.add(listener);
+  return () => usageListeners.delete(listener);
+}
+
+function notifyUsageListeners(rec) {
+  for (const fn of usageListeners) {
+    try { fn(rec); } catch {}
+  }
+}
+
+export async function getLedgerFileVersion() {
+  const stat = await fs.stat(LEDGER_FILE, {bigint: true}).catch(err => {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  });
+  return stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "empty";
+}
 
 export function recordUsageEvent(entry) {
   const dedupeKey = entry.dedupeKey ? String(entry.dedupeKey).slice(0, 140) : "";
+  const replacesDedupeKey = entry.replacesDedupeKey ? String(entry.replacesDedupeKey).slice(0, 140) : "";
+  const replacesPrefix = entry.replacesPrefix ? String(entry.replacesPrefix).slice(0, 140) : "";
   if (dedupeKey) {
-    if (recordedDedupeKeys.has(dedupeKey)) return Promise.resolve();
+    if (recordedDedupeKeys.has(dedupeKey)) return Promise.resolve({skipped: true});
     recordedDedupeKeys.add(dedupeKey);
-    if (recordedDedupeKeys.size > 15000) {
+    if (recordedDedupeKeys.size > 20000) {
       const first = recordedDedupeKeys.values().next().value;
       if (first) recordedDedupeKeys.delete(first);
     }
   }
   const cacheRead = Math.max(0, Math.round(Number(entry.cacheRead || 0)));
   const cacheWrite = Math.max(0, Math.round(Number(entry.cacheWrite || 0)));
+  const cacheWrite1h = Math.min(cacheWrite, Math.max(0, Math.round(Number(entry.cacheWrite1h || 0))));
   const rawIn = Math.max(0, Math.round(Number(entry.in || 0)));
   // 若未显式归一化且 rawIn < cacheRead + cacheWrite，则 rawIn 必为未命中缓存增量输入，应相加而非截断覆盖
   const cacheSum = cacheRead + cacheWrite;
@@ -143,7 +173,7 @@ export function recordUsageEvent(entry) {
   const billingKind = String(entry.billingKind || "");
   const exact = entry.exact !== false;
   const {matched: priceMatched} = lookupModelPrice(entry.model);
-  const normalizedUsage = {in: inTok, out: outTok, cacheRead, cacheWrite};
+  const normalizedUsage = {in: inTok, out: outTok, cacheRead, cacheWrite, cacheWrite1h};
   const explicitCost = entry.cost !== undefined && entry.cost !== null && Number.isFinite(Number(entry.cost)) && Number(entry.cost) >= 0;
   const rec = {
     t: entry.t || Date.now(),
@@ -157,6 +187,7 @@ export function recordUsageEvent(entry) {
     out: outTok,
     cacheRead,
     cacheWrite,
+    ...(cacheWrite1h > 0 ? {cacheWrite1h} : {}),
     reasoning: Math.max(0, Math.round(Number(entry.reasoning || 0))),
     ms,
     ttftMs,
@@ -177,10 +208,15 @@ export function recordUsageEvent(entry) {
     source: entry.source ? String(entry.source) : (String(entry.providerId || "").startsWith("official_") ? "direct" : "gateway"),
     keyIdx: Number.isInteger(entry.keyIdx) ? entry.keyIdx : 0,
     ...(dedupeKey ? {dedupeKey} : {}),
+    ...(replacesDedupeKey ? {replacesDedupeKey} : {}),
+    ...(replacesPrefix ? {replacesPrefix} : {}),
   };
   const write = appendTail.then(() => withCrossProcessLedgerLock(() =>
     fs.appendFile(LEDGER_FILE, JSON.stringify(rec) + "\n", {encoding: "utf8", mode: 0o600})
-  ));
+  )).then(() => {
+    notifyUsageListeners(rec);
+    return {skipped: false, record: rec};
+  });
   appendTail = write.catch(err => { process.stderr.write(`[usage-ledger] write failed: ${err.message}\n`); });
   return write;
 }
@@ -219,35 +255,145 @@ function normalizeUsageRecord(r) {
   r.contextWindow = Math.max(0, Math.round(Number(r.contextWindow || 0)));
   return r;
 }
-async function* usageRecords(sinceMs = 0) {
-  let file;
-  try { file = await fs.open(LEDGER_FILE, "r"); }
-  catch (err) { if (err.code === "ENOENT") return; throw err; }
-  try {
-    const {size} = await file.stat();
-    if (!size) return;
-    // 固定读取边界，本次查询不追赶其他进程新追加的记录。
-    const stream = file.createReadStream({encoding: "utf8", end: size - 1, autoClose: false});
-    const lines = createInterface({input: stream, crlfDelay: Infinity});
-    const seenDedupeKeys = new Set();
-    try {
-      for await (const line of lines) {
-        let record;
-        try { record = JSON.parse(line); } catch { continue; }
-        if (record?.dedupeKey) {
-          recordedDedupeKeys.add(record.dedupeKey);
-          if (seenDedupeKeys.has(record.dedupeKey)) continue;
-          seenDedupeKeys.add(record.dedupeKey);
-        }
-        if (record && typeof record.t === "number" && record.t >= sinceMs) yield normalizeUsageRecord(record);
+const ledgerCache = {
+  dev: null,
+  ino: null,
+  offset: 0,
+  remainder: "",
+  records: [],
+  byDedupeKey: new Map(),
+};
+let ledgerSyncInFlight = null;
+
+function resetLedgerCache() {
+  ledgerCache.dev = null;
+  ledgerCache.ino = null;
+  ledgerCache.offset = 0;
+  ledgerCache.remainder = "";
+  ledgerCache.records = [];
+  ledgerCache.byDedupeKey.clear();
+}
+
+function ingestLedgerLine(line) {
+  if (!line || line.charCodeAt(0) !== 123) return;
+  let record;
+  try { record = JSON.parse(line); } catch { return; }
+  if (!record || typeof record.t !== "number") return;
+  if (record.replacesPrefix) {
+    const prefix = String(record.replacesPrefix);
+    for (const [k, idx] of ledgerCache.byDedupeKey.entries()) {
+      if (k.startsWith(prefix) && idx >= 0 && ledgerCache.records[idx]) {
+        ledgerCache.records[idx] = null;
+        ledgerCache.byDedupeKey.set(k, -1);
       }
-    } finally { lines.close(); stream.destroy(); }
-  } finally { await file.close(); }
+    }
+  }
+  if (record.replacesDedupeKey) {
+    const prevIdx = ledgerCache.byDedupeKey.get(record.replacesDedupeKey);
+    if (prevIdx !== undefined && prevIdx >= 0 && ledgerCache.records[prevIdx]) {
+      ledgerCache.records[prevIdx] = null;
+      ledgerCache.byDedupeKey.set(record.replacesDedupeKey, -1);
+    }
+  }
+  if (record.dedupeKey) {
+    recordedDedupeKeys.add(record.dedupeKey);
+    if (ledgerCache.byDedupeKey.has(record.dedupeKey)) return;
+  }
+  const normalized = normalizeUsageRecord(record);
+  const idx = ledgerCache.records.length;
+  ledgerCache.records.push(normalized);
+  if (normalized.dedupeKey) {
+    ledgerCache.byDedupeKey.set(normalized.dedupeKey, idx);
+  }
+}
+
+async function syncLedgerCache() {
+  if (ledgerSyncInFlight) return ledgerSyncInFlight;
+  const work = (async () => {
+    const stat = await fs.stat(LEDGER_FILE, {bigint: true}).catch(err => {
+      if (err.code === "ENOENT") return null;
+      throw err;
+    });
+    if (!stat || stat.size === 0n) {
+      resetLedgerCache();
+      return {records: ledgerCache.records, version: "empty", size: 0n};
+    }
+    const sizeNum = Number(stat.size);
+    const sameFile = ledgerCache.dev === stat.dev && ledgerCache.ino === stat.ino;
+    if (sameFile && sizeNum === ledgerCache.offset) {
+      return {
+        records: ledgerCache.records,
+        version: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+        size: stat.size,
+      };
+    }
+    if (!sameFile || sizeNum < ledgerCache.offset) {
+      resetLedgerCache();
+      ledgerCache.dev = stat.dev;
+      ledgerCache.ino = stat.ino;
+    }
+    const startOffset = ledgerCache.offset;
+    const bytesToRead = sizeNum - startOffset;
+    if (bytesToRead > 0) {
+      const fh = await fs.open(LEDGER_FILE, "r");
+      try {
+        // 增量读取新追加片段（常见场景仅数百字节，毫秒级完成；冷启动一次性分块读完，使用流式 UTF-8 解码防跨块乱码）
+        const CHUNK_SIZE = 512 * 1024;
+        const buf = Buffer.allocUnsafe(Math.min(bytesToRead, CHUNK_SIZE));
+        const decoder = new TextDecoder("utf-8");
+        let pos = startOffset;
+        let carry = ledgerCache.remainder;
+        while (pos < sizeNum) {
+          const toRead = Math.min(buf.length, sizeNum - pos);
+          const {bytesRead} = await fh.read(buf, 0, toRead, pos);
+          if (bytesRead <= 0) break;
+          pos += bytesRead;
+          const text = carry + decoder.decode(buf.subarray(0, bytesRead), {stream: pos < sizeNum});
+          let lineStart = 0;
+          for (let i = 0; i < text.length; i++) {
+            if (text.charCodeAt(i) === 10) {
+              const end = i > lineStart && text.charCodeAt(i - 1) === 13 ? i - 1 : i;
+              if (end > lineStart) ingestLedgerLine(text.slice(lineStart, end));
+              lineStart = i + 1;
+            }
+          }
+          carry = text.slice(lineStart);
+        }
+        ledgerCache.offset = pos;
+        ledgerCache.remainder = carry;
+      } finally {
+        await fh.close();
+      }
+    }
+    return {
+      records: ledgerCache.records,
+      version: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+      size: stat.size,
+    };
+  })();
+  ledgerSyncInFlight = work;
+  try {
+    return await work;
+  } finally {
+    if (ledgerSyncInFlight === work) ledgerSyncInFlight = null;
+  }
+}
+
+async function* usageRecords(sinceMs = 0) {
+  const {records} = await syncLedgerCache();
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (record && record.t >= sinceMs) yield record;
+  }
 }
 
 export async function readAllUsageRecords(sinceMs = 0) {
+  const {records} = await syncLedgerCache();
   const out = [];
-  for await (const r of usageRecords(sinceMs)) out.push(r);
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (r && r.t >= sinceMs) out.push(r);
+  }
   return out;
 }
 
@@ -590,25 +736,27 @@ if (parentPort && workerData?.task === "usage-summary") {
 
 export async function queryUsageSummary(params = {}) {
   await appendTail;
-  const stat = await fs.stat(LEDGER_FILE, {bigint: true}).catch(err => {
-    if (err.code === "ENOENT") return null;
-    throw err;
-  });
-  const version = stat ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : "empty";
+  const stat = await fs.stat(LEDGER_FILE, {bigint: true}).catch(() => null);
+  const useLargeWorker = Boolean(stat && stat.size >= 32n * 1024n * 1024n && ledgerCache.records.length === 0);
+  const version = useLargeWorker
+    ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+    : (await syncLedgerCache()).version;
   const key = JSON.stringify([version, dayKey(Date.now()), params]);
   const cached = summaryCache.get(key);
   if (cached && Date.now() < cached.expires) return cached.promise;
-  // 同一查询共享在途扫描，大账本在独立线程汇总，避免阻塞 Agent Hub 的会话和终端请求。
+  // 基于内存增量尾读缓存直接聚合（毫秒级）；超巨型账本（>= 32MB）且尚未缓存时直接交由独立线程汇总，避免阻塞主线程。
   const entry = {expires: Infinity, promise: null};
   const run = async () => {
-    const result = stat && stat.size >= 1024n * 1024n ? await computeLargeSummary(params) : await computeUsageSummary(params);
+    const result = useLargeWorker
+      ? await computeLargeSummary(params)
+      : await computeUsageSummary(params);
     entry.expires = result.expires;
     return result.value;
   };
   entry.promise = summaryQueue.then(run);
   summaryQueue = entry.promise.catch(() => { if (summaryCache.get(key) === entry) summaryCache.delete(key); });
   summaryCache.set(key, entry);
-  if (summaryCache.size > 8) summaryCache.delete(summaryCache.keys().next().value);
+  if (summaryCache.size > 16) summaryCache.delete(summaryCache.keys().next().value);
   return entry.promise;
 }
 function csvCell(v) {
@@ -654,6 +802,10 @@ export async function clearUsageLedger(params = {}) {
   const run = async () => withCrossProcessLedgerLock(async () => {
     if (!hasFilter) {
       await fs.rm(LEDGER_FILE, {force: true});
+      resetLedgerCache();
+      recordedDedupeKeys.clear();
+      summaryCache.clear();
+      notifyUsageListeners({cleared: true});
       return {ok: true, clearedAll: true};
     }
     const all = await readAllUsageRecords(0);
@@ -663,6 +815,10 @@ export async function clearUsageLedger(params = {}) {
     const tmp = `${LEDGER_FILE}.${process.pid}.${Date.now()}.tmp`;
     await fs.writeFile(tmp, kept.map(r => JSON.stringify(r)).join("\n") + (kept.length ? "\n" : ""), {encoding: "utf8", mode: 0o600});
     await fs.rename(tmp, LEDGER_FILE);
+    resetLedgerCache();
+    recordedDedupeKeys.clear();
+    summaryCache.clear();
+    notifyUsageListeners({cleared: true});
     return {ok: true, clearedAll: false, removed, remaining: kept.length};
   });
   const resultPromise = appendTail.then(run, run);

@@ -156,6 +156,14 @@ class AgentHubController(val repo: ConversationRepository) {
     private val authStatesFlow = MutableStateFlow<Map<String, AgentAuthState>>(emptyMap())
     val authStates: StateFlow<Map<String, AgentAuthState>> = authStatesFlow.asStateFlow()
 
+    private val authCompletedVersionFlow = MutableStateFlow(0)
+    /** 任意 CLI 交互式 OAuth 授权成功后递增，驱动界面隐藏登录面板并刷新账号与模型目录。 */
+    val authCompletedVersion: StateFlow<Int> = authCompletedVersionFlow.asStateFlow()
+
+    private val usageLedgerVersionFlow = MutableStateFlow(0L)
+    /** 账本任意新请求落盘（直连 Codex/Claude/Antigravity/外部 Agent 或本地网关跨进程写入）后立即递增。 */
+    val usageLedgerVersion: StateFlow<Long> = usageLedgerVersionFlow.asStateFlow()
+
     val terminals = TerminalRepository(runtime, repo.scope) { ssh ->
         repo.envSsh.syncBeforeLaunch()
         if (ssh) repo.envSsh.syncSshNow()
@@ -183,6 +191,20 @@ class AgentHubController(val repo: ConversationRepository) {
     private val networkMutex = Mutex()
     private val aptMutex = Mutex()
     private val activeAptProcess = java.util.concurrent.atomic.AtomicReference<Process?>(null)
+    private val activeAptPgid = java.util.concurrent.atomic.AtomicLong(0L)
+
+    private fun killAptProcessGroup(pgid: Long, proc: Process?) {
+        if (pgid > 1L) {
+            runCatching {
+                val p = com.galiais.agent.RootShell.process(
+                    "kill -TERM -- -$pgid 2>/dev/null || true; sleep 0.5 2>/dev/null || sleep 1; kill -KILL -- -$pgid 2>/dev/null || true",
+                ).start()
+                p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS)
+                runCatching { p.destroyForcibly() }
+            }
+        }
+        runCatching { proc?.destroyForcibly() }
+    }
     private val systemProxyFlow = MutableStateFlow(detectSystemProxy(runtime.app))
     val systemProxy: StateFlow<String?> = systemProxyFlow.asStateFlow()
     private var syncedNetwork: String? = null
@@ -502,12 +524,14 @@ class AgentHubController(val repo: ConversationRepository) {
         authStatesFlow.value = authStatesFlow.value - agentId
     }
 
+    fun dismissAuthState(agentId: String) {
+        authStatesFlow.value = authStatesFlow.value - agentId
+    }
+
     suspend fun cancelAuth(agentId: String) {
+        authStatesFlow.value = authStatesFlow.value - agentId
         if (!runtime.hubAvailable) return
-        runtime.hubRequest("agents/authCancel", jsonOf("agentId" to agentId))
-        authStatesFlow.value[agentId]?.let {
-            authStatesFlow.value = authStatesFlow.value + (agentId to it.copy(running = false, done = true, needsInput = false))
-        }
+        runCatching { runtime.hubRequest("agents/authCancel", jsonOf("agentId" to agentId)) }
     }
 
     suspend fun openPty(
@@ -868,6 +892,7 @@ class AgentHubController(val repo: ConversationRepository) {
         outputTokens: Long,
         cacheReadTokens: Long = 0L,
         cacheWriteTokens: Long = 0L,
+        cacheWrite1hTokens: Long = 0L,
         reasoningTokens: Long = 0L,
         durationMs: Long = 0L,
         ttftMs: Long = 0L,
@@ -913,8 +938,10 @@ class AgentHubController(val repo: ConversationRepository) {
                     "sessionId" to sessionId,
                     "dedupeKey" to dedupeKey?.takeIf { it.isNotBlank() },
                 )
+                if (cacheWrite1hTokens > 0L) payload.put("cacheWrite1h", cacheWrite1hTokens)
                 if (costUsd != null) payload.put("cost", costUsd)
                 runtime.hubRequest("usage/record", payload, 8_000)
+                usageLedgerVersionFlow.value += 1L
             }.onFailure { err ->
                 android.util.Log.w("SolbraidUsage", "recordDirectUsage($agent) failed: ${err.message}")
             }
@@ -998,9 +1025,17 @@ class AgentHubController(val repo: ConversationRepository) {
         return runtime.hubRequest("accounts/remove", jsonOf("agentId" to agentId, "key" to key), 15_000)
     }
 
-    suspend fun refreshAccountQuotas(agentId: String? = null): JSONObject {
+    suspend fun refreshAccountQuotas(
+        agentId: String? = null,
+        fast: Boolean = false,
+        force: Boolean = false,
+    ): JSONObject {
         check(runtime.hubAvailable) { "运行环境未就绪" }
-        return runtime.hubRequest("accounts/quotaRefresh", jsonOf("agentId" to agentId), 20_000)
+        return runtime.hubRequest(
+            "accounts/quotaRefresh",
+            jsonOf("agentId" to agentId, "fast" to fast, "force" to force),
+            if (fast) 10_000 else 30_000,
+        )
     }
 
     suspend fun getAgyHiddenRouterConfig(): JSONObject {
@@ -1083,8 +1118,9 @@ class AgentHubController(val repo: ConversationRepository) {
 
     private fun closeActiveThought(key: ConversationKey, endedAt: Long = System.currentTimeMillis()) {
         val thoughtId = activeThoughtMsgId.remove(key) ?: return
+        repo.findItem(key, "")
         repo.update(key) { state ->
-            state.copy(items = state.items.map { item ->
+            val mapped = state.items.map { item ->
                 if (item is TimelineItem.Reasoning && item.id == thoughtId && item.streaming) {
                     item.copy(
                         text = item.text.trimEnd(),
@@ -1092,17 +1128,23 @@ class AgentHubController(val repo: ConversationRepository) {
                         completedAtMs = item.completedAtMs ?: endedAt,
                     )
                 } else item
-            })
+            }
+            state.copy(items = deduplicateTurnReasoningAndReplies(mapped))
         }
     }
 
     private fun closeActiveMessage(key: ConversationKey) {
         val messageId = activeStreamMsgId.remove(key) ?: return
         repo.finishStreamingItems(key) { it.id == messageId }
+        repo.update(key) { state ->
+            val deduped = deduplicateTurnReasoningAndReplies(state.items)
+            if (deduped === state.items) state else state.copy(items = deduped)
+        }
     }
 
     /** 统一收尾外部 Agent 轮次：记录本轮耗时并在缺少细粒度 FileEdit 事件时从 git turnDiff 合成文件变更卡。 */
     internal fun finishTurn(key: ConversationKey, turnDiff: String? = null) {
+        repo.findItem(key, "")
         clearTurnStream(key)
         repo.update(key) { state ->
             val resolvedDur = state.turnStartedAt?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) }
@@ -1113,7 +1155,7 @@ class AgentHubController(val repo: ConversationRepository) {
             } else state.turnDurations
             val effectiveDiff = turnDiff?.takeIf { it.isNotBlank() } ?: state.turnDiff
             val endedAt = System.currentTimeMillis()
-            var nextItems = state.items.map { item ->
+            var nextItems = deduplicateTurnReasoningAndReplies(state.items.map { item ->
                 when {
                     item is TimelineItem.AgentMessage -> item.copy(streaming = false)
                     item is TimelineItem.Reasoning -> item.copy(
@@ -1125,7 +1167,7 @@ class AgentHubController(val repo: ConversationRepository) {
                         item.copy(durationMs = resolvedDur)
                     else -> item
                 }
-            }
+            })
             if (!effectiveDiff.isNullOrBlank()) {
                 val tail = if (lastUserIdx >= 0) nextItems.drop(lastUserIdx + 1) else nextItems
                 if (tail.none { it is TimelineItem.FileEdit }) {
@@ -1209,7 +1251,9 @@ class AgentHubController(val repo: ConversationRepository) {
             return
         }
         if (method == "toolchains/cancelApt") {
-            activeAptProcess.getAndSet(null)?.destroyForcibly()
+            val pgid = activeAptPgid.getAndSet(0L)
+            val proc = activeAptProcess.getAndSet(null)
+            repo.scope.launch(kotlinx.coroutines.Dispatchers.IO) { killAptProcessGroup(pgid, proc) }
             return
         }
         if (packet.has("id") && method == "toolchains/aptExec") {
@@ -1274,23 +1318,32 @@ class AgentHubController(val repo: ConversationRepository) {
                     }
                     val res = aptMutex.withLock {
                         val started = System.currentTimeMillis()
-                        val body = "chroot $qRoot /usr/bin/env DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $aptCmd"
-                        val proc = com.galiais.agent.RootShell.process(com.galiais.agent.RootShell.cleanCommand(body))
+                        val pgidMarker = "__SOLBRAID_APT_PGID__:"
+                        val body = "printf '%s%s\\n' '$pgidMarker' \"\$\$\"; exec chroot $qRoot /usr/bin/env DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin $aptCmd"
+                        val proc = com.galiais.agent.RootShell.process(com.galiais.agent.RootShell.cleanCommand(body, ownGroup = true))
                             .redirectErrorStream(true)
                             .start()
                         activeAptProcess.set(proc)
+                        activeAptPgid.set(0L)
                         try {
                             val ring = StringBuilder()
                             val maxKeep = 65_536
                             val readerThread = Thread({
                                 runCatching {
                                     proc.inputStream.bufferedReader(Charsets.UTF_8).use { br ->
-                                        val buf = CharArray(4096)
+                                        var firstLineChecked = false
                                         while (true) {
-                                            val n = br.read(buf)
-                                            if (n <= 0) break
+                                            val line = br.readLine() ?: break
+                                            if (!firstLineChecked && line.startsWith(pgidMarker)) {
+                                                firstLineChecked = true
+                                                val parsed = line.removePrefix(pgidMarker).trim().toLongOrNull() ?: 0L
+                                                if (parsed > 1L) activeAptPgid.set(parsed)
+                                                continue
+                                            }
+                                            firstLineChecked = true
                                             synchronized(ring) {
-                                                ring.append(buf, 0, n)
+                                                if (ring.isNotEmpty()) ring.append('\n')
+                                                ring.append(line)
                                                 if (ring.length > maxKeep) {
                                                     ring.delete(0, ring.length - maxKeep)
                                                 }
@@ -1301,14 +1354,14 @@ class AgentHubController(val repo: ConversationRepository) {
                             }, "solbraid-apt-reader").apply { isDaemon = true; start() }
                             val finished = proc.waitFor(300L, java.util.concurrent.TimeUnit.SECONDS)
                             if (!finished) {
-                                proc.destroyForcibly()
+                                killAptProcessGroup(activeAptPgid.getAndSet(0L), proc)
                                 runCatching { readerThread.join(1500L) }
                                 JSONObject()
                                     .put("ok", false)
                                     .put("exitCode", -1)
                                     .put("ms", System.currentTimeMillis() - started)
-                                    .put("error", "APT 执行超时（超过 300 秒），已自动中止")
-                                    .put("stderr", "APT 执行超时（超过 300 秒），已自动中止")
+                                    .put("error", "APT 执行超时（超过 300 秒），已自动中止并清理子进程组")
+                                    .put("stderr", "APT 执行超时（超过 300 秒），已自动中止并清理子进程组")
                             } else {
                                 runCatching { readerThread.join(1500L) }
                                 val code = proc.exitValue()
@@ -1321,8 +1374,9 @@ class AgentHubController(val repo: ConversationRepository) {
                                     .put("stderr", if (code == 0) "" else out)
                             }
                         } finally {
+                            val remainPgid = activeAptPgid.getAndSet(0L)
                             activeAptProcess.compareAndSet(proc, null)
-                            if (proc.isAlive) proc.destroyForcibly()
+                            if (proc.isAlive || remainPgid > 1L) killAptProcessGroup(remainPgid, proc)
                         }
                     }
                     runCatching { runtime.hubRespond(reqId, res) }
@@ -1516,6 +1570,9 @@ class AgentHubController(val repo: ConversationRepository) {
                 repo.requests.value.filter { it.engine.id !in setOf("codex", "claude") && it.requestId.toString() == id.toString() }
                     .forEach { repo.removeRequest(it.engine, id) }
             }
+            "usage/updated" -> {
+                usageLedgerVersionFlow.value += 1L
+            }
             "sessions/started", "sessions/completed", "sessions/failed" -> {
                 val kind = EngineKind.of(params.getString("agentId"))
                 val key = ConversationKey(kind, params.getString("sessionId"))
@@ -1638,16 +1695,28 @@ class AgentHubController(val repo: ConversationRepository) {
                 val needsInput = params.optBoolean("needsInput", false)
                 val done = params.optBoolean("done", false)
                 val ok = if (params.has("ok")) params.optBoolean("ok") else null
-                val prev = authStatesFlow.value[id] ?: AgentAuthState(id, running = true)
-                authStatesFlow.value = authStatesFlow.value + (id to prev.copy(
-                    running = !done,
-                    url = url ?: prev.url,
-                    deviceCode = deviceCode ?: prev.deviceCode,
-                    needsInput = if (done) false else (needsInput || prev.needsInput),
-                    lines = (prev.lines + line).takeLast(80),
-                    done = done,
-                    ok = ok ?: prev.ok,
-                ))
+                if (done && ok == true) {
+                    authStatesFlow.value = authStatesFlow.value - id
+                    authCompletedVersionFlow.value++
+                    val label = when (id) {
+                        "claude" -> "Claude Code"
+                        "codex" -> "Codex"
+                        "antigravity" -> "Antigravity"
+                        else -> AgentCatalog.find(id)?.name ?: id
+                    }
+                    repo.notify("$label 授权登录已完成")
+                } else {
+                    val prev = authStatesFlow.value[id] ?: AgentAuthState(id, running = true)
+                    authStatesFlow.value = authStatesFlow.value + (id to prev.copy(
+                        running = !done,
+                        url = url ?: prev.url,
+                        deviceCode = deviceCode ?: prev.deviceCode,
+                        needsInput = if (done) false else (needsInput || prev.needsInput),
+                        lines = (if (line.isNotBlank()) prev.lines + line else prev.lines).takeLast(80),
+                        done = done,
+                        ok = ok ?: prev.ok,
+                    ))
+                }
             }
             "agents/hibernated" -> {
                 val id = params.optString("agentId")
@@ -1685,15 +1754,25 @@ class AgentHubController(val repo: ConversationRepository) {
             "thought-reset" -> {
                 repo.findItem(key, "")
                 val discardPartial = params.optBoolean("discardPartial", true)
+                val discardUncommittedStep = params.optBoolean("discardUncommittedStep", discardPartial)
                 val oldThoughtId = activeThoughtMsgId.remove(key)
+                val oldStreamId = if (discardUncommittedStep) activeStreamMsgId.remove(key) else null
                 val focus = params.str("focus")?.takeIf { it.isNotBlank() }
                 val endedAt = System.currentTimeMillis()
                 repo.update(key) { state ->
-                    val lastUserIdx = state.items.indexOfLast { it is TimelineItem.UserMessage }
-                    val nextItems = state.items.mapIndexedNotNull { idx, item ->
+                    val rolledBack = if (discardPartial || discardUncommittedStep) {
+                        discardUncommittedTurnStepItems(
+                            state.items,
+                            discardThought = discardPartial || discardUncommittedStep,
+                            discardMessage = discardUncommittedStep,
+                        )
+                    } else state.items
+                    val lastUserIdx = rolledBack.indexOfLast { it is TimelineItem.UserMessage }
+                    val nextItems = rolledBack.mapIndexedNotNull { idx, item ->
                         if (idx <= lastUserIdx) return@mapIndexedNotNull item
                         when {
                             discardPartial && item is TimelineItem.Reasoning && (item.id == oldThoughtId || item.streaming) -> null
+                            discardUncommittedStep && item is TimelineItem.AgentMessage && (item.id == oldStreamId || item.streaming) -> null
                             item is TimelineItem.Reasoning && (item.id == oldThoughtId || item.streaming) -> item.copy(
                                 text = item.text.trimEnd(),
                                 streaming = false,
@@ -1706,12 +1785,13 @@ class AgentHubController(val repo: ConversationRepository) {
                 }
             }
             "turn-retry" -> {
-                // 先刷出已缓冲的流式分片，再清理上一轮失败尝试遗留的软错误文本或中断思考，避免重复拼接成巨型思考块。
+                // 先刷出已缓冲的流式分片，再回滚当前未提交步骤的全部思考块与半截回复文本，杜绝断连重连后重复推理和重复回复。
                 repo.findItem(key, "")
                 val oldStreamId = activeStreamMsgId.remove(key)
                 val oldThoughtId = activeThoughtMsgId.remove(key)
-                val clearPartialThought = params.optBoolean("clearPartialThought", false)
+                val clearPartialThought = params.optBoolean("clearPartialThought", true)
                 val discardSoftReply = params.optBoolean("discardSoftReply", true)
+                val discardUncommittedStep = params.optBoolean("discardUncommittedStep", clearPartialThought)
                 val attempt = params.optInt("attempt", 1)
                 val maxAttempts = params.optInt("maxAttempts", 3)
                 val delaySec = ((params.optLong("delayMs", 2000L) + 500L) / 1000L).coerceAtLeast(1L)
@@ -1719,8 +1799,15 @@ class AgentHubController(val repo: ConversationRepository) {
                 val statusText = params.str("focus") ?: "${reason}，${delaySec}秒后自动重试（第 ${attempt}/${maxAttempts} 次）…"
                 val endedAt = System.currentTimeMillis()
                 repo.update(key) { state ->
-                    val lastUserIdx = state.items.indexOfLast { it is TimelineItem.UserMessage }
-                    val nextItems = state.items.mapIndexedNotNull { idx, item ->
+                    val rolledBack = if (clearPartialThought || discardUncommittedStep) {
+                        discardUncommittedTurnStepItems(
+                            state.items,
+                            discardThought = clearPartialThought || discardUncommittedStep,
+                            discardMessage = discardSoftReply || discardUncommittedStep,
+                        )
+                    } else state.items
+                    val lastUserIdx = rolledBack.indexOfLast { it is TimelineItem.UserMessage }
+                    val nextItems = rolledBack.mapIndexedNotNull { idx, item ->
                         if (idx <= lastUserIdx) return@mapIndexedNotNull item
                         when {
                             discardSoftReply && item is TimelineItem.AgentMessage && (item.id == oldStreamId || item.text.contains("network issue", ignoreCase = true) || item.text.trim().startsWith("⚠")) -> null
@@ -1752,7 +1839,13 @@ class AgentHubController(val repo: ConversationRepository) {
                     clearTransientNetworkFocusIfPresent(repo, key)
                 }
                 closeActiveThought(key)
-                val id = activeStreamMsgId.getOrPut(key) { "agent-" + newId() }
+                val incomingId = update.str("itemId")?.takeIf { it.isNotBlank() }
+                val prevId = activeStreamMsgId[key]
+                if (incomingId != null && prevId != null && prevId != incomingId) {
+                    closeActiveMessage(key)
+                }
+                val id = incomingId?.also { activeStreamMsgId[key] = it }
+                    ?: activeStreamMsgId.getOrPut(key) { "agent-" + newId() }
                 repo.appendStreamingDelta(key, id, text, "agent") { TimelineItem.AgentMessage(id, "", streaming = true) }
             }
             "agent_thought_chunk" -> {
@@ -1760,17 +1853,19 @@ class AgentHubController(val repo: ConversationRepository) {
                 if (raw.isEmpty()) return
                 if (raw.isNotBlank()) clearTransientNetworkFocusIfPresent(repo, key)
                 closeActiveMessage(key)
-                val id = activeThoughtMsgId.getOrPut(key) { "thought-" + newId() }
+                val incomingId = update.str("itemId")?.takeIf { it.isNotBlank() }
+                val prevId = activeThoughtMsgId[key]
+                if (incomingId != null && prevId != null && prevId != incomingId) {
+                    closeActiveThought(key)
+                }
+                val id = incomingId?.also { activeThoughtMsgId[key] = it }
+                    ?: activeThoughtMsgId.getOrPut(key) { "thought-" + newId() }
                 val now = System.currentTimeMillis()
                 val cleaned = if (raw.contains("\n\n\n")) raw.replace(MULTI_NL_RE, "\n\n") else raw
                 repo.appendStreamingDelta(key, id, cleaned, "reasoning") { TimelineItem.Reasoning(id, "", streaming = true, startedAtMs = now) }
             }
             "tool_call", "tool_call_update" -> {
                 clearTransientNetworkFocusIfPresent(repo, key)
-                if (update.optString("sessionUpdate") == "tool_call") {
-                    closeActiveMessage(key)
-                    closeActiveThought(key)
-                }
                 val callId = update.str("toolCallId") ?: ("tool-" + newId())
                 val existing = repo.findItem(key, callId)
                 val title = update.str("title")?.takeIf { it.isNotBlank() }
@@ -1782,10 +1877,19 @@ class AgentHubController(val repo: ConversationRepository) {
                 val metaTools = interceptedMetaTools.getOrPut(key) { AcpPlanToolTracker() }
                 // 原生步骤清单与焦点状态工具拦截（兼容 Antigravity "Run update_steps" / "Run update_focus" / "Run task_boundary" 及其完成态更新）
                 if (callId in metaTools || isAcpMetaToolTitle(title)) {
+                    // 闭合当前思考/正文气泡避免跨元工具无缝粘连，但不插入已提交工具卡，保留断连回滚能力。
+                    if (update.optString("sessionUpdate") == "tool_call") {
+                        closeActiveMessage(key)
+                        closeActiveThought(key)
+                    }
                     metaTools.update(callId, title, rawInputObj, update.optString("status"))?.let { (metaTitle, input) ->
                         tryApplyAcpStepChecklist(key, metaTitle, input)
                     }
                     return
+                }
+                if (update.optString("sessionUpdate") == "tool_call") {
+                    closeActiveMessage(key)
+                    closeActiveThought(key)
                 }
                 val st = when (update.optString("status").lowercase()) {
                     "completed" -> ItemStatus.COMPLETED
@@ -2076,25 +2180,33 @@ class AgentHubController(val repo: ConversationRepository) {
     private fun extractAcpOutputText(rawOutput: Any?, contentBlocks: List<JSONObject>): String? =
         toolOutputText(rawOutput, JSONArray(contentBlocks))
 
-    /** Antigravity / 外部 Agent 的 `/usage` 本地实时统计与原生 TUI 云端限额跳转。 */
+    /** Antigravity / 外部 Agent 的 `/usage` 本地实时统计与官方云端限额窗口查询。 */
     suspend fun usageReport(key: ConversationKey): EngineUsageReport {
         val st = repo.state(key)
         val u = st?.tokenUsage
         val auth = if (key.engine.id == "antigravity") {
             runCatching { runtime.hubRequest("agents/authStatus", jsonOf("agentId" to "antigravity"), timeoutMs = 10_000) }.getOrNull()
         } else null
+        val liveQuota = if (key.engine.id == "antigravity") {
+            runCatching { runtime.hubRequest("agy/usage", jsonOf(), timeoutMs = 25_000).optJSONObject("quota") }.getOrNull()
+        } else null
+        val windows = parseAntigravityUsageWindows(liveQuota)
         return EngineUsageReport(
             engine = key.engine,
-            planLabel = auth?.str("subscriptionType") ?: auth?.str("authMethod")?.takeIf { it != "none" },
+            planLabel = liveQuota?.str("tier") ?: auth?.str("subscriptionType") ?: auth?.str("authMethod")?.takeIf { it != "none" },
             accountLabel = auth?.str("email"),
-            rateLimitsAvailable = false,
+            rateLimitsAvailable = windows.isNotEmpty(),
+            windows = windows,
             sessionTokens = u?.sessionTotalTokens ?: u?.totalTokens,
-            note = if (key.engine.id == "antigravity") {
-                "当前已展示本地实时上下文/Token 统计。Antigravity 云端 5 小时 / 7 天模型组限额窗口由官方 TUI 宿主实时查询。"
-            } else {
-                "当前展示该外部 Agent 会话的本地累计 Token 统计。"
+            note = when {
+                key.engine.id == "antigravity" && windows.isNotEmpty() ->
+                    "以上为 Antigravity CLI 实时返回的各模型组 5 小时 / 7 天滚动限额窗口。"
+                key.engine.id == "antigravity" ->
+                    "当前已展示本地实时上下文/Token 统计。未获取到云端配额（可能未登录官方账号或使用自定义服务商）。"
+                else ->
+                    "当前展示该外部 Agent 会话的本地累计 Token 统计。"
             },
-            tuiHint = if (key.engine.id == "antigravity") {
+            tuiHint = if (key.engine.id == "antigravity" && windows.isEmpty()) {
                 "点击下方按钮将以同一会话 ID 打开内置原生 agy TUI，输入 /usage 即可核对实时云端配额，退出后自动回到本会话。"
             } else null,
         )
@@ -2129,6 +2241,11 @@ class AgentHubController(val repo: ConversationRepository) {
             appendLine(res.optString("mcpOutput").ifBlank { "(none)" })
             appendLine("\n=== Plugins ===")
             appendLine(res.optString("pluginsOutput").ifBlank { "(none)" })
+            val convs = res.optString("conversationsOutput").trim()
+            if (convs.isNotEmpty()) {
+                appendLine("\n=== Conversations ===")
+                appendLine(convs)
+            }
         }.trim()
         return EngineDiagnosticsReport(
             engine = key.engine,
@@ -2298,7 +2415,11 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                     val id = m.str("id") ?: newId()
                     val text = m.optString("text")
                     when (m.optString("role")) {
-                        "user" -> add(repo.restoreMessageMetadata(key, hubUserMessage(m)))
+                        "user" -> {
+                            if (!isSyntheticNetworkContinuationPrompt(text)) {
+                                add(repo.restoreMessageMetadata(key, hubUserMessage(m)))
+                            }
+                        }
                         "thought" -> add(TimelineItem.Reasoning(
                             id = id,
                             text = text,
@@ -2406,7 +2527,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
             val steps = session.optJSONArray("plan")?.let(::parsePlanSteps)
                 ?: builtItems.filterIsInstance<TimelineItem.Plan>().lastOrNull { it.artifactType == "task" }?.text?.let(::parsePlanChecklist)
                 ?: emptyList()
-            builtItems to steps
+            deduplicateTurnReasoningAndReplies(builtItems, allTurns = true) to steps
         }
     override suspend fun create(cwd: String, options: CreateOptions): ConversationKey {
         check(runtime.hubAvailable) { "Agent 服务未就绪" }
@@ -2690,10 +2811,16 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         if (custom != null) {
             val model = repo.state(key)?.model ?: custom.models.firstOrNull().orEmpty()
             require(effort == null || effort in custom.reasoningEffortsFor(model)) { "此服务商模型未启用所选推理档位，请在 Agent 管理中配置模型能力" }
-            val result = runtime.hubRequest("sessions/setConfigOption", jsonOf("agentId" to kind.id, "sessionId" to key.id,
-                "configId" to "thought_level", "value" to effort))
-            hub.updateConfigOptions(key, result.optJSONArray("configOptions"))
+            val previous = repo.state(key)?.effort
             repo.update(key) { it.copy(effort = effort) }
+            try {
+                val result = runtime.hubRequest("sessions/setConfigOption", jsonOf("agentId" to kind.id, "sessionId" to key.id,
+                    "configId" to "thought_level", "value" to effort))
+                hub.updateConfigOptions(key, result.optJSONArray("configOptions"))
+            } catch (e: Exception) {
+                repo.update(key) { it.copy(effort = previous) }
+                throw e
+            }
             return
         }
         val target = hub.configOptionsOf(key).firstOrNull { opt ->
@@ -2702,8 +2829,14 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         }
         val configId = target?.id ?: if (kind.id == "antigravity") "thought_level" else error("当前会话未暴露思考/推理强度配置项")
         val value = effort ?: target?.options?.firstOrNull()?.value ?: "high"
-        setConfigOption(key, configId, value)
+        val previous = repo.state(key)?.effort
         repo.update(key) { it.copy(effort = value) }
+        try {
+            setConfigOption(key, configId, value)
+        } catch (e: Exception) {
+            repo.update(key) { it.copy(effort = previous) }
+            throw e
+        }
     }
 
     suspend fun setConfigOption(key: ConversationKey, configId: String, value: String) {
@@ -2769,4 +2902,29 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
     }
 
     override fun reset() {}
+}
+
+internal fun parseAntigravityUsageWindows(quota: JSONObject?): List<RateLimitSummary> {
+    if (quota == null) return emptyList()
+    val arr = quota.optJSONArray("windows") ?: return emptyList()
+    val out = mutableListOf<RateLimitSummary>()
+    for (w in arr.objects()) {
+        val label = w.str("label")?.takeIf { it.isNotBlank() } ?: w.str("id") ?: continue
+        val usedPrecise = if (w.has("usedPercentPrecise") && !w.isNull("usedPercentPrecise")) {
+            w.optDouble("usedPercentPrecise", Double.NaN).takeIf { !it.isNaN() }?.coerceIn(0.0, 100.0)
+        } else null
+        val usedPct = w.optInt("usedPercent", -1).takeIf { it >= 0 }
+            ?: usedPrecise?.let { kotlin.math.round(it).toInt() }
+            ?: continue
+        val resetRaw = w.str("resetTime")
+            ?.takeIf { it.isNotBlank() && !it.startsWith("1970-01-01") }
+            ?.replace('T', ' ')?.substringBefore('.')?.removeSuffix("Z")?.take(16)
+        out += RateLimitSummary(
+            label = label,
+            usedPercent = usedPct.coerceIn(0, 100),
+            resetsAt = resetRaw,
+            usedPercentPrecise = usedPrecise,
+        )
+    }
+    return out
 }

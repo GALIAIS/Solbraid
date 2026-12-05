@@ -1,5 +1,7 @@
 package com.galiais.agent.engine.mobile
 
+import androidx.compose.runtime.Immutable
+
 import com.galiais.agent.engine.RUNTIME_MODE_PROOT
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +25,7 @@ enum class MobileBackendKind(val id: String, val label: String) {
 }
 
 /** Mobile-Use 全局配置：三级后端路由、安全护栏、截屏压缩参数、通知与宿主 Shell 权限开关。 */
+@Immutable
 data class MobileUseConfig(
     val enabled: Boolean = true,
     val preferredBackend: String = MOBILE_BACKEND_AUTO,
@@ -96,6 +99,7 @@ data class MobileUseConfig(
 }
 
 /** 界面树中的单个可交互/可读节点（Root uiautomator 与 AccessibilityService 统一输出格式）。 */
+@Immutable
 data class UiTreeNode(
     val index: Int,
     val text: String = "",
@@ -113,6 +117,7 @@ data class UiTreeNode(
     val checked: Boolean = false,
     val focused: Boolean = false,
     val enabled: Boolean = true,
+    val isPassword: Boolean = false,
 ) {
     val width: Int get() = (right - left).coerceAtLeast(0)
     val height: Int get() = (bottom - top).coerceAtLeast(0)
@@ -134,9 +139,11 @@ data class UiTreeNode(
         if (checked) put("checked", true)
         if (focused) put("focused", true)
         if (!enabled) put("enabled", false)
+        if (isPassword) put("isPassword", true)
     }
 }
 
+@Immutable
 data class MobileUseStatus(
     val foreground: Boolean = false,
     val displayId: Int? = null,
@@ -211,6 +218,30 @@ object MobileUseLogic {
         "bank", "wallet", "pay", "alipay", "icbc", "cmb", "ccb", "abchina", "boc",
         "packageinstaller", "permissioncontroller", "biometric", "credential", "keystore", "authenticator",
     )
+
+    /** 硬拒绝列表（对齐 Antigravity appTiers）：密码管理器、身份验证器、锁屏/生物识别与宿主自身，任何安全模式下均不可自动注入输入/点击。 */
+    private val HARD_DENY_PACKAGES = setOf(
+        "com.agilebits.onepassword",
+        "com.onepassword.android",
+        "com.x8bit.bitwarden",
+        "keepass2android.keepass2android",
+        "com.kunzisoft.keepass.free",
+        "com.lastpass.lpandroid",
+        "com.dashlane",
+        "io.enpass.app",
+        "proton.android.pass",
+        "com.google.android.apps.authenticator2",
+        "com.authy.authy",
+        "com.azure.authenticator",
+        "com.android.systemui.keyguard",
+        "com.android.settings.biometrics",
+    )
+
+    fun isHardDeniedPackage(pkg: String): Boolean {
+        val clean = pkg.trim().lowercase()
+        if (clean.isEmpty()) return false
+        return HARD_DENY_PACKAGES.any { clean == it || clean.startsWith("$it.") }
+    }
 
     private val BOUNDS_RE = Regex("""\[(-?\d+),(-?\d+)]\[(-?\d+),(-?\d+)]""")
     private val NODE_TAG_RE = Regex("""<node\b([^>]+)/?>""")
@@ -511,5 +542,128 @@ object MobileUseLogic {
             if (re.containsMatchIn(s)) return "安全护栏拦截：$reason"
         }
         return null
+    }
+}
+
+
+/**
+ * 移动端增量无障碍 UI 树 Diff 引擎（对齐 Antigravity AxBaselineStore）：
+ * 维护最近 16 个页面的 LRU 基线，满足 5 重安全降级阈值时仅返回 added/changed/removed 紧凑增量，大幅节省视觉/UI 树 Token。
+ */
+class MobileUiTreeDiff(
+    private val maxBaselines: Int = 16,
+    private val maxNodeSwingRatio: Double = 0.60,
+    private val maxDiffNodes: Int = 120,
+    private val maxDiffBytesRatio: Double = 0.65,
+    private val ttlMs: Long = 10 * 60_000L,
+) {
+    @Immutable
+    private data class Baseline(
+        val id: String,
+        val capturedAtMs: Long,
+        val byKey: Map<String, UiTreeNode>,
+        val fpByKey: Map<String, String>,
+    )
+
+    private val baselines = LinkedHashMap<String, Baseline>(maxBaselines + 1, 0.75f, true)
+
+    private fun stableKey(node: UiTreeNode): String =
+        "${node.resourceId}|${node.className.substringAfterLast('.')}|${node.index}"
+
+    private fun fingerprint(node: UiTreeNode): String =
+        "${node.text}|${node.contentDesc}|${node.left},${node.top},${node.right},${node.bottom}|${node.clickable}|${node.editable}|${node.checked}|${node.focused}|${node.enabled}|${node.isPassword}"
+
+    @Synchronized
+    fun clear() {
+        baselines.clear()
+    }
+
+    @Synchronized
+    fun diffOrFull(
+        scopeKey: String,
+        nodes: List<UiTreeNode>,
+        forceFull: Boolean = false,
+        nowMs: Long = System.currentTimeMillis(),
+    ): JSONObject {
+        val key = scopeKey.ifBlank { "default" }
+        val byKey = LinkedHashMap<String, UiTreeNode>(nodes.size)
+        val fpByKey = LinkedHashMap<String, String>(nodes.size)
+        for (n in nodes) {
+            val k = stableKey(n)
+            byKey[k] = n
+            fpByKey[k] = fingerprint(n)
+        }
+        val nextId = java.util.UUID.randomUUID().toString().take(8)
+        val prev = baselines[key]
+
+        fun saveNext() {
+            baselines[key] = Baseline(nextId, nowMs, byKey, fpByKey)
+            while (baselines.size > maxBaselines) {
+                val eldest = baselines.keys.firstOrNull() ?: break
+                baselines.remove(eldest)
+            }
+        }
+
+        fun fullResult(reason: String): JSONObject {
+            saveNext()
+            val arr = JSONArray()
+            nodes.forEach { arr.put(it.toJson()) }
+            return JSONObject()
+                .put("mode", "full")
+                .put("baselineId", nextId)
+                .put("fallbackReason", reason)
+                .put("totalNodes", nodes.size)
+                .put("passwordNodesRedacted", nodes.count { it.isPassword })
+                .put("nodes", arr)
+        }
+
+        if (forceFull) return fullResult("forced_full")
+        if (prev == null) return fullResult("no_baseline")
+        if (nowMs - prev.capturedAtMs > ttlMs) return fullResult("baseline_expired")
+        val maxCnt = maxOf(prev.byKey.size, nodes.size, 1)
+        if (kotlin.math.abs(nodes.size - prev.byKey.size).toDouble() / maxCnt > maxNodeSwingRatio) {
+            return fullResult("node_count_swing")
+        }
+
+        val added = JSONArray()
+        val changed = JSONArray()
+        val removed = JSONArray()
+        var unchanged = 0
+        for ((k, node) in byKey) {
+            val prevFp = prev.fpByKey[k]
+            if (prevFp == null) {
+                added.put(node.toJson())
+            } else if (prevFp != fpByKey[k]) {
+                changed.put(node.toJson())
+            } else {
+                unchanged++
+            }
+        }
+        for ((k, oldNode) in prev.byKey) {
+            if (k !in byKey) {
+                removed.put(JSONObject().put("index", oldNode.index).put("text", oldNode.text).put("resourceId", oldNode.resourceId))
+            }
+        }
+        val touched = added.length() + changed.length() + removed.length()
+        if (touched > maxDiffNodes) return fullResult("diff_node_limit_exceeded")
+
+        val fullArr = JSONArray().apply { nodes.forEach { put(it.toJson()) } }
+        val fullBytes = fullArr.toString().toByteArray(Charsets.UTF_8).size
+        val diffObj = JSONObject()
+            .put("mode", "diff")
+            .put("baselineId", nextId)
+            .put("previousBaselineId", prev.id)
+            .put("totalNodes", nodes.size)
+            .put("unchangedCount", unchanged)
+            .put("passwordNodesRedacted", nodes.count { it.isPassword })
+            .put("added", added)
+            .put("changed", changed)
+            .put("removed", removed)
+        val diffBytes = diffObj.toString().toByteArray(Charsets.UTF_8).size
+        if (fullBytes > 0 && diffBytes.toDouble() / fullBytes > maxDiffBytesRatio) {
+            return fullResult("diff_size_ratio_exceeded")
+        }
+        saveNext()
+        return diffObj.put("savedBytes", (fullBytes - diffBytes).coerceAtLeast(0))
     }
 }

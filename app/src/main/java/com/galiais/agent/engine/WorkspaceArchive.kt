@@ -47,61 +47,70 @@ object WorkspaceArchive {
         val cleanTarget = targetDir.trimEnd('/').ifEmpty { "/" }
 
         if (safeName.lowercase().endsWith(".zip")) {
-            val extracted = mutableListOf<Pair<String, ByteArray>>()
-            val names = mutableSetOf<String>()
-            var totalBytes = 0L
-            resolver.openInputStream(uri)?.use { rawIn ->
-                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
-                    while (true) {
-                        val entry = zis.nextEntry ?: break
-                        val rel = normalizeZipEntryPath(entry.name) ?: error("ZIP 包含无效路径：${entry.name.take(120)}")
-                        if (rel.startsWith("__MACOSX/") || rel.substringAfterLast('/') == ".DS_Store") continue
-                        if (entry.isDirectory) continue
-                        check(names.add(rel)) { "ZIP 包含重复文件：$rel" }
-                        check(extracted.size < MAX_ZIP_FILES) { "ZIP 内文件数超过 $MAX_ZIP_FILES 上限" }
-                        val out = ByteArrayOutputStream()
+            val stagedDir = File(context.cacheDir, "import-zip-${newId().take(8)}").apply { mkdirs() }
+            try {
+                val extracted = mutableListOf<Pair<String, File>>()
+                val names = mutableSetOf<String>()
+                var totalBytes = 0L
+                resolver.openInputStream(uri)?.use { rawIn ->
+                    ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
                         val buf = ByteArray(16384)
                         while (true) {
-                            val n = zis.read(buf)
-                            if (n < 0) break
-                            check(out.size() + n <= MAX_SINGLE_FILE_BYTES) { "ZIP 内单文件超过 4 MB 上限：$rel" }
-                            totalBytes += n
-                            check(totalBytes <= MAX_TOTAL_BYTES) { "ZIP 解压总大小超过 64 MB 上限" }
-                            out.write(buf, 0, n)
+                            val entry = zis.nextEntry ?: break
+                            val rel = normalizeZipEntryPath(entry.name) ?: error("ZIP 包含无效路径：${entry.name.take(120)}")
+                            if (rel.startsWith("__MACOSX/") || rel.substringAfterLast('/') == ".DS_Store") continue
+                            if (entry.isDirectory) continue
+                            check(names.add(rel)) { "ZIP 包含重复文件：$rel" }
+                            check(extracted.size < MAX_ZIP_FILES) { "ZIP 内文件数超过 $MAX_ZIP_FILES 上限" }
+                            val stagedFile = File(stagedDir, "entry-${extracted.size}.bin")
+                            var entryBytes = 0
+                            BufferedOutputStream(stagedFile.outputStream()).use { out ->
+                                while (true) {
+                                    val n = zis.read(buf)
+                                    if (n < 0) break
+                                    entryBytes += n
+                                    check(entryBytes <= MAX_SINGLE_FILE_BYTES) { "ZIP 内单文件超过 4 MB 上限：$rel" }
+                                    totalBytes += n
+                                    check(totalBytes <= MAX_TOTAL_BYTES) { "ZIP 解压总大小超过 64 MB 上限" }
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                            extracted += rel to stagedFile
                         }
-                        extracted += rel to out.toByteArray()
                     }
-                }
-            } ?: error("无法读取所选 ZIP 文件")
+                } ?: error("无法读取所选 ZIP 文件")
 
-            check(extracted.isNotEmpty()) { "ZIP 中没有可导入文件" }
-            for (name in names) {
-                val parts = name.split('/')
-                check((1 until parts.size).none { parts.take(it).joinToString("/") in names }) { "ZIP 中的文件与目录同名：$name" }
-            }
-            val directories = mutableMapOf(cleanTarget to files.list(cleanTarget).associateBy { it.name })
-            for ((rel, _) in extracted) {
-                var parent = cleanTarget
-                for (segment in rel.split('/').dropLast(1)) {
-                    val next = parent.trimEnd('/') + "/" + segment
-                    val entry = directories.getValue(parent)[segment]
-                    if (entry != null) check(entry.directory && !files.isSymbolicLink(next)) { "导入路径与现有文件或符号链接冲突：$rel" }
-                    if (next !in directories) {
-                        if (entry == null) files.createDirectory(next)
-                        directories[next] = files.list(next).associateBy { it.name }
+                check(extracted.isNotEmpty()) { "ZIP 中没有可导入文件" }
+                for (name in names) {
+                    val parts = name.split('/')
+                    check((1 until parts.size).none { parts.take(it).joinToString("/") in names }) { "ZIP 中的文件与目录同名：$name" }
+                }
+                val directories = mutableMapOf(cleanTarget to files.list(cleanTarget).associateBy { it.name })
+                for ((rel, _) in extracted) {
+                    var parent = cleanTarget
+                    for (segment in rel.split('/').dropLast(1)) {
+                        val next = parent.trimEnd('/') + "/" + segment
+                        val entry = directories.getValue(parent)[segment]
+                        if (entry != null) check(entry.directory && !files.isSymbolicLink(next)) { "导入路径与现有文件或符号链接冲突：$rel" }
+                        if (next !in directories) {
+                            if (entry == null) files.createDirectory(next)
+                            directories[next] = files.list(next).associateBy { it.name }
+                        }
+                        parent = next
                     }
-                    parent = next
+                    check(rel.substringAfterLast('/') !in directories.getValue(parent)) { "目标已有同名文件，请先重命名或移走：$rel" }
                 }
-                check(rel.substringAfterLast('/') !in directories.getValue(parent)) { "目标已有同名文件，请先重命名或移走：$rel" }
+                var written = 0
+                try {
+                    for ((rel, stagedFile) in extracted) {
+                        files.writeBytes(cleanTarget.trimEnd('/') + "/" + rel, stagedFile.readBytes(), MAX_SINGLE_FILE_BYTES)
+                        written++
+                    }
+                } catch (error: Exception) { throw IllegalStateException("导入中断，已写入 $written 个文件：${error.message}", error) }
+                "已解压导入 ${extracted.size} 个文件到 ${cleanTarget.substringAfterLast('/').ifEmpty { "/" }}"
+            } finally {
+                deleteLocalTree(stagedDir)
             }
-            var written = 0
-            try {
-                for ((rel, data) in extracted) {
-                    files.writeBytes(cleanTarget.trimEnd('/') + "/" + rel, data, MAX_SINGLE_FILE_BYTES)
-                    written++
-                }
-            } catch (error: Exception) { throw IllegalStateException("导入中断，已写入 $written 个文件：${error.message}", error) }
-            "已解压导入 ${extracted.size} 个文件到 ${cleanTarget.substringAfterLast('/').ifEmpty { "/" }}"
         } else {
             check(files.list(cleanTarget).none { it.name == safeName }) { "目标已有同名文件，请先重命名或移走：$safeName" }
             val bytes = resolver.openInputStream(uri)?.use { input ->

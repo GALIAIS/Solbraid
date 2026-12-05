@@ -99,6 +99,7 @@ class MobileUseEngine(
     private val guardUi = MobileUseGuardUi(app) { triggerEmergencyStop() }
     internal val shizuku = ShizukuBridge(app)
     @Volatile private var lastUiNodes: List<UiTreeNode> = emptyList()
+    private val uiTreeDiff = MobileUiTreeDiff()
     @Volatile private var cachedDaemonRootOk: Boolean = false
 
     private val config: MobileUseConfig get() = settings.state.value.mobileUse
@@ -442,13 +443,19 @@ class MobileUseEngine(
     }
 
     private suspend fun checkSensitiveGuard(cfg: MobileUseConfig, backend: MobileBackendKind, act: String, params: JSONObject) {
-        if (cfg.safetyMode == MOBILE_SAFETY_UNRESTRICTED) return
         val fgPkg = detectForegroundPackage(backend)
+        if (MobileUseLogic.isHardDeniedPackage(fgPkg)) {
+            throw SecurityException("安全策略硬拒绝自动化操控密码管理器/锁屏认证界面（$fgPkg）")
+        }
+        if (cfg.safetyMode == MOBILE_SAFETY_UNRESTRICTED) return
         check(fgPkg.isNotBlank()) { "无法确认前台应用，请检查手机操控权限后重试" }
         guardedForeground = fgPkg
         val targetPkg = if (act == "app" && params.optString("operation") == "launch") {
             resolveLaunchPackage(params).also { params.put("packageName", it) }
         } else if (act == "app") params.optString("packageName").trim() else ""
+        if (MobileUseLogic.isHardDeniedPackage(targetPkg)) {
+            throw SecurityException("安全策略硬拒绝自动化操控高敏感凭据应用（$targetPkg）")
+        }
         val blockedPkg = listOf(fgPkg, targetPkg).firstOrNull {
             MobileUseLogic.isSensitivePackage(it, cfg.customSensitivePackages)
         }
@@ -613,14 +620,23 @@ class MobileUseEngine(
      * `RootFsDaemon` 使用 `env -i` 隔离环境，而 Android 的 `uiautomator`/`input`/`am`/`monkey`/`cmd`
      * 底层依赖 `app_process`，必须带上宿主进程的 `ANDROID_*` 与 `*CLASSPATH` 系统变量。
      */
-    private suspend fun rootAndroidExec(command: String, mutating: Boolean = false): com.galiais.agent.engine.fs.RootFsDaemon.ExecOutput {
+    private suspend fun rootAndroidExec(
+        command: String,
+        timeoutSec: Int = 25,
+        mutating: Boolean = false,
+    ): com.galiais.agent.engine.fs.RootFsDaemon.ExecOutput {
         currentCoroutineContext().ensureActive()
         if (mutating) ensureMutationAllowed(MobileBackendKind.ROOT)
         val operationJob = currentCoroutineContext()[Job]
-        return fileManager.rootDaemon.exec(androidHostCommand(command), retryOnDisconnect = !mutating, beforeExecute = {
-            operationJob?.ensureActive()
-            if (mutating) ensureOperationActive()
-        })
+        return fileManager.rootDaemon.exec(
+            script = androidHostCommand(command),
+            retryOnDisconnect = !mutating,
+            timeoutMs = (timeoutSec.coerceAtLeast(1) * 1000L),
+            beforeExecute = {
+                operationJob?.ensureActive()
+                if (mutating) ensureOperationActive()
+            },
+        )
     }
 
     private fun androidHostCommand(command: String): String {
@@ -644,14 +660,14 @@ class MobileUseEngine(
         timeoutSec: Int = 25,
         mutating: Boolean = false,
     ): com.galiais.agent.engine.fs.RootFsDaemon.ExecOutput? = when (backend) {
-        MobileBackendKind.ROOT -> rootAndroidExec(command, mutating = mutating)
+        MobileBackendKind.ROOT -> rootAndroidExec(command, timeoutSec = timeoutSec, mutating = mutating)
         MobileBackendKind.SHIZUKU -> {
             currentCoroutineContext().ensureActive()
             if (mutating) ensureMutationAllowed(backend)
             shizuku.exec(command, timeoutSec)
         }
         else -> {
-            if (isRootEffectivelyAvailable()) rootAndroidExec(command, mutating = mutating)
+            if (isRootEffectivelyAvailable()) rootAndroidExec(command, timeoutSec = timeoutSec, mutating = mutating)
             else if (shizuku.refreshStatus().ready) shizuku.exec(command, timeoutSec)
             else null
         }
@@ -720,52 +736,59 @@ class MobileUseEngine(
             if (arr.length() >= 4) intArrayOf(arr.optInt(0), arr.optInt(1), arr.optInt(2), arr.optInt(3)) else null
         }
 
-        var rawBitmap: Bitmap = if (!operationForeground) requireNotNull(privateDisplay).screenshot() else when (backend) {
+        val (decodedBitmap, origW, origH) = if (!operationForeground) {
+            val bmp = requireNotNull(privateDisplay).screenshot()
+            Triple(bmp, bmp.width, bmp.height)
+        } else when (backend) {
             MobileBackendKind.ACCESSIBILITY -> {
                 val svc = SolbraidAccessibilityService.instance ?: throw IllegalStateException("无障碍服务未连接")
-                svc.captureScreenshotBitmap()
+                val bmp = svc.captureScreenshotBitmap()
+                Triple(bmp, bmp.width, bmp.height)
             }
-            MobileBackendKind.ROOT, MobileBackendKind.SHIZUKU -> captureScreenshotBitmapViaPriv(backend)
+            MobileBackendKind.ROOT, MobileBackendKind.SHIZUKU ->
+                captureScreenshotBitmapViaPriv(backend, targetMaxWidth = if (cropArr == null) maxWidth else 0)
             MobileBackendKind.NONE -> throw IllegalStateException("手机操控驱动未就绪")
         }
-        val origW = rawBitmap.width
-        val origH = rawBitmap.height
+        var currentBitmap: Bitmap = decodedBitmap
 
+        val outW: Int
+        val outH: Int
+        val jpegBytes: ByteArray
         var somNodes: List<UiTreeNode> = emptyList()
-        if (annotate && cropArr == null) {
-            val (_, nodes) = runCatching { dumpNodesRaw(backend, 140, allWindows = false) }.getOrDefault("" to emptyList())
-            lastUiNodes = nodes
-            somNodes = MobileUseLogic.filterInteractiveNodesForSoM(nodes, maxLabels = 45)
-        }
-
-        if (cropArr != null) {
-            val cropped = MobileUseAnnotator.cropBitmap(rawBitmap, cropArr)
-            if (cropped !== rawBitmap) rawBitmap.recycle()
-            rawBitmap = cropped
-        }
-
-        val scaled = if (rawBitmap.width > maxWidth) {
-            val targetH = ((rawBitmap.height.toFloat() * maxWidth) / rawBitmap.width).toInt().coerceAtLeast(1)
-            Bitmap.createScaledBitmap(rawBitmap, maxWidth, targetH, true).also {
-                if (it !== rawBitmap) rawBitmap.recycle()
+        try {
+            if (annotate && cropArr == null) {
+                val (_, nodes) = runCatching { dumpNodesRaw(backend, 140, allWindows = false) }.getOrDefault("" to emptyList())
+                lastUiNodes = nodes
+                somNodes = MobileUseLogic.filterInteractiveNodesForSoM(nodes, maxLabels = 45)
             }
-        } else {
-            rawBitmap
-        }
-        val finalBitmap = if (annotate && somNodes.isNotEmpty()) {
-            MobileUseAnnotator.drawSetOfMark(scaled, somNodes, origW, origH).also {
-                if (it !== scaled) scaled.recycle()
-            }
-        } else {
-            scaled
-        }
 
-        val outW = finalBitmap.width
-        val outH = finalBitmap.height
-        val baos = ByteArrayOutputStream()
-        finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
-        finalBitmap.recycle()
-        val jpegBytes = baos.toByteArray()
+            if (cropArr != null) {
+                val cropped = MobileUseAnnotator.cropBitmap(currentBitmap, cropArr)
+                if (cropped !== currentBitmap) currentBitmap.recycle()
+                currentBitmap = cropped
+            }
+
+            if (currentBitmap.width > maxWidth) {
+                val targetH = ((currentBitmap.height.toFloat() * maxWidth) / currentBitmap.width).toInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(currentBitmap, maxWidth, targetH, true)
+                if (scaled !== currentBitmap) currentBitmap.recycle()
+                currentBitmap = scaled
+            }
+
+            if (annotate && somNodes.isNotEmpty()) {
+                val annotated = MobileUseAnnotator.drawSetOfMark(currentBitmap, somNodes, origW, origH)
+                if (annotated !== currentBitmap) currentBitmap.recycle()
+                currentBitmap = annotated
+            }
+
+            outW = currentBitmap.width
+            outH = currentBitmap.height
+            val baos = ByteArrayOutputStream()
+            currentBitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            jpegBytes = baos.toByteArray()
+        } finally {
+            if (!currentBitmap.isRecycled) currentBitmap.recycle()
+        }
 
         val (guestPath, hostFile) = persistShotToActiveGuest(jpegBytes)
         return JSONObject().apply {
@@ -799,7 +822,7 @@ class MobileUseEngine(
         }
     }
 
-    private suspend fun captureScreenshotBitmapViaPriv(backend: MobileBackendKind): Bitmap =
+    private suspend fun captureScreenshotBitmapViaPriv(backend: MobileBackendKind, targetMaxWidth: Int = 0): Triple<Bitmap, Int, Int> =
         withPrivateScreenshotFile(app.cacheDir) { readFile ->
             if (backend == MobileBackendKind.SHIZUKU) {
                 // 通过 AIDL ParcelFileDescriptor 管道直接流式接收 screencap PNG，彻底消除 Binder 1MB 事务上限与 OOM 风险
@@ -815,10 +838,28 @@ class MobileUseEngine(
                 }
             }
             check(readFile.length() > 0L) { "截图命令未生成图像数据" }
-            val input = try { readFile.inputStream() }
-            catch (error: java.io.IOException) { throw IllegalStateException("无法读取截图临时文件", error) }
-            input.use { BitmapFactory.decodeStream(it) }
-                ?: throw IllegalStateException("截图输出不是有效的图像数据")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            try {
+                readFile.inputStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+            } catch (error: java.io.IOException) {
+                throw IllegalStateException("无法读取截图临时文件", error)
+            }
+            val origW = bounds.outWidth
+            val origH = bounds.outHeight
+            check(origW > 0 && origH > 0) { "截图输出不是有效的图像数据" }
+            var sampleSize = 1
+            if (targetMaxWidth > 0 && origW > targetMaxWidth) {
+                while (origW / (sampleSize * 2) >= targetMaxWidth) {
+                    sampleSize *= 2
+                }
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bitmap = try {
+                readFile.inputStream().use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            } catch (error: java.io.IOException) {
+                throw IllegalStateException("无法读取截图临时文件", error)
+            } ?: throw IllegalStateException("截图输出不是有效的图像数据")
+            Triple(bitmap, origW, origH)
         }
 
     private suspend fun dumpNodesRaw(
@@ -914,6 +955,10 @@ class MobileUseEngine(
         val (sw, sh) = currentScreenSize()
         val arr = JSONArray()
         nodes.forEach { arr.put(it.toJson()) }
+        val useDiff = params.optBoolean("diff", false)
+        val diffPayload = if (useDiff) {
+            uiTreeDiff.diffOrFull(pkg.ifBlank { "default" }, nodes, forceFull = params.optBoolean("forceFull", false))
+        } else null
         return JSONObject()
             .put("ok", waitMatched)
             .put("backend", backend.id)
@@ -925,8 +970,9 @@ class MobileUseEngine(
             .put("elapsedMs", System.currentTimeMillis() - startMs)
             .apply {
                 if (waitFor != null || waitGone != null) put("waitMatched", waitMatched)
+                if (diffPayload != null) put("uiTreeDiff", diffPayload)
             }
-            .put("nodes", arr)
+            .put("nodes", if (diffPayload?.optString("mode") == "diff") JSONArray() else arr)
     }
 
     private suspend fun doTap(backend: MobileBackendKind, params: JSONObject): JSONObject {
@@ -1106,6 +1152,9 @@ class MobileUseEngine(
         val clearFirst = params.optBoolean("clearFirst", false)
         val submit = params.optBoolean("submit", false)
         val isPureSafeAscii = text.all { it.code in 0x20..0x7E && it != '\'' && it != '"' && it != '\\' && it != '$' && it != '`' }
+        if (lastUiNodes.any { it.focused && it.isPassword }) {
+            throw SecurityException("安全护栏拦截：当前焦点位于密码输入框，禁止自动化注入文本")
+        }
 
         var methodUsed = ""
         ensureMutationAllowed(backend)

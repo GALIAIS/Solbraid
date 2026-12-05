@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -126,6 +128,7 @@ class AcpPlanToolTracker {
 class ClaudePlanTracker(initial: List<PlanStep> = emptyList()) {
     var steps: List<PlanStep> = initial.toList()
         private set
+    @Immutable
     private data class Pending(val name: String, val input: JSONObject)
     private val pending = mutableMapOf<String, Pending>()
     private val settled = mutableSetOf<String>()

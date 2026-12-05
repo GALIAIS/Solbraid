@@ -18,7 +18,14 @@ function signalProcess(child, signal) {
   try {
     if (process.platform === "linux" && child.pid) process.kill(-child.pid, signal);
     else child.kill(signal);
-  } catch (error) { if (error.code !== "ESRCH") throw error; }
+  } catch (error) {
+    if (error?.code === "ESRCH") return;
+    if (error?.code === "EPERM") {
+      try { child.kill(signal); } catch {}
+      return;
+    }
+    throw error;
+  }
 }
 
 /**

@@ -23,7 +23,16 @@ test "$app_id" -ge 10000 && test "$app_id" -lt 100000
 
 is_mounted() {
     local sub="$1"
-    grep -qE " (/data/user/[0-9]+|/data/data)/com\.galiais\.agent/files/linux${sub} " /proc/mounts
+    if grep -qF " ${root}${sub} " /proc/mounts; then
+        return 0
+    fi
+    case "$base" in
+        /data/data/com.galiais.agent/files)
+            grep -qF " /data/user/0/com.galiais.agent/files/linux${sub} " /proc/mounts
+            return $?
+            ;;
+    esac
+    return 1
 }
 
 setup_mounts() {
@@ -126,7 +135,35 @@ if test "$lock_acquired" = 1; then
     rmdir "$lock_dir" 2>/dev/null || true
     trap - EXIT
 else
-    setup_mounts
+    echo '等待 chroot 挂载锁超时，拒绝无锁挂载' >&2
+    exit 1
+fi
+
+# 系统级保活加固：在 setpriv 降权至应用 UID 之前，将本进程迁出 Android 应用 cgroup（防 Freezer 冻结与划卡/killUid 连坐）
+# 并设置内核 oom_score_adj = -500（抗 lmkd 内存查杀）；由本进程派生的常驻守护进程会自动继承该逃逸态与 OOM 保护。
+for _cg in /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/system/cgroup.procs; do
+    if test -w "$_cg"; then
+        if printf '%s\n' "$$" > "$_cg" 2>/dev/null; then
+            break
+        fi
+    fi
+done
+for _cg in \
+    /dev/freezer/cgroup.procs \
+    /sys/fs/cgroup/freezer/cgroup.procs \
+    /dev/cpuctl/cgroup.procs \
+    /dev/cpuctl/top-app/cgroup.procs \
+    /dev/cpuset/cgroup.procs \
+    /dev/memcg/cgroup.procs \
+    /sys/fs/cgroup/memory/cgroup.procs \
+    /dev/stune/cgroup.procs \
+    /dev/blkio/cgroup.procs; do
+    if test -w "$_cg"; then
+        printf '%s\n' "$$" > "$_cg" 2>/dev/null || true
+    fi
+done
+if test -w "/proc/$$/oom_score_adj"; then
+    printf '%s\n' "-500" > "/proc/$$/oom_score_adj" 2>/dev/null || true
 fi
 
 exec chroot "$root" /usr/bin/setpriv --reuid="$uid" --regid="$uid" --groups=3003,"$uid" \

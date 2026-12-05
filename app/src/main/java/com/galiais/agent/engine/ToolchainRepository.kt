@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +12,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
+@Immutable
 data class ToolchainItem(
     val id: String,
     val name: String,
@@ -54,6 +57,7 @@ data class ToolchainItem(
     }
 }
 
+@Immutable
 data class ToolchainVersionOption(
     val version: String,
     val channel: String,
@@ -80,6 +84,7 @@ data class ToolchainVersionOption(
     }
 }
 
+@Immutable
 data class ToolchainSnapshot(
     val platform: String = "linux",
     val arch: String = "arm64",
@@ -111,6 +116,7 @@ data class ToolchainSnapshot(
     }
 }
 
+@Immutable
 data class ToolchainProgress(val id: String, val stage: String, val percent: Int, val message: String)
 
 data class ProjectDepEntry(val name: String, val version: String, val dev: Boolean) {
@@ -119,12 +125,14 @@ data class ProjectDepEntry(val name: String, val version: String, val dev: Boole
     }
 }
 
+@Immutable
 data class ProjectVersionHint(val toolchainId: String, val required: String, val source: String) {
     companion object {
         fun fromJson(o: JSONObject) = ProjectVersionHint(o.optString("toolchainId"), o.optString("required"), o.optString("source"))
     }
 }
 
+@Immutable
 data class ProjectDepEcosystem(
     val id: String,
     val ecosystem: String,
@@ -155,6 +163,7 @@ data class ProjectDepEcosystem(
     }
 }
 
+@Immutable
 data class CompileTarget(
     val id: String,
     val label: String,
@@ -183,6 +192,7 @@ data class CompileTarget(
     }
 }
 
+@Immutable
 data class ProjectScanResult(
     val cwd: String,
     val ecosystems: List<ProjectDepEcosystem>,
@@ -199,24 +209,28 @@ data class ProjectScanResult(
     }
 }
 
+@Immutable
 data class AptPackageItem(val name: String, val version: String, val sizeKB: Int, val summary: String, val installed: Boolean) {
     companion object {
         fun fromJson(o: JSONObject) = AptPackageItem(o.optString("name"), o.optString("version"), o.optInt("sizeKB"), o.optString("summary"), o.optBoolean("installed"))
     }
 }
 
+@Immutable
 data class CacheDiskEntry(val id: String, val label: String, val path: String, val bytes: Long) {
     companion object {
         fun fromJson(o: JSONObject) = CacheDiskEntry(o.optString("id"), o.optString("label"), o.optString("path"), o.optLong("bytes"))
     }
 }
 
+@Immutable
 data class CacheStats(val totalBytes: Long = 0L, val entries: List<CacheDiskEntry> = emptyList()) {
     companion object {
         fun fromJson(o: JSONObject) = CacheStats(o.optLong("totalBytes"), o.arr("entries").objects().map(CacheDiskEntry::fromJson))
     }
 }
 
+@Immutable
 data class ToolchainCmdResult(
     val ok: Boolean,
     val exitCode: Int,
@@ -320,7 +334,7 @@ class ToolchainRepository(
             "extraTargets" to JSONArray(extraTargets),
             "aptComponents" to JSONArray(aptComponents),
         )
-        val res = runtime.hubRequest("toolchains/install", p, timeoutMs = 3_600_000)
+        val res = runtime.hubRequest("toolchains/install", p, timeoutMs = com.galiais.agent.CliRpcConnection.NO_TIMEOUT_MS)
         res.optJSONObject("status")?.let { snapshotFlow.value = ToolchainSnapshot.fromJson(it) } ?: refreshToolchains()
         val verLabel = res.optString("version").ifBlank { version }
         onNotify("已完成安装：$id${if (verLabel.isNotBlank()) " $verLabel" else ""}")

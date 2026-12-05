@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
@@ -10,9 +12,11 @@ import android.util.Log
 import com.galiais.agent.CliRpcException
 import com.galiais.agent.EnvironmentStatus
 import com.galiais.agent.GaliaisApplication
+import com.galiais.agent.KeepAliveDiagnostics
 import com.galiais.agent.LinuxRuntime
 import com.galiais.agent.RootAccessResult
 import com.galiais.agent.RootAccessStatus
+import com.galiais.agent.RuntimeKeepAliveManager
 import com.galiais.agent.VmRuntimeService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -35,11 +39,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** 开放 Agent 标识：内置 Codex/Claude 为常量，第三方 ACP / CLI Bridge Agent 动态扩展。 */
+@androidx.compose.runtime.Immutable
 data class EngineKind(val id: String, val label: String) {
     override fun equals(other: Any?): Boolean = other is EngineKind && other.id == id
     override fun hashCode(): Int = id.hashCode()
@@ -54,6 +61,7 @@ data class EngineKind(val id: String, val label: String) {
 }
 
 /** 运行环境快照；含运行模式、配置阶段与确定性进度（0f..1f）。 */
+@Immutable
 data class RuntimeSnapshot(
     val state: String,
     val message: String,
@@ -74,6 +82,7 @@ data class RuntimeSnapshot(
 }
 
 /** 引擎发来的通知（无 id）或服务端请求（有 id，需要 respond/reject）。 */
+@Immutable
 data class EngineEvent(val engine: EngineKind, val data: JSONObject) {
     val method: String get() = data.optString("method")
     val params: JSONObject get() = data.optJSONObject("params") ?: JSONObject()
@@ -91,10 +100,17 @@ class RuntimeClient(val app: Application) {
     val snapshot: StateFlow<RuntimeSnapshot> = snapshotFlow.asStateFlow()
     private val eventFlow = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 4096, onBufferOverflow = BufferOverflow.SUSPEND)
     val events: SharedFlow<EngineEvent> = eventFlow.asSharedFlow()
+    private val engineEventQueue = Channel<EngineEvent>(4096)
+    private val engineOverflowPending = AtomicInteger(0)
     private val hubEventFlow = MutableSharedFlow<JSONObject>(extraBufferCapacity = 4096, onBufferOverflow = BufferOverflow.SUSPEND)
     val hubEvents: SharedFlow<JSONObject> = hubEventFlow.asSharedFlow()
-    /** 高吞吐流式数据通道（pty/output、tcp/data），与审批/控制事件隔离，避免终端刷屏或端口转发触发主队列溢出。 */
-    private val hubStreamChannel = Channel<JSONObject>(Channel.UNLIMITED)
+    private val hubEventQueue = Channel<JSONObject>(4096)
+    private val hubOverflowPending = AtomicInteger(0)
+    private val fifoOverflowDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "solbraid-event-fifo").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
+    /** 高吞吐流式数据通道（pty/output、tcp/data），采用有界通道防止长时间背压引发 OOM，同时与审批/控制事件严格隔离。 */
+    private val hubStreamChannel = Channel<JSONObject>(2048)
     private val pendingPtyFrames = AtomicInteger(0)
     private val hubStreamFlow = MutableSharedFlow<JSONObject>(extraBufferCapacity = 2048, onBufferOverflow = BufferOverflow.SUSPEND)
     val hubStreamEvents: SharedFlow<JSONObject> = hubStreamFlow.asSharedFlow()
@@ -107,9 +123,12 @@ class RuntimeClient(val app: Application) {
     val rootAccess: StateFlow<RootAccessResult?> = rootAccessFlow.asStateFlow()
     private val requestingRootFlow = MutableStateFlow(false)
     val requestingRoot: StateFlow<Boolean> = requestingRootFlow.asStateFlow()
+    private val keepAliveFlow = MutableStateFlow(KeepAliveDiagnostics())
+    val keepAlive: StateFlow<KeepAliveDiagnostics> = keepAliveFlow.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var inspectJob: Job? = null
+    private var keepAliveInspectJob: Job? = null
     private var probeJob: Job? = null
     private val rootCheckMutex = Mutex()
     @Volatile private var service: VmRuntimeService? = null
@@ -147,6 +166,16 @@ class RuntimeClient(val app: Application) {
                 hubStreamFlow.emit(packet)
             }
         }
+        scope.launch {
+            for (packet in hubEventQueue) {
+                hubEventFlow.emit(packet)
+            }
+        }
+        scope.launch {
+            for (event in engineEventQueue) {
+                eventFlow.emit(event)
+            }
+        }
     }
 
     fun bind() {
@@ -174,28 +203,37 @@ class RuntimeClient(val app: Application) {
             is VmRuntimeService.RuntimePacket.Engine -> {
                 val engId = packet.engineName
                 val data = packet.data
-                if (engId == "agent-hub") {
+                if (engId == "agent-hub" && data.optString("method") !in setOf("galiais/daemonRestarting", "galiais/daemonRecovered")) {
                     val method = data.optString("method")
                     if (method == "pty/output" || method == "tcp/data") {
                         if (method == "pty/output") {
-                            if (pendingPtyFrames.get() >= 2048) {
+                            if (pendingPtyFrames.get() >= 1024) {
                                 Log.w("GALIAIS", "终端输出突发过快，已丢弃一帧过载 PTY 数据以保护主通道")
                                 return
                             }
                             pendingPtyFrames.incrementAndGet()
+                            if (!hubStreamChannel.trySend(data).isSuccess) {
+                                pendingPtyFrames.decrementAndGet()
+                                Log.w("GALIAIS", "流通道已满，已丢弃过载 PTY 帧防止 OOM")
+                            }
+                        } else if (!hubStreamChannel.trySend(data).isSuccess) {
+                            scope.launch(fifoOverflowDispatcher) { hubStreamChannel.send(data) }
                         }
-                        hubStreamChannel.trySend(data)
                         return
                     }
-                    if (!hubEventFlow.tryEmit(data)) {
-                        Log.w("GALIAIS", "Agent Hub 事件队列短暂拥塞，改由异步协程排空以避免误杀运行环境")
-                        scope.launch { hubEventFlow.emit(data) }
+                    if (hubOverflowPending.get() == 0 && hubEventQueue.trySend(data).isSuccess) return
+                    hubOverflowPending.incrementAndGet()
+                    Log.w("GALIAIS", "Agent Hub 事件队列短暂拥塞，已切入有序 FIFO 排空通道")
+                    scope.launch(fifoOverflowDispatcher) {
+                        try { hubEventQueue.send(data) } finally { hubOverflowPending.decrementAndGet() }
                     }
                 } else {
                     val event = EngineEvent(EngineKind.of(engId), data)
-                    if (!eventFlow.tryEmit(event)) {
-                        Log.w("GALIAIS", "界面事件队列短暂拥塞，改由异步协程排空")
-                        scope.launch { eventFlow.emit(event) }
+                    if (engineOverflowPending.get() == 0 && engineEventQueue.trySend(event).isSuccess) return
+                    engineOverflowPending.incrementAndGet()
+                    Log.w("GALIAIS", "界面事件队列短暂拥塞，已切入有序 FIFO 排空通道")
+                    scope.launch(fifoOverflowDispatcher) {
+                        try { engineEventQueue.send(event) } finally { engineOverflowPending.decrementAndGet() }
                     }
                 }
             }
@@ -257,7 +295,7 @@ class RuntimeClient(val app: Application) {
         scope.launch {
             val linux = LinuxRuntime(app, chosenMode)
             val installed = linux.ready && linux.vmProvisioned
-            val detachedVm = installed && runCatching { android.system.Os.lstat(linux.daemonSocketFile.absolutePath); true }.getOrDefault(false)
+            val detachedVm = installed && linux.hasAnyMuxArtifacts()
             val autoStart = settingsState.autoStartRuntime
             if (installed && (autoStart || detachedVm) && runtime.state == "stopped") {
                 withContext(Dispatchers.Main) {
@@ -349,9 +387,62 @@ class RuntimeClient(val app: Application) {
 
     fun setActiveTurnRunning(active: Boolean) { service?.setActiveTurnRunning(active) }
 
+    /** 刷新双轨系统级保活实时遥测（Cgroup 逃逸、OOM 防护、内核守卫、电池豁免、Shizuku/幻影进程状态）。 */
+    fun refreshKeepAliveDiagnostics(modeOverride: String? = null) {
+        val targetMode = modeOverride ?: settingsState.effectiveRuntimeMode
+        val galiais = app as GaliaisApplication
+        keepAliveInspectJob?.cancel()
+        keepAliveInspectJob = scope.launch {
+            val diag = RuntimeKeepAliveManager.inspect(
+                context = app,
+                mode = targetMode,
+                rootAvailable = rootAvailableFlow.value == true,
+                shizuku = galiais.mobileUse.shizuku,
+                androidWakeLockHeld = service?.isAndroidWakeLockHeld == true,
+                wifiLockHeld = service?.isWifiLockHeld == true,
+            )
+            keepAliveFlow.value = diag
+        }
+    }
+
+    suspend fun applyRootSystemHardening(disablePhantomKiller: Boolean, startPowerGuard: Boolean): String =
+        withContext(Dispatchers.IO) {
+            val msg = RuntimeKeepAliveManager.applyRootSystemHardeningSync(app, disablePhantomKiller, startPowerGuard)
+            refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+            msg
+        }
+
+    suspend fun setRootPowerGuard(enabled: Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            val ok = RuntimeKeepAliveManager.setRootPowerGuardSync(app, enabled)
+            refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+            ok
+        }
+
+    suspend fun setPhantomKillerRoot(disableLimit: Boolean): String =
+        withContext(Dispatchers.IO) {
+            val msg = RuntimeKeepAliveManager.setPhantomKillerRootSync(app, disableLimit)
+            refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+            msg
+        }
+
+    suspend fun setRootBootScript(install: Boolean): String =
+        withContext(Dispatchers.IO) {
+            val msg = RuntimeKeepAliveManager.setRootBootScriptSync(app, install)
+            refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+            msg
+        }
+
+    suspend fun applyProotShizukuBoost(): String {
+        val galiais = app as GaliaisApplication
+        val msg = RuntimeKeepAliveManager.applyProotShizukuBoost(app, galiais.mobileUse.shizuku)
+        refreshKeepAliveDiagnostics(RUNTIME_MODE_PROOT)
+        return msg
+    }
+
     /** 单引擎进程级热重载（仅重启 codex 或 claude 守护通道，不中断本地终端 PTY、SSH、SFTP 与其它引擎）。 */
-    suspend fun reloadSingleEngine(channel: String): JSONObject = try {
-        connected().reloadSingleEngine(channel).await()
+    suspend fun reloadSingleEngine(channel: String, failRuntimeOnError: Boolean = true): JSONObject = try {
+        connected().reloadSingleEngine(channel, failRuntimeOnError).await()
     } catch (error: CliRpcException) {
         throw EngineException(error.code, error.message ?: "单引擎热重载失败")
     } catch (error: java.util.concurrent.CompletionException) {
@@ -455,7 +546,12 @@ class RuntimeClient(val app: Application) {
             .putExtra(VmRuntimeService.EXTRA_RESTART_UPDATED_RUNTIME, restartUpdatedRuntime))
     }
     fun stop() {
-        app.startService(Intent(app, VmRuntimeService::class.java).setAction(VmRuntimeService.STOP))
+        if (VmRuntimeService.requestStopIfRunning()) return
+        runCatching {
+            app.startService(Intent(app, VmRuntimeService::class.java).setAction(VmRuntimeService.STOP))
+        }.onFailure {
+            Log.w("GALIAIS", "无法通过 startService 停止后台运行服务（可能未在运行或受后台限制）", it)
+        }
     }
 
     fun restart() = restart(modeOverride = null)

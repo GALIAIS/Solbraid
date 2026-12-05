@@ -23,7 +23,7 @@ function dimensions(cols, rows) {
 
 /** 轻量真 PTY 宿主脚本：通过 Linux 内核 pty.openpty() + TIOCSWINSZ 原生派发 SIGWINCH 给前台进程组，退出即发 SIGHUP 杜绝孤儿进程。 */
 const PYTHON_PTY_HELPER = `
-import fcntl, os, pty, select, signal, struct, sys, termios
+import fcntl, os, pty, select, signal, struct, sys, termios, time
 
 cols = int(sys.argv[1])
 rows = int(sys.argv[2])
@@ -60,36 +60,110 @@ except Exception:
     ctrl_fd = -1
 os.set_blocking(master, False)
 os.set_blocking(0, False)
+try:
+    os.set_blocking(1, False)
+except Exception:
+    pass
+sig_r, sig_w = os.pipe()
+os.set_blocking(sig_r, False)
+os.set_blocking(sig_w, False)
+try:
+    signal.set_wakeup_fd(sig_w, warn_on_full_buffer=False)
+except TypeError:
+    signal.set_wakeup_fd(sig_w)
+terminate_requested = False
+
+def _on_sigchld(signum, frame):
+    pass
+
+def _on_terminate(signum, frame):
+    global terminate_requested
+    terminate_requested = True
+
+signal.signal(signal.SIGCHLD, _on_sigchld)
+for _s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+    try:
+        signal.signal(_s, _on_terminate)
+    except Exception:
+        pass
+
 ctrl_buf = b""
 write_buf = bytearray()
+out_buf = bytearray()
 stdin_open = True
+stdout_open = True
+master_open = True
 exit_code = 0
 
-def drain_stdout(chunk):
-    view = memoryview(chunk)
-    written = 0
-    while written < len(chunk):
+def flush_out_buf_blocking(max_wait=0.5):
+    deadline = time.monotonic() + max_wait
+    while out_buf and stdout_open:
         try:
-            n = os.write(1, view[written:])
+            n = os.write(1, out_buf)
             if n <= 0:
                 break
-            written += n
+            del out_buf[:n]
         except BlockingIOError:
-            select.select([], [1], [], 0.05)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            select.select([], [1], [], min(0.05, remaining))
+        except OSError:
+            break
 
 while True:
-    rfds = [master]
+    if terminate_requested:
+        try:
+            os.killpg(pid, signal.SIGHUP)
+            os.killpg(pid, signal.SIGTERM)
+        except Exception:
+            pass
+        for _ in range(15):
+            try:
+                wpid, status = os.waitpid(pid, os.WNOHANG)
+                if wpid == pid:
+                    exit_code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+                    break
+            except ChildProcessError:
+                break
+            select.select([], [], [], 0.02)
+        else:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except Exception:
+                pass
+        break
+    rfds = [sig_r]
     wfds = []
+    if master_open and len(out_buf) < 262144:
+        rfds.append(master)
     if stdin_open and len(write_buf) < 65536:
         rfds.append(0)
     if ctrl_fd >= 0:
         rfds.append(ctrl_fd)
-    if write_buf:
+    if master_open and write_buf:
         wfds.append(master)
+    if out_buf and stdout_open:
+        wfds.append(1)
     try:
-        r, w, _ = select.select(rfds, wfds, [], 0.25)
+        r, w, _ = select.select(rfds, wfds, [], 60.0)
     except InterruptedError:
         continue
+    if sig_r in r:
+        try:
+            os.read(sig_r, 4096)
+        except OSError:
+            pass
+    if 1 in w and out_buf:
+        try:
+            n = os.write(1, out_buf)
+            if n > 0:
+                del out_buf[:n]
+        except BlockingIOError:
+            pass
+        except OSError:
+            out_buf.clear()
+            stdout_open = False
     if master in w and write_buf:
         try:
             n = os.write(master, write_buf)
@@ -104,12 +178,22 @@ while True:
         try:
             data = os.read(master, 32768)
             if not data:
-                break
-            drain_stdout(data)
+                master_open = False
+            if stdout_open:
+                out_buf.extend(data)
+                try:
+                    n = os.write(1, out_buf)
+                    if n > 0:
+                        del out_buf[:n]
+                except BlockingIOError:
+                    pass
+                except OSError:
+                    out_buf.clear()
+                    stdout_open = False
         except BlockingIOError:
             pass
         except OSError:
-            break
+            master_open = False
     if stdin_open and 0 in r:
         try:
             inp = os.read(0, 16384)
@@ -161,17 +245,33 @@ while True:
                     tail = os.read(master, 32768)
                     if not tail:
                         break
-                    drain_stdout(tail)
+                    out_buf.extend(tail)
                 except OSError:
                     break
             break
     except ChildProcessError:
         break
+# EOF 只表示 PTY 关闭；统一收集子进程状态并排空输出，不能把它当成成功退出。
 try:
-    os.close(master)
+    _, status = os.waitpid(pid, 0)
+    exit_code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+except ChildProcessError:
+    pass
+flush_out_buf_blocking(5.0)
+if out_buf and stdout_open:
+    os.write(2, b"Terminal output drain timed out; trailing output was not delivered.\\n")
+    if exit_code == 0:
+        exit_code = 74
+try:
+    signal.set_wakeup_fd(-1)
 except Exception:
     pass
-sys.exit(exit_code & 0xFF)
+for _fd in (master, sig_r, sig_w):
+    try:
+        os.close(_fd)
+    except Exception:
+        pass
+sys.exit((128 - exit_code) if exit_code < 0 else (exit_code & 0xFF))
 `.trim();
 
 function encodeFrame(type, payloadBuf) {
@@ -210,10 +310,13 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
   }
 
   const activeSockets = new Set();
+  let streamServerPromise = null;
 
   async function ensureStreamServer() {
     if (streamServer && streamPort > 0) return {streamPort, streamToken};
-    streamServer = net.createServer(socket => {
+    if (streamServerPromise) return await streamServerPromise;
+    streamServerPromise = (async () => {
+      const srv = net.createServer(socket => {
       if (activeSockets.size >= 32) {
         socket.destroy();
         return;
@@ -284,15 +387,22 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
         }
       });
     });
-    await new Promise((resolve, reject) => {
-      streamServer.once("error", reject);
-      streamServer.listen(0, "127.0.0.1", () => {
-        const addr = streamServer.address();
-        streamPort = addr && typeof addr === "object" ? addr.port : 0;
-        resolve();
+      await new Promise((resolve, reject) => {
+        srv.once("error", reject);
+        srv.listen(0, "127.0.0.1", () => {
+          const addr = srv.address();
+          streamServer = srv;
+          streamPort = addr && typeof addr === "object" ? addr.port : 0;
+          resolve();
+        });
       });
-    });
-    return {streamPort, streamToken};
+      return {streamPort, streamToken};
+    })();
+    try {
+      return await streamServerPromise;
+    } finally {
+      streamServerPromise = null;
+    }
   }
 
   const describe = entry => ({
@@ -370,6 +480,7 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
           cwd: target, env, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe"],
         });
         ctrlStream = child.stdio[3];
+        ctrlStream?.on("error", () => {});
       } else {
         const launch = "(/usr/bin/tty > " + quote(ttyFile) + " 2>/dev/null || true); (/usr/bin/stty cols " + cols + " rows " + rows + " 2>/dev/null || true); exec " + commandStr;
         child = spawn("/usr/bin/script", ["-q", "-e", "-f", "-c", launch, "/dev/null"], {
@@ -417,15 +528,20 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
           if (broadcastRaw(chunk)) {
             stream.pause();
             let resumed = false;
+            const watched = [];
             const resumeOnce = () => {
               if (resumed) return;
               resumed = true;
               clearTimeout(fallbackTimer);
+              for (const sock of watched) sock.off("drain", resumeOnce);
               stream.resume();
             };
             const fallbackTimer = setTimeout(resumeOnce, 120);
             for (const sock of entry.clients) {
-              if (!sock.destroyed && sock.writable) sock.once("drain", resumeOnce);
+              if (!sock.destroyed && sock.writable) {
+                watched.push(sock);
+                sock.once("drain", resumeOnce);
+              }
             }
           }
           return;
@@ -564,8 +680,15 @@ export function createTerminalHub({home, baseEnv, notify, prepareSshPtyLaunch, p
         await Promise.race([entry.closed, new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
       } finally { clearTimeout(timer); }
       if (entry.child.exitCode === null && entry.child.signalCode === null) {
-        try { process.kill(-entry.child.pid, "SIGKILL"); }
-        catch (error) { if (error.code !== "ESRCH") throw error; }
+        try {
+          if (entry.child?.pid) process.kill(-entry.child.pid, "SIGKILL");
+          else entry.child.kill("SIGKILL");
+        } catch (error) {
+          if (error?.code !== "ESRCH" && error?.code !== "EPERM") throw error;
+          if (error?.code === "EPERM") {
+            try { entry.child.kill("SIGKILL"); } catch {}
+          }
+        }
       }
       await entry.closed;
     }

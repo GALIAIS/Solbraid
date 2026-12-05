@@ -30,6 +30,8 @@ if ! test -f "$resources/lib/node_modules/npm/bin/npm-cli.js"; then
 fi
 printf '%s\n' '#!/bin/sh' 'exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/usr/lib/chatgpt/resources/lib/node_modules/npm/bin/npm-cli.js "$@"' > "$resources/npm"
 chmod 755 "$resources/npm"
+printf '%s\n' '#!/bin/sh' 'exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/android/solbraid-cli.mjs "$@"' > "$resources/solbraid"
+chmod 755 "$resources/solbraid"
 /system/bin/sh "$source/prepare-installer-tools.sh" "$root" "$nlib" "$source"
 
 echo "GALIAIS_PROGRESS 60 正在配置 Claude Code"

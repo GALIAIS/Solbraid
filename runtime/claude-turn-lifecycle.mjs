@@ -12,7 +12,11 @@ export async function interruptClaudeTurn(session, {closeSession, onClosed, ackn
   };
   let acknowledged = false;
   try {
-    acknowledged = await bounded(Promise.resolve().then(() => session.query.interrupt({cancelQueued: true})).then(() => true), acknowledgementMs);
+    if (session.query?.interrupt) {
+      acknowledged = await bounded(Promise.resolve().then(() => session.query.interrupt({cancelQueued: true})).then(() => true), acknowledgementMs);
+    } else if (session.remoteTransport?.interrupt) {
+      acknowledged = await bounded(Promise.resolve().then(() => session.remoteTransport.interrupt()).then(Boolean), acknowledgementMs);
+    }
   } catch { /* Closing the query below also handles a failed control channel. */ }
   if (acknowledged && stillRunning()) await bounded(finished, graceMs);
   if (stillRunning()) {

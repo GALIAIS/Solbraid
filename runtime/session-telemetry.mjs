@@ -201,6 +201,147 @@ async function getNodeSqliteDatabaseSync() {
   return cachedDatabaseSync;
 }
 
+export function decodeDurationMs(buf) {
+  if (!buf || !buf.length) return null;
+  const fields = decodeProtoFields(buf);
+  let seconds = 0n;
+  let nanos = 0n;
+  for (const f of fields) {
+    if (f.fieldNo === 1 && f.wireType === 0) seconds = BigInt.asIntN(64, f.value);
+    if (f.fieldNo === 2 && f.wireType === 0) nanos = BigInt.asIntN(32, f.value);
+  }
+  const ms = Number(seconds) * 1000 + Number(nanos) / 1e6;
+  return Number.isFinite(ms) && ms >= 0 ? ms : null;
+}
+
+export function decodeAgyGenerationProto(rawBuf) {
+  const buf = Buffer.isBuffer(rawBuf) ? rawBuf : Buffer.from(rawBuf || []);
+  if (!buf.length) return null;
+  let chatBuf = null;
+  let executionId = "";
+  let errorText = "";
+  const stepIndices = [];
+  for (const f of decodeProtoFields(buf)) {
+    if (f.fieldNo === 1 && f.wireType === 2) chatBuf = f.value;
+    else if (f.fieldNo === 2 && f.wireType === 0) stepIndices.push(Number(f.value));
+    else if (f.fieldNo === 2 && f.wireType === 2) {
+      let off = 0;
+      while (off < f.value.length) {
+        try {
+          const r = readVarint(f.value, off);
+          stepIndices.push(Number(r.value));
+          off = r.offset;
+        } catch { break; }
+      }
+    } else if (f.fieldNo === 4 && f.wireType === 2) executionId = tryUtf8(f.value) || "";
+    else if (f.fieldNo === 5 && f.wireType === 2) errorText = tryUtf8(f.value) || "";
+  }
+  if (!chatBuf) return null;
+
+  let usageBuf = null;
+  let startBuf = null;
+  let ttftMs = null;
+  let streamingMs = null;
+  let modelId = "";
+  let modelDisplay = "";
+  let requestId = "";
+  for (const cf of decodeProtoFields(chatBuf)) {
+    if (cf.fieldNo === 4 && cf.wireType === 2) usageBuf = cf.value;
+    else if (cf.fieldNo === 9 && cf.wireType === 2) startBuf = cf.value;
+    else if (cf.fieldNo === 11 && cf.wireType === 2) ttftMs = decodeDurationMs(cf.value);
+    else if (cf.fieldNo === 12 && cf.wireType === 2) streamingMs = decodeDurationMs(cf.value);
+    else if (cf.fieldNo === 19 && cf.wireType === 2) modelId = tryUtf8(cf.value) || "";
+    else if (cf.fieldNo === 21 && cf.wireType === 2) modelDisplay = tryUtf8(cf.value) || "";
+    else if (cf.fieldNo === 20 && cf.wireType === 2) {
+      let k = "", v = "";
+      for (const kv of decodeProtoFields(cf.value)) {
+        if (kv.fieldNo === 1 && kv.wireType === 2) k = tryUtf8(kv.value) || "";
+        else if (kv.fieldNo === 2 && kv.wireType === 2) v = tryUtf8(kv.value) || "";
+      }
+      if (k === "request_id" && v) requestId = v;
+    }
+  }
+  if (!usageBuf) return null;
+
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let thinkingTokens = 0;
+  let responseTokens = 0;
+  for (const uf of decodeProtoFields(usageBuf)) {
+    if (uf.fieldNo === 2 && uf.wireType === 0) inputTokens = Number(uf.value);
+    else if (uf.fieldNo === 3 && uf.wireType === 0) outputTokens = Number(uf.value);
+    else if (uf.fieldNo === 5 && uf.wireType === 0) cacheReadTokens = Number(uf.value);
+    else if (uf.fieldNo === 9 && uf.wireType === 0) thinkingTokens = Number(uf.value);
+    else if (uf.fieldNo === 10 && uf.wireType === 0) responseTokens = Number(uf.value);
+  }
+
+  let contextUsed = 0;
+  let contextWindow = 0;
+  if (startBuf) {
+    for (const sf of decodeProtoFields(startBuf)) {
+      if (sf.fieldNo === 10 && sf.wireType === 2) {
+        for (const cx of decodeProtoFields(sf.value)) {
+          if (cx.fieldNo === 1 && cx.wireType === 0) contextUsed = Number(cx.value);
+          else if (cx.fieldNo === 4 && cx.wireType === 0) contextWindow = Number(cx.value);
+        }
+      }
+    }
+  }
+
+  return {
+    executionId,
+    errorText,
+    stepIndices,
+    requestId,
+    model: modelId || modelDisplay || "",
+    modelDisplay: modelDisplay || modelId || "",
+    inputTokens: Math.max(0, inputTokens),
+    cacheReadTokens: Math.max(0, cacheReadTokens),
+    outputTokens: Math.max(0, outputTokens),
+    thinkingTokens: Math.max(0, thinkingTokens),
+    responseTokens: Math.max(0, responseTokens),
+    ttftMs: ttftMs != null ? Math.max(0, Math.round(ttftMs)) : 0,
+    streamingMs: streamingMs != null ? Math.max(0, Math.round(streamingMs)) : 0,
+    contextUsed: Math.max(0, contextUsed),
+    contextWindow: Math.max(0, contextWindow),
+  };
+}
+
+function decodeStepTimestampMs(rawBuf) {
+  if (!rawBuf || !rawBuf.length) return null;
+  let best = null;
+  for (const f of decodeProtoFields(Buffer.from(rawBuf))) {
+    // 8=completed, 7=finished, 6=viewable, 1=created, 32=started
+    if ((f.fieldNo === 8 || f.fieldNo === 7 || f.fieldNo === 6 || f.fieldNo === 1 || f.fieldNo === 32) && f.wireType === 2) {
+      const ts = decodeTimestampMs(f.value);
+      if (ts && (!best || f.fieldNo === 8 || f.fieldNo === 7)) best = ts;
+    }
+  }
+  return best;
+}
+
+const agyDbTelemetryCache = new Map();
+
+function readSqliteChangeStamp(filePath) {
+  let fd = -1;
+  try {
+    const s = fs.statSync(filePath);
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(100);
+    const n = fs.readSync(fd, buf, 0, 100, 0);
+    const chg = n >= 28 ? buf.readUInt32BE(24) : 0;
+    const pages = n >= 32 ? buf.readUInt32BE(28) : 0;
+    return `${s.mtimeMs}:${s.size}:${chg}:${pages}`;
+  } catch {
+    return "";
+  } finally {
+    if (fd >= 0) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
 export async function readAntigravitySessionTelemetry(sidOrOpts = {}, maybeOpts = {}) {
   const opts = typeof sidOrOpts === "string" ? {...maybeOpts, remoteSessionId: sidOrOpts} : (sidOrOpts || {});
   const home = opts.home || process.env.HOME || os.homedir();
@@ -220,44 +361,109 @@ export async function readAntigravitySessionTelemetry(sidOrOpts = {}, maybeOpts 
     );
   }
   const dbPath = dbCandidates.find(p => fs.existsSync(p));
-  const steps = [];
+  let steps = [];
   if (dbPath) {
-    const DatabaseSync = await getNodeSqliteDatabaseSync();
-    if (DatabaseSync) {
-      let db = null;
-      try {
-        db = new DatabaseSync(dbPath, {readOnly: true});
-        const row = db.prepare("SELECT value FROM state WHERE key = 'gen_metadata'").get();
-        if (row?.value) {
-          const decoded = decodeGenMetadataBlob(row.value);
-          for (let i = 0; i < decoded.length; i++) {
-            const r = decoded[i];
-            const uncachedIn = Math.max(0, Number(r.inputTokens || 0));
-            const cacheRead = Math.max(0, Number(r.cacheReadTokens || 0));
-            const outTok = Math.max(0, Number(r.outputTokens || 0));
-            const thinkingTok = Math.max(0, Number(r.thinkingTokens || 0));
-            const totalIn = uncachedIn + cacheRead;
-            const ctxUsed = totalIn + outTok;
-            steps.push({
-              stepIndex: i,
-              dedupeKey: `agy:${sid}:step:${i}:${r.startTimeMs || 0}:${totalIn}:${outTok}`,
-              t: r.endTimeMs || r.startTimeMs || Date.now(),
-              model: r.model || fallbackModel,
-              in: totalIn,
-              uncachedIn,
-              cacheRead,
-              cacheWrite: 0,
-              out: outTok,
-              reasoning: thinkingTok,
-              ms: Math.max(1, Number(r.durationMs || 1)),
-              ttftMs: Math.max(0, Number(r.ttftMs || 0)),
-              contextUsed: ctxUsed,
-              contextWindow: inferContextWindowForModel(r.model || fallbackModel, "antigravity"),
-            });
+    // 同时检查主库（含 SQLite Header 事务变更计数器 offset 24）与 WAL 文件时间戳/大小，同毫秒同页写入也能精准感知
+    const stamp = `${readSqliteChangeStamp(dbPath)}|${readSqliteChangeStamp(`${dbPath}-wal`)}`;
+    const cached = agyDbTelemetryCache.get(dbPath);
+    if (cached && cached.stamp === stamp) {
+      steps = cached.steps;
+    } else {
+      const DatabaseSync = await getNodeSqliteDatabaseSync();
+      if (DatabaseSync) {
+        let db = null;
+        try {
+          db = new DatabaseSync(dbPath, {readOnly: true});
+          try { db.exec("PRAGMA query_only=ON; PRAGMA busy_timeout=1000;"); } catch {}
+          const tableSet = new Set(
+            db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name),
+          );
+          if (tableSet.has("gen_metadata")) {
+            const stepTimes = new Map();
+            if (tableSet.has("steps")) {
+              for (const sRow of db.prepare("SELECT idx, metadata FROM steps ORDER BY idx").all()) {
+                if (!sRow?.metadata) continue;
+                const ts = decodeStepTimestampMs(sRow.metadata);
+                if (ts) stepTimes.set(Number(sRow.idx), ts);
+              }
+            }
+            const genRows = db.prepare("SELECT idx, data FROM gen_metadata ORDER BY idx").all();
+            for (const gRow of genRows) {
+              if (!gRow?.data) continue;
+              const g = decodeAgyGenerationProto(gRow.data);
+              if (!g) continue;
+              const totalIn = g.inputTokens + g.cacheReadTokens;
+              const outTok = g.outputTokens;
+              if (totalIn <= 0 && outTok <= 0) continue;
+              let stepTs = null;
+              for (const sIdx of g.stepIndices) {
+                const candidate = stepTimes.get(sIdx);
+                if (candidate && (!stepTs || candidate > stepTs)) stepTs = candidate;
+              }
+              const modelName = g.model || fallbackModel;
+              const ctxUsed = g.contextUsed > 0 ? g.contextUsed : (totalIn + outTok);
+              const ctxWin = g.contextWindow > 0 ? g.contextWindow : inferContextWindowForModel(modelName, "antigravity");
+              const durationMs = Math.max(1, g.ttftMs + g.streamingMs);
+              const dedupeKey = g.requestId
+                ? `agy:${sid}:req:${g.requestId}`
+                : `agy:${sid}:gen:${gRow.idx}:${totalIn}:${outTok}`;
+              steps.push({
+                stepIndex: Number(gRow.idx),
+                dedupeKey,
+                t: stepTs || Date.now(),
+                model: modelName,
+                in: totalIn,
+                uncachedIn: g.inputTokens,
+                cacheRead: g.cacheReadTokens,
+                cacheWrite: 0,
+                out: outTok,
+                reasoning: g.thinkingTokens,
+                ms: durationMs,
+                ttftMs: g.ttftMs,
+                genMs: g.streamingMs,
+                streamed: g.ttftMs > 0 || g.streamingMs > 0,
+                contextUsed: ctxUsed,
+                contextWindow: ctxWin,
+              });
+            }
+          } else if (tableSet.has("state")) {
+            const row = db.prepare("SELECT value FROM state WHERE key = 'gen_metadata'").get();
+            if (row?.value) {
+              const decoded = decodeGenMetadataBlob(row.value);
+              for (let i = 0; i < decoded.length; i++) {
+                const r = decoded[i];
+                const uncachedIn = Math.max(0, Number(r.inputTokens || 0));
+                const cacheRead = Math.max(0, Number(r.cacheReadTokens || 0));
+                const outTok = Math.max(0, Number(r.outputTokens || 0));
+                const thinkingTok = Math.max(0, Number(r.thinkingTokens || 0));
+                const totalIn = uncachedIn + cacheRead;
+                const ctxUsed = totalIn + outTok;
+                steps.push({
+                  stepIndex: i,
+                  dedupeKey: `agy:${sid}:step:${i}:${r.startTimeMs || 0}:${totalIn}:${outTok}`,
+                  t: r.endTimeMs || r.startTimeMs || Date.now(),
+                  model: r.model || fallbackModel,
+                  in: totalIn,
+                  uncachedIn,
+                  cacheRead,
+                  cacheWrite: 0,
+                  out: outTok,
+                  reasoning: thinkingTok,
+                  ms: Math.max(1, Number(r.durationMs || 1)),
+                  ttftMs: Math.max(0, Number(r.ttftMs || 0)),
+                  genMs: 0,
+                  streamed: Number(r.ttftMs || 0) > 0,
+                  contextUsed: ctxUsed,
+                  contextWindow: inferContextWindowForModel(r.model || fallbackModel, "antigravity"),
+                });
+              }
+            }
           }
+          agyDbTelemetryCache.set(dbPath, {stamp, steps});
+          if (agyDbTelemetryCache.size > 12) agyDbTelemetryCache.delete(agyDbTelemetryCache.keys().next().value);
+        } catch {} finally {
+          try { db?.close(); } catch {}
         }
-      } catch {} finally {
-        try { db?.close(); } catch {}
       }
     }
   }
@@ -325,6 +531,37 @@ async function findFileContainingName(rootDir, targetSubstr, maxDepth = 5) {
   return matches[0]?.path || null;
 }
 
+const telemetryFileCache = new Map(); // cacheKey -> {path, sig, fallbackModel, result}
+const TELEMETRY_CACHE_MAX = 64;
+
+function putTelemetryCache(key, entry) {
+  telemetryFileCache.delete(key);
+  telemetryFileCache.set(key, entry);
+  while (telemetryFileCache.size > TELEMETRY_CACHE_MAX) {
+    telemetryFileCache.delete(telemetryFileCache.keys().next().value);
+  }
+}
+
+async function resolveCachedSessionFile(cacheKey, rootDir, targetSubstr, maxDepth, fallbackModel) {
+  const cached = telemetryFileCache.get(cacheKey);
+  if (cached?.path) {
+    const st = await fsp.stat(cached.path).catch(() => null);
+    if (st && st.isFile()) {
+      const sig = `${st.ino}:${st.size}:${Math.trunc(st.mtimeMs)}`;
+      if (cached.sig === sig && cached.fallbackModel === fallbackModel) {
+        return {hit: true, result: cached.result, filePath: cached.path, sig};
+      }
+      return {hit: false, filePath: cached.path, sig};
+    }
+    telemetryFileCache.delete(cacheKey);
+  }
+  const found = await findFileContainingName(rootDir, targetSubstr, maxDepth);
+  if (!found) return {hit: false, filePath: null, sig: ""};
+  const st = await fsp.stat(found).catch(() => null);
+  const sig = st ? `${st.ino}:${st.size}:${Math.trunc(st.mtimeMs)}` : "";
+  return {hit: false, filePath: found, sig};
+}
+
 export async function readCodexSessionTelemetry(tidOrOpts = {}, maybeOpts = {}) {
   const opts = typeof tidOrOpts === "string" ? {...maybeOpts, threadId: tidOrOpts} : (tidOrOpts || {});
   const home = opts.home || process.env.HOME || os.homedir();
@@ -332,9 +569,14 @@ export async function readCodexSessionTelemetry(tidOrOpts = {}, maybeOpts = {}) 
   const tid = String(opts.threadId || opts.sessionId || "").trim();
   const codexHome = opts.home ? path.join(home, ".codex") : (process.env.CODEX_HOME || path.join(home, ".codex"));
   const sessionsDir = path.join(codexHome, "sessions");
+  const cacheKey = tid ? `codex:${sessionsDir}:${tid}` : "";
   let rolloutPath = null;
+  let fileSig = "";
   if (tid && /^[a-zA-Z0-9._-]{4,128}$/.test(tid) && fs.existsSync(sessionsDir)) {
-    rolloutPath = await findFileContainingName(sessionsDir, tid, 5);
+    const resolved = await resolveCachedSessionFile(cacheKey, sessionsDir, tid, 5, fallbackModel);
+    if (resolved.hit) return resolved.result;
+    rolloutPath = resolved.filePath;
+    fileSig = resolved.sig;
   }
   if (!rolloutPath) {
     return {
@@ -432,7 +674,7 @@ export async function readCodexSessionTelemetry(tidOrOpts = {}, maybeOpts = {}) 
     ? Math.max(0, Number(totalUsage.total_tokens ?? totalUsage.totalTokens ?? (prevTotalIn + prevTotalOut)))
     : ctxTotal;
 
-  return {
+  const codexResult = {
     agent: "codex",
     threadId: tid,
     model: detectedModel,
@@ -451,6 +693,10 @@ export async function readCodexSessionTelemetry(tidOrOpts = {}, maybeOpts = {}) 
     rateLimits: latestRateLimits,
     steps,
   };
+  if (cacheKey && rolloutPath && fileSig) {
+    putTelemetryCache(cacheKey, {path: rolloutPath, sig: fileSig, fallbackModel, result: codexResult});
+  }
+  return codexResult;
 }
 
 export async function readClaudeSessionTelemetry(sidOrOpts = {}, maybeOpts = {}) {
@@ -459,9 +705,14 @@ export async function readClaudeSessionTelemetry(sidOrOpts = {}, maybeOpts = {})
   const fallbackModel = opts.fallbackModel || opts.model || "claude";
   const sid = String(opts.sessionId || "").trim();
   const projectsDir = path.join(home, ".claude", "projects");
+  const cacheKey = sid ? `claude:${projectsDir}:${sid}` : "";
   let transcriptPath = null;
+  let fileSig = "";
   if (sid && /^[a-zA-Z0-9._-]{4,128}$/.test(sid) && fs.existsSync(projectsDir)) {
-    transcriptPath = await findFileContainingName(projectsDir, sid, 4);
+    const resolved = await resolveCachedSessionFile(cacheKey, projectsDir, sid, 4, fallbackModel);
+    if (resolved.hit) return resolved.result;
+    transcriptPath = resolved.filePath;
+    fileSig = resolved.sig;
   }
   if (!transcriptPath) {
     return {
@@ -571,7 +822,7 @@ export async function readClaudeSessionTelemetry(sidOrOpts = {}, maybeOpts = {})
 
   const totalInSum = steps.reduce((acc, s) => acc + s.in, 0);
   const totalOutSum = steps.reduce((acc, s) => acc + s.out, 0);
-  return {
+  const claudeResult = {
     agent: "claude",
     sessionId: sid,
     model: detectedModel,
@@ -589,6 +840,10 @@ export async function readClaudeSessionTelemetry(sidOrOpts = {}, maybeOpts = {})
     stepCount: steps.length,
     steps,
   };
+  if (cacheKey && transcriptPath && fileSig) {
+    putTelemetryCache(cacheKey, {path: transcriptPath, sig: fileSig, fallbackModel, result: claudeResult});
+  }
+  return claudeResult;
 }
 
 export async function reconcileSessionTelemetryToLedger({
@@ -599,6 +854,7 @@ export async function reconcileSessionTelemetryToLedger({
   remoteSessionId = "",
   localRecord = null,
   accountEmail = "",
+  replacesPrefix = "",
   recordUsageEvent = null,
 } = {}) {
   const cleanAgent = String(agentId || agent || "").trim().toLowerCase();
@@ -612,17 +868,20 @@ export async function reconcileSessionTelemetryToLedger({
   }
   if (!telemetry) return null;
 
+  let newlyRecorded = 0;
   if (typeof recordUsageEvent === "function" && Array.isArray(telemetry.steps) && telemetry.steps.length > 0 && !localRecord?.providerId) {
     const providerName = cleanAgent === "antigravity"
       ? "Google 官方"
       : cleanAgent === "codex"
         ? "OpenAI 官方"
         : "Anthropic 官方";
+    let pendingReplacePrefix = replacesPrefix ? String(replacesPrefix) : "";
     for (const st of telemetry.steps) {
       if ((st.in || 0) <= 0 && (st.out || 0) <= 0) continue;
-      await recordUsageEvent({
+      const res = await recordUsageEvent({
         t: st.t || Date.now(),
         dedupeKey: st.dedupeKey,
+        ...(pendingReplacePrefix ? {replacesPrefix: pendingReplacePrefix} : {}),
         agent: cleanAgent,
         providerId: `official_${cleanAgent}`,
         providerName,
@@ -636,7 +895,7 @@ export async function reconcileSessionTelemetryToLedger({
         ms: st.ms || 1,
         ttftMs: st.ttftMs || 0,
         genMs: st.genMs || 0,
-        streamed: Boolean(st.ttftMs > 0),
+        streamed: st.streamed !== undefined ? Boolean(st.streamed) : Boolean(st.ttftMs > 0 || st.genMs > 0),
         exact: true,
         contextUsed: st.contextUsed || (st.in + st.out),
         contextWindow: st.contextWindow || telemetry.contextWindow || 0,
@@ -646,11 +905,16 @@ export async function reconcileSessionTelemetryToLedger({
         source: "direct",
         accountEmail: accountEmail || "",
       });
+      if (res !== false && res?.skipped !== true) {
+        newlyRecorded++;
+        pendingReplacePrefix = "";
+      }
     }
   }
   return {
     ...telemetry,
     telemetry,
     reconciledSteps: Array.isArray(telemetry.steps) ? telemetry.steps.length : 0,
+    newlyRecorded,
   };
 }

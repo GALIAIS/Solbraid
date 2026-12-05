@@ -5,6 +5,13 @@ const net = require("node:net");
 const {spawn} = require("node:child_process");
 const session = require("./vm-session.cjs");
 const config = session.load(), base = session.directory;
+let bundledCodexVersion = "0.174.0";
+try {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "components.json"), "utf8"));
+  if (typeof manifest?.engines?.codex === "string" && manifest.engines.codex.trim()) {
+    bundledCodexVersion = manifest.engines.codex.trim();
+  }
+} catch {}
 const qmpPath = path.join(base, "qmp.sock");
 const daemonSockPath = path.join(base, "daemon.sock");
 const daemonPidPath = path.join(base, "daemon.pid");
@@ -133,7 +140,7 @@ function checkEngine() {
       checking = false;
       if (stopping) return;
       if (code !== 0) { shutdown("VM engine startup failed, SSH exit code " + code); return; }
-      if (version.trim() !== "codex-cli 0.171.0-alpha.13") { shutdown("VM engine version does not match the selected frontend"); return; }
+      if (version.trim() !== `codex-cli ${bundledCodexVersion}`) { shutdown("VM engine version does not match the selected frontend"); return; }
       ready = true;
       engineVersion = version.trim();
       output({kind: "vm-ready", engineVersion});

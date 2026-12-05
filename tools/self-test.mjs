@@ -64,6 +64,7 @@ import {testSuperAgentWorktrees} from "./test-super-agent-worktrees.mjs";
 import {testClaudeTurnLifecycle} from "./test-claude-turn-lifecycle.mjs";
 import {testToolDetails} from "./test-tool-details.mjs";
 import {testPlanProgress} from "./test-plan-progress.mjs";
+import {testDesktopParity} from "./test-desktop-parity.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
@@ -750,6 +751,7 @@ async function testDevToolsAndDelegateMcp() {
     });
   });
   await new Promise(r => delSrv.listen(pipePath, r));
+  if (process.platform !== "win32") fs.chmodSync(pipePath, 0o600);
 
   const mcp = spawn(process.execPath, [path.join(rootDir, "runtime", "delegate-mcp.mjs")], {
     env: {...process.env, GALIAIS_DELEGATE_SOCKET: pipePath, GALIAIS_DELEGATE_TOKEN: "tok123"},
@@ -770,8 +772,8 @@ async function testDevToolsAndDelegateMcp() {
 
   mcp.stdin.write(JSON.stringify({jsonrpc: "2.0", id: 1, method: "tools/list"}) + "\n");
   const listRes = await waitMcp(1);
-  assert.equal(listRes.result.tools.length, 2);
-  for (const tool of listRes.result.tools) {
+  assert.equal(listRes.result.tools.length, 6);
+  for (const tool of listRes.result.tools.filter(t => ["delegate_to_agent", "delegate_to_codex", "delegate_start"].includes(t.name))) {
     for (const field of ["description", "model", "effort", "resume_session_id"]) {
       assert.ok(tool.inputSchema.properties[field], `delegate-mcp tool ${tool.name} must expose ${field}`);
     }
@@ -1297,7 +1299,9 @@ async function testSelfEvolvingPluginPipeline() {
     const initResp = await rpc("initialize", {protocolVersion: "2025-06-18"});
     assert.equal(initResp.result.serverInfo.name, "solbraid-plugin-ctl");
     const listTools = await rpc("tools/list");
-    assert.equal(listTools.result.tools.length, 50);
+    assert.equal(listTools.result.tools.length, 52);
+    assert.ok(listTools.result.tools.some(t => t.name === "solbraid_host_health"));
+    assert.ok(listTools.result.tools.some(t => t.name === "solbraid_ctl"));
     assert.ok(listTools.result.tools.some(t => t.name === "solbraid_self_build"));
     assert.ok(listTools.result.tools.some(t => t.name === "solbraid_file_edit"));
     assert.ok(listTools.result.tools.some(t => t.name === "solbraid_mobile_screenshot"));
@@ -1502,27 +1506,46 @@ async function testSelfEvolvingPluginPipeline() {
     assert.equal(tOrig.data.result.title, "内置测试看板");
     assert.ok(tOrig.data.result.preview.includes("BUILTIN_SAMPLE_OVERVIEW"));
 
-    // 10. 验证 extension-sync 自动向三大引擎投影 solbraid_plugin_ctl MCP 与 solbraid-plugin-sdk Skill
+    // 10. 验证 extension-sync 默认 native 零内置 stdio MCP 模式 + 清理遗留 solbraid-delegation + 兼容模式投影与 Codex 超时加固
     const prevHome = process.env.HOME;
+    const prevMcpMode = process.env.SOLBRAID_BUILTIN_MCP_MODE;
     try {
       process.env.HOME = tmpHome;
-      // 模拟 Antigravity 首次运行时创建的 0 字节空 mcp_config.json，确保仍能正确投影
+      delete process.env.SOLBRAID_BUILTIN_MCP_MODE;
+      // 模拟 Antigravity 存在历史遗留的零工具 solbraid-delegation 与用户第三方 MCP
       fs.mkdirSync(path.join(tmpHome, ".gemini", "config"), {recursive: true});
-      fs.writeFileSync(path.join(tmpHome, ".gemini", "config", "mcp_config.json"), "", "utf8");
+      fs.writeFileSync(path.join(tmpHome, ".gemini", "config", "mcp_config.json"), JSON.stringify({
+        mcpServers: {"solbraid-delegation": {command: "node", args: ["delegate-mcp.mjs"]}},
+      }), "utf8");
       const extSyncMod = await import(`../runtime/extension-sync.mjs?test=${Date.now()}`);
-      await extSyncMod.syncExtensions({registry: {mcpServers: [], skills: [], instructions: [], subagents: [], hooks: [], plugins: []}, secrets: {}});
-      const codexToml = fs.readFileSync(path.join(tmpHome, ".codex", "config.toml"), "utf8");
-      assert.ok(codexToml.includes("solbraid_plugin_ctl"), "Codex config.toml must include solbraid_plugin_ctl");
-      assert.ok(codexToml.includes("plugin-mcp.mjs"), "Codex config.toml must reference plugin-mcp.mjs");
-      const geminiMcp = JSON.parse(fs.readFileSync(path.join(tmpHome, ".gemini", "config", "mcp_config.json"), "utf8"));
-      assert.ok(geminiMcp.mcpServers?.solbraid_plugin_ctl, "Antigravity mcp_config.json must include solbraid_plugin_ctl");
-      const claudeMcps = await extSyncMod.loadMcpServersForClaude();
-      assert.ok(claudeMcps.solbraid_plugin_ctl, "Claude MCP loader must include solbraid_plugin_ctl");
-      const acpMcps = await extSyncMod.loadMcpServersForAcp("antigravity", wsDir);
-      assert.ok(acpMcps.some(s => s.name === "solbraid_plugin_ctl"), "ACP MCP loader must include solbraid_plugin_ctl");
+      const sampleUserMcp = [{id: "custom_demo", name: "Demo", transport: "stdio", command: "echo", args: ["hi"], scope: "global", targets: ["all"], enabled: true}];
+      await extSyncMod.syncExtensions({registry: {mcpServers: sampleUserMcp, skills: [], instructions: [], subagents: [], hooks: [], plugins: []}, secrets: {}});
+      // 默认 native 模式：不注入内置 solbraid_plugin_ctl 子进程、清理 solbraid-delegation、为用户 MCP 写入 tool_timeout_sec、投影双内置 Skill
+      const codexNative = fs.readFileSync(path.join(tmpHome, ".codex", "config.toml"), "utf8");
+      assert.ok(!codexNative.includes("solbraid_plugin_ctl"), "native mode must NOT inject solbraid_plugin_ctl into Codex");
+      assert.ok(codexNative.includes("tool_timeout_sec = 600"), "Codex MCP config must include tool_timeout_sec");
+      assert.ok(codexNative.includes("startup_timeout_sec = 30"), "Codex MCP config must include startup_timeout_sec");
+      const geminiNative = JSON.parse(fs.readFileSync(path.join(tmpHome, ".gemini", "config", "mcp_config.json"), "utf8"));
+      assert.equal(geminiNative.mcpServers?.solbraid_plugin_ctl, undefined, "native mode must NOT inject solbraid_plugin_ctl into Antigravity");
+      assert.equal(geminiNative.mcpServers?.["solbraid-delegation"], undefined, "native mode must prune stale solbraid-delegation");
       assert.ok(fs.existsSync(path.join(tmpHome, ".galiais", "extensions", "builtin-skills", "plugin-sdk", "SKILL.md")));
+      assert.ok(fs.existsSync(path.join(tmpHome, ".galiais", "extensions", "builtin-skills", "native-ctl", "SKILL.md")));
+
+      // 切换 compat 兼容模式：向三大引擎投影重构后的 solbraid_plugin_ctl（Codex 含 900s 超时）
+      await extSyncMod.setBuiltinMcpMode("compat");
+      const codexToml = fs.readFileSync(path.join(tmpHome, ".codex", "config.toml"), "utf8");
+      assert.ok(codexToml.includes("solbraid_plugin_ctl"), "compat mode Codex config.toml must include solbraid_plugin_ctl");
+      assert.ok(codexToml.includes("tool_timeout_sec = 900"), "compat mode solbraid_plugin_ctl must use 900s timeout");
+      const geminiMcp = JSON.parse(fs.readFileSync(path.join(tmpHome, ".gemini", "config", "mcp_config.json"), "utf8"));
+      assert.ok(geminiMcp.mcpServers?.solbraid_plugin_ctl, "compat mode Antigravity mcp_config.json must include solbraid_plugin_ctl");
+      const claudeMcps = await extSyncMod.loadMcpServersForClaude();
+      assert.ok(claudeMcps.solbraid_plugin_ctl, "compat mode Claude MCP loader must include solbraid_plugin_ctl");
+      const acpMcps = await extSyncMod.loadMcpServersForAcp("antigravity", wsDir);
+      assert.ok(acpMcps.some(s => s.name === "solbraid_plugin_ctl"), "compat mode ACP MCP loader must include solbraid_plugin_ctl");
     } finally {
       process.env.HOME = prevHome;
+      if (prevMcpMode !== undefined) process.env.SOLBRAID_BUILTIN_MCP_MODE = prevMcpMode;
+      else delete process.env.SOLBRAID_BUILTIN_MCP_MODE;
     }
     await testRuntimeDeployment();
   } finally {
@@ -2662,7 +2685,19 @@ async function testClaudeFixesAndSelfBuildDefaultOff() {
   assert.ok(claudeHostSrc.includes("bundledCliInstallation"), "claude-host must fallback to bundled CLI/SDK");
   // 自定义服务商的环境隔离已抽到 cli-components.mjs，claude-host 与原生终端共用同一实现。
   assert.ok(claudeHostSrc.includes("applyClaudeProviderEnv(env, params, id)"), "claude-host must apply the shared provider environment");
-  const {applyClaudeProviderEnv} = await import(pathToFileURL(path.join(rootDir, "runtime", "cli-components.mjs")).href);
+  const cliComponentsSrc = fs.readFileSync(path.join(rootDir, "runtime", "cli-components.mjs"), "utf8");
+  assert.ok(
+    cliComponentsSrc.includes("compareCliVersions(active.version, fallback.version) <= 0"),
+    "cli-components must prefer bundled default when active.version <= bundled version (including equal)",
+  );
+  const {applyClaudeProviderEnv, resolveCliInstallation, bundledCliInstallation} = await import(pathToFileURL(path.join(rootDir, "runtime", "cli-components.mjs")).href);
+  for (const id of ["codex", "claude", "antigravity"]) {
+    const resolved = await resolveCliInstallation(id);
+    const bundledInfo = bundledCliInstallation(id);
+    if (resolved.version === bundledInfo.version) {
+      assert.equal(resolved.bundled, true, `${id} should default to bundled installation when version equals bundled (${bundledInfo.version})`);
+    }
+  }
   const customProviderEnv = {CLAUDE_CODE_OAUTH_TOKEN: "host-oauth"};
   applyClaudeProviderEnv(customProviderEnv, {customProvider: true}, "session");
   assert.ok(!("CLAUDE_CODE_OAUTH_TOKEN" in customProviderEnv), "claude-host must strip OAuth token for custom providers");
@@ -3433,7 +3468,7 @@ async function testMobileUseAndDualModeParity() {
     assert.ok(body.includes("GALIAIS_APP_FILES"), `${launcher} must honor GALIAIS_APP_FILES instead of hardcoding /data/user/0`);
   }
   const selfBuildSh = fs.readFileSync(path.join(rootDir, "runtime", "self-build-apk.sh"), "utf8");
-  assert.ok(selfBuildSh.includes("--self-build-apply"), "self-build-apk.sh must delegate apply through host installer bridge");
+  assert.ok(selfBuildSh.includes("solbraid-cli.mjs") && selfBuildSh.includes("self-build apply"), "self-build-apk.sh must delegate apply through native solbraid-cli host bridge");
 
   // 2. 端到端通过 plugin-mcp.mjs + startPluginControlServer 验证全部 9 个 Mobile-Use 工具（含多模态图片返回）
   const {PluginKernel, startPluginControlServer} = await import(pathToFileURL(path.join(rootDir, "runtime", "plugin-kernel.mjs")).href);
@@ -4788,6 +4823,287 @@ await testClaudeFixesAndSelfBuildDefaultOff();
 await testEditAndResendRuntimeContracts();
 await testThreeAgentProtocolParity();
 await testAccountPoolHiddenRouterAndSessionTelemetry();
+async function testLatestThreeAgentProtocolAdaptations() {
+  const {parseAntigravityUsageJson} = await import("../runtime/account-pool.mjs");
+  const {AcpDriver} = await import("../runtime/acp-driver.mjs");
+  const {estimateCostUsd} = await import("../runtime/usage-ledger.mjs");
+
+  // 1. agy 1.5.22+/1.5.24 command.data.groups[].buckets[] 实时额度解析
+  const sampleAgyJson = JSON.stringify({
+    conversation_id: "",
+    status: "SUCCESS",
+    response: "Gemini Models\tWeekly Limit Remaining\t88%\t2026-12-10T18:08:13Z\n",
+    command: {
+      name: "usage",
+      data: {
+        description: "Shared limits",
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              {id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 0.8849, reset_time: "2026-12-10T18:08:13Z"},
+              {id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 0.9279, reset_time: "2026-12-04T10:15:57Z"},
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              {id: "3p-weekly", name: "Weekly Limit Remaining", window: "weekly", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z"},
+              {id: "3p-5h", name: "Five Hour Limit Remaining", window: "5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z"},
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const parsed = parseAntigravityUsageJson(sampleAgyJson);
+  assert.ok(parsed, "parseAntigravityUsageJson should parse command.data.groups[].buckets[]");
+  assert.equal(parsed.windows.length, 4);
+  assert.equal(parsed.fiveHourUsedPercent, 7);
+  assert.equal(parsed.fiveHourResetAt, "2026-12-04T10:15:57Z");
+  assert.equal(parsed.weeklyUsedPercent, 12);
+  assert.equal(parsed.weeklyResetAt, "2026-12-10T18:08:13Z");
+  assert.equal(parsed.windows[0].usedPercentPrecise, 11.5);
+  assert.equal(parsed.windows[2].resetTime, null, "1970-01-01 epoch resetTime must normalize to null");
+
+  const tsvFallback = parseAntigravityUsageJson({
+    response: "Gemini Models\tFive Hour Limit Remaining\t80%\t2026-12-04T12:00:00Z\n",
+  });
+  assert.ok(tsvFallback && tsvFallback.windows.length === 1);
+  assert.equal(tsvFallback.fiveHourUsedPercent, 20);
+
+  // 2. AcpDriver 保留 JSON-RPC error.code (-32002) 及原生 session/fork
+  const drv = new AcpDriver({agentId: "antigravity", command: "true", args: [], cwd: "/tmp"});
+  let capturedErr = null;
+  await new Promise((resolve) => {
+    drv.pending.set(77, {
+      resolve: () => resolve(),
+      reject: (err) => { capturedErr = err; resolve(); },
+      timer: null,
+    });
+    drv.handleMessage({jsonrpc: "2.0", id: 77, error: {code: -32002, message: "session not found", data: {sessionId: "abc"}}});
+  });
+  assert.ok(capturedErr, "Expected rejected error from handleMessage");
+  assert.equal(capturedErr.code, -32002);
+  assert.deepEqual(capturedErr.data, {sessionId: "abc"});
+
+  drv.start = async () => {};
+  drv.agentCapabilities = {sessionCapabilities: {}};
+  assert.equal(await drv.forkSession("s1", "/tmp"), null, "forkSession should return null when unsupported");
+  let forkCall = null;
+  drv.agentCapabilities = {sessionCapabilities: {fork: {}, additionalDirectories: true}};
+  drv.request = async (method, params) => { forkCall = {method, params}; return {sessionId: "forked-s2"}; };
+  const forkRes = await drv.forkSession("s1", "/tmp", [{name: "m"}], ["/extra"]);
+  assert.equal(forkRes.sessionId, "forked-s2");
+  assert.equal(forkCall.method, "session/fork");
+  assert.equal(forkCall.params.sessionId, "s1");
+  assert.deepEqual(forkCall.params.additionalDirectories, ["/extra"]);
+
+  // 3. usage-ledger 1h 提示缓存写入单价按 2.0x 核算（不与 5m 1.25x 重复计费）
+  const cost5m = estimateCostUsd("claude-sonnet-4-6", {in: 1_000_000, out: 0, cacheRead: 0, cacheWrite: 1_000_000}, 1.0, "payg");
+  const cost1h = estimateCostUsd("claude-sonnet-4-6", {in: 1_000_000, out: 0, cacheRead: 0, cacheWrite: 1_000_000, cacheWrite1h: 1_000_000}, 1.0, "payg");
+  assert.equal(cost5m, 3.75);
+  assert.equal(cost1h, 6.0);
+
+  // 4. runtime/components.json 三 Agent 默认版本同步检查
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("runtime/components.json"), "utf8"));
+  assert.equal(manifest.engines.codex, "0.174.0");
+  assert.equal(manifest.engines.claude, "2.1.336");
+  assert.equal(manifest.sdk.version, "0.3.336");
+  assert.equal(manifest.sdk.archive, "claude-agent-sdk-0.3.336.tgz");
+  assert.equal(manifest.engines.antigravity, "1.5.24");
+}
+
+async function testLiveUsageAndTelemetryRealtime() {
+  const {DatabaseSync} = await import("node:sqlite");
+  const {readAntigravitySessionTelemetry, reconcileSessionTelemetryToLedger} = await import("../runtime/session-telemetry.mjs");
+
+  const encVarint = (n) => {
+    let v = BigInt(n);
+    const out = [];
+    while (v >= 0x80n) { out.push(Number((v & 0x7fn) | 0x80n)); v >>= 7n; }
+    out.push(Number(v));
+    return Buffer.from(out);
+  };
+  const fieldVarint = (num, val) => Buffer.concat([encVarint((num << 3) | 0), encVarint(val)]);
+  const fieldBytes = (num, buf) => Buffer.concat([encVarint((num << 3) | 2), encVarint(buf.length), buf]);
+  const fieldStr = (num, str) => fieldBytes(num, Buffer.from(str, "utf8"));
+  const encDuration = (sec, nanos) => Buffer.concat([fieldVarint(1, sec), fieldVarint(2, nanos)]);
+
+  const buildGenBlob = ({stepIdx, input, cacheRead, output, thinking, resp, ctxUsed, ctxMax, ttftSec, streamSec, model, reqId}) => {
+    const usage = Buffer.concat([
+      fieldVarint(2, input),
+      fieldVarint(3, output),
+      fieldVarint(5, cacheRead),
+      fieldVarint(9, thinking),
+      fieldVarint(10, resp),
+    ]);
+    const ctx = Buffer.concat([fieldVarint(1, ctxUsed), fieldVarint(4, ctxMax)]);
+    const start = fieldBytes(10, ctx);
+    const kv = Buffer.concat([fieldStr(1, "request_id"), fieldStr(2, reqId)]);
+    const chat = Buffer.concat([
+      fieldBytes(4, usage),
+      fieldBytes(9, start),
+      fieldBytes(11, encDuration(ttftSec, 500_000_000)),
+      fieldBytes(12, encDuration(streamSec, 250_000_000)),
+      fieldStr(19, model),
+      fieldBytes(20, kv),
+    ]);
+    return Buffer.concat([fieldBytes(1, chat), fieldVarint(2, stepIdx)]);
+  };
+
+  // 1. Real agy SQLite gen_metadata + steps table mid-turn incremental decode
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "solbraid-live-usage-"));
+  try {
+    const convDir = path.join(tmpHome, ".gemini", "antigravity-cli", "conversations");
+    fs.mkdirSync(convDir, {recursive: true});
+    const sid = "live-agy-sess-001";
+    const dbPath = path.join(convDir, `${sid}.db`);
+    const db = new DatabaseSync(dbPath);
+    db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB, size INTEGER NOT NULL DEFAULT 0)");
+    db.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB)");
+    const ts1 = 1796366000;
+    const stepMeta1 = fieldBytes(8, encDuration(ts1, 0));
+    db.prepare("INSERT INTO steps (idx, metadata) VALUES (?, ?)").run(1, stepMeta1);
+    const blob1 = buildGenBlob({
+      stepIdx: 1, input: 1200, cacheRead: 18800, output: 350, thinking: 100, resp: 250,
+      ctxUsed: 20350, ctxMax: 512000, ttftSec: 2, streamSec: 1, model: "gemini-4-neon", reqId: "req-step-1",
+    });
+    db.prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)").run(0, blob1, blob1.length);
+
+    const t1 = await readAntigravitySessionTelemetry({home: tmpHome, remoteSessionId: sid});
+    assert.equal(t1.stepCount, 1);
+    assert.equal(t1.contextUsed, 20350);
+    assert.equal(t1.contextWindow, 512000);
+    assert.equal(t1.steps[0].in, 20000);
+    assert.equal(t1.steps[0].cacheRead, 18800);
+    assert.equal(t1.steps[0].out, 350);
+    assert.equal(t1.steps[0].reasoning, 100);
+    assert.equal(t1.steps[0].ttftMs, 2500);
+    assert.equal(t1.steps[0].genMs, 1250);
+    assert.equal(t1.steps[0].ms, 3750);
+    assert.equal(t1.steps[0].t, ts1 * 1000);
+    assert.equal(t1.steps[0].dedupeKey, `agy:${sid}:req:req-step-1`);
+
+    // Simulate step 2 arriving mid-turn in SQLite -> cache invalidates and reconcile records only the new step
+    const recordedKeys = new Set();
+    const rec1 = await reconcileSessionTelemetryToLedger({
+      home: tmpHome, agentId: "antigravity", sessionId: "local-s1", remoteSessionId: sid,
+      recordUsageEvent: (ev) => {
+        if (recordedKeys.has(ev.dedupeKey)) return {skipped: true};
+        recordedKeys.add(ev.dedupeKey);
+        return {skipped: false};
+      },
+    });
+    assert.equal(rec1.newlyRecorded, 1);
+
+    const blob2 = buildGenBlob({
+      stepIdx: 2, input: 800, cacheRead: 20200, output: 420, thinking: 120, resp: 300,
+      ctxUsed: 21420, ctxMax: 512000, ttftSec: 1, streamSec: 2, model: "gemini-4-neon", reqId: "req-step-2",
+    });
+    db.prepare("INSERT INTO gen_metadata (idx, data, size) VALUES (?, ?, ?)").run(1, blob2, blob2.length);
+    db.close();
+
+    const rec2 = await reconcileSessionTelemetryToLedger({
+      home: tmpHome, agentId: "antigravity", sessionId: "local-s1", remoteSessionId: sid,
+      recordUsageEvent: (ev) => {
+        if (recordedKeys.has(ev.dedupeKey)) return {skipped: true};
+        recordedKeys.add(ev.dedupeKey);
+        return {skipped: false};
+      },
+    });
+    assert.equal(rec2.reconciledSteps, 2);
+    assert.equal(rec2.newlyRecorded, 1, "Only step 2 should be newly recorded on mid-turn update");
+
+    // 2. Subprocess test for usage-ledger incremental tail-read cache & replacesPrefix upgrade
+    const ledgerCheck = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", `
+        import assert from "node:assert/strict";
+        import fs from "node:fs";
+        import {recordUsageEvent, queryUsageSummary, clearUsageLedger, subscribeUsageUpdates, LEDGER_FILE} from "${path.resolve("runtime/usage-ledger.mjs")}";
+        let events = 0;
+        const unsub = subscribeUsageUpdates(() => { events++; });
+        await recordUsageEvent({
+          agent: "antigravity", providerId: "official_antigravity", providerName: "Google 官方",
+          model: "gemini-4-neon", in: 5000, out: 100, exact: false, ms: 900,
+          billingKind: "plan", sessionId: "s-live", source: "direct",
+          dedupeKey: "live:antigravity:s-live:t1:step:0",
+        });
+        assert.equal(events, 1);
+        const s1 = await queryUsageSummary({view: "requests", period: "7d"});
+        assert.equal(s1.totalMatched, 1);
+        assert.equal(s1.recent[0].exact, false);
+        // Exact step replaces provisional row with zero double-counting
+        await recordUsageEvent({
+          agent: "antigravity", providerId: "official_antigravity", providerName: "Google 官方",
+          model: "gemini-4-neon", in: 5200, out: 120, cacheRead: 4000, exact: true, ms: 950,
+          billingKind: "plan", sessionId: "s-live", source: "direct",
+          dedupeKey: "agy:s-live:req:exact-1", replacesPrefix: "live:antigravity:s-live:t1:",
+        });
+        const s2 = await queryUsageSummary({view: "requests", period: "7d"});
+        assert.equal(s2.totalMatched, 1, "Provisional row must be superseded without double-counting");
+        assert.equal(s2.recent[0].exact, true);
+        assert.equal(s2.recent[0].in, 5200);
+        // Cross-process append (simulating provider-gateway.mjs) picked up via incremental tail read
+        fs.appendFileSync(LEDGER_FILE, JSON.stringify({
+          t: Date.now(), agent: "codex", providerId: "p1", providerName: "Custom",
+          model: "gpt-5.4", in: 3000, inNormalized: true, out: 200, ms: 500, status: 200, source: "gateway", sessionId: "s-gw",
+        }) + "\\n");
+        const s3 = await queryUsageSummary({view: "requests", period: "7d"});
+        assert.equal(s3.totalMatched, 2, "Cross-process appended record must appear immediately");
+        await clearUsageLedger();
+        const s4 = await queryUsageSummary({view: "requests", period: "7d"});
+        assert.equal(s4.totalMatched, 0, "Clear ledger must reset incremental cache");
+        unsub();
+        console.log("LEDGER_REALTIME_OK");
+      `], {env: {...process.env, HOME: tmpHome}, stdio: ["ignore", "pipe", "pipe"]});
+      let out = "", err = "";
+      child.stdout.on("data", c => { out += c; });
+      child.stderr.on("data", c => { err += c; });
+      child.on("close", code => code === 0 ? resolve(out) : reject(new Error(err || `exit ${code}`)));
+    });
+    assert.ok(ledgerCheck.includes("LEDGER_REALTIME_OK"));
+  } finally {
+    fs.rmSync(tmpHome, {recursive: true, force: true});
+  }
+}
+
+async function testThreeAgentRetryAndThoughtAlignment() {
+  const {extractStepUpdateDelta, deduplicateTimelineThoughts, parseAgyInternalRetryLine} = await import("../runtime/acp-driver.mjs");
+
+  // 1. Antigravity stream-json step_update cumulative vs delta extraction (zero double-concatenation)
+  const emitted = new Map();
+  assert.equal(extractStepUpdateDelta(emitted, 1, "Part A ", null), "Part A ");
+  assert.equal(extractStepUpdateDelta(emitted, 1, "Part B.", null), "Part B.");
+  // Final DONE snapshot carries full cumulative thinking -> must emit empty string
+  assert.equal(extractStepUpdateDelta(emitted, 1, null, "Part A Part B."), "");
+  // Cumulative-only updates extract only the new suffix
+  assert.equal(extractStepUpdateDelta(emitted, 2, null, "Step 2 first"), "Step 2 first");
+  assert.equal(extractStepUpdateDelta(emitted, 2, null, "Step 2 first + second"), " + second");
+  assert.equal(extractStepUpdateDelta(emitted, 2, null, "Step 2 first"), "");
+
+  // 2. End-of-turn thought deduplication: exact duplicate & same-step truncated prefix superseded
+  const entries = [
+    {type: "thought", ref: {id: "t0", text: "Analyzing theme tokens and contrast ratios across light and dark modes"}},
+    {type: "thought", ref: {id: "t1", text: "Analyzing theme tokens and contrast ratios across light and dark modes before editing components."}},
+    {type: "thought", ref: {id: "t2", text: "Analyzing theme tokens and contrast ratios across light and dark modes before editing components."}},
+    {type: "tool", ref: {id: "tool-1", name: "edit_file"}},
+    {type: "thought", ref: {id: "t3", text: "Analyzing theme tokens and contrast ratios across light and dark modes before editing components and running tests."}},
+  ];
+  const deduped = deduplicateTimelineThoughts(entries);
+  assert.deepEqual(deduped.map(e => e.ref.id), ["t1", "tool-1", "t3"]);
+
+  // 3. Antigravity internal retry log line parsing
+  const parsed = parseAgyInternalRetryLine("I1204 07:40:36.370797 294 machine_generate.go:596] Run: attempt 1 failed (stream reading error: unexpected EOF), retrying in 500ms");
+  assert.equal(parsed?.attempt, 1);
+  assert.equal(parsed?.isStreamEof, true);
+  assert.equal(parsed?.retryIn, "500ms");
+}
+
+await testLatestThreeAgentProtocolAdaptations();
+await testLiveUsageAndTelemetryRealtime();
+await testThreeAgentRetryAndThoughtAlignment();
 const {testLongTurnLifecycle} = await import("./test-long-turn-lifecycle.mjs");
 await testLongTurnLifecycle();
+await testDesktopParity();
 console.log("ALL_SELF_TESTS_PASSED");

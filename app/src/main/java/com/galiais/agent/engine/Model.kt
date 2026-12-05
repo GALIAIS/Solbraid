@@ -1,10 +1,14 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONObject
 
+@androidx.compose.runtime.Immutable
 data class ConversationKey(val engine: EngineKind, val id: String) {
-    val route: String
-        get() = "${engine.id}/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}"
+    val route: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        "${engine.id}/${java.net.URLEncoder.encode(id, "UTF-8").replace("+", "%20")}"
+    }
 
     companion object {
         fun decodeRouteId(raw: String): String =
@@ -12,6 +16,7 @@ data class ConversationKey(val engine: EngineKind, val id: String) {
     }
 }
 
+@androidx.compose.runtime.Immutable
 data class ConversationSummary(
     val key: ConversationKey,
     val title: String,
@@ -27,8 +32,10 @@ data class ConversationSummary(
 
 enum class ItemStatus { RUNNING, COMPLETED, FAILED, DECLINED }
 
+@androidx.compose.runtime.Immutable
 data class FileDiff(val path: String, val kind: String, val diff: String)
 
+@androidx.compose.runtime.Immutable
 data class ImageAttachment(
     val id: String,
     val name: String,
@@ -37,8 +44,10 @@ data class ImageAttachment(
     val bytes: Int,
 )
 
+@androidx.compose.runtime.Immutable
 data class UnsentMessage(val id: String, val text: String, val attachments: List<ImageAttachment>)
 
+@androidx.compose.runtime.Immutable
 data class TokenUsage(
     val totalTokens: Long,
     val inputTokens: Long,
@@ -97,6 +106,7 @@ fun inferModelContextWindow(model: String?): Long? {
     }
 }
 
+@Immutable
 data class PlanStep(
     val step: String,
     val status: String,
@@ -106,9 +116,11 @@ data class PlanStep(
 )
 
 /** Final execution progress retained with its originating turn. */
+@Immutable
 data class ExecutionPlanOutput(val steps: List<PlanStep>, val explanation: String? = null)
 
 /** 步骤清单统计：将 completed 与 skipped 统一计为终态 settled，防止含跳过步骤时进度卡死。 */
+@Immutable
 data class PlanStepStats(
     val total: Int,
     val completed: Int,
@@ -174,6 +186,7 @@ fun extractPlanTitle(markdown: String, fallbackPath: String? = null): String {
     }
 }
 
+@Immutable
 data class SlashCommand(val name: String, val description: String, val localAction: String? = null)
 
 data class McpServerSummary(
@@ -186,6 +199,7 @@ data class McpServerSummary(
     val enabled: Boolean = status != "disabled",
 )
 
+@Immutable
 data class SkillSummary(
     val name: String,
     val description: String,
@@ -193,6 +207,7 @@ data class SkillSummary(
     val enabled: Boolean = true,
 )
 
+@Immutable
 data class ClaudeAgentSummary(val name: String, val description: String, val model: String? = null)
 
 data class ExperimentalFeatureItem(
@@ -203,13 +218,34 @@ data class ExperimentalFeatureItem(
     val stage: String = "",
 )
 
+@Immutable
 data class RateLimitSummary(
     val label: String,
     val usedPercent: Int,
     val resetsAt: String? = null,
-)
+    val usedPercentPrecise: Double? = null,
+) {
+    fun formattedPercent(): String {
+        val p = usedPercentPrecise
+        return if (p != null && !p.isNaN()) {
+            val clamped = p.coerceIn(0.0, 100.0)
+            val rounded = kotlin.math.round(clamped)
+            if (kotlin.math.abs(clamped - rounded) < 0.05) {
+                "${rounded.toInt()}%"
+            } else {
+                String.format(java.util.Locale.ROOT, "%.1f%%", clamped)
+            }
+        } else {
+            "${usedPercent.coerceIn(0, 100)}%"
+        }
+    }
+
+    fun progressFraction(): Float =
+        ((usedPercentPrecise ?: usedPercent.toDouble()) / 100.0).toFloat().coerceIn(0f, 1f)
+}
 
 /** 三端统一的 `/usage` 实时配额与会话用量报告。 */
+@Immutable
 data class EngineUsageReport(
     val engine: EngineKind,
     val planLabel: String? = null,
@@ -229,6 +265,7 @@ data class EngineUsageReport(
 )
 
 /** `/context` 单分类上下文占用条目。 */
+@Immutable
 data class ContextCategoryRow(
     val id: String,
     val name: String,
@@ -238,6 +275,7 @@ data class ContextCategoryRow(
 )
 
 /** `/context` 网格色块单元（对应 Claude Code 原生 `gridRows`）。 */
+@Immutable
 data class ContextGridCell(
     val categoryId: String,
     val colorHex: String? = null,
@@ -245,6 +283,7 @@ data class ContextGridCell(
 )
 
 /** 三端统一的 `/context` 上下文窗口精细拆解。 */
+@Immutable
 data class ContextUsageBreakdown(
     val engine: EngineKind,
     val model: String? = null,
@@ -265,9 +304,11 @@ data class GuardianDeniedAction(
     val summary: String,
     val riskLevel: String? = null,
     val rationale: String? = null,
+    val eventJson: String? = null,
 )
 
 /** 三端统一的 `/doctor` 运行环境与协议健康体检报告。 */
+@Immutable
 data class EngineDiagnosticsReport(
     val engine: EngineKind,
     val ok: Boolean,
@@ -286,6 +327,7 @@ data class QueuedSubmission(
 )
 
 /** Codex 后台终端 / Claude 后台任务统一模型。 */
+@Immutable
 data class BackgroundTaskEntry(
     val id: String,
     val label: String,
@@ -295,6 +337,7 @@ data class BackgroundTaskEntry(
 )
 
 /** Codex 协作模式选项（`collaborationMode/list`）。 */
+@Immutable
 data class CollaborationModeItem(
     val id: String,
     val name: String,
@@ -302,6 +345,7 @@ data class CollaborationModeItem(
 )
 
 /** Codex 长期记忆状态与内容（`memory/status` + `thread/memory/read`）。 */
+@Immutable
 data class MemoryStatusSummary(
     val ready: Boolean,
     val consolidatedThreads: Int = 0,
@@ -310,18 +354,32 @@ data class MemoryStatusSummary(
 )
 
 /** Codex 多账号会话摘要（`accountSession/list`）。 */
+@Immutable
 data class CodexAccountSessionItem(
     val id: String,
     val label: String,
     val email: String? = null,
     val active: Boolean = false,
+    val accountId: String? = null,
+    val workspaceName: String? = null,
 )
 
 /** Codex Hook / 原生插件摘要。 */
+@Immutable
 data class CodexHookSummary(val name: String, val event: String, val command: String = "", val enabled: Boolean = true)
-data class CodexPluginSummary(val id: String, val name: String, val description: String = "", val installed: Boolean = false, val version: String = "")
+data class CodexPluginSummary(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val installed: Boolean = false,
+    val version: String = "",
+    val pluginName: String = name,
+    val marketplacePath: String? = null,
+    val remoteMarketplaceName: String? = null,
+)
 
 /** Claude Code 会话内插件热重载结果（`reloadPlugins`）。 */
+@Immutable
 data class PluginReloadResult(
     val held: Boolean = false,
     val errorCount: Int = 0,
@@ -333,17 +391,20 @@ data class PluginReloadResult(
 )
 
 /** Claude Code 子代理独立消息记录（`listSubagents` / `getSubagentMessages`）。 */
+@Immutable
 data class SubagentMessageEntry(
     val role: String,
     val title: String,
     val body: String,
 )
 
+@Immutable
 data class FuzzyMatch(val path: String, val fileName: String)
 
 data class CommandResult(val exitCode: Int, val stdout: String, val stderr: String)
 
 /** Claude Code 文件检查点回滚结果（`session/rewindFiles`）。 */
+@Immutable
 data class RewindPreviewResult(
     val canRewind: Boolean,
     val error: String? = null,
@@ -353,6 +414,7 @@ data class RewindPreviewResult(
 )
 
 /** ACP 动态配置项（如 Antigravity 思考预算 / 推理强度 / 模式等）。 */
+@Immutable
 data class AcpConfigChoice(val value: String, val name: String)
 data class AcpConfigOption(
     val id: String,
@@ -363,12 +425,14 @@ data class AcpConfigOption(
 )
 
 /** Antigravity 原生插件与 Brain 产物记录。 */
+@Immutable
 data class AgyPluginSummary(
     val name: String,
     val enabled: Boolean = true,
     val description: String = "",
     val version: String = "",
 )
+@Immutable
 data class AgyArtifactEntry(
     val id: String,
     val name: String,
@@ -379,12 +443,14 @@ data class AgyArtifactEntry(
 )
 
 /** 离线 / Linux 原生 LaTeX 编译状态与结果。 */
+@Immutable
 data class LatexEngineStatus(
     val offlineEngine: String = "solbraid-latex-v1",
     val nativeAvailable: Boolean = false,
     val nativeEngine: String? = null,
     val nativePath: String? = null,
 )
+@Immutable
 data class LatexCompileResult(
     val ok: Boolean,
     val nativeAvailable: Boolean = false,
@@ -504,6 +570,7 @@ sealed interface TimelineItem {
     data class Notice(override val id: String, val text: String, val error: Boolean = false) : TimelineItem
 }
 
+@Immutable
 data class Question(
     val id: String,
     val header: String,
@@ -517,6 +584,7 @@ data class Question(
 )
 
 /** MCP / Claude / Codex / ACP 原生 Elicitation JSON Schema 表单字段。 */
+@Immutable
 data class ElicitationField(
     val name: String,
     val title: String,
@@ -631,15 +699,18 @@ fun parseElicitationSchema(raw: JSONObject): List<ElicitationField> {
     return fields
 }
 
+@Immutable
 data class PermissionOption(val id: String, val name: String, val kind: String)
 
 /** 等待用户处理的引擎请求。决定通过 [ConversationRepository.resolve] 回传给发起的引擎。 */
+@Immutable
 sealed interface PendingRequest {
     val engine: EngineKind
     val requestId: Any
     val conversation: ConversationKey?
     val title: String
 
+    @Immutable
     data class CommandApproval(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -656,6 +727,7 @@ sealed interface PendingRequest {
         override val title: String get() = actionSummary?.takeIf { it.isNotBlank() } ?: "执行命令"
     }
 
+    @Immutable
     data class FileApproval(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -667,6 +739,7 @@ sealed interface PendingRequest {
         override val title: String get() = if (changes.size > 1) "修改 ${changes.size} 个文件" else "修改文件"
     }
 
+    @Immutable
     data class ToolApproval(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -697,6 +770,7 @@ sealed interface PendingRequest {
             }
     }
 
+    @Immutable
     data class PermissionGrant(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -705,6 +779,7 @@ sealed interface PendingRequest {
         val permissions: JSONObject,
     ) : PendingRequest { override val title = "授予额外权限" }
 
+    @Immutable
     data class UserInput(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -715,6 +790,7 @@ sealed interface PendingRequest {
         val protocol: String = "",
     ) : PendingRequest { override val title = "需要你的选择" }
 
+    @Immutable
     data class Elicitation(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -729,6 +805,7 @@ sealed interface PendingRequest {
         override val title: String get() = serverName?.takeIf { it.isNotBlank() }?.let { "$it 请求输入" } ?: "需要补充信息"
     }
 
+    @Immutable
     data class Delegation(
         override val engine: EngineKind,
         override val requestId: Any,
@@ -750,12 +827,14 @@ sealed interface PendingRequest {
 }
 
 /** Codex v2 与 Claude SDK 的审批决策映射。 */
+@Immutable
 sealed interface Decision {
     /** 仅允许本次调用（Codex: accept / Claude: allow user_temporary）。 */
     data object Allow : Decision
     /** 本会话同类操作不再询问（Codex: acceptForSession / scope=session）。 */
     data object AllowForSession : Decision
     /** 用户在委派审批卡中指定/调整子代理目标引擎、服务商、模型与推理强度后放行。 */
+    @Immutable
     data class AllowDelegation(
         val target: EngineKind?,
         val providerId: String? = null,
@@ -765,6 +844,7 @@ sealed interface Decision {
         val saveAsSessionOverride: Boolean = false,
     ) : Decision
     /** 允许并应用引擎建议的规则（Codex: execpolicy/network / Claude: updatedPermissions）。 */
+    @Immutable
     data class AllowWithRule(
         val execPolicy: List<String>? = null,
         val networkHost: String? = null,
@@ -772,15 +852,18 @@ sealed interface Decision {
         val claudePermissionsJson: String? = null,
     ) : Decision
     /** 拒绝操作：[interrupt]=false 拒绝并让模型继续尝试；[interrupt]=true 拒绝并立即中断本轮。 */
+    @Immutable
     data class Deny(val reason: String = "用户拒绝", val interrupt: Boolean = false) : Decision
     data class Answers(val values: Map<String, List<String>>) : Decision
     /** 结构化 Elicitation Schema 表单提交（支持字符串、数值、布尔与枚举类型）。 */
+    @Immutable
     data class FormSubmit(val content: JSONObject) : Decision
 }
 
 internal const val INITIAL_HISTORY_TURNS = 5
 internal const val HISTORY_PAGE_TURNS = 25
 
+@Immutable
 data class ConversationHistoryPage(
     val items: List<TimelineItem>,
     val nextCursor: String?,
@@ -788,6 +871,7 @@ data class ConversationHistoryPage(
     val activeTurnId: String? = null,
 )
 
+@Immutable
 data class ConversationState(
     val summary: ConversationSummary,
     val items: List<TimelineItem> = emptyList(),
@@ -851,9 +935,12 @@ internal fun ConversationState.mergeHistoryItems(before: ConversationState?, pag
         (activeStart >= 0 && index >= activeStart) || old[item.id] !== item
     }.associateByTo(LinkedHashMap()) { it.id }
     if (changed.isEmpty()) return restored
-    return restored.map { changed.remove(it.id)?.preserveUserImages(it) ?: it } + changed.values
+    return deduplicateTurnReasoningAndReplies(
+        restored.map { changed.remove(it.id)?.preserveUserImages(it) ?: it } + changed.values,
+    )
 }
 
+@Immutable
 data class ModelOption(
     val id: String,
     val label: String,
@@ -869,6 +956,7 @@ data class ModelOption(
     val contextWindow: Long? = null,
 )
 
+@Immutable
 data class ServiceTierOption(val id: String, val name: String, val description: String = "")
 
 val REASONING_EFFORT_VALUES = listOf("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
@@ -882,6 +970,7 @@ fun ModelOption.reasoningEfforts(): List<String> = efforts.filterNot {
     }
 }
 
+@Immutable
 internal data class ConversationOptions(
     val model: String?, val effort: String?, val approvalPolicy: String?, val approvalsReviewer: String?,
     val reasoningSummary: String?, val permissionMode: String, val serviceTier: String?,

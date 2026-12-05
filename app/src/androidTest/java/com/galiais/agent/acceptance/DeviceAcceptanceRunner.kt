@@ -12,7 +12,9 @@ import java.net.URL
 
 class DeviceAcceptanceRunner : AndroidJUnitRunner() {
     // Tests drive the real adapters with protocol fixtures and must not boot a Linux runtime.
-    override fun callApplicationOnCreate(app: Application) = Unit
+    override fun callApplicationOnCreate(app: Application) {
+        if (InstrumentationRegistry.getArguments().getString("liveRuntime") == "true") super.callApplicationOnCreate(app)
+    }
 
     override fun finish(resultCode: Int, results: Bundle) {
         val report = JSONObject().put("resultCode", resultCode)

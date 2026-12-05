@@ -8,7 +8,7 @@ import {createInterface} from "node:readline";
 import {fileURLToPath} from "node:url";
 import {agyFailureMessage, agyToolDetails} from "../runtime/tool-details.mjs";
 import {agyModelOptions} from "../runtime/agent-model-options.mjs";
-import {AcpStreamStallError, computeStallTimeoutMs} from "../runtime/acp-driver.mjs";
+import {AcpStreamStallError, computeStallTimeoutMs, extractStepUpdateDelta, parseAgyInternalRetryLine} from "../runtime/acp-driver.mjs";
 import {parsePlanSteps} from "../runtime/plan-progress.mjs";
 
 export async function testStreamCompletion() {
@@ -26,6 +26,7 @@ export async function testStreamCompletion() {
     const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
       fs, path, process, HOME: home, spawn, createInterface,
       setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError, computeStallTimeoutMs,
+      extractStepUpdateDelta, parseAgyInternalRetryLine,
       agyFailureMessage, agyToolDetails, agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
       writeAgyCustomSettings: () => settingsGate,
     });
@@ -53,6 +54,18 @@ if (process.argv.includes("native-failed")) {
   emit({event: "result", result: {status: "ERROR", error: "Upstream nonstream response failed: ECONNRESET"}});
   process.stderr.write("AGY_ERROR: " + JSON.stringify({short_error: "fallback error", error_id: "id"}) + "\\n");
   process.exit(3);
+}
+if (process.argv.includes("retry-rollback")) {
+  emit({event: "step_update", step_update: {step_index: 1, step_type: "thinking", state: "RUNNING", thinking: "Partial thought"}});
+  emit({event: "step_update", step_update: {step_index: 1, step_type: "thinking", state: "DONE", thinking: "Partial thought"}});
+  emit({event: "step_update", step_update: {step_index: 2, step_type: "agent_response", state: "RUNNING", text_delta: "Aborted half reply"}});
+  emit({event: "step_update", step_update: {step_index: 2, step_type: "agent_response", state: "ERROR", error_message: "stream reading error: unexpected EOF"}});
+  process.stderr.write("I1204 07:40:36.370797 294 machine_generate.go:596] Run: attempt 1 failed (stream reading error: unexpected EOF), retrying in 4s\\n");
+  emit({event: "step_update", step_update: {step_index: 3, step_type: "thinking", state: "RUNNING", thinking_delta: "Clean "}});
+  emit({event: "step_update", step_update: {step_index: 3, step_type: "thinking", state: "DONE", thinking: "Clean retry thought"}});
+  emit({event: "step_update", step_update: {step_index: 4, step_type: "agent_response", state: "DONE", text_delta: "Clean final reply"}});
+  emit({event: "result", result: {response: "Clean final reply", status: "SUCCESS"}});
+  process.exit(0);
 }
 if (process.argv.includes("truncated")) process.exit(0);
 if (process.argv.includes("cancel")) {
@@ -91,6 +104,17 @@ emit({event: "result", result: {response: "Fallback response", status: "SUCCESS"
     assert.deepEqual(updates.map(update => update.sessionUpdate), [
       "agent_message_chunk", "agent_thought_complete", "agent_message_complete",
     ]);
+    const retryRawEvents = [];
+    driver.onEvent = ev => retryRawEvents.push(ev);
+    const retryRes = await driver.prompt("retry-rollback", "retry-rollback");
+    assert.equal(retryRes.text, "Clean final reply", "Aborted half reply must be rolled back from fullText");
+    assert.ok(retryRawEvents.some(e => e.kind === "agy-step-error"), "ERROR step_update must emit agy-step-error");
+    assert.ok(retryRawEvents.some(e => e.kind === "agy-internal-retry" && e.info?.attempt === 1), "stderr retry line must emit agy-internal-retry");
+    const retryThoughts = retryRawEvents
+      .filter(e => e.kind === "acp-update" && e.update?.sessionUpdate === "agent_thought_chunk")
+      .map(e => e.update.content.text);
+    assert.deepEqual(retryThoughts, ["Partial thought", "Clean ", "retry thought"], "Cumulative DONE thinking snapshot must emit only unsent suffix");
+    driver.onEvent = event => updates.push(event.update);
     await assert.rejects(driver.prompt("failed", "failed"), /fixture failure/);
     updates.length = 0;
     await assert.rejects(driver.prompt("native-failed", "native-failed"), /Upstream nonstream response failed: ECONNRESET/);

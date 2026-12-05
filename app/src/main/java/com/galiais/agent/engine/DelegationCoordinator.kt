@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -24,6 +26,7 @@ private const val MAX_DELEGATION_RESULT_CHARS = 60_000
 private val VALID_RESUME_SESSION_ID = Regex("^[a-zA-Z0-9._-]{1,128}$")
 private val ALLOWED_DELEGATION_EFFORTS = REASONING_EFFORT_VALUES.toSet()
 
+@Immutable
 internal data class DelegationLiveTelemetry(
     val toolCount: Int = 0,
     val fileEditCount: Int = 0,
@@ -32,6 +35,7 @@ internal data class DelegationLiveTelemetry(
 )
 
 /** 用户为单个会话或全局指定的子代理覆盖配置（全为空时表示默认继承父会话）。 */
+@Immutable
 data class DelegationOverride(
     val agentId: String? = null,
     /** null 表示遵循目标默认/继承；"" 表示强制官方内置服务商；非空表示 CustomProvider.id。 */
@@ -50,6 +54,7 @@ data class DelegationOverride(
 }
 
 /** 正在执行的子代理快照，供父会话顶部切换条、子会话返回条与子代理管理面板实时订阅。 */
+@Immutable
 data class ActiveDelegationInfo(
     val itemId: String,
     val parent: ConversationKey,
@@ -68,6 +73,7 @@ data class ActiveDelegationInfo(
     val awaitingApproval: Boolean = false,
 )
 
+@Immutable
 internal data class DelegationLaunchConfig(
     val target: EngineKind,
     /** null 表示由目标引擎按自身设置选服务商；"" 表示显式官方内置服务商；非空表示 CustomProvider.id。 */
@@ -85,6 +91,7 @@ internal data class DelegationLaunchConfig(
     val inheritConfiguration: Boolean = false,
 )
 
+@Immutable
 internal data class DelegationApprovalSnapshot(
     val from: EngineKind,
     val parent: ConversationState?,

@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import org.json.JSONObject
 
 /** 产物类型：统一支持 Claude `<antArtifact>`、Codex 规划可视化、Antigravity 产物与离线 LaTeX 文档。 */
@@ -35,6 +37,7 @@ enum class ArtifactKind(val wire: String, val label: String, val extension: Stri
     }
 }
 
+@Immutable
 data class ChatArtifact(
     val id: String,
     val identifier: String,
@@ -48,6 +51,7 @@ data class ChatArtifact(
 )
 
 /** 从单条助手 Markdown 文本拆分普通段落与 `<antArtifact>` 交互产物块（支持流式未闭合标签）。 */
+@Immutable
 sealed interface MessageSegment {
     data class Text(val markdown: String) : MessageSegment
     data class Artifact(val artifact: ChatArtifact) : MessageSegment
@@ -156,6 +160,7 @@ fun splitMessageSegments(sourceItemId: String, text: String, streaming: Boolean 
 private val LATEX_TITLE_RE = Regex("""\\title\{([^{}]{1,60})\}""")
 private val HTML_TITLE_RE = Regex("""<title>([^<]{1,60})</title>""", RegexOption.IGNORE_CASE)
 private val VISUAL_ARTIFACT_TOOLS = setOf("show_widget", "visualize", "render_artifact", "create_artifact")
+@Immutable
 private data class ArtifactCacheKey(val type: String, val id: String, val source: String)
 private val itemArtifactCache = LinkedHashMap<ArtifactCacheKey, List<ChatArtifact>>(256, 0.75f, true)
 private var itemArtifactCacheChars = 0L
@@ -305,6 +310,7 @@ fun extractArtifactsFromItems(items: List<TimelineItem>, checkCancelled: () -> U
     return result
 }
 
+@Immutable
 data class VisualArtifactTemplate(
     val id: String,
     val category: String,

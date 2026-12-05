@@ -1,5 +1,7 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import com.galiais.agent.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +41,7 @@ enum class TicketStage(val id: String, val label: String, val needsAttention: Bo
 }
 
 /** 单个并行 Worker 工单（支持独立 Git Worktree 隔离、按角色路由模型、Diff 统计与一键合并/丢弃）。 */
+@Immutable
 data class WorkTicket(
     val id: String,
     val title: String,
@@ -416,6 +419,7 @@ class SuperAgentCoordinator internal constructor(
         append(ticket.task)
     }
 
+    @Immutable
     private data class DiffSnapshot(val diff: String, val files: List<String>, val added: Int, val removed: Int, val warning: String?)
 
     private suspend fun captureDiff(ticket: WorkTicket): DiffSnapshot {

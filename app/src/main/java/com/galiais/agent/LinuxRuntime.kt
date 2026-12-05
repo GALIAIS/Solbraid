@@ -180,7 +180,7 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
 
     /** 无需提权即可安全扫描环境组件状态与真实已分配磁盘块大小（跳过符号链接与不可读目录）。 */
     fun inspect(): EnvironmentStatus {
-        val nlib = File(context.applicationInfo.nativeLibraryDir)
+        val nlib = RuntimeCheckpoint.activeNativeDirectory(context, mode)
         val chrootOk = File(root, ".galiais-ready").isFile
         val vmOk = vmProvisioned
         val sshOk = chrootOk && File(root, "etc/ssl/certs/ca-certificates.crt").isFile
@@ -632,7 +632,7 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
      */
     internal fun prepareProotPayloads(runtimeAssetsDir: File, control: RunControl) {
         if (!isProot || !ready) return
-        val nlib = File(context.applicationInfo.nativeLibraryDir)
+        val nlib = RuntimeCheckpoint.activeNativeDirectory(context, mode)
         val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull { it == "arm64-v8a" || it == "x86_64" } ?: "arm64-v8a"
 
         // 1. 安装器离线工具包（libpayload_tools.so，包含 bzcat/bzip2 -> bunzip2 等 POSIX 硬链接）

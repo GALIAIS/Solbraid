@@ -65,8 +65,8 @@ export async function resolveCliInstallation(id) {
     const active = await readJson(activeFile(id));
     if (!active) return fallback;
     if (!VERSION.test(active.version) || !RELEASE_DIR.test(active.release)) throw new Error("更新记录格式无效");
-    // 若 APK 升级携带了更高版本的内置 CLI，优先采用内置版本，避免静默降级到旧覆写
-    if (compareCliVersions(active.version, fallback.version) < 0) return fallback;
+    // 若 APK 升级已内置同版本或更高版本的 CLI，优先采用内置默认版本，避免停留在冗余旧覆写或误显示「恢复内置」
+    if (compareCliVersions(active.version, fallback.version) <= 0) return fallback;
     const directory = path.join(CLI_ROOT, id, "versions", active.release);
     const actual = await fs.realpath(directory);
     if (actual !== directory) throw new Error("更新目录不能是符号链接");
@@ -218,7 +218,11 @@ export function createCliUpdater({notify, getNetwork, baseEnv}) {
         if (!statuses.has(id)) publish(id, {currentVersion: current.version, installedVersion: current.version, bundled: current.bundled, canRestore: !current.bundled || Boolean(current.warning),
           latestVersion: null, phase: "idle", checkedAt: null, updateAvailable: false, pendingRestart: false, error: current.warning || null});
         if (current.warning) continue;
-        const active = await readJson(activeFile(id));
+        let active = await readJson(activeFile(id));
+        if (active && VERSION.test(active.version || "") && compareCliVersions(active.version, bundled(id).version) <= 0) {
+          await fs.rm(activeFile(id), {force: true}).catch(() => {});
+          active = null;
+        }
         const directory = path.join(CLI_ROOT, id, "versions");
         let entries;
         try { entries = await fs.readdir(directory, {withFileTypes: true}); }
