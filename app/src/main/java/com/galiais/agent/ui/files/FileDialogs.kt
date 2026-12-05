@@ -138,7 +138,7 @@ fun FilePropertiesSheet(
 
     val fmtTime = remember(node.lastModifiedMs) {
         if (node.lastModifiedMs <= 0L) "—"
-        else SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.CHINA).format(Date(node.lastModifiedMs))
+        else com.galiais.agent.ui.UiTimeFormat.formatFullDateTime(node.lastModifiedMs)
     }
 
     GaliaisSheet(onDismissRequest = { if (!busy) onDismiss() }) {
@@ -246,37 +246,52 @@ fun FilePropertiesSheet(
                         )
                     }
                     error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PrimaryPillButton("应用权限", enabled = !busy, onClick = {
-                            scope.launch {
-                                busy = true; error = null
-                                runCatching { fm.chmod(node.ref, octalString, recursive) }
-                                    .onSuccess { app.conversations.notify("已更新权限为 $octalString"); onChanged() }
-                                    .onFailure { error = it.message }
-                                busy = false
-                            }
-                        })
-                        if (ownerDraft.isNotBlank() && ownerDraft != "${node.owner}:${node.group}") {
-                            SecondaryPillButton("应用属主", enabled = !busy, onClick = {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryPillButton(
+                            text = "应用权限",
+                            enabled = !busy,
+                            onClick = {
                                 scope.launch {
                                     busy = true; error = null
-                                    runCatching { fm.chown(node.ref, ownerDraft, recursive) }
-                                        .onSuccess { app.conversations.notify("已修改属主为 $ownerDraft"); onChanged() }
+                                    runCatching { fm.chmod(node.ref, octalString, recursive) }
+                                        .onSuccess { app.conversations.notify("已更新权限为 $octalString"); onChanged() }
                                         .onFailure { error = it.message }
                                     busy = false
                                 }
-                            })
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (ownerDraft.isNotBlank() && ownerDraft != "${node.owner}:${node.group}") {
+                            SecondaryPillButton(
+                                text = "应用属主",
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true; error = null
+                                        runCatching { fm.chown(node.ref, ownerDraft, recursive) }
+                                            .onSuccess { app.conversations.notify("已修改属主为 $ownerDraft"); onChanged() }
+                                            .onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                         if (selinuxDraft.isNotBlank() && selinuxDraft != node.selinuxContext.orEmpty()) {
-                            SecondaryPillButton("应用 SELinux", enabled = !busy, onClick = {
-                                scope.launch {
-                                    busy = true; error = null
-                                    runCatching { fm.chcon(node.ref, selinuxDraft, recursive) }
-                                        .onSuccess { app.conversations.notify("已更新 SELinux 上下文"); onChanged() }
-                                        .onFailure { error = it.message }
-                                    busy = false
-                                }
-                            })
+                            SecondaryPillButton(
+                                text = "应用 SELinux",
+                                enabled = !busy,
+                                onClick = {
+                                    scope.launch {
+                                        busy = true; error = null
+                                        runCatching { fm.chcon(node.ref, selinuxDraft, recursive) }
+                                            .onSuccess { app.conversations.notify("已更新 SELinux 上下文"); onChanged() }
+                                            .onFailure { error = it.message }
+                                        busy = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -664,7 +679,8 @@ fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, o
             error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
             Surface(Modifier.fillMaxWidth().heightIn(max = 440.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), contentPadding = PaddingValues(10.dp)) {
-                    items(diffLines) { (prefix, line) ->
+                    items(diffLines.size, key = { it }, contentType = { "diff-line" }) { idx ->
+                        val (prefix, line) = diffLines[idx]
                         val c = when (prefix) { '+' -> G.diffAddedInk; '-' -> G.diffRemovedInk; else -> G.codeMuted }
                         val bg = when (prefix) { '+' -> G.diffAddedBg; '-' -> G.diffRemovedBg; else -> androidx.compose.ui.graphics.Color.Transparent }
                         CodeContent(AnnotatedString("$prefix $line", SpanStyle(color = c)), modifier = Modifier.background(bg), baseSize = 11f, contentPadding = 4.dp)
@@ -680,11 +696,11 @@ fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, o
 fun ExportFileSheet(
     app: GaliaisApplication,
     fileRef: FileRef,
+    actionScope: kotlinx.coroutines.CoroutineScope = app.conversations.scope,
     onSaveAsDocument: (FileRef) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val ext = fileRef.name.substringAfterLast('.', "").lowercase()
     val isImage = ext in setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif")
     val isVideo = ext in setOf("mp4", "mkv", "webm", "mov", "3gp")
@@ -702,7 +718,7 @@ fun ExportFileSheet(
                     subtitle = "保存到 Download/Solbraid",
                     onClick = {
                         onDismiss()
-                        scope.launch {
+                        actionScope.launch {
                             runCatching { app.fileManager.saveFileToDownloads(fileRef) }
                                 .onSuccess { app.conversations.notify("已保存到手机：$it") }
                                 .onFailure { app.conversations.notify("保存失败：${it.message}") }
@@ -717,7 +733,7 @@ fun ExportFileSheet(
                         subtitle = "${if (isVideo) "Movies" else "Pictures"}/Solbraid",
                         onClick = {
                             onDismiss()
-                            scope.launch {
+                            actionScope.launch {
                                 runCatching {
                                     val staged = app.fileManager.stageReadableFile(fileRef)
                                     withContext(Dispatchers.IO) { ExternalStorageBridge.saveToGallery(context, staged, fileRef.name, isVideo) }
@@ -742,7 +758,7 @@ fun ExportFileSheet(
                     subtitle = "发送到微信、邮件或其他应用",
                     onClick = {
                         onDismiss()
-                        scope.launch {
+                        actionScope.launch {
                             runCatching {
                                 val staged = app.fileManager.stageReadableFile(fileRef)
                                 ExternalStorageBridge.shareFile(context, staged, fileRef.name)
@@ -757,7 +773,7 @@ fun ExportFileSheet(
                     subtitle = "调起系统默认关联应用查看",
                     onClick = {
                         onDismiss()
-                        scope.launch {
+                        actionScope.launch {
                             runCatching {
                                 val staged = app.fileManager.stageReadableFile(fileRef)
                                 ExternalStorageBridge.openWithExternalApp(context, staged, fileRef.name)

@@ -628,7 +628,7 @@ fun TerminalSheet(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        items(sessions, key = { it.id }) { session ->
+                        items(sessions, key = { it.id }, contentType = { "term-tab" }) { session ->
                             val sStatus by session.status.collectAsState()
                             val dynTitle by session.dynamicTitle.collectAsState()
                             val active = session.id == focusedSession?.id

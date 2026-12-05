@@ -214,11 +214,13 @@ fun CrispCard(
         "filled", "grouped_expressive" -> {
             bg = g.surfaceFilled
             border = borderColor.takeIf { it != Color.Unspecified }
+                ?: if (!g.dark) g.border.copy(alpha = 0.44f) else g.border.copy(alpha = 0.28f)
             elevation = 0.dp
         }
         "elevated" -> {
             bg = g.surfaceElevated
-            border = borderColor.takeIf { it != Color.Unspecified } ?: if (g.dark) g.border.copy(alpha = 0.65f) else g.border.copy(alpha = 0.48f)
+            border = borderColor.takeIf { it != Color.Unspecified }
+                ?: if (g.dark) g.border.copy(alpha = 0.68f) else g.border.copy(alpha = 0.56f)
             elevation = if (g.dark) 2.dp else 3.dp
         }
         "glass_hairline" -> {
@@ -246,7 +248,7 @@ fun CrispCard(
             val cornerPx = if (radius != Dp.Unspecified) d.radius(radius) else d.cardRadius
             modifier
                 .fillMaxWidth()
-                .padding(end = 2.dp, bottom = 2.dp)
+                .padding(end = 2.5.dp, bottom = 2.5.dp)
                 .drawBehind {
                     val off = 2.5.dp.toPx()
                     val cr = CornerRadius(cornerPx.toPx(), cornerPx.toPx())
@@ -284,10 +286,18 @@ fun CrispCard(
             Modifier.combinedClickable(onClick = onClick ?: {}, onLongClick = onLongClick)
         } else Modifier
         val specularMod = if (topSpecular) {
-            val hi = if (g.dark) Color.White.copy(alpha = 0.15f) else Color.White.copy(alpha = 0.90f)
+            val hi = if (g.dark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.92f)
+            val sheen = if (g.dark) Color.White.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.28f)
             Modifier.drawWithContent {
                 drawContent()
-                val inset = size.width * 0.08f
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(sheen, Color.Transparent),
+                        startY = 0f,
+                        endY = (size.height * 0.28f).coerceAtLeast(1f),
+                    ),
+                )
+                val inset = size.width * 0.06f
                 drawLine(
                     brush = Brush.horizontalGradient(listOf(Color.Transparent, hi, Color.Transparent), startX = inset, endX = size.width - inset),
                     start = Offset(inset, 0.75.dp.toPx()),
@@ -514,14 +524,28 @@ fun TagPill(
 ) {
     val shape = D.chipShape
     val material = D.material
-    val base = modifier.clip(shape).background(bg)
-        .let { if (border != null) it.border(if (material) 1.dp else 0.75.dp, border, shape) else it }
+    val interactive = onClick != null
+    val resolvedBorder = border ?: when {
+        interactive && bg == G.accent -> null
+        interactive && bg == G.surfaceSubtle -> G.borderStrong.copy(alpha = 0.62f)
+        interactive -> fg.copy(alpha = 0.24f)
+        else -> null
+    }
+    val base = modifier
+        .let { if (interactive) it.defaultMinSize(minHeight = 30.dp) else it }
+        .clip(shape)
+        .background(bg)
+        .let { if (resolvedBorder != null) it.border(if (material) 0.9.dp else 0.75.dp, resolvedBorder, shape) else it }
         .let { if (onClick != null) it.clickable(role = Role.Button, onClick = onClick) else it }
-        .padding(horizontal = if (material) 12.dp else 10.dp, vertical = if (material) 6.dp else 5.dp)
+        .padding(
+            horizontal = if (interactive) (if (material) 11.dp else 10.dp) else (if (material) 9.5.dp else 8.5.dp),
+            vertical = if (interactive) 5.dp else 3.5.dp,
+        )
     Box(base, contentAlignment = Alignment.Center) {
         Text(
             text,
-            style = if (material) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (interactive) FontWeight.SemiBold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
             softWrap = false,
@@ -530,7 +554,7 @@ fun TagPill(
     }
 }
 
-/** 可选中的筛选胶囊：固定宽度不跳动，切换干脆无双项残影或误触涟漪。 */
+/** 可选中的筛选胶囊：固定比例不塌成圆球，切换顺滑无双项残影或误触涟漪。 */
 @Composable
 fun SelectableChip(
     text: String,
@@ -542,41 +566,45 @@ fun SelectableChip(
     warningAccent: Boolean = false,
 ) {
     val g = G
-    val fg = when {
+    val targetFg = when {
         D.material && selected -> g.onAccentContainer
         D.material -> g.inkMuted
         selected -> g.onAccent
         warningAccent -> g.warning
         else -> g.ink
     }
-    val bg = when {
+    val targetBg = when {
         D.material && selected -> g.accentContainer
         D.material -> Color.Transparent
         selected -> g.accent
         warningAccent -> g.warningTint
         else -> g.surfaceSubtle
     }
-    val borderColor = when {
+    val targetBorder = when {
         warningAccent && !selected -> g.warning.copy(alpha = 0.65f)
         selected && D.material -> g.accent.copy(alpha = 0.45f)
         selected -> g.accent
         D.material -> g.borderStrong
         else -> g.border
     }
+    val fg by animateColorAsState(targetFg, label = "chipFg")
+    val bg by animateColorAsState(targetBg, label = "chipBg")
+    val borderColor by animateColorAsState(targetBorder, label = "chipBorder")
     val shape = D.chipShape
     val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .defaultMinSize(minWidth = 44.dp, minHeight = 29.dp)
             .alpha(if (enabled) 1f else 0.55f)
             .clip(shape)
             .background(bg)
-            .border(if (D.material) 1.dp else 0.75.dp, borderColor, shape)
+            .border(if (D.material) 0.9.dp else 0.75.dp, borderColor, shape)
             .semantics {
                 this.selected = selected
                 if (!enabled) disabled()
             }
             .selectable(selected = selected, enabled = enabled, interactionSource = interaction, indication = null, role = role, onClick = onClick)
-            .padding(horizontal = if (D.material) 12.dp else 10.dp, vertical = if (D.material) 6.dp else 5.dp),
+            .padding(horizontal = if (D.material) 12.dp else 11.dp, vertical = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -592,10 +620,17 @@ fun SelectableChip(
 }
 
 @Composable
-fun PrimaryPillButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun PrimaryPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    solid: Boolean = false,
+) {
     val d = D
     val g = G
-    val tonal = d.buttonStyle == "tonal_soft"
+    val tonal = !solid && d.buttonStyle == "tonal_soft"
     val tactile = d.buttonStyle == "chamfer_tactile"
     val container = if (tonal) g.accentContainer else g.accent
     val content = if (tonal) g.onAccentContainer else g.onAccent
@@ -619,27 +654,53 @@ fun PrimaryPillButton(text: String, onClick: () -> Unit, modifier: Modifier = Mo
             disabledContentColor = g.inkSubtle,
         ),
         contentPadding = PaddingValues(horizontal = if (d.material) 18.dp else 16.dp, vertical = 8.dp),
-    ) { Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable
-fun SecondaryPillButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, danger: Boolean = false) {
+fun SecondaryPillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    danger: Boolean = false,
+    icon: ImageVector? = null,
+) {
     val d = D
     val g = G
     val tonal = d.buttonStyle == "tonal_soft"
     val tactile = d.buttonStyle == "chamfer_tactile"
+    val borderStrokeColor = when {
+        !enabled -> g.border.copy(alpha = 0.55f)
+        danger -> g.danger.copy(alpha = 0.52f)
+        else -> g.borderStrong
+    }
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier.defaultMinSize(minHeight = 42.dp),
         shape = d.buttonShape,
-        border = BorderStroke(if (tactile) 1.25.dp else 1.dp, if (danger) g.danger.copy(alpha = 0.5f) else g.borderStrong),
+        border = BorderStroke(if (tactile) 1.25.dp else 1.dp, borderStrokeColor),
         colors = ButtonDefaults.outlinedButtonColors(
             containerColor = if (tonal) (if (danger) g.dangerTint else g.surfaceSubtle) else Color.Transparent,
             contentColor = if (danger) g.danger else if (d.material) g.accent else g.ink,
+            disabledContainerColor = g.surfaceSubtle.copy(alpha = 0.42f),
+            disabledContentColor = g.inkSubtle,
         ),
-        contentPadding = PaddingValues(horizontal = if (d.material) 18.dp else 16.dp, vertical = 8.dp),
-    ) { Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+        contentPadding = PaddingValues(horizontal = if (d.material) 14.dp else 12.dp, vertical = 8.dp),
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable
@@ -691,14 +752,13 @@ fun <T> SegmentedPillBar(
 ) {
     if (options.isEmpty()) return
     val material = D.material
-    val outerRadius = if (material) D.radius(12.dp) else D.radius(12.dp)
-    val outer = RoundedCornerShape(outerRadius)
-    val inner = RoundedCornerShape((outerRadius - 3.dp).coerceAtLeast(2.dp))
+    val outer = D.segmentedShape
+    val inner = D.segmentedInnerShape
     val trackBg = if (material) G.surfaceFilled else G.surfaceSubtle
     val trackBorder = if (material) G.borderStrong.copy(alpha = 0.65f) else G.border
-    val activeBg = if (material) G.accentContainer else G.surface
+    val activeBg = if (material) G.accentContainer else G.surfaceElevated
     val activeFg = if (material) G.onAccentContainer else G.ink
-    val activeBorder = if (material) G.accent.copy(alpha = 0.32f) else G.border
+    val activeBorder = if (material) G.accent.copy(alpha = 0.34f) else G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.55f)
     val itemHeight = if (compact) 32.dp else 38.dp
     val gap = 3.dp
     val hPad = when {
@@ -729,16 +789,23 @@ fun <T> SegmentedPillBar(
             val count = options.size
             val slotWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
             if (selectedIndex >= 0) {
-                val indicatorOffset by animateDpAsState(
+                val indicatorOffsetState = animateDpAsState(
                     targetValue = (slotWidth + gap) * selectedIndex,
                     animationSpec = spring(dampingRatio = 0.9f, stiffness = 700f),
                     label = "segSlider",
                 )
                 Box(
                     modifier = Modifier
-                        .offset(x = indicatorOffset)
+                        .graphicsLayer { translationX = indicatorOffsetState.value.toPx() }
                         .width(slotWidth)
                         .height(itemHeight)
+                        .shadow(
+                            elevation = if (G.dark) 1.dp else 1.5.dp,
+                            shape = inner,
+                            clip = false,
+                            ambientColor = softShadowAmbient(G),
+                            spotColor = softShadowSpot(G),
+                        )
                         .clip(inner)
                         .background(activeBg)
                         .border(0.75.dp, activeBorder, inner),
@@ -837,13 +904,13 @@ fun <T> GaliaisScrollableTabBar(
         }
     }
     val material = D.material
-    val outer = if (material) D.buttonShape else D.shape(12.dp)
-    val inner = if (material) D.buttonShape else D.shape(9.dp)
+    val outer = D.segmentedShape
+    val inner = D.segmentedInnerShape
     val trackBg = if (material) G.surfaceFilled else G.surfaceSubtle
     val trackBorder = if (material) G.borderStrong.copy(alpha = 0.65f) else G.border
-    val activeBg = if (material) G.accentContainer else G.surface
+    val activeBg = if (material) G.accentContainer else G.surfaceElevated
     val activeFg = if (material) G.onAccentContainer else G.ink
-    val activeBorder = if (material) G.accent.copy(alpha = 0.32f) else G.border
+    val activeBorder = if (material) G.accent.copy(alpha = 0.34f) else G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.55f)
 
     LazyRow(
         state = listState,
@@ -857,7 +924,7 @@ fun <T> GaliaisScrollableTabBar(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        itemsIndexed(options, key = { idx, item -> "${item.first}-$idx" }) { _, (value, label) ->
+        itemsIndexed(options, key = { idx, item -> "${item.first}-$idx" }, contentType = { _, _ -> "tab" }) { _, (value, label) ->
             val active = value == selected
             val interaction = remember { MutableInteractionSource() }
             Box(
@@ -1542,8 +1609,10 @@ private fun InWindowAnchoredPopoverLayer(
     entry: InWindowPopoverEntry,
 ) {
     val density = LocalDensity.current
-    val gapPx = with(density) { 6.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
     val marginPx = with(density) { 12.dp.roundToPx() }
+    val rightSnapThresholdPx = with(density) { 76.dp.roundToPx() }
+    val scrimColor = Color.Black.copy(alpha = if (G.dark) 0.28f else 0.06f)
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val requestedMaxHeight = (entry.maxHeight ?: (screenHeight * 0.62f).coerceIn(180.dp, 460.dp)).coerceAtLeast(0.dp)
     val requestedMaxHeightPx = with(density) { requestedMaxHeight.roundToPx() }
@@ -1551,10 +1620,11 @@ private fun InWindowAnchoredPopoverLayer(
     val bottomInsetPx = maxOf(WindowInsets.safeDrawing.getBottom(density), WindowInsets.ime.getBottom(density))
 
     Box(Modifier.fillMaxSize()) {
-        // 透明点击屏障：拦截外部点击并立即收起浮层，既不透传误触底层按钮/消息，也不夺走输入框焦点（软键盘保持不关）。
+        // 轻透点击屏障：微弱压暗底层增强浮层分离感，同时拦截外部点击且不夺走输入框焦点（软键盘保持不关）。
         Box(
             Modifier
                 .fillMaxSize()
+                .background(scrimColor)
                 .pointerInput(entry.id) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -1618,7 +1688,14 @@ private fun InWindowAnchoredPopoverLayer(
             val placeable = measurables.first().measure(
                 constraints.copy(minWidth = 0, maxWidth = maxW, minHeight = 0, maxHeight = sideBudget),
             )
-            val desiredX = if (entry.alignEnd) anchorBounds.right - placeable.width else anchorBounds.left
+            val snapToRightEdge = entry.alignEnd &&
+                placeable.width >= (windowWidth * 0.65f).roundToInt() &&
+                (windowWidth - anchorBounds.right) <= rightSnapThresholdPx
+            val desiredX = when {
+                snapToRightEdge -> windowWidth - placeable.width - marginPx
+                entry.alignEnd -> anchorBounds.right - placeable.width
+                else -> anchorBounds.left
+            }
             val maxX = (windowWidth - placeable.width - marginPx).coerceAtLeast(marginPx)
             val x = desiredX.coerceIn(marginPx, maxX)
             val placement = popoverVerticalPlacement(
@@ -1690,7 +1767,7 @@ private fun GaliaisAnchoredPopoverSurface(
             .then(if (inPopupWindow) Modifier.padding(horizontal = 10.dp, vertical = 10.dp) else Modifier)
             .widthIn(min = minWidth, max = maxWidth)
             .shadow(
-                elevation = if (g.dark) 6.dp else 8.dp,
+                elevation = if (g.dark) 8.dp else 12.dp,
                 shape = d.popupShape,
                 clip = false,
                 ambientColor = softShadowAmbient(g),
@@ -1702,7 +1779,10 @@ private fun GaliaisAnchoredPopoverSurface(
         modifier = outerMod,
         shape = d.popupShape,
         color = popupBg,
-        border = BorderStroke(d.borderWidth, if (isHardware) g.borderStrong else g.border),
+        border = BorderStroke(
+            d.borderWidth,
+            if (isHardware) g.borderStrong else g.borderStrong.copy(alpha = if (g.dark) 0.72f else 0.58f),
+        ),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
     ) {
@@ -1873,16 +1953,19 @@ fun GaliaisMenuRow(
         !enabled -> g.inkSubtle
         tintOverride != Color.Unspecified -> tintOverride
         danger -> g.danger
-        selected -> g.accent
+        selected -> g.onAccentContainer
         else -> g.ink
     }
+    val selectedBg = g.accentContainer.copy(alpha = if (g.dark) 0.48f else 0.68f)
+    val selectedBorder = g.accent.copy(alpha = if (g.dark) 0.34f else 0.24f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(rowShape)
-            .background(if (selected) g.accentContainer.copy(alpha = if (g.dark) 0.42f else 0.55f) else Color.Transparent)
+            .background(if (selected) selectedBg else Color.Transparent)
+            .let { if (selected) it.border(0.75.dp, selectedBorder, rowShape) else it }
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 10.dp, vertical = 7.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
@@ -1907,7 +1990,7 @@ fun GaliaisMenuRow(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = g.inkMuted,
+                    color = if (selected) fg.copy(alpha = 0.74f) else g.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1916,7 +1999,7 @@ fun GaliaisMenuRow(
         if (trailing != null) {
             trailing()
         } else if (selected) {
-            Icon(GaliaisIcons.Check, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+            Icon(GaliaisIcons.Check, contentDescription = null, tint = if (tintOverride != Color.Unspecified) fg else g.accent, modifier = Modifier.size(15.dp))
         }
     }
 }

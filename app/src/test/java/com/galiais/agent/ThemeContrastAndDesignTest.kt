@@ -1,15 +1,19 @@
 package com.galiais.agent
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.dp
 import com.galiais.agent.engine.ThemeConfig
 import com.galiais.agent.engine.ThemePresetCatalog
 import com.galiais.agent.ui.ColorEngine
 import com.galiais.agent.ui.GaliaisColors
 import com.galiais.agent.ui.computePopoverSideBudget
+import com.galiais.agent.ui.designOf
 import com.galiais.agent.ui.galiaisColors
 import com.galiais.agent.ui.materialColors
+import com.galiais.agent.ui.parseHexColor
 import com.galiais.agent.ui.popoverVerticalPlacement
 import com.galiais.agent.ui.readableOn
 import kotlin.math.abs
@@ -210,6 +214,99 @@ class ThemeContrastAndDesignTest {
         val placement = popoverVerticalPlacement(anchorAboveIme, imeViewportHeight, budget, 460, true, 12, 6, 24)
         assertEquals(36, placement.y)
         assertTrue(placement.y + budget <= anchorAboveIme.top - 6)
+    }
+
+    @Test
+    fun designTokensSynchronizeSegmentedAndFloatingNavGeometry() {
+        val hardware = designOf(
+            ThemeConfig(cardStyle = "hardware_tactile", buttonStyle = "chamfer_tactile", corner = 0.4f),
+            dark = true,
+        )
+        assertEquals(6.dp, hardware.segmentedOuterRadius)
+        assertEquals(RoundedCornerShape(6.dp), hardware.segmentedShape)
+        assertEquals(RoundedCornerShape(3.dp), hardware.segmentedInnerShape)
+        assertEquals(RoundedCornerShape(8.dp), hardware.floatingNavShape)
+
+        val standardPill = designOf(
+            ThemeConfig(cardStyle = "glass_hairline", buttonStyle = "pill", corner = 1f),
+            dark = true,
+        )
+        assertEquals(14.dp, standardPill.segmentedOuterRadius)
+        assertEquals(RoundedCornerShape(999.dp), standardPill.floatingNavShape)
+
+        val sharpPill = designOf(
+            ThemeConfig(cardStyle = "outlined", buttonStyle = "pill", corner = 0.4f),
+            dark = false,
+        )
+        assertEquals(RoundedCornerShape((26f * 0.4f).dp), sharpPill.floatingNavShape)
+        assertTrue(sharpPill.segmentedOuterRadius < standardPill.segmentedOuterRadius)
+
+        val squircle = designOf(
+            ThemeConfig(cardStyle = "elevated", buttonStyle = "squircle", corner = 1f),
+            dark = false,
+        )
+        assertEquals(11.dp, squircle.segmentedOuterRadius)
+        assertEquals(RoundedCornerShape(8.dp), squircle.segmentedInnerShape)
+    }
+
+    @Test
+    fun harmoniousMixProducesCohesiveArchetypesAndAccessibleColors() {
+        var current = ThemeConfig(mode = "dark", fontScale = 1.1f, codeFontScale = 1.05f)
+        repeat(40) { idx ->
+            val mixed = ThemePresetCatalog.randomHarmoniousMix(current)
+            assertEquals("Preserves mode", current.mode, mixed.mode)
+            assertEquals("Preserves fontScale", current.fontScale, mixed.fontScale, 1e-4f)
+            assertEquals("Preserves codeFontScale", current.codeFontScale, mixed.codeFontScale, 1e-4f)
+            assertEquals("Mix stays sanitized", mixed, mixed.sanitized())
+            if (mixed.cardStyle == "hardware_tactile") {
+                assertEquals("hardware_slots", mixed.navBarStyle)
+                assertEquals("chamfer_tactile", mixed.buttonStyle)
+                assertEquals("mono_tech", mixed.typographyStyle)
+                assertTrue("Hardware archetype keeps sharp corners", mixed.corner <= 0.5f)
+            }
+            if (mixed.buttonStyle == "chamfer_tactile") {
+                assertEquals("Hardware buttons stay paired with hardware cards", "hardware_tactile", mixed.cardStyle)
+            }
+            for (dark in listOf(false, true)) {
+                val colors = galiaisColors(mixed, dark)
+                assertAccentContrast("mix#$idx dark=$dark", colors)
+                val accentBg = if (dark) colors.surface else colors.canvas
+                assertContrast("mix#$idx accent/bg dark=$dark", colors.accent, accentBg, 3.1)
+            }
+            current = mixed
+        }
+    }
+
+    @Test
+    fun extremeCustomHexAccentsStayReadableAcrossAllLightAndDarkBases() {
+        val extremeAccents = listOf(0xFFFEF08AL, 0xFFFFFFFFL, 0xFF0A0F2CL, 0xFF000000L, 0xFF00F5D4L, 0xFFFF4F1FL)
+        for (hex in extremeAccents) {
+            for (paper in ThemeConfig.PAPERS) {
+                val c = galiaisColors(ThemeConfig(accent = hex, paper = paper), dark = false)
+                assertAccentContrast("light/$paper/$hex", c)
+                assertContrast("light/$paper/$hex on canvas", c.accent, c.canvas, 3.1)
+            }
+            for (tone in ThemeConfig.DARK_TONES) {
+                val c = galiaisColors(ThemeConfig(accent = hex, darkTone = tone), dark = true)
+                assertAccentContrast("dark/$tone/$hex", c)
+                assertContrast("dark/$tone/$hex on surface", c.accent, c.surface, 3.1)
+            }
+        }
+        assertEquals(0xFF0F8A68L, parseHexColor("#0F8A68"))
+        assertEquals(0xFF6E7BF2L, parseHexColor("6e7bf2"))
+        assertEquals(null, parseHexColor("#12345"))
+    }
+
+    @Test
+    fun darkSurfaceTiersMaintainClearElevationSeparationIncludingAmoled() {
+        for (tone in ThemeConfig.DARK_TONES) {
+            val colors = galiaisColors(ThemeConfig(darkTone = tone), dark = true)
+            val canvasLum = ColorEngine.relativeLuminance(colors.canvas)
+            val surfaceLum = ColorEngine.relativeLuminance(colors.surface)
+            val elevatedLum = ColorEngine.relativeLuminance(colors.surfaceElevated)
+            assertTrue("$tone surface brighter than canvas", surfaceLum > canvasLum)
+            assertTrue("$tone elevated brighter than surface", elevatedLum > surfaceLum)
+        }
     }
 
     private fun assertNeutralContrast(name: String, colors: GaliaisColors) {

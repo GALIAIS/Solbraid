@@ -140,7 +140,7 @@ internal fun RunningDelegationDrawerCard(
                     color = G.inkSubtle,
                 )
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val childKey = run.child
                 if (!isCurrent) {
                     PrimaryPillButton(
@@ -151,6 +151,7 @@ internal fun RunningDelegationDrawerCard(
                         },
                         enabled = childKey != null,
                         onClick = { childKey?.let(onOpenChild) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 SecondaryPillButton("取消", danger = true, onClick = onCancel)

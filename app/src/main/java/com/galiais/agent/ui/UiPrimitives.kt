@@ -36,6 +36,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,12 +44,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 同步全屏 Dialog 独立窗口底色并去除默认暗色遮罩与切窗动画，消除打开/关闭全屏预览器与编辑器时的闪白/闪黑。 */
 @Composable
@@ -140,6 +146,7 @@ fun CompactActionButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     primary: Boolean = false,
+    tonal: Boolean = false,
     danger: Boolean = false,
 ) {
     val g = G
@@ -147,30 +154,33 @@ fun CompactActionButton(
         !enabled -> g.inkSubtle
         danger -> g.danger
         primary -> g.onAccent
+        tonal -> g.onAccentContainer
         else -> g.ink
     }
     val bg = when {
         !enabled -> g.surfaceSubtle.copy(alpha = 0.65f)
         danger -> g.dangerTint
         primary -> g.accent
+        tonal -> g.accentContainer
         else -> g.surfaceSubtle
     }
     val border = when {
         !enabled -> g.border.copy(alpha = 0.5f)
         danger -> g.danger.copy(alpha = 0.35f)
         primary -> null
+        tonal -> g.accent.copy(alpha = if (g.dark) 0.34f else 0.24f)
         else -> g.border
     }
     val shape = D.chipShape
     Row(
         modifier = modifier
-            .defaultMinSize(minHeight = 36.dp)
+            .defaultMinSize(minHeight = 34.dp)
             .alpha(if (enabled) 1f else 0.58f)
             .clip(shape)
             .background(bg)
             .let { if (border != null) it.border(0.75.dp, border, shape) else it }
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -275,8 +285,14 @@ fun GaliaisAlertDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     AlertDialog(
+        modifier = Modifier.border(
+            width = if (D.cardStyle == "hardware_tactile") 1.25.dp else 0.85.dp,
+            color = G.borderStrong.copy(alpha = if (G.dark) 0.78f else 0.42f),
+            shape = D.dialogShape,
+        ),
         onDismissRequest = onDismissRequest,
-        containerColor = G.surface,
+        containerColor = G.surfaceElevated,
+        tonalElevation = 0.dp,
         shape = D.dialogShape,
         title = { Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = if (danger) G.danger else G.ink) },
         text = {
@@ -319,8 +335,14 @@ fun GaliaisAlertDialog(
     text: @Composable () -> Unit,
 ) {
     AlertDialog(
+        modifier = Modifier.border(
+            width = if (D.cardStyle == "hardware_tactile") 1.25.dp else 0.85.dp,
+            color = G.borderStrong.copy(alpha = if (G.dark) 0.78f else 0.42f),
+            shape = D.dialogShape,
+        ),
         onDismissRequest = onDismissRequest,
-        containerColor = G.surface,
+        containerColor = G.surfaceElevated,
+        tonalElevation = 0.dp,
         shape = D.dialogShape,
         title = {
             Text(
@@ -370,7 +392,7 @@ fun GaliaisConfirmDialog(
     }
 }
 
-/** 统一空态占位卡片（居中图标 + 标题 + 说明 + 可选主操作）。 */
+/** 统一空态占位卡片（默认居中大卡，compact=true 为图标锚定的紧凑行内轻卡）。 */
 @Composable
 fun EmptyStateView(
     icon: ImageVector,
@@ -379,7 +401,34 @@ fun EmptyStateView(
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    compact: Boolean = false,
 ) {
+    if (compact) {
+        CrispCard(modifier = modifier, padding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier.size(36.dp).clip(D.shape(10.dp)).background(G.surfaceSubtle),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+                    if (description.isNotBlank()) {
+                        Text(description, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    }
+                }
+                if (!actionLabel.isNullOrBlank() && onAction != null) {
+                    CompactActionButton(text = actionLabel, tonal = true, onClick = onAction)
+                }
+            }
+        }
+        return
+    }
     CrispCard(modifier = modifier, padding = PaddingValues(horizontal = 20.dp, vertical = 28.dp)) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -400,6 +449,83 @@ fun EmptyStateView(
             }
         }
     }
+}
+
+/**
+ * 通用懒挂载保活标签宿主（支持一级底栏与任意二级分段子页）：
+ * - 每个 Tab 仅在首次访问时挂载，切换离开后保留组合槽位、LazyListState 与滚动位置，彻底消除 `Crossfade` 反复销毁/重建导致的卡顿；
+ * - Layout 仅测量并放置当前活跃 Tab，隐藏页零绘制、零触控拦截、零无障碍穿透。
+ */
+@Composable
+fun <T : Any> KeepAliveTabHost(
+    activeTab: T,
+    modifier: Modifier = Modifier,
+    validTabs: Set<T>? = null,
+    content: @Composable (T) -> Unit,
+) {
+    val visited = androidx.compose.runtime.remember { LinkedHashSet<T>() }
+    visited.add(activeTab)
+    if (validTabs != null) {
+        visited.retainAll(validTabs)
+    }
+    val orderedTabs = visited.toList()
+    val activeSlot = orderedTabs.indexOf(activeTab).coerceAtLeast(0)
+
+    Layout(
+        modifier = modifier,
+        content = {
+            orderedTabs.forEach { tabKey ->
+                key(tabKey) {
+                    Box(propagateMinConstraints = true) {
+                        content(tabKey)
+                    }
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val activeMeasurable = measurables.getOrNull(activeSlot)
+        val placeable = activeMeasurable?.measure(constraints)
+        val width = placeable?.width ?: constraints.minWidth
+        val height = placeable?.height ?: constraints.minHeight
+        layout(width, height) {
+            placeable?.placeRelative(0, 0)
+        }
+    }
+}
+
+/** 索引重载版保活标签宿主（用于一级底栏等按索引管理的动态槽位）。 */
+@Composable
+fun KeepAliveTabHost(
+    activeTab: Int,
+    tabCount: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable (Int) -> Unit,
+) {
+    val safeCount = tabCount.coerceAtLeast(1)
+    val safeActive = activeTab.coerceIn(0, safeCount - 1)
+    val valid = androidx.compose.runtime.remember(safeCount) { (0 until safeCount).toSet() }
+    KeepAliveTabHost(
+        activeTab = safeActive,
+        modifier = modifier,
+        validTabs = valid,
+        content = content,
+    )
+}
+
+/** 全站共享线程安全时间格式化池：彻底消除列表滚动/高频重组中反复分配 SimpleDateFormat 带来的 GC 抖动。 */
+object UiTimeFormat {
+    private val dateIso = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    private val monthDayTime = ThreadLocal.withInitial { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    private val monthDayTimeSec = ThreadLocal.withInitial { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+    private val timeSec = ThreadLocal.withInitial { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    private val fullDateTime = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+
+    fun formatDateIso(millis: Long): String = dateIso.get()!!.format(Date(millis))
+    fun parseDateIso(day: String): Date? = runCatching { dateIso.get()!!.parse(day) }.getOrNull()
+    fun formatMonthDayTime(millis: Long): String = monthDayTime.get()!!.format(Date(millis))
+    fun formatMonthDayTimeSec(millis: Long): String = monthDayTimeSec.get()!!.format(Date(millis))
+    fun formatTimeSec(millis: Long): String = timeSec.get()!!.format(Date(millis))
+    fun formatFullDateTime(millis: Long): String = fullDateTime.get()!!.format(Date(millis))
 }
 
 /** 全站统一下拉选择字段（替代 4 种风格分裂的选择框）。 */

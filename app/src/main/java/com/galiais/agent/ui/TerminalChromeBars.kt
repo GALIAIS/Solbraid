@@ -627,7 +627,7 @@ internal fun TerminalHistorySearchSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(results, key = { it.first }) { (cmd, hitIndices) ->
+                    items(results, key = { it.first }, contentType = { "history-cmd" }) { (cmd, hitIndices) ->
                         val hitSet = remember(hitIndices) { hitIndices.toHashSet() }
                         Row(
                             modifier = Modifier

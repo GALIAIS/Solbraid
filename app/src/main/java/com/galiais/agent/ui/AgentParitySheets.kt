@@ -155,14 +155,14 @@ fun EngineUsageSheet(
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                             Text(w.label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
                                             Text(
-                                                "${w.usedPercent}%",
+                                                w.formattedPercent(),
                                                 fontFamily = Mono,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = if (w.usedPercent >= 85) G.danger else G.accent,
                                             )
                                         }
-                                        GaliaisProgressBar(progress = (w.usedPercent / 100f).coerceIn(0f, 1f))
+                                        GaliaisProgressBar(progress = w.progressFraction())
                                         w.resetsAt?.let { rst ->
                                             Text("重置时间：$rst", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
                                         }
@@ -749,15 +749,15 @@ fun QueueAndTasksSheet(
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("前景任务转后台（Ctrl+B）", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("当 Bash 命令或子代理耗时较长时，可将其立即转入后台运行并继续对话，完成后会以 task_notification 回报。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("耗时较长的命令或子代理可转入后台运行，完成后自动回报。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         PrimaryPillButton(
-                            "将当前前景任务转入后台",
+                            "转入后台运行",
                             enabled = running,
                             onClick = {
                                 scope.launch {
                                     runCatching { app.conversations.claude.backgroundTasks(key) }
                                         .onSuccess { moved ->
-                                            app.conversations.notify(if (moved) "已将前景任务转入后台运行" else "当前没有可转入后台的阻塞前景任务")
+                                            app.conversations.notify(if (moved) "已转入后台运行" else "当前无运行中的前景任务")
                                         }
                                         .onFailure { app.conversations.notify("转入后台失败：${it.message}") }
                                 }
@@ -803,8 +803,8 @@ fun QueueAndTasksSheet(
                 }
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("按 Task ID 手动停止（兜底）", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        GaliaisTextField(value = stopTaskIdInput, onValueChange = { stopTaskIdInput = it }, placeholder = "输入 taskId（来自任务通知）")
+                        Text("按 Task ID 停止", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        GaliaisTextField(value = stopTaskIdInput, onValueChange = { stopTaskIdInput = it }, placeholder = "输入 taskId")
                         SecondaryPillButton(
                             "停止任务",
                             enabled = stopTaskIdInput.isNotBlank(),
@@ -1014,7 +1014,7 @@ fun SubagentsInspectorSheet(
                 GaliaisProgressBar(progress = null)
             } else if (selectedAgent == null) {
                 if (subagentIds.isEmpty()) {
-                    CrispCard { Text("当前会话尚未产生子代理（Subagent）执行记录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                    CrispCard { Text("当前会话暂无子代理执行记录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
                 } else {
                     ScrollableItems(subagentIds) { aid ->
                         Surface(
@@ -1159,7 +1159,6 @@ fun ClaudeSessionControlSheet(
                                     onClick = {
                                         scope.launch {
                                             runCatching { app.conversations.claude.setOutputStyle(key, st) }
-                                                .onSuccess { app.conversations.notify("输出风格已切换为 $st") }
                                                 .onFailure { app.conversations.notify("切换失败：${it.message}") }
                                         }
                                     },
@@ -1173,13 +1172,12 @@ fun ClaudeSessionControlSheet(
             CrispCard {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Ultracode 深度编码模式", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("会话级启用 Claude Code Ultracode 标志设置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("Ultracode 模式", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("在本会话中启用 Ultracode 深度编码模式", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     GaliaisSwitch(checked = ultracode, onCheckedChange = { enabled ->
                         scope.launch {
                             runCatching { app.conversations.claude.setUltracode(key, enabled) }
-                                .onSuccess { app.conversations.notify(if (enabled) "已开启 Ultracode" else "已关闭 Ultracode") }
                                 .onFailure { app.conversations.notify("设置失败：${it.message}") }
                         }
                     })

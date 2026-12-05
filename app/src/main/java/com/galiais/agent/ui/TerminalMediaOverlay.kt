@@ -39,6 +39,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,16 +123,25 @@ internal fun TerminalVideoPlayerOverlay(
     var pipOffsetX by remember { mutableFloatStateOf(0f) }
     var pipOffsetY by remember { mutableFloatStateOf(0f) }
 
+    var stagedTempFile by remember(source) { mutableStateOf<File?>(null) }
+
     LaunchedEffect(source) {
         loading = true
         errorMsg = null
         resolvedUri = null
+        stagedTempFile = null
         val url = source.remoteUrl
         if (!url.isNullOrBlank()) {
             resolvedUri = Uri.parse(url)
         } else if (source.localFileRef != null) {
             runCatching { app.fileManager.stageReadableFile(source.localFileRef) }
-                .onSuccess { staged: File -> resolvedUri = Uri.fromFile(staged) }
+                .onSuccess { staged: File ->
+                    val viewerRoot = File(app.cacheDir, "file-viewer").canonicalPath
+                    if (runCatching { staged.canonicalPath.startsWith(viewerRoot + File.separator) }.getOrDefault(false)) {
+                        stagedTempFile = staged
+                    }
+                    resolvedUri = Uri.fromFile(staged)
+                }
                 .onFailure { e -> errorMsg = "无法读取视频文件：${e.message}"; loading = false }
         } else {
             errorMsg = "无效的视频地址"
@@ -148,11 +160,24 @@ internal fun TerminalVideoPlayerOverlay(
         }
     }
 
-    DisposableEffect(source) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(source, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                runCatching { videoViewRef?.pause() }
+                playing = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { videoViewRef?.stopPlayback() }
             mediaPlayerRef = null
             videoViewRef = null
+            stagedTempFile?.let { tmp ->
+                stagedTempFile = null
+                runCatching { tmp.delete() }
+            }
         }
     }
 

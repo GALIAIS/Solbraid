@@ -56,15 +56,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.PcHostDraft
 import com.galiais.agent.engine.PcHostInfo
 import com.galiais.agent.engine.PcWindowItem
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** Computer Use 原生跨平台电脑操控中心（chroot / PRoot 通用：多机管理、实时画面触控直点、快捷热键、剪贴板协同、急停与审计）。 */
 @OptIn(ExperimentalLayoutApi::class)
@@ -124,26 +124,30 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
         }
     }
 
-    LaunchedEffect(section, refreshMode, selectedMonitor, activeHost?.id, runtime.ready, emergencyStop) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(section, refreshMode, selectedMonitor, activeHost?.id, runtime.ready, emergencyStop, lifecycleOwner) {
         if (section == "remote" && refreshMode != "manual" && activeHost != null && runtime.ready && !emergencyStop) {
             val intervalMs = if (refreshMode == "stream") 400L else 2000L
             val mw = if (refreshMode == "stream") 960 else 1080
             val q = if (refreshMode == "stream") 58 else 68
-            while (true) {
-                if (!capturing) {
-                    capturing = true
-                    try {
-                        app.computerUse.captureScreenshot(activeHost.id, maxWidth = mw, quality = q, monitor = selectedMonitor)
-                        remoteError = null
-                    } catch (cancel: kotlinx.coroutines.CancellationException) {
-                        throw cancel
-                    } catch (e: Exception) {
-                        remoteError = e.message
-                    } finally {
-                        capturing = false
+            // 绑定前台 RESUMED 生命周期：熄屏或切到后台时自动暂停远程截屏拉流，杜绝后台 2.5fps 耗电与流量浪费
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    if (!capturing) {
+                        capturing = true
+                        try {
+                            app.computerUse.captureScreenshot(activeHost.id, maxWidth = mw, quality = q, monitor = selectedMonitor)
+                            remoteError = null
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (e: Exception) {
+                            remoteError = e.message
+                        } finally {
+                            capturing = false
+                        }
                     }
+                    delay(intervalMs)
                 }
-                delay(intervalMs)
             }
         }
     }
@@ -224,7 +228,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 CrispCard(background = G.dangerTint, borderColor = G.danger.copy(alpha = 0.55f)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("所有电脑操控已暂停", style = MaterialTheme.typography.titleSmall, color = G.danger, fontWeight = FontWeight.SemiBold)
-                        Text("所有 AI 引擎和遥控页发往电脑的操控请求均被拦截，确认安全后可随时解除。", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                        Text("已拦截全部电脑操控请求，可随时解除。", style = MaterialTheme.typography.bodySmall, color = G.ink)
                         PrimaryPillButton("解除急停并恢复", onClick = {
                             scope.launch { runCatching { app.computerUse.setEmergencyStop(false) } }
                         })
@@ -236,7 +240,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "运行环境未启动，启动后可在 Root chroot 与免 Root PRoot 双模式下统一操控远程电脑。",
+                            "运行环境未启动，启动后可操控远程电脑。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                             modifier = Modifier.weight(1f),
@@ -248,7 +252,9 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 }
             }
 
-        when (section) {
+        KeepAliveTabHost(activeTab = section, modifier = Modifier.fillMaxWidth()) { activeSection ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
+        when (activeSection) {
             "hosts" -> {
                 SectionHeader("已配对电脑") {
                     CompactActionButton("扫局域网", enabled = runtime.ready, onClick = ::triggerLanScan)
@@ -258,16 +264,21 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 }
                 if (hosts.isEmpty()) {
                     CrispCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "在 Windows、macOS 或 Linux 电脑启动代理，然后添加主机或导入配对信息。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = G.inkMuted,
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PrimaryPillButton("构建并部署到电脑", onClick = { section = "build" })
-                                SecondaryPillButton("扫描局域网电脑", enabled = runtime.ready, onClick = ::triggerLanScan)
-                                SecondaryPillButton("粘贴配对 JSON", enabled = runtime.ready, onClick = { pastePairOpen = true })
+                            PrimaryPillButton(
+                                text = "构建并部署到电脑",
+                                solid = true,
+                                onClick = { section = "build" },
+                                modifier = Modifier.fillMaxWidth().height(44.dp),
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryPillButton("扫描局域网", enabled = runtime.ready, onClick = ::triggerLanScan, modifier = Modifier.weight(1f))
+                                SecondaryPillButton("粘贴配对 JSON", enabled = runtime.ready, onClick = { pastePairOpen = true }, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -426,7 +437,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                             }
                             if (tapMode == "drag") {
                                 Text(
-                                    if (dragOrigin == null) "拖拽模式：先轻点起点，再轻点终点完成鼠标拖放" else "已锁定起点，再轻点终点即可拖拽释放",
+                                    if (dragOrigin == null) "拖拽模式：依次轻点起点与终点" else "已设起点，轻点终点完成拖拽",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = G.accent,
                                 )
@@ -593,53 +604,73 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                             OutlinedTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                label = { Text("Unicode 文本直输（不受电脑中文输入法中英状态影响）") },
+                                label = { Text("直接输入文本（忽略远程输入法状态）") },
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SecondaryPillButton("发送文本", enabled = inputText.isNotBlank() && runtime.ready, onClick = {
-                                    val txt = inputText
-                                    scope.launch {
-                                        runCatching { app.computerUse.sendText(activeHost.id, txt, pressEnter = false); inputText = "" }
-                                            .onFailure { app.conversations.notify("输入失败：${it.message}") }
-                                    }
-                                })
-                                PrimaryPillButton("发送并回车", enabled = inputText.isNotBlank() && runtime.ready, onClick = {
-                                    val txt = inputText
-                                    scope.launch {
-                                        runCatching { app.computerUse.sendText(activeHost.id, txt, pressEnter = true); inputText = "" }
-                                            .onFailure { app.conversations.notify("输入失败：${it.message}") }
-                                    }
-                                })
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryPillButton(
+                                    text = "发送文本",
+                                    enabled = inputText.isNotBlank() && runtime.ready,
+                                    onClick = {
+                                        val txt = inputText
+                                        scope.launch {
+                                            runCatching { app.computerUse.sendText(activeHost.id, txt, pressEnter = false); inputText = "" }
+                                                .onFailure { app.conversations.notify("输入失败：${it.message}") }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                PrimaryPillButton(
+                                    text = "发送并回车",
+                                    enabled = inputText.isNotBlank() && runtime.ready,
+                                    onClick = {
+                                        val txt = inputText
+                                        scope.launch {
+                                            runCatching { app.computerUse.sendText(activeHost.id, txt, pressEnter = true); inputText = "" }
+                                                .onFailure { app.conversations.notify("输入失败：${it.message}") }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                             Hairline()
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SecondaryPillButton("拉取电脑剪贴板", enabled = runtime.ready, onClick = {
-                                    scope.launch {
-                                        runCatching {
-                                            val txt = app.computerUse.getRemoteClipboard(activeHost.id)
-                                            app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("pc-clipboard", txt))
-                                            app.conversations.notify("已同步电脑剪贴板到手机（${txt.length} 字）")
-                                        }.onFailure { app.conversations.notify("拉取剪贴板失败：${it.message}") }
-                                    }
-                                })
-                                SecondaryPillButton("推送手机剪贴板", enabled = runtime.ready, onClick = {
-                                    val clip = app.getSystemService(ClipboardManager::class.java)?.primaryClip
-                                        ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString().orEmpty()
-                                    if (clip.isBlank()) {
-                                        app.conversations.notify("手机剪贴板为空")
-                                    } else {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SecondaryPillButton(
+                                    text = "拉取电脑剪贴板",
+                                    enabled = runtime.ready,
+                                    onClick = {
                                         scope.launch {
                                             runCatching {
-                                                app.computerUse.setRemoteClipboard(activeHost.id, clip)
-                                                app.conversations.notify("已推送手机剪贴板到电脑（${clip.length} 字）")
-                                            }.onFailure { app.conversations.notify("推送剪贴板失败：${it.message}") }
+                                                val txt = app.computerUse.getRemoteClipboard(activeHost.id)
+                                                app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("pc-clipboard", txt))
+                                                app.conversations.notify("已同步电脑剪贴板到手机（${txt.length} 字）")
+                                            }.onFailure { app.conversations.notify("拉取剪贴板失败：${it.message}") }
                                         }
-                                    }
-                                })
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SecondaryPillButton(
+                                    text = "推送手机剪贴板",
+                                    enabled = runtime.ready,
+                                    onClick = {
+                                        val clip = app.getSystemService(ClipboardManager::class.java)?.primaryClip
+                                            ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(app)?.toString().orEmpty()
+                                        if (clip.isBlank()) {
+                                            app.conversations.notify("手机剪贴板为空")
+                                        } else {
+                                            scope.launch {
+                                                runCatching {
+                                                    app.computerUse.setRemoteClipboard(activeHost.id, clip)
+                                                    app.conversations.notify("已推送手机剪贴板到电脑（${clip.length} 字）")
+                                                }.onFailure { app.conversations.notify("推送剪贴板失败：${it.message}") }
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -674,11 +705,16 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                     })
                 }
                 if (auditEntries.isEmpty()) {
-                    CrispCard { Text("暂无电脑操控审计记录", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                    EmptyStateView(
+                        icon = GaliaisIcons.Monitor,
+                        title = "暂无电脑操控审计记录",
+                        description = "触发截图、键鼠或文件操控后将自动记录每条操作与耗时。",
+                        compact = true,
+                    )
                 } else {
-                    val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
                     CrispCard(padding = PaddingValues(0.dp)) {
-                        auditEntries.take(40).forEachIndexed { idx, e ->
+                        val visibleAudits = remember(auditEntries) { auditEntries.take(40) }
+                        visibleAudits.forEachIndexed { idx, e ->
                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(e.action.ifBlank { "rpc" }, fontFamily = Mono, style = MaterialTheme.typography.labelLarge, color = G.ink, fontWeight = FontWeight.SemiBold)
@@ -693,17 +729,19 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         bg = if (e.ok && e.blocked.isBlank()) G.successTint else G.dangerTint,
                                     )
                                     Spacer(Modifier.weight(1f))
-                                    Text(if (e.ts > 0) fmt.format(Date(e.ts)) else "", fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
+                                    Text(if (e.ts > 0) UiTimeFormat.formatMonthDayTimeSec(e.ts) else "", fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
                                 }
                                 val detail = listOf(e.via, e.reason, e.error).filter { it.isNotBlank() }.joinToString(" · ")
                                 if (detail.isNotBlank()) {
                                     Text(detail, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            if (idx < auditEntries.take(40).lastIndex) Hairline()
+                            if (idx < visibleAudits.lastIndex) Hairline()
                         }
                     }
                 }
+            }
+        }
             }
         }
         Spacer(Modifier.height(24.dp))

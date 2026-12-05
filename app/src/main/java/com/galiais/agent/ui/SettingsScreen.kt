@@ -42,7 +42,7 @@ internal data class SettingsSearchEntry(
 
 private val settingsSearchCatalog = listOf(
     SettingsSearchEntry("settings/runtime", "本地运行环境", "运行环境", listOf(
-        "runtime", "Ubuntu", "Linux", "Root", "PRoot", "免 Root", "Agent Hub", "启动", "停止", "重启", "后台运行", "存储", "重置",
+        "runtime", "Ubuntu", "Linux", "Root", "PRoot", "免 Root", "Agent Hub", "启动", "停止", "重启", "后台运行", "保活", "低耗能", "熄屏", "省电", "幻影进程", "cgroup", "Doze", "开机自启", "WakeLock", "ADB", "存储", "重置",
     )),
     SettingsSearchEntry("settings/general", "常规", "常规与个性化", listOf(
         "general", "editor", "编辑器", "纯文本", "Markdown", "实时预览", "助手", "富文本", "渲染", "输入", "卡片",
@@ -52,6 +52,9 @@ private val settingsSearchCatalog = listOf(
     )),
     SettingsSearchEntry("settings/agents", "Agent 管理", "模型与 Agent", listOf(
         "agent", "智能体", "安装", "更新", "Codex", "Claude Code", "Gemini", "Antigravity", "模型", "默认",
+    )),
+    SettingsSearchEntry("settings/remote", "连接电脑桌面端", "模型与 Agent", listOf(
+        "桌面", "电脑", "远连", "扫码", "二维码", "QR", "remote", "CCR", "WebSocket", "Codex", "Claude", "Antigravity", "同账号",
     )),
     SettingsSearchEntry("settings/providers", "服务商", "模型与 Agent", listOf(
         "provider", "API", "Key", "OpenAI", "Claude", "Anthropic", "Gemini", "路由", "代理", "接口", "密钥", "订阅", "账号", "模型", "计费",
@@ -121,12 +124,14 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
     val mobileStatus by app.mobileUse.status.collectAsState()
     val pcHosts by app.computerUse.hosts.collectAsState()
     val pcEmergencyStop by app.computerUse.emergencyStop.collectAsState()
+    val remoteConnState by app.remoteConnections.state.collectAsState()
     val tcSnap by app.toolchains.snapshot.collectAsState()
     androidx.compose.runtime.LaunchedEffect(runtime.ready, runtime.mode) {
         app.mobileUse.refreshStatus()
         if (runtime.ready) {
             app.computerUse.refreshHostsAsync()
             app.toolchains.refreshToolchainsAsync()
+            app.remoteConnections.refresh()
         }
     }
     var openingPluginSurface by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -138,89 +143,129 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
     val settingsScrollState = rememberScrollState()
     val searchScrollState = rememberScrollState()
 
-    val installedAgents = AgentCatalog.all().filter { it.preinstalled || hubStatuses[it.id]?.installed == true }
-    val agentsSummary = buildString {
-        append("已安装 ${installedAgents.size} 个 · ")
-        append(installedAgents.take(3).joinToString("、") { it.name })
+    val installedAgents = remember(hubStatuses) {
+        AgentCatalog.all().filter { it.preinstalled || hubStatuses[it.id]?.installed == true }
+    }
+    val agentsSummary = remember(installedAgents) {
+        buildString {
+            append("已安装 ${installedAgents.size} 个 · ")
+            append(installedAgents.take(3).joinToString("、") { it.name })
+        }
     }
 
     val configuredProviders = settings.providers
-    val providersSummary = if (configuredProviders.isEmpty() && settings.routingGroups.isEmpty()) {
-        "自定义 API 服务商与多节点路由组"
-    } else {
-        val enabledCnt = configuredProviders.count { it.enabled }
-        val names = configuredProviders.filter { it.enabled }.take(3).joinToString("、") { it.name }
-        val grp = if (settings.routingGroups.isNotEmpty()) " · ${settings.routingGroups.size} 路由组" else ""
-        "已启用 $enabledCnt/${configuredProviders.size}$grp" + if (names.isNotBlank()) " · $names" else ""
+    val providersSummary = remember(configuredProviders, settings.routingGroups) {
+        if (configuredProviders.isEmpty() && settings.routingGroups.isEmpty()) {
+            "API 服务商与路由组"
+        } else {
+            val enabledCnt = configuredProviders.count { it.enabled }
+            val names = configuredProviders.filter { it.enabled }.take(3).joinToString("、") { it.name }
+            val grp = if (settings.routingGroups.isNotEmpty()) " · ${settings.routingGroups.size} 路由组" else ""
+            "已启用 $enabledCnt/${configuredProviders.size}$grp" + if (names.isNotBlank()) " · $names" else ""
+        }
     }
 
-    val workspaceSummary = buildString {
-        append(if (settings.delegationEnabled) "跨 Agent 委派已开启" else "跨 Agent 委派已关闭")
-        append(" · ")
-        append(settings.defaultCwd)
+    val workspaceSummary = remember(settings.delegationEnabled, settings.defaultCwd) {
+        buildString {
+            append(if (settings.delegationEnabled) "跨 Agent 委派已开启" else "跨 Agent 委派已关闭")
+            append(" · ")
+            append(settings.defaultCwd)
+        }
     }
 
     val modeTag = if (settings.effectiveRuntimeMode == RUNTIME_MODE_PROOT) "免 Root" else "Root"
     val hubDegraded = runtime.ready && !app.runtime.hubAvailable
-    val runtimeSummary = when {
-        hubDegraded -> "$modeTag · 运行中 · Agent Hub 异常（点此重启恢复）"
-        runtime.ready -> if (settings.keepRuntimeOnExit) "$modeTag · 运行中 · 后台运行已开启" else "$modeTag · 运行中 · 后台运行已关闭"
-        runtime.busy -> "$modeTag · ${runtime.message}"
-        runtime.state == "error" -> "$modeTag · 运行异常 · 查看详情"
-        else -> if (settings.autoStartRuntime) "$modeTag · 模式、后台运行、存储与重置" else "$modeTag · 未启动 · 自动启动已关闭"
+    val runtimeSummary = remember(modeTag, hubDegraded, runtime, settings.keepRuntimeOnExit, settings.autoStartRuntime) {
+        when {
+            hubDegraded -> "$modeTag · 服务异常（点此重启）"
+            runtime.ready -> if (settings.keepRuntimeOnExit) "$modeTag · 运行中 · 后台保活" else "$modeTag · 运行中"
+            runtime.busy -> "$modeTag · ${runtime.message}"
+            runtime.state == "error" -> "$modeTag · 运行异常"
+            else -> if (settings.autoStartRuntime) "$modeTag · 模式、后台与存储" else "$modeTag · 未启动"
+        }
     }
 
-    val generalSummary = buildString {
-        append(if (settings.plainTextEditor) "纯文本编辑器（不渲染输入）" else "自动渲染编辑器")
-        if (!settings.plainTextEditor && settings.editorAutoPreview) append(" · 实时预览")
-        if (!settings.assistantRichRender) append(" · 助手纯文本")
-        else if (!settings.inlineVisualArtifacts) append(" · 轻量卡片")
+    val generalSummary = remember(settings.plainTextEditor, settings.editorAutoPreview, settings.assistantRichRender, settings.inlineVisualArtifacts) {
+        buildString {
+            append(if (settings.plainTextEditor) "纯文本编辑器" else "自动渲染编辑器")
+            if (!settings.plainTextEditor && settings.editorAutoPreview) append(" · 实时预览")
+            if (!settings.assistantRichRender) append(" · 助手纯文本")
+            else if (!settings.inlineVisualArtifacts) append(" · 轻量卡片")
+        }
     }
 
-    val readyToolchains = tcSnap.toolchains.filter { it.installed }
-    val tcSummary = if (readyToolchains.isEmpty()) {
-        "编译器 / SDK · 项目依赖 · Ubuntu APT · 交叉编译"
-    } else {
-        val names = readyToolchains.take(4).joinToString(" · ") { it.id.uppercase() }
-        val more = if (readyToolchains.size > 4) " 等" else ""
-        "已就绪 $names$more · 编译器 / SDK 与依赖"
+    val readyToolchains = remember(tcSnap.toolchains) { tcSnap.toolchains.filter { it.installed } }
+    val tcSummary = remember(readyToolchains) {
+        if (readyToolchains.isEmpty()) {
+            "编译器、SDK 与项目依赖"
+        } else {
+            val names = readyToolchains.take(4).joinToString(" · ") { it.id.uppercase() }
+            val more = if (readyToolchains.size > 4) " 等" else ""
+            "已就绪 $names$more"
+        }
     }
 
     val mu = settings.mobileUse
-    val mobileSummary = when {
-        mobileStatus.emergencyStopped -> "手机操控已暂停"
-        !mu.enabled -> "已关闭 · 支持 Root / Shizuku / 无障碍三级手机操控"
-        mobileStatus.activeBackend.id == "root" -> "已获得 Root 权限"
-        mobileStatus.activeBackend.id == "shizuku" -> "已连接 Shizuku"
-        mobileStatus.activeBackend.id == "accessibility" -> "已连接无障碍服务"
-        else -> "待授权 · 开启 Root、Shizuku 或无障碍服务即可启用"
+    val mobileSummary = remember(mobileStatus, mu.enabled) {
+        when {
+            mobileStatus.emergencyStopped -> "手机操控已暂停"
+            !mu.enabled -> "已关闭 · Root / Shizuku / 无障碍"
+            mobileStatus.activeBackend.id == "root" -> "已就绪 · Root"
+            mobileStatus.activeBackend.id == "shizuku" -> "已就绪 · Shizuku"
+            mobileStatus.activeBackend.id == "accessibility" -> "已就绪 · 无障碍"
+            else -> "待授权 · 需开启 Root、Shizuku 或无障碍"
+        }
     }
 
-    val defaultPc = pcHosts.firstOrNull { it.isDefault } ?: pcHosts.firstOrNull()
-    val pcSummary = when {
-        pcEmergencyStop -> "所有电脑操控已暂停"
-        pcHosts.isEmpty() -> "未配对主机 · 支持 USB / 局域网 / SSH / 公网 / 中继操控电脑"
-        else -> buildString {
-            append("已配对 ${pcHosts.size} 台")
-            if (defaultPc != null) {
-                append(" · 默认 ${defaultPc.name}（${defaultPc.transportLabel} · ${defaultPc.permissionLabel}）")
+    val defaultPc = remember(pcHosts) { pcHosts.firstOrNull { it.isDefault } ?: pcHosts.firstOrNull() }
+    val pcSummary = remember(pcEmergencyStop, pcHosts, defaultPc) {
+        when {
+            pcEmergencyStop -> "已暂停"
+            pcHosts.isEmpty() -> "未配对主机"
+            else -> buildString {
+                append("已配对 ${pcHosts.size} 台")
+                if (defaultPc != null) {
+                    append(" · ${defaultPc.name}（${defaultPc.transportLabel}）")
+                }
             }
         }
     }
 
     val sb = settings.selfBuild
-    val selfBuildSummary = if (!sb.enabled) {
-        "已关闭（默认） · 手机端纯本地 ARM64 编译与看门狗自更新"
-    } else {
-        buildString {
-            append("已启用 · ${sb.targetAbis} · ${sb.variant}")
-            append(if (sb.allowAgentBuild) " · 允许 Agent 编译" else " · 仅手动触发")
+    val selfBuildSummary = remember(sb) {
+        if (!sb.enabled) {
+            "已关闭 · 本机编译与更新"
+        } else {
+            buildString {
+                append("已启用 · ${sb.targetAbis} · ${sb.variant}")
+                append(if (sb.allowAgentBuild) " · 允许 Agent 编译" else " · 仅手动")
+            }
         }
     }
 
-    val extensionsSummary = "指令 ${extRegistry.instructions.size} · MCP ${extRegistry.mcpServers.size} · 技能 ${extRegistry.skills.size} · 子代理 ${extRegistry.subagents.size} · 插件 ${extRegistry.plugins.size}"
-    val environmentSummary = "变量 ${envConfig.vars.count { it.enabled }} · PATH +${envConfig.extraPaths.size} · 别名 ${envConfig.aliases.size} · Git · .env"
-    val sshSummary = "已保存 ${sshHosts.size} 台主机" + if (activeTunnels.isNotEmpty()) " · ${activeTunnels.size} 条隧道运行中" else " · 终端 · 隧道 · SFTP · 多密钥"
+    val activeDesktopCount = remoteConnState.activeByEngine.size
+    val desktopConnectSummary = remember(remoteConnState.activeByEngine, remoteConnState.endpoints) {
+        when {
+            activeDesktopCount > 0 -> {
+                val activeNames = remoteConnState.activeByEngine.values
+                    .mapNotNull { id -> remoteConnState.endpoints.firstOrNull { it.id == id }?.name }
+                    .take(2)
+                    .joinToString("、")
+                "已连 $activeDesktopCount 台桌面" + if (activeNames.isNotBlank()) " · $activeNames" else ""
+            }
+            remoteConnState.endpoints.isNotEmpty() -> "已保存 ${remoteConnState.endpoints.size} 个桌面端点 · 扫码 / 同账号发现"
+            else -> "扫码或同账号连接电脑版 Codex / Claude / Antigravity"
+        }
+    }
+    val extensionsSummary = remember(extRegistry) {
+        "指令 ${extRegistry.instructions.size} · MCP ${extRegistry.mcpServers.size} · 技能 ${extRegistry.skills.size} · 子代理 ${extRegistry.subagents.size} · 插件 ${extRegistry.plugins.size}"
+    }
+    val environmentSummary = remember(envConfig) {
+        "变量 ${envConfig.vars.count { it.enabled }} · PATH +${envConfig.extraPaths.size} · 别名 ${envConfig.aliases.size} · Git · .env"
+    }
+    val sshSummary = remember(sshHosts.size, activeTunnels.size) {
+        "已保存 ${sshHosts.size} 台主机" + if (activeTunnels.isNotEmpty()) " · ${activeTunnels.size} 条隧道运行中" else " · 终端 · 隧道 · SFTP · 多密钥"
+    }
 
     Column(modifier.fillMaxSize().galiaisCanvasBackground()) {
         Row(
@@ -248,7 +293,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
             SearchBar(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = "搜索设置项，如 主题、MCP、服务商、Root…",
+                placeholder = "搜索设置项…",
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             )
         }
@@ -278,6 +323,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/general" -> generalSummary
                                 "settings/theme" -> themeSummary(settings.theme)
                                 "settings/agents" -> agentsSummary
+                                "settings/remote" -> desktopConnectSummary
                                 "settings/providers" -> providersSummary
                                 "settings/usage" -> "请求用量、会话统计和估算费用"
                                 "settings/extensions" -> extensionsSummary
@@ -295,6 +341,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/runtime", "settings/toolchains", "settings/selfbuild" -> GaliaisIcons.Cpu
                                 "settings/theme" -> GaliaisIcons.Palette
                                 "settings/agents" -> GaliaisIcons.Sparkles
+                                "settings/remote" -> GaliaisIcons.QrCode
                                 "settings/providers" -> GaliaisIcons.Server
                                 "settings/usage" -> GaliaisIcons.Activity
                                 "settings/extensions" -> GaliaisIcons.Code
@@ -309,6 +356,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                             }
                             val (iconTint, iconBg) = when (entry.route) {
                                 "settings/general", "settings/agents", "settings/env" -> G.accent to G.accentContainer
+                                "settings/remote" -> if (activeDesktopCount > 0) G.success to G.successTint else G.accent to G.accentContainer
                                 "settings/theme", "settings/extensions", "settings/toolchains" -> G.artifact to G.artifactTint
                                 "settings/providers", "tab/ssh" -> G.codex to G.codexTint
                                 "settings/usage" -> G.success to G.successTint
@@ -408,6 +456,16 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                         iconTint = G.accent,
                         iconBg = G.accentContainer,
                         onClick = { onNavigate("settings/agents") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.QrCode,
+                        title = "连接电脑桌面端",
+                        subtitle = desktopConnectSummary,
+                        badge = if (activeDesktopCount > 0) "已连 $activeDesktopCount" else null,
+                        iconTint = if (activeDesktopCount > 0) G.success else G.accent,
+                        iconBg = if (activeDesktopCount > 0) G.successTint else G.accentContainer,
+                        onClick = { onNavigate("settings/remote") },
                     )
                     Hairline(Modifier.padding(start = 66.dp))
                     SettingsNavRow(

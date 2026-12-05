@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -19,7 +19,9 @@ internal fun InlineDiffList(changes: List<FileDiff>, inlineCompact: Boolean = tr
         }
     } else {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 480.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(changes) { DiffView(it, inlineCompact = inlineCompact) }
+            itemsIndexed(changes, key = { idx, d -> "${d.path}:$idx" }, contentType = { _, _ -> "diff" }) { _, diff ->
+                DiffView(diff, inlineCompact = inlineCompact)
+            }
         }
     }
 }

@@ -22,7 +22,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PointMode
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -161,8 +162,24 @@ data class GaliaisDesign(
             "tonal_soft" -> shape(12.dp)
             else -> shape(999.dp)
         }
-    val fieldShape: RoundedCornerShape get() = shape(if (cardStyle == "hardware_tactile") 5.dp else if (material) 8.dp else 12.dp)
-    val dialogShape: RoundedCornerShape get() = shape(if (cardStyle == "hardware_tactile") 8.dp else if (material) 28.dp else 20.dp)
+    val segmentedOuterRadius: Dp
+        get() = when (buttonStyle) {
+            "chamfer_tactile" -> 6.dp
+            "squircle" -> radius(11.dp)
+            "tonal_soft" -> radius(12.dp)
+            else -> if (corner >= 0.75f) radius(14.dp) else radius(12.dp)
+        }
+    val segmentedShape: RoundedCornerShape get() = RoundedCornerShape(segmentedOuterRadius)
+    val segmentedInnerShape: RoundedCornerShape
+        get() = RoundedCornerShape((segmentedOuterRadius - 3.dp).coerceAtLeast(3.dp))
+    val floatingNavShape: RoundedCornerShape
+        get() = when {
+            buttonStyle == "chamfer_tactile" || cardStyle == "hardware_tactile" -> RoundedCornerShape(8.dp)
+            corner >= 0.75f -> RoundedCornerShape(999.dp)
+            else -> RoundedCornerShape((26f * corner).coerceAtLeast(10f).dp)
+        }
+    val fieldShape: RoundedCornerShape get() = shape(if (cardStyle == "hardware_tactile") 5.dp else if (material) 10.dp else 12.dp)
+    val dialogShape: RoundedCornerShape get() = shape(if (cardStyle == "hardware_tactile") 8.dp else if (material) 28.dp else 22.dp)
     val popupShape: RoundedCornerShape get() = if (cardStyle == "hardware_tactile") RoundedCornerShape(6.dp) else shape(16.dp)
     val codeShape: RoundedCornerShape get() = shape(if (cardStyle == "hardware_tactile") 5.dp else 12.dp)
     val composerShape: RoundedCornerShape get() = shape(if (cardStyle == "hardware_tactile") 8.dp else if (material) 28.dp else 24.dp)
@@ -216,15 +233,15 @@ private val MaterialTypography = Typography().let { t ->
     t.copy(bodyLarge = t.bodyLarge.copy(lineHeight = 24.sp))
 }
 
-/** 极客等宽排印：标题与标签采用等宽字体并微增字距，正文保持舒适易读。 */
+/** 极客等宽排印：标题与标签采用等宽字体并启用等宽数字，正文保持舒适易读。 */
 private val MonoTechTypography = GaliaisTypography.copy(
-    headlineSmall = GaliaisTypography.headlineSmall.copy(fontFamily = Mono, letterSpacing = (-0.2).sp),
-    titleLarge = GaliaisTypography.titleLarge.copy(fontFamily = Mono, letterSpacing = (-0.2).sp),
-    titleMedium = GaliaisTypography.titleMedium.copy(fontFamily = Mono, letterSpacing = 0.sp),
-    titleSmall = GaliaisTypography.titleSmall.copy(fontFamily = Mono, letterSpacing = 0.sp),
-    labelLarge = GaliaisTypography.labelLarge.copy(fontFamily = Mono, letterSpacing = 0.2.sp),
-    labelMedium = GaliaisTypography.labelMedium.copy(fontFamily = Mono, letterSpacing = 0.2.sp),
-    labelSmall = GaliaisTypography.labelSmall.copy(fontFamily = Mono, letterSpacing = 0.25.sp),
+    headlineSmall = GaliaisTypography.headlineSmall.copy(fontFamily = Mono, letterSpacing = (-0.2).sp, fontFeatureSettings = "tnum"),
+    titleLarge = GaliaisTypography.titleLarge.copy(fontFamily = Mono, letterSpacing = (-0.2).sp, fontFeatureSettings = "tnum"),
+    titleMedium = GaliaisTypography.titleMedium.copy(fontFamily = Mono, letterSpacing = 0.sp, fontFeatureSettings = "tnum"),
+    titleSmall = GaliaisTypography.titleSmall.copy(fontFamily = Mono, letterSpacing = 0.sp, fontFeatureSettings = "tnum"),
+    labelLarge = GaliaisTypography.labelLarge.copy(fontFamily = Mono, letterSpacing = 0.15.sp, fontFeatureSettings = "tnum"),
+    labelMedium = GaliaisTypography.labelMedium.copy(fontFamily = Mono, letterSpacing = 0.15.sp, fontFeatureSettings = "tnum"),
+    labelSmall = GaliaisTypography.labelSmall.copy(fontFamily = Mono, letterSpacing = 0.2.sp, fontFeatureSettings = "tnum"),
 )
 
 /** 现代圆润排印：柔和的字距与稍舒展的行高。 */
@@ -341,13 +358,22 @@ fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
         val lch = ColorEngine.toOklch(config.accent)
         val exact = Color(config.accent.toInt())
         val lum = ColorEngine.relativeLuminance(exact)
-        accent = if (dark) {
+        val rawAccent = if (dark) {
             if (lum >= 0.16) exact else ColorEngine.tone(lch.h, lch.c.coerceAtMost(0.22), 68.0)
         } else {
             if (lum in 0.03..0.28) exact else ColorEngine.tone(lch.h, lch.c, 45.0)
         }
-        accentContainer = if (dark) ColorEngine.tone(lch.h, lch.c * 0.45, 24.0) else ColorEngine.tone(lch.h, lch.c * 0.3, 94.0)
-        val containerInk = if (dark) ColorEngine.tone(lch.h, lch.c, 88.0) else ColorEngine.tone(lch.h, lch.c, 28.0)
+        val accentBg = if (dark) n.surface else n.canvas
+        accent = ColorEngine.ensureTextContrast(rawAccent, accentBg, minRatio = 3.15, preferDarker = !dark)
+        val darkContainerTone = when (config.darkTone) {
+            "amoled" -> 19.0
+            "dim" -> 28.0
+            else -> 24.0
+        }
+        val lightContainerTone = if (config.paper == "sand") 91.0 else 94.0
+        accentContainer = if (dark) ColorEngine.tone(lch.h, lch.c * 0.44, darkContainerTone)
+        else ColorEngine.tone(lch.h, lch.c * 0.28, lightContainerTone)
+        val containerInk = if (dark) ColorEngine.tone(lch.h, lch.c, 89.0) else ColorEngine.tone(lch.h, lch.c, 26.0)
         onAccentContainer = ColorEngine.ensureTextContrast(containerInk, accentContainer, preferDarker = !dark)
     }
     val accentBubble = config.bubbleStyle == "accent"
@@ -423,12 +449,12 @@ fun materialColors(scheme: ColorScheme, config: ThemeConfig, dark: Boolean): Gal
         onSuccess = readableOn(f.success),
         onWarning = readableOn(f.warning),
         onCodex = readableOn(f.codex),
-        artifact = if (dark) Color(0xFF818CF8) else Color(0xFF4F46E5),
-        artifactTint = if (dark) Color(0xFF1E2242) else Color(0xFFEEF2FF),
+        artifact = scheme.tertiary,
+        artifactTint = scheme.tertiaryContainer,
     )
 }
 
-/** GALIAIS 风格下也提供一致的 M3 ColorScheme，让菜单、对话框等系统组件与令牌保持一致。 */
+/** GALIAIS 风格下也提供完整的 M3 ColorScheme 容器层级，让系统组件与自定义令牌高度统一。 */
 private fun schemeFromGaliais(p: GaliaisColors): ColorScheme {
     val base = if (p.dark) darkColorScheme() else lightColorScheme()
     return base.copy(
@@ -439,9 +465,9 @@ private fun schemeFromGaliais(p: GaliaisColors): ColorScheme {
         background = p.canvas, onBackground = p.ink,
         surface = p.surface, onSurface = p.ink, surfaceVariant = p.surfaceSubtle, onSurfaceVariant = p.inkMuted,
         surfaceTint = Color.Transparent,
-        surfaceContainerLowest = p.surface, surfaceContainerLow = p.surface, surfaceContainer = p.surface,
-        surfaceContainerHigh = p.surface, surfaceContainerHighest = p.surfaceSubtle,
-        surfaceBright = p.surface, surfaceDim = p.canvas,
+        surfaceContainerLowest = p.canvas, surfaceContainerLow = p.surface, surfaceContainer = p.surfaceFilled,
+        surfaceContainerHigh = p.surfaceElevated, surfaceContainerHighest = p.surfaceSubtle,
+        surfaceBright = p.surfaceElevated, surfaceDim = p.canvas,
         inverseSurface = p.inverseSurface, inverseOnSurface = p.inverseOnSurface, inversePrimary = p.accentContainer,
         outline = p.borderStrong, outlineVariant = p.border,
         error = p.danger, onError = p.onDanger, errorContainer = p.dangerTint, onErrorContainer = p.danger,
@@ -505,49 +531,74 @@ fun Modifier.galiaisCanvasBackground(): Modifier = composed {
     val g = G
     val texture = D.canvasTexture
     drawWithCache {
-        val dotColor = if (g.dark) Color.White.copy(alpha = 0.065f) else Color.Black.copy(alpha = 0.075f)
-        val dotPath = if (texture == "dot_grid") {
+        val dotColor = if (g.dark) Color.White.copy(alpha = 0.068f) else g.ink.copy(alpha = 0.072f)
+        val dotSizePx = 1.65.dp.toPx()
+        val dotPoints = if (texture == "dot_grid") {
+            val canvasW = size.width
+            val canvasH = size.height
             val step = 16.dp.toPx()
-            val r = 1.dp.toPx()
-            Path().apply {
+            val cols = ((canvasW / step).toInt() + 1).coerceAtMost(120)
+            val rows = ((canvasH / step).toInt() + 1).coerceAtMost(240)
+            ArrayList<Offset>(cols * rows).apply {
                 var y = step * 0.5f
-                while (y < size.height) {
+                while (y < canvasH) {
                     var x = step * 0.5f
-                    while (x < size.width) {
-                        addOval(androidx.compose.ui.geometry.Rect(x - r, y - r, x + r, y + r))
+                    while (x < canvasW) {
+                        add(Offset(x, y))
                         x += step
                     }
                     y += step
                 }
             }
         } else null
-        val meshBrush = if (texture == "mesh_glow") {
+        val meshPrimary = if (texture == "mesh_glow") {
             Brush.radialGradient(
                 colors = listOf(
-                    g.accent.copy(alpha = if (g.dark) 0.16f else 0.11f),
-                    g.accent.copy(alpha = if (g.dark) 0.04f else 0.03f),
+                    g.accent.copy(alpha = if (g.dark) 0.145f else 0.095f),
+                    g.accent.copy(alpha = if (g.dark) 0.038f else 0.024f),
                     Color.Transparent,
                 ),
-                center = Offset(size.width * 0.5f, -size.height * 0.04f),
-                radius = size.width.coerceAtLeast(1f) * 0.85f,
+                center = Offset(size.width * 0.42f, -size.height * 0.05f),
+                radius = size.width.coerceAtLeast(1f) * 0.88f,
+            )
+        } else null
+        val meshSecondary = if (texture == "mesh_glow") {
+            Brush.radialGradient(
+                colors = listOf(
+                    g.artifact.copy(alpha = if (g.dark) 0.085f else 0.05f),
+                    Color.Transparent,
+                ),
+                center = Offset(size.width * 0.92f, size.height * 0.12f),
+                radius = size.width.coerceAtLeast(1f) * 0.62f,
             )
         } else null
         val paperBrush = if (texture == "paper_grain") {
             Brush.linearGradient(
                 colors = listOf(
-                    g.accent.copy(alpha = if (g.dark) 0.06f else 0.05f),
+                    g.accent.copy(alpha = if (g.dark) 0.055f else 0.042f),
                     Color.Transparent,
-                    g.ink.copy(alpha = if (g.dark) 0.03f else 0.025f),
+                    g.ink.copy(alpha = if (g.dark) 0.025f else 0.022f),
                 ),
-                start = Offset.Zero,
+                start = Offset(0f, 0f),
                 end = Offset(size.width, size.height),
             )
         } else null
         onDrawBehind {
             drawRect(g.canvas)
-            if (dotPath != null) drawPath(dotPath, color = dotColor)
-            else if (meshBrush != null) drawRect(brush = meshBrush)
-            else if (paperBrush != null) drawRect(brush = paperBrush)
+            if (dotPoints != null) {
+                drawPoints(
+                    points = dotPoints,
+                    pointMode = PointMode.Points,
+                    color = dotColor,
+                    strokeWidth = dotSizePx,
+                    cap = StrokeCap.Round,
+                )
+            } else if (meshPrimary != null) {
+                drawRect(brush = meshPrimary)
+                if (meshSecondary != null) drawRect(brush = meshSecondary)
+            } else if (paperBrush != null) {
+                drawRect(brush = paperBrush)
+            }
         }
     }
 }

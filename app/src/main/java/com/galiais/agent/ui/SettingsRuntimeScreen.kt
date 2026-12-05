@@ -201,9 +201,9 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 }
                 Text(
                     if (isProot)
-                        "免 Root 模式使用 PRoot 用户态容器，无需 Root 权限，数据保存在独立工作区（与 Root 环境隔离）。"
+                        "PRoot 用户态容器，无需 Root，数据与 Root 模式隔离。"
                     else
-                        "Root 模式使用 Linux chroot，需要设备授权。",
+                        "Linux chroot 模式，需要设备 Root 授权。",
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
@@ -240,7 +240,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsToggleRow(
                     title = "打开应用时自动启动",
-                    subtitle = "仅在运行环境已安装时自动启动。",
+                    subtitle = "环境已安装时自动启动",
                     checked = settings.autoStartRuntime,
                     onCheckedChange = app.settings::setAutoStartRuntime,
                     icon = GaliaisIcons.Cpu,
@@ -249,9 +249,9 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 SettingsToggleRow(
                     title = "关闭应用后保持运行",
                     subtitle = if (settings.keepRuntimeOnExit) {
-                        if (isProot) "移除最近任务后继续运行；强行停止应用会中断任务。"
-                        else "移除最近任务后继续运行，实际行为受系统后台限制。"
-                    } else "移除最近任务后停止引擎，运行中的任务将中断。",
+                        if (isProot) "划掉后台继续运行（START_STICKY），强行停止会中断任务"
+                        else "划掉/杀后台与熄屏均保持系统级低耗能运行"
+                    } else "划掉后台时停止引擎",
                     checked = settings.keepRuntimeOnExit,
                     onCheckedChange = { value ->
                         app.settings.setKeepRuntimeOnExit(value)
@@ -261,6 +261,14 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 )
             }
         }
+
+        RuntimeKeepAliveSection(
+            app = app,
+            settings = settings,
+            activeMode = activeMode,
+            rootAvailable = rootAvailable,
+            runtimeReady = runtime.ready,
+        )
 
         SectionLabel("运行组件")
         ArchitectureCard(env)
@@ -350,20 +358,20 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 }
                 val anyPendingRestart = cliStates.values.any { it.pendingRestart }
                 val anyInstalling = cliStates.values.any { it.installing }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton(
-                        text = if (anyChecking) "检查更新中…" else "检查 3 大 Agent 更新",
+                        text = if (anyChecking) "检查更新中…" else "检查 Agent 更新",
                         enabled = runtime.ready && app.runtime.hubAvailable && !anyChecking,
-                        onClick = {
-                            app.conversations.cliUpdates.check(null)
-                            app.conversations.notify("正在检查 Codex / Claude Code / Antigravity 更新…")
-                        },
+                        onClick = { app.conversations.cliUpdates.check(null) },
+                        modifier = Modifier.weight(1f),
                     )
                     if (anyPendingRestart) {
                         PrimaryPillButton(
                             text = if (cliRestarting) "重启中…" else "重启生效",
+                            solid = true,
                             enabled = runtime.ready && !anyInstalling && !cliRestarting,
                             onClick = { dialog = "cli-restart" },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -373,7 +381,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         SectionLabel("诊断与快捷维护")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("检查网关、引擎连接和存储，或同步运行配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("检测服务连通性与存储，或同步配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
                         text = if (diagnosing) "自检中…" else "运行环境自检",
@@ -505,10 +513,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     SecondaryPillButton(
                         text = "刷新会话列表",
                         enabled = runtime.ready,
-                        onClick = {
-                            app.conversations.refresh()
-                            app.conversations.notify("正在刷新会话列表…")
-                        },
+                        onClick = { app.conversations.refresh() },
                     )
                 }
                 if (diagnosticItems.isNotEmpty()) {
@@ -551,7 +556,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 if (env.legacyBackupPresent) {
                     MaintenanceRow(
                         title = "发现旧版项目备份",
-                        body = "旧备份未记录运行模式。可恢复到当前模式，已有文件不会被覆盖。",
+                        body = "可恢复到当前模式，不覆盖已有文件。",
                         action = "恢复旧备份",
                         enabled = runtime.ready,
                         onClick = { dialog = "restore-legacy" },
@@ -560,7 +565,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 }
                 MaintenanceRow(
                     title = "重置工作区与会话",
-                    body = "备份当前模式的项目后，清空工作区、会话和登录状态。下次启动恢复项目；备份失败则取消。需先启动环境并结束任务。",
+                    body = "备份项目后清空工作区、会话与登录状态，下次启动恢复项目。",
                     action = "重置工作区",
                     enabled = env.chrootInstalled && runtime.ready,
                     onClick = { dialog = "reset" },
@@ -569,9 +574,9 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 MaintenanceRow(
                     title = if (isProot) "删除免 Root 环境" else "删除 Root 环境",
                     body = if (isProot)
-                        "删除免 Root 环境及其中的项目、会话和登录状态。保留 Root 环境与应用设置。"
+                        "永久删除免 Root 环境的全部数据，保留 Root 环境与应用设置。"
                     else
-                        "删除 Root 环境及其中的项目、会话和登录状态。保留免 Root 环境与应用设置。",
+                        "永久删除 Root 环境的全部数据，保留免 Root 环境与应用设置。",
                     action = "删除当前环境",
                     enabled = (env.chrootInstalled || env.cacheBytes > 0) && !runtime.maintenance,
                     onClick = { dialog = "delete" },
@@ -586,7 +591,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
     when (dialog) {
         "restart" -> ConfirmDialog(
             title = "重启运行环境？",
-            body = "当前有会话正在执行任务，重启将中断正在进行的任务并重新拉起全部引擎与本地网关。",
+            body = "有任务正在执行，重启将中断任务并拉起全部服务。",
             confirm = "立即重启",
             onDismiss = { dialog = null },
             onConfirm = {
@@ -595,8 +600,8 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
             },
         )
         "cli-restart" -> ConfirmDialog(
-            title = "重启运行环境以应用 CLI 更新？",
-            body = "将重启本地运行环境使新版本生效，正在运行的会话、终端和 SSH 隧道将被中断。",
+            title = "重启应用 CLI 更新？",
+            body = "重启后生效，运行中的会话、终端与隧道将中断。",
             confirm = "确认重启",
             onDismiss = { dialog = null },
             onConfirm = {
@@ -642,7 +647,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         )
         "app-cache" -> ConfirmDialog(
             title = "清理应用与运行缓存？",
-            body = "将清理 ${formatBytes(env.appCacheBytes)} 文件预览暂存、导出临时包与过期运行日志，保留最近日志及全部项目、会话与登录状态。",
+            body = "将清理 ${formatBytes(env.appCacheBytes)} 预览缓存、临时文件与过期日志，不影响项目、会话与登录。",
             confirm = "清理",
             danger = true,
             onDismiss = { dialog = null },
@@ -660,7 +665,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         )
         "restore-legacy" -> ConfirmDialog(
             title = "恢复到当前 ${if (isProot) "免 Root" else "Root"} 环境？",
-            body = "将旧版项目备份恢复到当前模式的工作区，只补充缺失文件，保留已有文件与原始备份。请先结束正在运行的任务。",
+            body = "仅补充缺失文件，不覆盖已有文件与原备份。请先结束运行中的任务。",
             confirm = "恢复备份",
             onDismiss = { dialog = null },
             onConfirm = {
@@ -670,7 +675,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         )
         "reset" -> MaintenanceDialog(
             title = "重置工作区与会话？",
-            body = "确认备份成功后，清空当前模式的工作区、会话记录与登录状态。下次启动恢复项目文件；Ubuntu 和内置 CLI 保留。备份失败会取消重置。",
+            body = "备份项目后清空工作区、会话与登录状态，保留系统与内置 CLI；备份失败则取消。",
             keyword = "重置",
             options = listOf("完成后启动环境" to true),
             confirm = "确认重置",
@@ -684,9 +689,9 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         "delete" -> MaintenanceDialog(
             title = "删除当前环境？",
             body = if (isProot)
-                "将永久删除免 Root 环境中的项目、会话和登录状态。保留 Root 环境及应用设置。重新安装无法恢复已删除的数据。"
+                "将永久删除免 Root 环境中的项目、会话与登录状态，保留 Root 环境及应用设置，重装无法恢复。"
             else
-                "将永久删除 Root 环境中的项目、会话和登录状态。保留免 Root 环境及应用设置。重新安装无法恢复已删除的数据。",
+                "将永久删除 Root 环境中的项目、会话与登录状态，保留免 Root 环境及应用设置，重装无法恢复。",
             keyword = "删除",
             options = listOf("同时清理历史缓存（${formatBytes(env.cacheBytes)}）" to false, "删除后重新安装并启动" to false),
             confirm = "永久删除",
@@ -791,10 +796,10 @@ private fun StorageCard(
                     Text(formatBytes(bytes), fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SecondaryPillButton(if (env.loading) "统计中…" else "刷新统计", onClick = onRefresh, enabled = !env.loading)
-                if (env.appCacheBytes > 0) SecondaryPillButton("清理应用缓存", onClick = onCleanAppCache, enabled = canCleanAppCache)
-                if (env.cacheBytes > 0) SecondaryPillButton("清理下载缓存", onClick = onClean, enabled = canClean)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryPillButton(if (env.loading) "统计中…" else "刷新统计", onClick = onRefresh, enabled = !env.loading, modifier = Modifier.weight(1f))
+                if (env.appCacheBytes > 0) SecondaryPillButton("清应用缓存", onClick = onCleanAppCache, enabled = canCleanAppCache, modifier = Modifier.weight(1f))
+                if (env.cacheBytes > 0) SecondaryPillButton("清下载缓存", onClick = onClean, enabled = canClean, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -833,44 +838,37 @@ private fun MaintenanceDialog(
 ) {
     var typed by remember { mutableStateOf("") }
     var values by remember { mutableStateOf(options.map { it.second }) }
-    androidx.compose.material3.AlertDialog(
+    GaliaisAlertDialog(
+        title = title,
         onDismissRequest = onDismiss,
-        containerColor = G.surface,
-        shape = D.dialogShape,
-        title = { Text(title, color = G.ink) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(body, style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
-                options.forEachIndexed { index, (label, _) ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(D.shape(8.dp))
-                            .toggleable(value = values[index], role = Role.Checkbox) { checked ->
-                                values = values.toMutableList().also { it[index] = checked }
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        GaliaisCheckbox(values[index])
-                        Text(label, style = MaterialTheme.typography.bodyMedium, color = G.ink)
-                    }
-                }
-                androidx.compose.material3.OutlinedTextField(
-                    value = typed,
-                    onValueChange = { typed = it.take(20) },
-                    singleLine = true,
-                    label = { Text("输入「$keyword」以确认") },
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        confirmText = confirm,
+        confirmEnabled = typed.trim() == keyword,
+        danger = true,
+        onConfirm = { onConfirm(values) },
+    ) {
+        Text(body, style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+        options.forEachIndexed { index, (label, _) ->
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(D.shape(8.dp))
+                    .toggleable(value = values[index], role = Role.Checkbox) { checked ->
+                        values = values.toMutableList().also { it[index] = checked }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GaliaisCheckbox(values[index])
+                Text(label, style = MaterialTheme.typography.bodyMedium, color = G.ink)
             }
-        },
-        confirmButton = {
-            androidx.compose.material3.TextButton(onClick = { onConfirm(values) }, enabled = typed.trim() == keyword) {
-                Text(confirm, color = if (typed.trim() == keyword) G.danger else G.inkSubtle, fontWeight = FontWeight.SemiBold)
-            }
-        },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) } },
-    )
+        }
+        androidx.compose.material3.OutlinedTextField(
+            value = typed,
+            onValueChange = { typed = it.take(20) },
+            singleLine = true,
+            label = { Text("输入「$keyword」以确认") },
+            shape = D.fieldShape,
+            colors = galiaisTextFieldColors(),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable
@@ -1023,7 +1021,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                 when (proxyMode) {
                     "system" -> Text(
                         if (systemProxy != null) "使用系统代理：$systemProxy"
-                        else "沿用当前网络及运行环境已有的代理设置。VPN 是否生效取决于其应用规则。",
+                        else "沿用系统网络与代理设置。",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (systemProxy != null) G.success else G.inkMuted,
                     )
@@ -1054,7 +1052,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         }
                     }
                     else -> Text(
-                        "禁用下载进程的代理设置，仍受系统 VPN 路由影响。",
+                        "禁用代理环境变量，仍受系统 VPN 影响。",
                         style = MaterialTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
@@ -1065,7 +1063,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
 
             SettingsToggleRow(
                 title = "IPv4 兼容模式",
-                subtitle = "默认关闭。连接异常时可启用，部分下载工具将仅使用 IPv4。",
+                subtitle = "连接异常时启用，强制使用 IPv4",
                 checked = preferIpv4,
                 onCheckedChange = {
                     preferIpv4 = it
@@ -1078,7 +1076,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                     OutlinedTextField(
                         value = customNpm,
                         onValueChange = { customNpm = it },
-                        label = { Text("自定义 npm Registry（留空按上方预设）") },
+                        label = { Text("自定义 npm Registry") },
                         placeholder = { Text("https://registry.npmjs.org") },
                         singleLine = true,
                         shape = D.fieldShape,
@@ -1089,7 +1087,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                     OutlinedTextField(
                         value = ghMirror,
                         onValueChange = { ghMirror = it },
-                        label = { Text("GitHub 仓库镜像前缀（可选）") },
+                        label = { Text("GitHub 镜像前缀（用于仓库导入）") },
                         placeholder = { Text("例如 https://gh-proxy.com/") },
                         singleLine = true,
                         shape = D.fieldShape,
@@ -1097,7 +1095,6 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text("仅用于技能与插件仓库导入。安装脚本通过上方网络与代理下载。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
 
@@ -1116,56 +1113,66 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
             }
 
             configError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryPillButton(
                     text = if (applying) "应用中…" else "保存并应用",
+                    solid = true,
                     enabled = hasChanges && !applying && !testing,
                     onClick = {
                         val draft = currentDraft()
                         saveAndApply(draft)
                     },
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                SecondaryPillButton(
-                    text = if (testing) "检查中…" else "测试连通性",
-                    enabled = runtime.ready && !testing && !applying,
-                    onClick = {
-                        val draft = try { currentDraft().validated() } catch (e: IllegalArgumentException) {
-                            configError = e.message
-                            return@SecondaryPillButton
-                        }
-                        configError = null
-                        testing = true
-                        scope.launch {
-                            try {
-                                val res = app.conversations.hub.testDownloadNetwork(draft)
-                                val npmObj = res.optJSONObject("npm")
-                                val ghObj = res.optJSONObject("github")
-                                val npmMsg = if (npmObj?.optBoolean("ok") == true) "连通 (${npmObj.optInt("ms")}ms)"
-                                    else "失败：${npmObj?.optString("error").orEmpty().ifBlank { "超时" }}"
-                                val ghMsg = if (ghObj?.optBoolean("ok") == true) "连通 (${ghObj.optInt("ms")}ms)"
-                                    else "失败：${ghObj?.optString("error").orEmpty().ifBlank { "超时" }}"
-                                testResult = Triple(res.optBoolean("ok"), npmMsg, ghMsg)
-                            } catch (cancel: kotlinx.coroutines.CancellationException) {
-                                throw cancel
-                            } catch (e: Exception) {
-                                testResult = Triple(false, e.message ?: "连接检查失败", "-")
-                            } finally {
-                                testing = false
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryPillButton(
+                        text = if (testing) "检查中…" else "测试连通性",
+                        enabled = runtime.ready && !testing && !applying,
+                        onClick = {
+                            val draft = try { currentDraft().validated() } catch (e: IllegalArgumentException) {
+                                configError = e.message
+                                return@SecondaryPillButton
                             }
-                        }
-                    },
-                )
-                SecondaryPillButton("恢复默认", enabled = !applying && !testing, onClick = {
-                    val defaults = DownloadNetworkConfig()
-                    mirrorPreset = defaults.mirrorPreset
-                    proxyMode = defaults.proxyMode
-                    manualProxy = defaults.manualProxyUrl
-                    preferIpv4 = defaults.preferIpv4
-                    customNpm = defaults.customNpmRegistry
-                    ghMirror = defaults.githubMirrorPrefix
-                    testResult = null
-                    saveAndApply(defaults)
-                })
+                            configError = null
+                            testing = true
+                            scope.launch {
+                                try {
+                                    val res = app.conversations.hub.testDownloadNetwork(draft)
+                                    val npmObj = res.optJSONObject("npm")
+                                    val ghObj = res.optJSONObject("github")
+                                    val npmMsg = if (npmObj?.optBoolean("ok") == true) "连通 (${npmObj.optInt("ms")}ms)"
+                                        else "失败：${npmObj?.optString("error").orEmpty().ifBlank { "超时" }}"
+                                    val ghMsg = if (ghObj?.optBoolean("ok") == true) "连通 (${ghObj.optInt("ms")}ms)"
+                                        else "失败：${ghObj?.optString("error").orEmpty().ifBlank { "超时" }}"
+                                    testResult = Triple(res.optBoolean("ok"), npmMsg, ghMsg)
+                                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                    throw cancel
+                                } catch (e: Exception) {
+                                    testResult = Triple(false, e.message ?: "连接检查失败", "-")
+                                } finally {
+                                    testing = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryPillButton(
+                        text = "恢复默认",
+                        enabled = !applying && !testing,
+                        onClick = {
+                            val defaults = DownloadNetworkConfig()
+                            mirrorPreset = defaults.mirrorPreset
+                            proxyMode = defaults.proxyMode
+                            manualProxy = defaults.manualProxyUrl
+                            preferIpv4 = defaults.preferIpv4
+                            customNpm = defaults.customNpmRegistry
+                            ghMirror = defaults.githubMirrorPrefix
+                            testResult = null
+                            saveAndApply(defaults)
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
     }

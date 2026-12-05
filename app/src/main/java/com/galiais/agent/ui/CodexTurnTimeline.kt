@@ -72,6 +72,9 @@ import com.galiais.agent.engine.extractArtifactsFromItems
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private val TIMELINE_WS_RE = Regex("\\s+")
+private val TIMELINE_AGENT_ID_RE = Regex("""agentId["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+
 /** 单文件变更汇总（按路径去重合并）。 */
 @Immutable
 data class FileChangeSummary(
@@ -821,10 +824,10 @@ private fun CodexTurnTraceHeader(
             .testTag("trace-toggle-${block.id}")
             .semantics { stateDescription = if (open) "已展开" else "已折叠" }
             .clickable(interactionSource = null, indication = null, enabled = block.traceItems.isNotEmpty(), role = Role.Button, onClick = onToggle)
-            .heightIn(min = 36.dp)
-            .padding(vertical = D.space(4.dp), horizontal = 2.dp),
+            .heightIn(min = 28.dp)
+            .padding(vertical = D.space(2.dp), horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (!block.inProgress) {
             Icon(
@@ -902,7 +905,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
     val failed = item.isFailedExecution()
     val oneLinePreview = remember(item.command, item.actionSummary, failed) {
         item.actionSummary?.takeIf { !failed && it.isNotBlank() }
-            ?: item.command.replace(Regex("\\s+"), " ").trim().ifBlank { "执行命令" }
+            ?: item.command.replace(TIMELINE_WS_RE, " ").trim().ifBlank { "执行命令" }
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -1150,7 +1153,7 @@ private fun CompactToolRow(
             }
             if (meta.kind == ToolCallKind.SUBAGENT && onInspectSubagent != null) {
                 val hintId = remember(item.result, item.id) {
-                    Regex("""agentId["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+                    TIMELINE_AGENT_ID_RE
                         .find(item.result.orEmpty())?.groupValues?.getOrNull(1)
                         ?: item.id.takeIf { it.isNotBlank() }
                 }
@@ -1357,15 +1360,15 @@ private fun TurnFooterActionBar(
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(top = D.space(1.dp)),
+        modifier = Modifier.fillMaxWidth().padding(top = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (copyText != null) {
             Box(
                 modifier = Modifier
-                    .height(34.dp)
-                    .widthIn(min = 34.dp)
+                    .height(30.dp)
+                    .widthIn(min = 30.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = if (copied) "已复制" else "复制回复" }
                     .clickable(role = Role.Button) {
@@ -1374,7 +1377,7 @@ private fun TurnFooterActionBar(
                             copied = true
                         }
                     }
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 AnimatedContent(
@@ -1387,7 +1390,7 @@ private fun TurnFooterActionBar(
                             if (isCopied) GaliaisIcons.Check else GaliaisIcons.Copy,
                             contentDescription = null,
                             tint = if (isCopied) G.success else G.inkSubtle,
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.5.dp),
                         )
                         if (isCopied) {
                             Text("已复制", style = MaterialTheme.typography.labelSmall, color = G.success)
@@ -1400,39 +1403,39 @@ private fun TurnFooterActionBar(
         if (onQuote != null) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(30.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = "引用到输入框" }
                     .clickable(role = Role.Button, onClick = onQuote),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
+                Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.5.dp))
             }
         }
 
         if (onEditResend != null) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(30.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = "编辑并重发" }
                     .clickable(role = Role.Button, onClick = onEditResend),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
+                Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.5.dp))
             }
         }
 
         if (onRegenerate != null) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(30.dp)
                     .clip(D.shape(8.dp))
                     .semantics { contentDescription = "重新生成回复" }
                     .clickable(role = Role.Button, onClick = onRegenerate),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GaliaisIcons.Refresh, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
+                Icon(GaliaisIcons.Refresh, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.5.dp))
             }
         }
 

@@ -1,9 +1,12 @@
 package com.galiais.agent.engine
 
+import androidx.compose.runtime.Immutable
+
 import kotlin.math.abs
 import kotlin.random.Random
 
 /** 一套可直接套用的大师主题预设（包含全部 7 维外观组合与预览色）。 */
+@Immutable
 data class ThemePresetSpec(
     val id: String,
     val category: String,
@@ -301,34 +304,86 @@ object ThemePresetCatalog {
             (!c.isMaterial || (c.dynamicColor == x.dynamicColor && c.seedColor == x.seedColor))
     }
 
-    /** 随机生成一套和谐的 7 维混搭配置（保留当前明暗模式与字号）。 */
+    /** 按视觉原型随机生成和谐的 7 维混搭配置（保持几何、材质与排印风格一致，保留当前明暗模式与字号）。 */
     fun randomHarmoniousMix(base: ThemeConfig): ThemeConfig {
-        val papers = ThemeConfig.PAPERS.toList()
-        val darks = ThemeConfig.DARK_TONES.toList()
-        val navs = listOf("floating_glass", "split_fab", "hardware_slots", "editorial_bar", "m3_expressive")
-        val cards = listOf("glass_hairline", "hardware_tactile", "elevated", "grouped_expressive", "outlined", "filled")
-        val textures = ThemeConfig.CANVAS_TEXTURES.toList()
-        val buttons = ThemeConfig.BUTTON_STYLES.toList()
-        val approvals = ThemeConfig.APPROVAL_STYLES.toList()
-        val lists = ThemeConfig.LIST_LAYOUTS.toList()
-        val typos = ThemeConfig.TYPOGRAPHY_STYLES.toList()
-        val corners = listOf(0.4f, 0.75f, 1.0f, 1.3f)
-        val densities = ThemeConfig.DENSITIES.toList()
-        val accent = ACCENT_SWATCHES[Random.nextInt(ACCENT_SWATCHES.size)].first
-        return base.copy(
-            style = ThemeConfig.STYLE_GALIAIS,
-            accent = accent,
-            paper = papers.random(),
-            darkTone = darks.random(),
-            navBarStyle = navs.random(),
-            cardStyle = cards.random(),
-            canvasTexture = textures.random(),
-            buttonStyle = buttons.random(),
-            approvalStyle = approvals.random(),
-            listLayout = lists.random(),
-            typographyStyle = typos.random(),
-            corner = corners.random(),
-            density = densities.random(),
-        ).sanitized()
+        val archetypes = listOf(
+            // 微光极客
+            {
+                base.copy(
+                    style = ThemeConfig.STYLE_GALIAIS,
+                    accent = listOf(0xFF6E7BF2L, 0xFFF43F5EL, 0xFF06B6D4L, 0xFF8B5CF6L, 0xFF0EA5E9L, 0L).random(),
+                    paper = listOf("neutral", "cool").random(),
+                    darkTone = listOf("obsidian", "midnight", "amoled").random(),
+                    navBarStyle = listOf("floating_glass", "split_fab").random(),
+                    cardStyle = listOf("glass_hairline", "outlined").random(),
+                    canvasTexture = listOf("mesh_glow", "clean", "dot_grid").random(),
+                    buttonStyle = listOf("pill", "squircle").random(),
+                    approvalStyle = listOf("top_glow", "badge_ring").random(),
+                    listLayout = listOf("cards", "tree_guide").random(),
+                    typographyStyle = listOf("editorial", "mono_tech").random(),
+                    corner = listOf(0.75f, 1.0f).random(),
+                    density = listOf("compact", "standard").random(),
+                )
+            },
+            // 工业硬件
+            {
+                base.copy(
+                    style = ThemeConfig.STYLE_GALIAIS,
+                    accent = listOf(0xFFFF4F1FL, 0xFFF59E0BL, 0xFF22C55EL, 0xFF06B6D4L, 0L).random(),
+                    paper = listOf("sand", "neutral").random(),
+                    darkTone = listOf("amoled", "espresso", "forest", "obsidian").random(),
+                    navBarStyle = "hardware_slots",
+                    cardStyle = "hardware_tactile",
+                    canvasTexture = listOf("dot_grid", "clean").random(),
+                    buttonStyle = "chamfer_tactile",
+                    approvalStyle = listOf("hazard_header", "accent_rail").random(),
+                    listLayout = listOf("cards", "tree_guide").random(),
+                    typographyStyle = "mono_tech",
+                    corner = 0.4f,
+                    density = listOf("compact", "standard").random(),
+                )
+            },
+            // 液态现代
+            {
+                base.copy(
+                    style = ThemeConfig.STYLE_GALIAIS,
+                    accent = listOf(0xFF0EA5E9L, 0xFF0F8A68L, 0xFF8B5CF6L, 0xFFEC4899L, 0xFF6E7BF2L).random(),
+                    paper = listOf("cool", "mint", "lavender").random(),
+                    darkTone = listOf("midnight", "dim", "forest").random(),
+                    navBarStyle = listOf("split_fab", "floating_glass", "m3_expressive").random(),
+                    cardStyle = listOf("elevated", "filled", "grouped_expressive").random(),
+                    canvasTexture = listOf("mesh_glow", "paper_grain", "clean").random(),
+                    buttonStyle = listOf("pill", "tonal_soft").random(),
+                    approvalStyle = listOf("soft_halo", "tonal_banner").random(),
+                    listLayout = listOf("cards", "grouped").random(),
+                    typographyStyle = "rounded",
+                    corner = listOf(1.0f, 1.3f).random(),
+                    density = listOf("standard", "relaxed").random(),
+                )
+            },
+            // 纸感书房
+            {
+                base.copy(
+                    style = ThemeConfig.STYLE_GALIAIS,
+                    accent = listOf(0xFFC96442L, 0xFF0F8A68L, 0xFFF59E0BL, 0L).random(),
+                    paper = listOf("warm", "sand", "mint").random(),
+                    darkTone = listOf("espresso", "obsidian", "dim").random(),
+                    navBarStyle = "editorial_bar",
+                    cardStyle = listOf("outlined", "filled").random(),
+                    canvasTexture = listOf("paper_grain", "clean").random(),
+                    buttonStyle = listOf("pill", "squircle").random(),
+                    approvalStyle = listOf("badge_ring", "accent_rail").random(),
+                    listLayout = listOf("tree_guide", "cards").random(),
+                    typographyStyle = "editorial",
+                    corner = listOf(0.75f, 1.0f).random(),
+                    density = listOf("standard", "relaxed").random(),
+                )
+            },
+        )
+        repeat(6) {
+            val candidate = archetypes[Random.nextInt(archetypes.size)]().sanitized()
+            if (candidate != base) return candidate
+        }
+        return archetypes[Random.nextInt(archetypes.size)]().sanitized()
     }
 }

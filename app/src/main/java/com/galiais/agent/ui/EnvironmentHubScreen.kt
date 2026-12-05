@@ -1,8 +1,6 @@
 package com.galiais.agent.ui
 
 import android.content.ClipData
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -191,7 +189,7 @@ fun EnvironmentHubScreen(
                             color = if (syncError != null) G.danger else G.ink,
                         )
                         if (!runtime.ready) {
-                            Text("启动后将自动把环境变量与 Shell 配置同步至 Linux 运行时。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("启动运行环境后自动同步配置。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         }
                     }
                     if (!runtime.ready) {
@@ -224,7 +222,7 @@ fun EnvironmentHubScreen(
         )
 
         Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 280.dp)) {
-            Crossfade(targetState = section, animationSpec = tween(120), label = "envSection") { activeSection ->
+            KeepAliveTabHost(activeTab = section, modifier = Modifier.fillMaxWidth()) { activeSection ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                     when (activeSection) {
             "vars" -> {
@@ -237,11 +235,11 @@ fun EnvironmentHubScreen(
                     }
                 }
 
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PrimaryPillButton("+ 添加变量", onClick = { presetSeed = null; creatingVar = true })
-                    SecondaryPillButton(".env 导入", onClick = { showImportDotEnv = true })
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PrimaryPillButton("+ 添加变量", onClick = { presetSeed = null; creatingVar = true }, modifier = Modifier.weight(1f))
+                    SecondaryPillButton(".env 导入", onClick = { showImportDotEnv = true }, modifier = Modifier.weight(1f))
                     if (envConfig.vars.isNotEmpty()) {
-                        TagPill("复制导出", fg = G.accent, bg = G.accentContainer, onClick = {
+                        CompactActionButton("导出", tonal = true, onClick = {
                             val text = app.envSsh.exportNonSecretDotEnv(scopeFilter.takeUnless { it == "all" })
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText("env", text).toClipEntry())
@@ -256,16 +254,21 @@ fun EnvironmentHubScreen(
                 }
 
                 val q = varSearch.trim().lowercase()
-                val filtered = envConfig.vars.filter { v ->
-                    (scopeFilter == "all" || v.scope == scopeFilter) &&
-                        (q.isEmpty() || v.key.lowercase().contains(q) || (!v.secret && v.value.lowercase().contains(q)) || v.note.lowercase().contains(q))
+                val filtered = remember(envConfig.vars, scopeFilter, q) {
+                    envConfig.vars.filter { v ->
+                        (scopeFilter == "all" || v.scope == scopeFilter) &&
+                            (q.isEmpty() || v.key.lowercase().contains(q) || (!v.secret && v.value.lowercase().contains(q)) || v.note.lowercase().contains(q))
+                    }
                 }
                 if (filtered.isEmpty()) {
-                    CrispCard {
-                        Text("此分组暂无变量。可手动添加、导入 .env 或选择模板。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    }
+                    EmptyStateView(
+                        icon = GaliaisIcons.Key,
+                        title = "此分组暂无环境变量",
+                        description = "可点击上方「+ 添加变量」、导入 .env 或套用预设模板。",
+                        compact = true,
+                    )
                 } else {
-                    ScrollableItems(filtered, maxHeight = 480.dp) { item ->
+                    ScrollableItems(filtered, maxHeight = 480.dp, key = { it.id }) { item ->
                         CrispCard(
                             padding = PaddingValues(start = 13.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
                             onClick = { editingVar = item },
@@ -506,39 +509,49 @@ fun EnvironmentHubScreen(
                                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                PrimaryPillButton(if (dotEnvSaving) "保存中…" else "保存 .env", enabled = !dotEnvSaving && dotEnvLoadedCwd == selectedDotEnvCwd && dotEnvRevision != null, onClick = {
-                                    val savingCwd = dotEnvLoadedCwd ?: return@PrimaryPillButton
-                                    val revision = dotEnvRevision ?: return@PrimaryPillButton
-                                    val content = dotEnvContent
-                                    dotEnvSaving = true
-                                    scope.launch {
-                                        try {
-                                            val nextRevision = app.envSsh.writeProjectDotEnv(savingCwd, content, revision)
-                                            if (dotEnvLoadedCwd == savingCwd) {
-                                                dotEnvExists = true
-                                                dotEnvRevision = nextRevision
-                                                dotEnvOriginal = content
-                                                dotEnvError = null
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PrimaryPillButton(
+                                    text = if (dotEnvSaving) "保存中…" else "保存 .env",
+                                    enabled = !dotEnvSaving && dotEnvLoadedCwd == selectedDotEnvCwd && dotEnvRevision != null,
+                                    onClick = {
+                                        val savingCwd = dotEnvLoadedCwd ?: return@PrimaryPillButton
+                                        val revision = dotEnvRevision ?: return@PrimaryPillButton
+                                        val content = dotEnvContent
+                                        dotEnvSaving = true
+                                        scope.launch {
+                                            try {
+                                                val nextRevision = app.envSsh.writeProjectDotEnv(savingCwd, content, revision)
+                                                if (dotEnvLoadedCwd == savingCwd) {
+                                                    dotEnvExists = true
+                                                    dotEnvRevision = nextRevision
+                                                    dotEnvOriginal = content
+                                                    dotEnvError = null
+                                                }
+                                            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                                                throw cancel
+                                            } catch (e: Exception) {
+                                                dotEnvError = "保存失败：${e.message}"
+                                            } finally {
+                                                dotEnvSaving = false
                                             }
-                                        } catch (cancel: kotlinx.coroutines.CancellationException) {
-                                            throw cancel
-                                        } catch (e: Exception) {
-                                            dotEnvError = "保存失败：${e.message}"
-                                        } finally {
-                                            dotEnvSaving = false
                                         }
-                                    }
-                                })
-                                SecondaryPillButton("导入到托管变量", enabled = !dotEnvSaving && dotEnvLoadedCwd == selectedDotEnvCwd && dotEnvContent.isNotBlank(), onClick = {
-                                    runCatching {
-                                        app.envSsh.importDotEnv(dotEnvContent, scopeTag = "project:$selectedDotEnvCwd")
-                                    }.onSuccess { count ->
-                                        if (count == 0) app.conversations.notify("未解析到有效 KEY=VALUE 行")
-                                    }.onFailure { err ->
-                                        app.conversations.notify("导入失败：${err.message ?: "格式无效"}")
-                                    }
-                                })
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                SecondaryPillButton(
+                                    text = "导入到托管变量",
+                                    enabled = !dotEnvSaving && dotEnvLoadedCwd == selectedDotEnvCwd && dotEnvContent.isNotBlank(),
+                                    onClick = {
+                                        runCatching {
+                                            app.envSsh.importDotEnv(dotEnvContent, scopeTag = "project:$selectedDotEnvCwd")
+                                        }.onSuccess { count ->
+                                            if (count == 0) app.conversations.notify("未解析到有效 KEY=VALUE 行")
+                                        }.onFailure { err ->
+                                            app.conversations.notify("导入失败：${err.message ?: "格式无效"}")
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }
@@ -673,7 +686,7 @@ private fun EnvVarEditorSheet(
             CrispCard(padding = PaddingValues(0.dp)) {
                 SettingsToggleRow(
                     title = "加密敏感值（Secret）",
-                    subtitle = "使用 Android Keystore AES-GCM 加密，不在快照或导出中明文暴露",
+                    subtitle = "本机加密存储，不以明文导出",
                     checked = secret,
                     onCheckedChange = { secret = it },
                 )
@@ -777,7 +790,7 @@ private fun DotEnvImportDialog(
                 CrispCard(padding = PaddingValues(0.dp)) {
                     SettingsToggleRow(
                         title = "敏感键自动加密",
-                        subtitle = "含 TOKEN / SECRET / KEY / PASSWORD 时自动存为 Keystore Secret",
+                        subtitle = "含 TOKEN / SECRET / KEY / PASSWORD 时自动加密",
                         checked = autoSecret,
                         onCheckedChange = { autoSecret = it },
                     )
@@ -860,7 +873,7 @@ private fun RuntimeEnvSnapshotSheet(
                     contentPadding = PaddingValues(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(filtered, key = { it.key }) { item ->
+                    items(filtered, key = { it.key }, contentType = { "runtime-env" }) { item ->
                         CrispCard(padding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

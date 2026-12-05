@@ -116,7 +116,7 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        "Ubuntu 和三个内置 Agent 可离线安装。使用在线模型需要联网。",
+                        "系统与内置 Agent 可离线安装，在线模型需联网。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = G.inkMuted,
                     )
@@ -167,11 +167,10 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                     badgeHighlight = rootAvailable == true,
                     selected = selected == RUNTIME_MODE_ROOT,
                     existingHint = if (env.rootEnvInstalled) "已有 Root 环境，可继续使用" else null,
-                    description = "通过 chroot 运行 Linux，需要设备已配置 Root 权限管理器。",
+                    description = "通过 chroot 运行 Linux，需要 Root 权限。",
                     bullets = listOf(
-                        "选择后申请 Root 权限",
-                        "可在关闭应用后保持运行，实际行为受系统限制",
-                        "适合已配置 Magisk、KernelSU 或 APatch 的设备",
+                        "支持 Magisk、KernelSU 与 APatch",
+                        "接近原生性能，后台保活更稳定",
                     ),
                     onClick = {
                         selected = RUNTIME_MODE_ROOT
@@ -192,14 +191,13 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                     description = "通过 PRoot 运行 Linux，无需 Root 权限。",
                     bullets = listOf(
                         "无需解锁 Bootloader",
-                        "性能与兼容性取决于设备和系统",
-                        "后台运行受系统限制，强行停止应用会中断任务",
+                        "后台保活受系统限制，强行停止会中断任务",
                     ),
                     onClick = { selected = RUNTIME_MODE_PROOT; userPicked = true },
                 )
 
                 Text(
-                    "两种模式分别保存工作区和会话，可在「设置 → 运行环境」切换。",
+                    "两种模式数据隔离，可在「设置 → 运行环境」切换。",
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkSubtle,
                 )

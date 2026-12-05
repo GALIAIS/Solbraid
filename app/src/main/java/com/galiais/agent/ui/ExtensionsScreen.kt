@@ -2,8 +2,6 @@ package com.galiais.agent.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +65,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
     val probes by app.extensions.probes.collectAsState()
     val hookTests by app.extensions.hookTests.collectAsState()
     val syncing by app.extensions.syncing.collectAsState()
+    val builtinMcpMode by app.extensions.builtinMcpMode.collectAsState()
     val scope = rememberCoroutineScope()
 
     var section by rememberSaveable { mutableStateOf("plugins") } // "plugins" | "instructions" | "mcp" | "skills" | "subagents" | "hooks"
@@ -123,6 +122,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
         if (runtime.ready) {
             runCatching { app.extensions.refreshSkills(settings.defaultCwd) }
             runCatching { app.extensions.refreshHostPlugins() }
+            runCatching { app.extensions.refreshBuiltinMcpMode() }
         }
     }
 
@@ -231,7 +231,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
         }
 
         Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 280.dp)) {
-            Crossfade(targetState = section, animationSpec = tween(120), label = "extSection") { activeSection ->
+            KeepAliveTabHost(activeTab = section, modifier = Modifier.fillMaxWidth()) { activeSection ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                     when (activeSection) {
                         "plugins" -> {
@@ -257,14 +257,12 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                 CompactActionButton("+ 本地包", primary = true, onClick = { creatingPluginPack = true })
                             }
                             if (filteredPacks.isEmpty()) {
-                                CrispCard {
-                                    Text(
-                                        if (registry.plugins.isEmpty()) "创建插件包以管理命令、MCP 服务和技能，也可从 GitHub 导入。"
-                                        else "没有匹配「$searchQuery」的插件包。",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = G.inkMuted,
-                                    )
-                                }
+                                EmptyStateView(
+                                    icon = GaliaisIcons.Layers,
+                                    title = if (registry.plugins.isEmpty()) "尚未创建插件包" else "无匹配插件包",
+                                    description = if (registry.plugins.isEmpty()) "创建插件包以管理命令、MCP 服务和技能，也可从 GitHub 导入。" else "没有匹配「$searchQuery」的插件包。",
+                                    compact = true,
+                                )
                             } else {
                                 CrispCard(padding = PaddingValues(0.dp)) {
                                     filteredPacks.forEachIndexed { idx, p ->
@@ -302,7 +300,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                     }
                                                 })
                                             }
-                                            if (expanded) {
+                                            AnimatedExpandable(expanded = expanded) {
                                                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                         if (p.commands.isNotEmpty()) {
@@ -407,6 +405,55 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                 else registry.mcpServers.filter { s ->
                                     s.name.lowercase().contains(q) || s.id.lowercase().contains(q) ||
                                         (s.command ?: "").lowercase().contains(q) || (s.url ?: "").lowercase().contains(q)
+                                }
+                            }
+                            val isNativeMode = builtinMcpMode != "compat"
+                            CrispCard {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text("内置工具通道", style = MaterialTheme.typography.titleSmall)
+                                            TagPill(
+                                                if (isNativeMode) "原生零子进程" else "兼容 MCP",
+                                                fg = if (isNativeMode) G.accent else G.inkMuted,
+                                                bg = if (isNativeMode) G.accentContainer else G.surfaceSubtle,
+                                            )
+                                        }
+                                        Text(
+                                            if (isNativeMode) {
+                                                "推荐：Antigravity 走原生 solbraid CLI、Codex 走原生 dynamicTools、Claude 走进程内 SDK，零额外子进程且无 3m/60s 超时。"
+                                            } else {
+                                                "兼容模式：额外向三大引擎注入重构后的异步内置 MCP（仅用于兼容旧提示词/外部工具）。"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = G.inkMuted,
+                                        )
+                                    }
+                                    CompactActionButton(
+                                        text = if (isNativeMode) "切兼容" else "切原生",
+                                        primary = !isNativeMode,
+                                        enabled = runtime.ready && busyMessage == null,
+                                        onClick = {
+                                            val target = if (isNativeMode) "compat" else "native"
+                                            scope.launch {
+                                                busyMessage = "正在切换内置工具通道…"
+                                                try {
+                                                    app.extensions.setBuiltinMcpMode(target)
+                                                } catch (e: Exception) {
+                                                    app.conversations.notify("切换失败：${e.message}")
+                                                } finally {
+                                                    busyMessage = null
+                                                }
+                                            }
+                                        },
+                                    )
                                 }
                             }
                             SectionHeader("MCP 工具服务") {

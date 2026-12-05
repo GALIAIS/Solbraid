@@ -66,7 +66,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -218,6 +217,7 @@ private data class PendingEditResend(
 )
 
 private var lastKnownChatDockHeightPx: Int = 0
+private var lastKnownChatLivePlanDockHeightPx: Int = 0
 
 // Share viewport-derived padding without changing the isolated timeline's parameters.
 private val LocalChatReadingHorizontalPadding = compositionLocalOf { 14.dp }
@@ -314,16 +314,17 @@ fun ChatScreen(
     var studioPluginId by remember { mutableStateOf<String?>(null) }
     var openingPluginSurface by remember { mutableStateOf<Pair<String, String>?>(null) }
     val initialSnapshot = remember(key) { app.conversations.state(key) }
+    val wasInitiallyLoaded = remember(key) { initialSnapshot?.loaded == true }
     val initialScrollIndex = remember(key) {
-        if (initialSnapshot?.loaded == true && initialSnapshot.items.isNotEmpty()) {
+        if ((initialSnapshot?.loaded == true || initialSnapshot?.items?.isNotEmpty() == true) && initialSnapshot.items.isNotEmpty()) {
             (initialSnapshot.items.size * 3).coerceAtLeast(1)
         } else 0
     }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIndex)
     var followLatest by remember(key) { mutableStateOf(true) }
-    // 已加载会话首帧直接定位到底部并立刻可见（随转场平滑滑入）；未加载会话等数据就绪定位底端后再揭示，消除跳动。
+    // 非空会话等待 1 帧真实布局精确贴齐末项底端后再瞬间揭示（已加载会话零淡入闪白），彻底消除“先闪空/闪顶部再猛拉到底部”的跳动。
     var initialPositioned by remember(key) {
-        mutableStateOf(initialSnapshot?.loaded == true)
+        mutableStateOf(initialSnapshot != null && initialSnapshot.loaded && initialSnapshot.items.isEmpty())
     }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -490,10 +491,20 @@ fun ChatScreen(
     val providerDeleted = state?.providerId != null && activeProvider == null
     val providerDisabled = activeProvider?.enabled == false
     val topBarStatus = computeChatTopBarStatus(state?.running == true, requests.isNotEmpty(), providerDeleted, providerDisabled)
+    val fileEditsHolder = remember(key) { arrayOf<List<FileDiff>>(emptyList()) }
     val fileEdits = remember(state?.items) {
-        state?.items?.filterIsInstance<TimelineItem.FileEdit>()?.filter { it.status == com.galiais.agent.engine.ItemStatus.COMPLETED }?.flatMap { it.changes }.orEmpty()
+        val next = state?.items?.asSequence()
+            ?.filterIsInstance<TimelineItem.FileEdit>()
+            ?.filter { it.status == com.galiais.agent.engine.ItemStatus.COMPLETED }
+            ?.flatMap { it.changes.asSequence() }
+            ?.toList()
+            .orEmpty()
+        if (next == fileEditsHolder[0]) fileEditsHolder[0] else {
+            fileEditsHolder[0] = next
+            next
+        }
     }
-    // 异步在后台线程增量提取会话产物，避免温进会话首帧同步扫全历史正则导致掉帧。
+    // 异步在后台线程提取会话产物；流式执行中且未展开产物抽屉时延迟防抖，彻底杜绝每帧流式增量触发全历史正则扫描导致卡顿。
     val conversationArtifacts by produceState<List<ChatArtifact>>(
         initialValue = emptyList(),
         key1 = state?.items,
@@ -504,6 +515,9 @@ fun ChatScreen(
         if (snapshotItems.isEmpty()) {
             value = emptyList()
         } else {
+            if (state?.running == true && !showArtifactsDrawer) {
+                kotlinx.coroutines.delay(1200L)
+            }
             value = withContext(Dispatchers.Default) {
                 val context = currentCoroutineContext()
                 extractArtifactsFromItems(snapshotItems, checkCancelled = { context.ensureActive() })
@@ -630,7 +644,7 @@ fun ChatScreen(
             models = emptyList()
             return@LaunchedEffect
         }
-        if (models.isEmpty() && !showModelPopover && !showModelSheet) kotlinx.coroutines.delay(240L)
+        if (models.isEmpty() && !showModelPopover && !showModelSheet) kotlinx.coroutines.delay(360L)
         models = try { app.conversations.adapter(key.engine).models(key) }
         catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
@@ -640,7 +654,7 @@ fun ChatScreen(
     }
     LaunchedEffect(key, runtime.ready, state?.loaded) {
         if (!runtime.ready || state?.loaded != true) return@LaunchedEffect
-        kotlinx.coroutines.delay(280L)
+        kotlinx.coroutines.delay(440L)
         dynamicCommands = try { app.conversations.adapter(key.engine).commands(key) } catch (_: Exception) { emptyList() }
         if (hostPlugins.generationId.isEmpty()) {
             runCatching { app.extensions.refreshHostPlugins() }
@@ -668,7 +682,7 @@ fun ChatScreen(
     }
     val turnBlockCache = remember(key) { TurnBlockIncrementalCache() }
     val syncTurnBlocks = remember(key, items, firstVisible, state?.turnDurations, state?.running) {
-        if (items.size - firstVisible <= 80) {
+        if (items.size - firstVisible <= 320) {
             turnBlockCache.group(items.subList(firstVisible, items.size), state?.turnDurations.orEmpty(), state?.running == true)
         } else null
     }
@@ -910,21 +924,22 @@ fun ChatScreen(
             }
     }
 
-    // 首屏无闪贴底：首次加载出历史消息时，在揭示列表前先精确滚到最后一项底部，杜绝先闪顶部再跳底。
-    LaunchedEffect(key, runtime.ready, state?.loaded, state?.items?.isEmpty()) {
+    // 首屏无闪贴底：等待真实消息项进入布局（totalItemsCount > 1，排除仅有底部哨兵 Spacer 的空帧）后，精确贴齐末项底端再揭示。
+    LaunchedEffect(key, runtime.ready, state?.loaded, state?.items?.isEmpty(), turnBlocks.isNotEmpty()) {
         if (initialPositioned) return@LaunchedEffect
         if (!runtime.ready) {
             initialPositioned = true
             return@LaunchedEffect
         }
         val cur = state ?: return@LaunchedEffect
-        if (!cur.loaded) return@LaunchedEffect
+        if (!cur.loaded && cur.items.isEmpty()) return@LaunchedEffect
         if (cur.items.isEmpty()) {
             initialPositioned = true
             return@LaunchedEffect
         }
+        if (turnBlocks.isEmpty()) return@LaunchedEffect
         withTimeoutOrNull(450L) {
-            val total = snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > 0 }
+            val total = snapshotFlow { list.layoutInfo.totalItemsCount }.first { it > 1 }
             list.scrollToItem((total - 1).coerceAtLeast(0))
             yield()
             val info = list.layoutInfo
@@ -1423,7 +1438,6 @@ fun ChatScreen(
                 if (key.engine == EngineKind.CODEX) {
                     val next = if (effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode) == "plan") "default" else "plan"
                     app.conversations.setCollaborationMode(key, next)
-                    app.conversations.notify(if (next == "plan") "Codex 已切换至计划协作模式" else "Codex 已恢复默认协作模式")
                 } else {
                     val next = if (state?.permissionMode == "plan") "default" else "plan"
                     app.conversations.setPermissionMode(key, next)
@@ -1505,7 +1519,8 @@ fun ChatScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            ChatTopBarStatusRow(
+                            ChatTopBarStatusRowWithDesktop(
+                                app = app,
                                 key = key,
                                 cwd = cwd,
                                 status = topBarStatus,
@@ -1546,10 +1561,11 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .clip(D.chipShape)
                                     .background(G.artifactTint)
+                                    .border(0.65.dp, G.artifact.copy(alpha = 0.26f), D.chipShape)
                                     .clickable { showArtifactsDrawer = true }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    .padding(horizontal = 8.5.dp, vertical = 4.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                             ) {
                                 Icon(GaliaisIcons.Layers, contentDescription = null, tint = G.artifact, modifier = Modifier.size(13.dp))
                                 Text(if (hasEarlierHistory) "产物" else "产物 ${conversationArtifacts.size}", style = MaterialTheme.typography.labelSmall, color = G.artifact, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -1562,14 +1578,15 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .clip(D.chipShape)
                                     .background(G.accentContainer)
+                                    .border(0.65.dp, G.accent.copy(alpha = 0.26f), D.chipShape)
                                     .semantics { contentDescription = "查看文件改动" }
                                     .clickable { showDiffs = true }
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    .padding(horizontal = 8.5.dp, vertical = 4.5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                             ) {
-                                Icon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
-                                Text(diffPillLabel, style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                Icon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.onAccentContainer, modifier = Modifier.size(13.dp))
+                                Text(diffPillLabel, style = MaterialTheme.typography.labelSmall, color = G.onAccentContainer, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                         }
                         if (headerWidth >= 600.dp) pluginTopBarSlots.take(2).forEach { slot ->
@@ -1736,11 +1753,18 @@ fun ChatScreen(
             }
 
             val density = LocalDensity.current
-            var dockHeightPx by remember { mutableIntStateOf(lastKnownChatDockHeightPx) }
+            val initialDockGuess = remember(key) {
+                if (initialSnapshot?.hasLiveExecutionPlan == true && lastKnownChatLivePlanDockHeightPx > 0) {
+                    lastKnownChatLivePlanDockHeightPx
+                } else {
+                    lastKnownChatDockHeightPx
+                }
+            }
+            var dockHeightPx by remember(key) { mutableIntStateOf(initialDockGuess) }
             val composerBottomPadDp = with(density) { dockHeightPx.toDp() }
             val listRevealAlphaState = animateFloatAsState(
                 targetValue = if (initialPositioned) 1f else 0f,
-                animationSpec = tween(100),
+                animationSpec = if (wasInitiallyLoaded) androidx.compose.animation.core.snap() else tween(60),
                 label = "chatListReveal",
             )
             val listRevealAlphaProvider = remember(listRevealAlphaState) { { listRevealAlphaState.value } }
@@ -1902,7 +1926,7 @@ fun ChatScreen(
                     LocalPluginMessageFooter provides rememberedPluginFooter,
                     LocalAsyncQuestionAnswer provides answerAsyncQuestion,
                 ) {
-                if (!runtime.ready || state == null || state.loaded) {
+                if (!runtime.ready || state == null || state.loaded || state.items.isNotEmpty()) {
                     val showAllLoadedCap = state?.loaded == true && !hasMoreHistory &&
                         (loadedEarlierOnce || turnBlocks.size >= com.galiais.agent.engine.INITIAL_HISTORY_TURNS)
                     val triggerLoadAction = remember(loadEarlier) { { loadEarlier(false) } }
@@ -1972,6 +1996,18 @@ fun ChatScreen(
                         CompactActionButton("重新加载", onClick = { app.conversations.open(key) })
                     }
                 }
+                // 顶部柔和过渡遮罩：滚动经过顶栏的卡片/正文边缘平滑溶出，杜绝硬裁切感
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(G.canvas.copy(alpha = 0.88f), Color.Transparent),
+                            ),
+                        ),
+                )
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showScrollDown,
                     enter = GaliaisMotion.fabEnter,
@@ -2121,8 +2157,9 @@ fun ChatScreen(
                                 .fillMaxWidth()
                                 .onSizeChanged {
                                     dockHeightPx = it.height
-                                    if (it.height > 0 && requests.isEmpty() && !showLivePlan) {
-                                        lastKnownChatDockHeightPx = it.height
+                                    if (it.height > 0 && requests.isEmpty()) {
+                                        if (showLivePlan) lastKnownChatLivePlanDockHeightPx = it.height
+                                        else lastKnownChatDockHeightPx = it.height
                                     }
                                 },
                         ) {
@@ -2600,7 +2637,12 @@ fun ChatScreen(
                                                 modifier = Modifier
                                                     .size(30.dp)
                                                     .clip(CircleShape)
-                                                    .background(if (attachMenu) G.accentContainer else Color.Transparent)
+                                                    .background(if (attachMenu) G.accentContainer else G.surfaceSubtle.copy(alpha = if (G.dark) 0.55f else 0.72f))
+                                                    .border(
+                                                        0.65.dp,
+                                                        if (attachMenu) G.accent.copy(alpha = 0.42f) else G.border.copy(alpha = 0.72f),
+                                                        CircleShape,
+                                                    )
                                                     .semantics { contentDescription = "添加附件或快捷指令" }
                                                     .clickable(enabled = canOpenAttach, role = Role.Button) { attachMenu = true },
                                                 contentAlignment = Alignment.Center,
@@ -2608,8 +2650,8 @@ fun ChatScreen(
                                                 Icon(
                                                     GaliaisIcons.Add,
                                                     contentDescription = null,
-                                                    tint = if (!canOpenAttach) G.inkSubtle else if (attachMenu) G.accent else G.ink,
-                                                    modifier = Modifier.size(18.dp),
+                                                    tint = if (!canOpenAttach) G.inkSubtle else if (attachMenu) G.onAccentContainer else G.ink,
+                                                    modifier = Modifier.size(16.dp),
                                                 )
                                             }
                                             GaliaisAnchoredPopover(
@@ -2781,7 +2823,7 @@ fun ChatScreen(
                                                     maxWidth = 272.dp,
                                                 ) {
                                                     Text(
-                                                        if (state?.running == true) "工作模式（下轮生效）" else "工作模式",
+                                                        "工作模式",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = G.inkMuted,
                                                         fontWeight = FontWeight.SemiBold,
@@ -3344,7 +3386,7 @@ fun ChatScreen(
             "本地工作区文件不会被修改。"
         }
         val imageHint = if (req.isRegenerate && req.target.imageCount > 0) {
-            "\n原消息附带 ${req.target.imageCount} 张图片，直接重发不会自动附带原图；如需附带请先进入编辑模式重新选择图片。"
+            "\n原消息附带 ${req.target.imageCount} 张图片，直接重发不会保留原图，如需附带请先编辑重选。"
         } else ""
         GaliaisAlertDialog(
             onDismissRequest = { pendingEditConfirm = null },
@@ -3425,37 +3467,23 @@ fun ChatScreen(
         }
     }
     if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("删除会话？", color = G.ink) },
-            text = { Text("将删除当前 ${key.engine.label} 会话记录，不会删除工作区文件。此操作不能撤销。", color = G.inkMuted) },
-            confirmButton = {
-                TextButton(onClick = {
-                    deleting = false
-                    app.conversations.delete(key)
-                    onBack()
-                }) { Text("删除", color = G.danger, fontWeight = FontWeight.SemiBold) }
+        GaliaisConfirmDialog(
+            title = "删除会话？",
+            message = "将删除当前 ${key.engine.label} 会话记录，不会删除工作区文件。此操作不能撤销。",
+            confirmText = "删除",
+            danger = true,
+            onConfirm = {
+                deleting = false
+                app.conversations.delete(key)
+                onBack()
             },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text("取消", color = G.inkMuted) } },
+            onDismiss = { deleting = false },
         )
     }
     claudeRewindTarget?.let { (userMsgId, preview) ->
-        AlertDialog(
+        GaliaisAlertDialog(
+            title = "撤销本轮文件修改？",
             onDismissRequest = { claudeRewindTarget = null },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("撤销本轮文件修改？", color = G.ink) },
-            text = {
-                val count = preview.filesChanged.size
-                val listPreview = preview.filesChanged.take(4).joinToString("\n") { "• ${it.substringAfterLast('/')}" }
-                val more = if (count > 4) "\n… 等共 $count 个文件" else ""
-                Text(
-                    "将基于 Claude 检查点恢复工作区磁盘文件（+${preview.insertions} -${preview.deletions}）：\n\n$listPreview$more",
-                    color = G.inkMuted,
-                )
-            },
             confirmButton = {
                 TextButton(onClick = {
                     claudeRewindTarget = null
@@ -3471,7 +3499,16 @@ fun ChatScreen(
                 }) { Text("确认撤销", color = G.warning, fontWeight = FontWeight.SemiBold) }
             },
             dismissButton = { TextButton(onClick = { claudeRewindTarget = null }) { Text("取消", color = G.inkMuted) } },
-        )
+        ) {
+            val count = preview.filesChanged.size
+            val listPreview = preview.filesChanged.take(4).joinToString("\n") { "• ${it.substringAfterLast('/')}" }
+            val more = if (count > 4) "\n… 等共 $count 个文件" else ""
+            Text(
+                "将基于 Claude 检查点恢复工作区磁盘文件（+${preview.insertions} -${preview.deletions}）：\n\n$listPreview$more",
+                style = MaterialTheme.typography.bodyMedium,
+                color = G.inkMuted,
+            )
+        }
     }
     val sheetDiffActions = remember(key, cwd) {
         DiffActionCallbacks(
@@ -3526,7 +3563,7 @@ fun ChatScreen(
         val displayName = targetAbsPath.substringAfterLast('/').ifBlank { targetAbsPath }
         GaliaisConfirmDialog(
             title = "撤回单文件修改？",
-            message = "将恢复「$displayName」到本轮 Agent 修改前的快照状态（回滚前会自动保存当前版本以便二次反悔）。",
+            message = "将恢复「$displayName」到本轮修改前的快照（回滚前保留当前备份）。",
             confirmText = if (revertingSingleFile) "回滚中…" else "确认撤回",
             danger = true,
             onConfirm = {
@@ -3756,7 +3793,7 @@ fun ChatScreen(
     }
 }
 
-/** 图 3 风格左下角权限直切入口：常驻无框极简排版，「完全访问」橙色醒目提示，展开时给轻微高光反馈。 */
+/** 输入栏左下角权限直切入口：统一 30dp 轻胶囊触控语言，「完全访问」柔和告警底色醒目提示。 */
 @Composable
 private fun ComposerPermissionPill(
     label: String,
@@ -3769,40 +3806,43 @@ private fun ComposerPermissionPill(
     val shape = D.chipShape
     val fg = when {
         dangerHighlight -> G.warning
-        accentHighlight || expanded -> G.accent
+        accentHighlight || expanded -> G.onAccentContainer
         else -> G.inkMuted
     }
     val bg = when {
-        expanded && dangerHighlight -> G.warningTint
+        dangerHighlight -> G.warningTint.copy(alpha = if (expanded) 1f else if (G.dark) 0.62f else 0.72f)
         expanded -> G.accentContainer
-        else -> Color.Transparent
+        accentHighlight -> G.accentContainer.copy(alpha = if (G.dark) 0.52f else 0.68f)
+        else -> G.surfaceSubtle.copy(alpha = if (G.dark) 0.55f else 0.72f)
+    }
+    val borderColor = when {
+        dangerHighlight -> G.warning.copy(alpha = if (expanded) 0.50f else 0.28f)
+        expanded -> G.accent.copy(alpha = 0.42f)
+        accentHighlight -> G.accent.copy(alpha = 0.24f)
+        else -> G.border.copy(alpha = 0.72f)
     }
     Row(
         modifier = Modifier
-            .heightIn(min = 30.dp)
+            .height(30.dp)
             .clip(shape)
             .background(bg)
-            .let {
-                if (expanded && dangerHighlight) it.border(0.75.dp, G.warning.copy(alpha = 0.45f), shape)
-                else if (expanded) it.border(0.75.dp, G.accent.copy(alpha = 0.4f), shape)
-                else it
-            }
+            .border(0.65.dp, borderColor, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
     ) {
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(12.5.dp))
         Text(
             label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = if (dangerHighlight || accentHighlight || expanded) FontWeight.SemiBold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 72.dp),
+            modifier = Modifier.widthIn(max = 76.dp),
         )
-        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = fg.copy(alpha = 0.78f), modifier = Modifier.size(12.dp))
+        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = fg.copy(alpha = 0.75f), modifier = Modifier.size(11.5.dp))
     }
 }
 
@@ -3886,7 +3926,7 @@ private fun PendingDocumentChip(document: PendingClaudeDocument, onRemove: () ->
     }
 }
 
-/** 图 3 风格右下角紧凑上下文占用环形进度图标（点击弹出上下文用量悬浮窗）。 */
+/** 右下角紧凑上下文占用环形进度图标（点击弹出上下文用量悬浮窗）。 */
 @Composable
 private fun ContextUsageRing(
     ratio: Float?,
@@ -3894,14 +3934,13 @@ private fun ContextUsageRing(
     expanded: Boolean,
     onClick: () -> Unit,
 ) {
-    val track = G.borderStrong.copy(alpha = if (hasData) 0.45f else 0.35f)
+    val track = G.borderStrong.copy(alpha = if (hasData) 0.42f else 0.30f)
     val dot = if (expanded) G.accent else G.inkMuted
     val arc = when {
         !hasData -> Color.Transparent
         ratio != null && ratio >= 0.85f -> G.danger
         ratio != null && ratio >= 0.65f -> G.warning
-        expanded -> G.accent
-        else -> G.inkMuted
+        else -> G.accent
     }
     val desc = when {
         !hasData -> "尚无上下文用量数据"
@@ -3910,23 +3949,28 @@ private fun ContextUsageRing(
     }
     Box(
         modifier = Modifier
-            .size(28.dp)
+            .size(30.dp)
             .clip(CircleShape)
-            .background(if (expanded) G.accentContainer else Color.Transparent)
+            .background(if (expanded) G.accentContainer else G.surfaceSubtle.copy(alpha = if (G.dark) 0.50f else 0.65f))
+            .border(
+                0.65.dp,
+                if (expanded) G.accent.copy(alpha = 0.42f) else G.border.copy(alpha = 0.72f),
+                CircleShape,
+            )
             .semantics { contentDescription = desc }
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(Modifier.size(16.dp)) {
-            val stroke = Stroke(width = 2.3.dp.toPx(), cap = StrokeCap.Round)
+        Canvas(Modifier.size(15.dp)) {
+            val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
             drawArc(color = track, startAngle = 0f, sweepAngle = 360f, useCenter = false, style = stroke)
             if (hasData && ratio == null) {
-                drawCircle(color = dot, radius = 2.5.dp.toPx())
+                drawCircle(color = dot, radius = 2.2.dp.toPx())
             } else if (hasData && ratio != null) {
                 drawArc(
                     color = arc,
                     startAngle = -90f,
-                    sweepAngle = (ratio.coerceIn(0.03f, 1f) * 360f),
+                    sweepAngle = (ratio.coerceIn(0.05f, 1f) * 360f),
                     useCenter = false,
                     style = stroke,
                 )
@@ -3935,7 +3979,7 @@ private fun ContextUsageRing(
     }
 }
 
-/** 图 3 风格右下角模型 & 推理强度合体触发器（主色模型名 + 次色推理档位，点击弹出 Codex 风格模型浮窗）。 */
+/** 右下角模型 & 推理强度合体触发器（统一 30dp 轻胶囊触控语言，主色模型名 + `·` + 推理档位）。 */
 @Composable
 private fun ComposerModelTrigger(
     modelLabel: String,
@@ -3947,54 +3991,64 @@ private fun ComposerModelTrigger(
     val shape = D.chipShape
     val bg = when {
         expanded -> G.accentContainer
-        else -> Color.Transparent
+        else -> G.surfaceSubtle.copy(alpha = if (G.dark) 0.55f else 0.72f)
+    }
+    val borderColor = when {
+        expanded -> G.accent.copy(alpha = 0.45f)
+        else -> G.border.copy(alpha = 0.78f)
+    }
+    val primaryFg = when {
+        !enabled -> G.inkSubtle
+        expanded -> G.onAccentContainer
+        else -> G.ink
+    }
+    val secondaryFg = when {
+        !enabled -> G.inkSubtle
+        expanded -> G.onAccentContainer.copy(alpha = 0.78f)
+        else -> G.inkMuted
     }
     Row(
         modifier = Modifier
             .testTag("composer-model")
-            .heightIn(min = 30.dp)
+            .height(30.dp)
             .semantics { contentDescription = "模型：$modelLabel${effortLabel?.let { "，推理强度：$it" }.orEmpty()}" }
             .clip(shape)
             .background(bg)
-            .let {
-                if (expanded) it.border(0.75.dp, G.accent.copy(alpha = 0.4f), shape)
-                else it
-            }
+            .border(0.65.dp, borderColor, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 8.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
     ) {
         Text(
             modelLabel,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            color = when {
-                !enabled -> G.inkSubtle
-                expanded -> G.accent
-                else -> G.ink
-            },
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = primaryFg,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = 112.dp),
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 136.dp),
         )
         if (!effortLabel.isNullOrBlank()) {
             Text(
+                "·",
+                style = MaterialTheme.typography.labelSmall,
+                color = secondaryFg.copy(alpha = 0.6f),
+                maxLines = 1,
+            )
+            Text(
                 effortLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (expanded) G.accent.copy(alpha = 0.85f) else G.inkMuted,
+                fontWeight = FontWeight.Medium,
+                color = secondaryFg,
                 maxLines = 1,
             )
         }
         Icon(
             GaliaisIcons.ChevronDown,
             contentDescription = null,
-            tint = when {
-                !enabled -> G.inkSubtle
-                expanded -> G.accent
-                else -> G.inkMuted
-            },
-            modifier = Modifier.size(13.dp),
+            tint = secondaryFg,
+            modifier = Modifier.size(11.5.dp),
         )
     }
 }
@@ -4128,7 +4182,7 @@ private fun UsageStatRow(label: String, value: String) {
     }
 }
 
-/** Codex 风格悬浮模型切换卡：原地快速切换模型、推理强度、推理摘要详细度，并保留完整服务商抽屉入口。 */
+/** 悬浮模型切换卡：清晰层级排布、分段式推理强度滑条、带上下渐隐过渡的滚动模型列表与固定底栏入口。 */
 @Composable
 private fun ModelSwitcherPopoverContent(
     engine: EngineKind,
@@ -4140,17 +4194,21 @@ private fun ModelSwitcherPopoverContent(
     onOpenFullSheet: () -> Unit,
 ) {
     val uniqueModels = remember(models) { deduplicateModelOptions(models) }
+    val popupBg = when (D.cardStyle) {
+        "elevated", "filled", "grouped_expressive" -> G.surfaceElevated
+        else -> G.surface
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 "模型与推理",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = G.inkMuted,
+                color = G.ink,
                 modifier = Modifier.weight(1f),
             )
             val providerChipLabel = activeProvider?.name ?: when (engine.id) {
@@ -4161,15 +4219,23 @@ private fun ModelSwitcherPopoverContent(
             }
             TagPill(
                 text = providerChipLabel,
-                fg = if (activeProvider != null) G.accent else G.inkMuted,
+                fg = if (activeProvider != null) G.onAccentContainer else G.inkMuted,
                 bg = if (activeProvider != null) G.accentContainer else G.surfaceSubtle,
                 onClick = onOpenFullSheet,
             )
         }
 
-        optionsContent()
-        Hairline()
-        Text("切换模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 8.dp))
+        Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+            optionsContent()
+        }
+        Hairline(Modifier.padding(top = 2.dp))
+        Text(
+            "切换模型",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = G.inkMuted,
+            modifier = Modifier.padding(horizontal = 6.dp),
+        )
         val selectedIndex = uniqueModels.indexOfFirst { it.id == currentModel }.coerceAtLeast(0)
         val modelList = rememberLazyListState(initialFirstVisibleItemIndex = selectedIndex + if (activeProvider == null && currentModel != null) 1 else 0)
         LaunchedEffect(currentModel, uniqueModels, activeProvider?.id) {
@@ -4177,55 +4243,78 @@ private fun ModelSwitcherPopoverContent(
                 modelList.scrollToItem(selectedIndex + if (activeProvider == null) 1 else 0)
             }
         }
-        LazyColumn(
-            state = modelList,
-            modifier = Modifier
-                .testTag("model-switcher-list")
-                .fillMaxWidth()
-                .heightIn(max = 164.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (activeProvider == null) {
-                item(key = "engine-default") {
+        val canScrollUp by remember(modelList) { derivedStateOf { modelList.canScrollBackward } }
+        val canScrollDown by remember(modelList) { derivedStateOf { modelList.canScrollForward } }
+        Box(Modifier.fillMaxWidth()) {
+            LazyColumn(
+                state = modelList,
+                contentPadding = PaddingValues(vertical = 2.dp),
+                modifier = Modifier
+                    .testTag("model-switcher-list")
+                    .fillMaxWidth()
+                    .heightIn(max = 212.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (activeProvider == null) {
+                    item(key = "engine-default") {
+                        GaliaisMenuRow(
+                            title = "引擎默认",
+                            subtitle = "遵循 ${engine.label} 默认配置",
+                            selected = currentModel == null,
+                            onClick = { onSelectModel(null) },
+                        )
+                    }
+                }
+                if (currentModel != null && uniqueModels.none { it.id == currentModel }) {
+                    item(key = "current-custom-model") {
+                        GaliaisMenuRow(
+                            title = currentModel,
+                            subtitle = "自定义模型 ID",
+                            selected = true,
+                            onClick = { onSelectModel(currentModel) },
+                        )
+                    }
+                }
+                items(uniqueModels, key = { "model-${it.id}" }, contentType = { "model" }) { opt ->
                     GaliaisMenuRow(
-                        title = "引擎默认",
-                        subtitle = "遵循 ${engine.label} 默认配置",
-                        selected = currentModel == null,
-                        onClick = { onSelectModel(null) },
+                        title = opt.label,
+                        subtitle = opt.id.takeIf { it != opt.label },
+                        selected = currentModel == opt.id,
+                        onClick = { onSelectModel(opt.id) },
                     )
                 }
-            }
-            if (currentModel != null && uniqueModels.none { it.id == currentModel }) {
-                item(key = "current-custom-model") {
-                    GaliaisMenuRow(
-                        title = currentModel,
-                        subtitle = "自定义模型 ID",
-                        selected = true,
-                        onClick = { onSelectModel(currentModel) },
-                    )
+                if (uniqueModels.isEmpty() && activeProvider != null) {
+                    item(key = "empty-models") {
+                        Text(
+                            "该服务商尚未配置模型。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = G.inkMuted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
-            items(uniqueModels, key = { "model-${it.id}" }) { opt ->
-                GaliaisMenuRow(
-                    title = opt.label,
-                    subtitle = opt.id.takeIf { it != opt.label },
-                    selected = currentModel == opt.id,
-                    onClick = { onSelectModel(opt.id) },
+            if (canScrollUp) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .background(Brush.verticalGradient(listOf(popupBg, Color.Transparent))),
                 )
             }
-            if (uniqueModels.isEmpty() && activeProvider != null) {
-                item(key = "empty-models") {
-                    Text(
-                        "该服务商尚未配置模型。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = G.inkMuted,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
-                }
+            if (canScrollDown) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(18.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, popupBg))),
+                )
             }
         }
 
-        Hairline()
+        Hairline(Modifier.padding(vertical = 1.dp))
         GaliaisMenuRow(
             title = "更多模型与服务商…",
             icon = GaliaisIcons.Gear,

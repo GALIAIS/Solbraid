@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,7 +64,11 @@ fun CliUpdateControls(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         state?.let {
             if (showVersionLine) {
-                Text("当前版本 " + it.currentVersion, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text(
+                    "当前版本 ${it.currentVersion}" + if (it.bundled) "（内置默认）" else "（在线更新）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = G.inkMuted,
+                )
             }
             if (isThisReloading) {
                 Text("正在加载 ${it.installedVersion}…", style = MaterialTheme.typography.bodySmall, color = G.accent)
@@ -145,18 +148,15 @@ fun CliUpdateControls(
         }
     }
     changelogText?.let { logBody ->
-        AlertDialog(
+        GaliaisAlertDialog(
+            title = "Antigravity CLI 更新日志",
             onDismissRequest = { changelogText = null },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text("Antigravity CLI 更新日志", color = G.ink) },
-            text = {
-                Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    Text(logBody.take(12_000), fontFamily = Mono, fontSize = 11.5.sp, lineHeight = 16.sp, color = G.inkMuted)
-                }
-            },
-            confirmButton = { TextButton(onClick = { changelogText = null }) { Text("关闭", color = G.accent) } },
-        )
+            confirmText = "关闭",
+            onConfirm = { changelogText = null },
+            dismissText = null,
+        ) {
+            Text(logBody.take(12_000), fontFamily = Mono, fontSize = 11.5.sp, lineHeight = 16.sp, color = G.inkMuted)
+        }
     }
     if (confirmInstall) {
         GaliaisConfirmDialog(

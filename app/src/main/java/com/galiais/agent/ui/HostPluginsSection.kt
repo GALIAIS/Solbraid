@@ -39,9 +39,6 @@ import com.galiais.agent.engine.HostPluginSourceSnapshot
 import com.galiais.agent.engine.fs.FileRef
 import com.galiais.agent.engine.fs.FileScope
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /** Solbraid Host 插件微内核管理区（Generation 生命周期、安全模式、LKG 回滚、Schema 设置、WebView 面板与本地脚手架）。 */
 @Composable
@@ -517,14 +514,13 @@ fun HostPluginsSection(
     }
 
     viewingLogs?.let { plugin ->
-        val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
         val logDump = remember(plugin) {
             buildString {
                 appendLine("ID: ${plugin.id} · 执行层: ${plugin.executionTier}")
                 if (plugin.dirPath.isNotBlank()) appendLine("目录: ${plugin.dirPath}")
                 if (plugin.grantedCapabilities.isNotEmpty()) appendLine("已授能力: ${plugin.grantedCapabilities.joinToString(", ")}")
                 plugin.recentLogs.forEach { log ->
-                    val ts = if (log.ts > 0L) fmt.format(Date(log.ts)) else "--:--:--"
+                    val ts = if (log.ts > 0L) UiTimeFormat.formatTimeSec(log.ts) else "--:--:--"
                     appendLine("[$ts ${log.level.uppercase()}] ${log.message}")
                 }
             }.trim()
@@ -555,7 +551,7 @@ fun HostPluginsSection(
                         Text("暂无运行日志", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
                     } else {
                         plugin.recentLogs.forEach { log ->
-                            val ts = if (log.ts > 0L) fmt.format(Date(log.ts)) else "--:--:--"
+                            val ts = if (log.ts > 0L) UiTimeFormat.formatTimeSec(log.ts) else "--:--:--"
                             val color = when (log.level) {
                                 "error" -> G.danger
                                 "warn" -> G.warning
@@ -586,7 +582,6 @@ fun HostPluginsSection(
     }
 
     viewingSnapshots?.let { plugin ->
-        val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
         GaliaisSheetScaffold(
             title = "${plugin.name} · 源码快照",
             subtitle = "每次由 Agent 升级或覆写前自动归档，可随时回滚",
@@ -608,7 +603,7 @@ fun HostPluginsSection(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("v${snap.version}", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                                     Text(
-                                        if (snap.createdAt > 0L) fmt.format(Date(snap.createdAt)) else snap.id,
+                                        if (snap.createdAt > 0L) UiTimeFormat.formatMonthDayTimeSec(snap.createdAt) else snap.id,
                                         fontFamily = Mono,
                                         fontSize = 11.sp,
                                         color = G.inkMuted,
@@ -693,23 +688,23 @@ private fun HostPluginGrantsSheet(
     }
     val capDescriptions = remember {
         mapOf(
-            "commands" to "向聊天输入框注册 `/` 快捷命令",
-            "settings.schema" to "声明原生 JSON Schema 配置页",
-            "ui.panel" to "渲染隔离 WebView 交互看板",
+            "commands" to "注册 `/` 快捷命令",
+            "settings.schema" to "声明原生配置页",
+            "ui.panel" to "渲染 WebView 交互面板",
             "ui.composerAction" to "向输入栏「+」菜单添加操作",
-            "ui.sdui" to "渲染声明式原生 Jetpack Compose SDUI 界面（零 WebView）",
-            "ui.slot" to "挂载首页横幅、聊天顶栏、消息底栏或工作台工具栏原生槽位",
-            "hooks.prompt" to "在发送前与回复后挂载可隔离的 Prompt/响应钩子",
-            "workspace.read" to "只读扫描工作区目录与文件内容",
-            "workspace.write" to "在工作区目录内安全写入与更新文件（受限路径）",
-            "storage.local" to "256KB 配额隔离本地持久化存储",
+            "ui.sdui" to "渲染原生声明式界面",
+            "ui.slot" to "挂载首页、聊天栏或工作台槽位",
+            "hooks.prompt" to "挂载发送前与回复后钩子",
+            "workspace.read" to "只读读取工作区文件",
+            "workspace.write" to "读写工作区受限目录文件",
+            "storage.local" to "隔离本地持久化存储（256KB）",
             "events.observe" to "读取会话事件",
-            "rpc" to "暴露限定命名空间 plugin.<id>.* RPC 方法",
-            "services.provide" to "向内核服务总线提供服务",
-            "services.consume" to "消费核心内核总线暴露的服务",
-            "agent.driver" to "注册可执行动态流式 Agent 驱动引擎",
-            "provider.translator" to "添加模型 API 协议转换器",
-            "deps.npm" to "受控安装插件专属第三方 npm 依赖（强制 --ignore-scripts）",
+            "rpc" to "暴露插件命名空间 RPC 方法",
+            "services.provide" to "向服务总线提供服务",
+            "services.consume" to "消费服务总线服务",
+            "agent.driver" to "注册自定义 Agent 驱动",
+            "provider.translator" to "添加 API 协议转换器",
+            "deps.npm" to "安装插件专属 npm 依赖",
         )
     }
     GaliaisSheetScaffold(

@@ -101,6 +101,9 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+private val ITEM_WS_RE = Regex("\\s+")
+private val ITEM_AGENT_ID_RE = Regex("""agentId["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+
 val LocalPluginMessageFooter = compositionLocalOf<Pair<List<HostPluginUiSlot>, (HostPluginUiSlot, TimelineItem.AgentMessage) -> Unit>?> { null }
 
 @Composable
@@ -390,7 +393,7 @@ private fun SmartToolCallCard(
                 }
                 if (parsed.kind == ToolCallKind.SUBAGENT && onInspectSubagent != null) {
                     val hintId = remember(item.result, item.id) {
-                        Regex("""agentId["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+                        ITEM_AGENT_ID_RE
                             .find(item.result.orEmpty())?.groupValues?.getOrNull(1)
                             ?: item.id.takeIf { it.isNotBlank() }
                     }
@@ -1184,13 +1187,13 @@ fun PlanChecklistCard(
                         onClickLabel = if (expanded) "收起执行步骤" else "展开执行步骤") {
                         if (compact) compactExpanded = !expanded else expandedChoice = !expanded
                     }
-                    .heightIn(min = if (isFloatingDock) 42.dp else 40.dp)
+                    .heightIn(min = if (isFloatingDock) 40.dp else 28.dp)
                     .padding(
-                        horizontal = if (isFloatingDock) 13.dp else 4.dp,
-                        vertical = if (isFloatingDock) 9.dp else 6.dp,
+                        horizontal = if (isFloatingDock) 13.dp else 2.dp,
+                        vertical = if (isFloatingDock) 8.dp else 2.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (showHeaderSpinner) {
                     StatusProgressArc(G.accent, size = 14.5.dp, strokeWidth = 1.6.dp)
@@ -1208,9 +1211,10 @@ fun PlanChecklistCard(
                             stats.allSettled && isFloatingDock -> G.success
                             awaitingApproval -> G.warning
                             primaryRunningIndex >= 0 -> G.accent
+                            !isFloatingDock -> G.inkSubtle
                             else -> G.inkMuted
                         },
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(if (isFloatingDock) 15.dp else 13.5.dp),
                     )
                 }
                 Row(
@@ -1634,7 +1638,7 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
     val isLongCommand = remember(item.command) { cmdLines.size > 2 || item.command.length > 140 }
     val oneLineTitle = remember(item.command, item.actionSummary) {
         item.actionSummary?.takeIf { it.isNotBlank() }
-            ?: item.command.replace(Regex("\\s+"), " ").trim().ifBlank { "执行命令" }
+            ?: item.command.replace(ITEM_WS_RE, " ").trim().ifBlank { "执行命令" }
     }
 
     Surface(

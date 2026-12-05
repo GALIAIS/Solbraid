@@ -295,7 +295,7 @@ fun TerminalSnippetsSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(snippets, key = { it.id }) { item ->
+                    items(snippets, key = { it.id }, contentType = { "snippet" }) { item ->
                         CrispCard(padding = PaddingValues(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), onClick = { onSend(item) }) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

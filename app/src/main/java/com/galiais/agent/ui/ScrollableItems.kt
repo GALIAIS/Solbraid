@@ -14,7 +14,11 @@ import androidx.compose.ui.unit.dp
 /** Small lists keep their natural height; data-sized lists get a finite, lazy viewport. */
 @Composable
 internal fun <T> ScrollableItems(
-    entries: List<T>, maxHeight: Dp = 360.dp, gap: Dp = 8.dp,
+    entries: List<T>,
+    maxHeight: Dp = 360.dp,
+    gap: Dp = 8.dp,
+    key: ((T) -> Any)? = null,
+    contentType: ((T) -> Any?) = { "item" },
     content: @Composable (T) -> Unit,
 ) {
     if (entries.size <= 8) {
@@ -23,7 +27,7 @@ internal fun <T> ScrollableItems(
         }
     } else {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = maxHeight), verticalArrangement = Arrangement.spacedBy(gap)) {
-            items(entries) { content(it) }
+            items(entries, key = key, contentType = contentType) { content(it) }
         }
     }
 }

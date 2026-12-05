@@ -134,7 +134,7 @@ internal fun JsonTreeViewer(app: GaliaisApplication, file: File) {
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SearchBar(value = query, onValueChange = { query = it }, placeholder = "搜索 JSON 键或值…")
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            items(rows, key = { it.path }) { row ->
+            items(rows, key = { it.path }, contentType = { if (it.expandable) "json-node" else "json-leaf" }) { row ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -195,7 +195,7 @@ internal fun CsvTableViewer(file: File, isTsv: Boolean) {
             }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            items(body.size) { idx ->
+            items(body.size, key = { it }, contentType = { "csv-row" }) { idx ->
                 val row = body[idx]
                 Row(
                     Modifier
@@ -296,7 +296,7 @@ internal fun SqliteBrowserViewer(file: File) {
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (tables.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                items(tables) { t ->
+                items(tables, key = { it }, contentType = { "table-chip" }) { t ->
                     SelectableChip(t, selected = selectedTable == t, onClick = {
                         selectedTable = t
                         sqlInput = "SELECT * FROM \"$t\" LIMIT 100"
@@ -326,7 +326,7 @@ internal fun SqliteBrowserViewer(file: File) {
                 }
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(rows.size) { i ->
+                items(rows.size, key = { it }, contentType = { "sql-row" }) { i ->
                     val r = rows[i]
                     Row(Modifier.fillMaxWidth().background(if (i % 2 == 0) G.surface else G.surfaceSubtle.copy(alpha = 0.45f)).horizontalScroll(hScroll).padding(6.dp)) {
                         r.forEach { cell ->
@@ -376,7 +376,7 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
         }
         error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            itemsIndexed(items, key = { idx, entry -> "${entry.path}#$idx" }) { _, entry ->
+            itemsIndexed(items, key = { idx, entry -> "${entry.path}#$idx" }, contentType = { _, e -> if (e.isDirectory) "arc-dir" else "arc-file" }) { _, entry ->
                 Surface(
                     onClick = {
                         if (!entry.isDirectory) {
@@ -570,7 +570,9 @@ internal fun HexBinaryInspector(app: GaliaisApplication, fileRef: FileRef, file:
         Surface(Modifier.weight(1f).fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
             SelectionContainer {
                 LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(10.dp)) {
-                    items(hexLines) { line -> Text(line, fontFamily = Mono, fontSize = 11.sp, lineHeight = 16.sp, color = G.codeInk) }
+                    items(hexLines.size, key = { it }, contentType = { "hex-row" }) { idx ->
+                        Text(hexLines[idx], fontFamily = Mono, fontSize = 11.sp, lineHeight = 16.sp, color = G.codeInk)
+                    }
                 }
             }
         }

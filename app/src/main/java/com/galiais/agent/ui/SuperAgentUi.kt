@@ -266,7 +266,7 @@ fun SuperAgentBoardSheet(
                 Column(Modifier.weight(1f)) {
                     Text("Super-Agent 工单编排", style = MaterialTheme.typography.titleLarge, color = G.ink)
                     Text(
-                        "独立 Git Worktree 并行隔离 · 最大并发 ${settings.maxParallelWorkers} 槽",
+                        "并行隔离 · 最大并发 ${settings.maxParallelWorkers}",
                         style = MaterialTheme.typography.labelSmall,
                         color = G.inkMuted,
                     )
@@ -294,7 +294,7 @@ fun SuperAgentBoardSheet(
                 }
                 SettingsToggleRow(
                     title = "独立 Git Worktree 隔离",
-                    subtitle = "每个工单独占分支与工作目录，并行修改互不冲突，验收后合并回主分支",
+                    subtitle = "独立分支与工作目录，验收后合并回主分支",
                     checked = isolateWorktree,
                     onCheckedChange = { isolateWorktree = it },
                 )
@@ -372,7 +372,7 @@ fun SuperAgentBoardSheet(
             } else {
                 if (tickets.isEmpty()) {
                     CrispCard {
-                        Text("暂无工单。切换到「+ 批量派发」可一次让多个 Agent 在隔离的 Git Worktree 中并行开发或交叉审查。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("暂无工单，切换到「+ 批量派发」可并行派发多任务。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 } else {
                     ScrollableItems(tickets, maxHeight = 540.dp, gap = 12.dp) { t ->
@@ -524,9 +524,9 @@ fun SuperAgentSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostStat
     SubPageScaffold(title = "Super-Agent 编排", onBack = onBack, snackbar = snackbar) {
         CrispCard(padding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("并行 Worker 槽位上限", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                Text("并行槽位上限", style = MaterialTheme.typography.titleSmall, color = G.ink)
                 Text(
-                    "控制同时在后台独立 Git Worktree 中运行的工单数量。默认 2 槽兼顾速度与手机内存发热，超出槽位的工单会自动排队。",
+                    "同时运行的工单数量上限，超出部分自动排队。",
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
@@ -538,11 +538,11 @@ fun SuperAgentSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostStat
             }
         }
 
-        SectionLabel("按角色路由引擎与模型（不影响单聊默认配置）")
+        SectionLabel("角色模型路由")
         listOf(
-            Triple(RoleRouteConfig.ROLE_ORCHESTRATOR, "总控规划（Orchestrator）", "负责任务拆解、风险评估与全局验收，建议强推理模型"),
-            Triple(RoleRouteConfig.ROLE_WORKER, "实现工匠（Worker）", "在独立 Git Worktree 中写代码、跑命令与自测，建议 Codex / Sonnet"),
-            Triple(RoleRouteConfig.ROLE_REVIEWER, "代码审查（Reviewer）", "交叉审计改动与边界缺陷，建议与实现工匠采用异构引擎"),
+            Triple(RoleRouteConfig.ROLE_ORCHESTRATOR, "总控规划", "任务拆解、风险评估与验收"),
+            Triple(RoleRouteConfig.ROLE_WORKER, "实现工匠", "在隔离分支中编码、运行与自测"),
+            Triple(RoleRouteConfig.ROLE_REVIEWER, "代码审查", "交叉审查改动与边界缺陷"),
         ).forEach { (roleId, title, desc) ->
             val route = settings.roleRoutes[roleId] ?: RoleRouteConfig(engineId = "codex")
             var modelDraft by remember(roleId, route.model) { mutableStateOf(route.model ?: "") }

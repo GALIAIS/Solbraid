@@ -104,9 +104,16 @@ fun KnownHostsSheet(app: GaliaisApplication, onDismiss: () -> Unit) {
             SecondaryPillButton("刷新", enabled = !loading && !removing, onClick = { nonce++ })
             error?.let { Text(it, color = G.danger) }
             HeaderProgressSlot(loading)
-            if (!loading && entries.isEmpty() && error == null) Text("尚无已记录的主机", color = G.inkMuted)
+            if (!loading && entries.isEmpty() && error == null) {
+                EmptyStateView(
+                    icon = GaliaisIcons.Key,
+                    title = "尚无已记录的主机指纹",
+                    description = "首次连接 SSH 服务器并确认信任后，主机密钥指纹将自动保存在此。",
+                    compact = true,
+                )
+            }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 450.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(entries) { entry ->
+                items(entries, key = { it.id }, contentType = { "known-host" }) { entry ->
                     CrispCard(padding = PaddingValues(12.dp)) {
                         Text(if (entry.hosts.startsWith("|1|")) "已加密的主机名" else entry.hosts, style = MaterialTheme.typography.titleSmall)
                         Text(entry.keyType + if (entry.marker.isBlank()) "" else " · " + entry.marker, color = G.inkMuted)

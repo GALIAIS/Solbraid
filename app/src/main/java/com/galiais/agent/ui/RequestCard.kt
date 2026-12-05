@@ -31,6 +31,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +79,7 @@ import com.galiais.agent.engine.parseRecommendedLabel
 import com.galiais.agent.engine.pretty
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.delay
 
 /**
  * 审批与高风险操作卡片容器：完整响应 6 种 `D.approvalStyle`，无外框香蕉变形。
@@ -556,10 +558,25 @@ fun RequestCard(
                 colors = galiaisTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryPillButton("拒绝并让其继续", onClick = { onDecision(Decision.Deny(reason.ifBlank { "用户拒绝" }, interrupt = false)) })
-                SecondaryPillButton("拒绝并中断本轮", onClick = { onDecision(Decision.Deny(reason.ifBlank { "用户中断" }, interrupt = true)) }, danger = true)
-                SecondaryPillButton("返回", onClick = { denying = false })
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryPillButton(
+                    text = "拒绝并让其继续",
+                    onClick = { onDecision(Decision.Deny(reason.ifBlank { "用户拒绝" }, interrupt = false)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryPillButton(
+                        text = "拒绝并中断本轮",
+                        onClick = { onDecision(Decision.Deny(reason.ifBlank { "用户中断" }, interrupt = true)) },
+                        danger = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SecondaryPillButton(
+                        text = "返回",
+                        onClick = { denying = false },
+                        modifier = Modifier.weight(0.65f),
+                    )
+                }
             }
         } else {
             DecisionButtonsRow(request = request, onDecision = onDecision, onOpenDeny = { denying = true }, onConfigureDelegation = onConfigureDelegation)
@@ -606,6 +623,26 @@ internal fun approvalScopeOptions(request: PendingRequest): List<ApprovalScopeOp
     }
 }
 
+internal const val HIGH_RISK_APPROVAL_DWELL_MS = 500L
+
+/** 对齐 Antigravity ParkedOpStore 500ms 防误点驻留：识别高风险命令/文件/提权审批，防止弹窗突现误触放行。 */
+internal fun isHighRiskApprovalRequest(request: PendingRequest): Boolean = when (request) {
+    is PendingRequest.CommandApproval -> true
+    is PendingRequest.PermissionGrant -> true
+    is PendingRequest.FileApproval -> true
+    is PendingRequest.ToolApproval -> !request.isExitPlanMode && (
+        request.defaultToNo ||
+            request.toolName.equals("Bash", ignoreCase = true) ||
+            request.toolName.equals("run_command", ignoreCase = true) ||
+            request.toolName.contains("shell", ignoreCase = true) ||
+            request.toolName.contains("delete", ignoreCase = true) ||
+            request.toolName.startsWith("solbraid_pc_", ignoreCase = true) ||
+            request.toolName.startsWith("solbraid_mobile_", ignoreCase = true) ||
+            request.toolName.equals("solbraid_self_build", ignoreCase = true)
+        )
+    else -> false
+}
+
 @Composable
 private fun DecisionButtonsRow(
     request: PendingRequest,
@@ -616,30 +653,40 @@ private fun DecisionButtonsRow(
     val scopes = remember(request) { approvalScopeOptions(request) }
     var reviewing by remember(request) { mutableStateOf(false) }
     var selected by remember(request) { mutableIntStateOf(-1) }
+    val needsDwell = remember(request.requestId) { isHighRiskApprovalRequest(request) }
+    var dwellReady by remember(request.requestId) { mutableStateOf(!needsDwell) }
+    LaunchedEffect(request.requestId, needsDwell) {
+        if (needsDwell) {
+            dwellReady = false
+            delay(HIGH_RISK_APPROVAL_DWELL_MS)
+            dwellReady = true
+        }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
         when (request) {
             is PendingRequest.CommandApproval, is PendingRequest.FileApproval -> {
-                PrimaryPillButton("允许本次", onClick = { onDecision(Decision.Allow) })
+                PrimaryPillButton(if (dwellReady) "允许本次" else "确认中…", enabled = dwellReady, onClick = { onDecision(Decision.Allow) })
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.PermissionGrant -> {
-                PrimaryPillButton("仅本轮允许", onClick = { onDecision(Decision.Allow) })
+                PrimaryPillButton(if (dwellReady) "仅本轮允许" else "确认中…", enabled = dwellReady, onClick = { onDecision(Decision.Allow) })
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.ToolApproval -> {
                 if (request.engine.id !in setOf("codex", "claude") && request.permissionOptions.isNotEmpty()) {
                     request.permissionOptions.filter { it.kind == "allow_once" }.forEachIndexed { idx, option ->
                         val select = { onDecision(Decision.Answers(mapOf("optionId" to listOf(option.id)))) }
-                        if (idx == 0) PrimaryPillButton(option.name, onClick = select)
-                        else SecondaryPillButton(option.name, onClick = select)
+                        val lbl = if (dwellReady) option.name else "确认中…"
+                        if (idx == 0) PrimaryPillButton(lbl, enabled = dwellReady, onClick = select)
+                        else SecondaryPillButton(lbl, enabled = dwellReady, onClick = select)
                     }
                     SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
                 } else {
-                    val allowLabel = if (request.isExitPlanMode) "批准方案" else "允许本次"
+                    val allowLabel = if (request.isExitPlanMode) "批准方案" else if (dwellReady) "允许本次" else "确认中…"
                     if (request.defaultToNo) {
-                        SecondaryPillButton(allowLabel, onClick = { onDecision(Decision.Allow) })
+                        SecondaryPillButton(allowLabel, enabled = dwellReady, onClick = { onDecision(Decision.Allow) })
                     } else {
-                        PrimaryPillButton(allowLabel, onClick = { onDecision(Decision.Allow) })
+                        PrimaryPillButton(allowLabel, enabled = dwellReady, onClick = { onDecision(Decision.Allow) })
                     }
                     SecondaryPillButton(if (request.isExitPlanMode) "继续修改" else "拒绝", onClick = onOpenDeny, danger = true)
                 }
@@ -656,10 +703,34 @@ private fun DecisionButtonsRow(
                 SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
             }
             is PendingRequest.Delegation -> {
-                PrimaryPillButton("允许委派", onClick = { onDecision(Decision.Allow) })
-                if (onConfigureDelegation != null) SecondaryPillButton("调整 Agent / 模型", onClick = { onConfigureDelegation(request) })
-                SecondaryPillButton("本会话允许", onClick = { onDecision(Decision.AllowForSession) })
-                SecondaryPillButton("拒绝", onClick = onOpenDeny, danger = true)
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryPillButton(
+                        text = "允许委派",
+                        solid = true,
+                        onClick = { onDecision(Decision.Allow) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        SecondaryPillButton(
+                            text = "本会话允许",
+                            onClick = { onDecision(Decision.AllowForSession) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onConfigureDelegation != null) {
+                            SecondaryPillButton(
+                                text = "调整模型",
+                                onClick = { onConfigureDelegation(request) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        SecondaryPillButton(
+                            text = "拒绝",
+                            onClick = onOpenDeny,
+                            danger = true,
+                            modifier = Modifier.weight(0.8f),
+                        )
+                    }
+                }
             }
             is PendingRequest.UserInput -> Unit
         }

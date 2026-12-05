@@ -694,7 +694,7 @@ fun SftpBrowserSheet(
                     contentPadding = PaddingValues(vertical = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(entries, key = { it.path }) { entry ->
+                    items(entries, key = { it.path }, contentType = { if (it.directory) "sftp-dir" else "sftp-file" }) { entry ->
                         var rowMenu by remember(entry.path) { mutableStateOf(false) }
                         CrispCard(
                             padding = PaddingValues(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),

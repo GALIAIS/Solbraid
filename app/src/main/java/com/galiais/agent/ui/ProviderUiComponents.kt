@@ -453,7 +453,7 @@ internal fun AgentMultiAccountPoolCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        "多账号凭据池与实时额度（${accountList.size} 槽位）",
+                        "多账号池与额度（${accountList.size}）",
                         style = MaterialTheme.typography.titleSmall,
                         color = G.ink,
                         fontWeight = FontWeight.SemiBold,
@@ -494,7 +494,7 @@ internal fun AgentMultiAccountPoolCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "防串号保护锁已开启：请完成新账号登录，然后点击「确认入池」；或回滚恢复原账号。",
+                            "已备份原账号，请完成新账号登录后点击「确认入池」或回滚。",
                             style = MaterialTheme.typography.labelSmall,
                             color = G.warning,
                             modifier = Modifier.weight(1f),
@@ -504,7 +504,7 @@ internal fun AgentMultiAccountPoolCard(
                                 runCatching { app.conversations.hub.completeAccountAdd(agentId) }
                                     .onSuccess { res ->
                                         if (res.optBoolean("ok")) {
-                                            app.conversations.notify("新账号已通过防串号校验并入池")
+                                            app.conversations.notify("新账号已入池")
                                             localTick++
                                             onAccountChanged()
                                         } else {
@@ -569,7 +569,7 @@ internal fun AgentMultiAccountPoolCard(
                                                     localTick++
                                                     onAccountChanged()
                                                 }
-                                                .onFailure { app.conversations.notify("防串号切换拦截：${it.message}") }
+                                                .onFailure { app.conversations.notify("切换已拦截：${it.message}") }
                                             busy = false
                                         }
                                     }) else null)
@@ -594,23 +594,23 @@ internal fun AgentMultiAccountPoolCard(
                         runCatching { app.conversations.hub.completeAccountAdd(agentId) }
                             .onSuccess { res ->
                                 if (res.optBoolean("ok")) {
-                                    app.conversations.notify("已将当前凭据快照存入多账号池")
+                                    app.conversations.notify("已存入多账号池")
                                     localTick++
                                 } else {
-                                    app.conversations.notify(res.optString("error", "未检测到当前有效凭据"))
+                                    app.conversations.notify(res.optString("error", "未检测到有效凭据"))
                                 }
                             }
                     }
                 })
-                TagPill("准备新增账号（防串号隔离）", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                TagPill("新增隔离账号", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
                     scope.launch {
                         runCatching { app.conversations.hub.prepareAccountAdd(agentId, clearLive = true) }
                             .onSuccess {
-                                app.conversations.notify("已备份当前账号并清空在用凭据，请进行新账号登录")
+                                app.conversations.notify("已备份当前账号，请登录新账号")
                                 localTick++
                                 onAccountChanged()
                             }
-                            .onFailure { app.conversations.notify("准备新增账号失败：${it.message}") }
+                            .onFailure { app.conversations.notify("准备新增失败：${it.message}") }
                     }
                 })
             }
@@ -702,7 +702,7 @@ internal fun AgyHiddenModelRouterCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Antigravity 隐藏模型路由插件", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                        Text("隐藏模型路由", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                         TagPill(
                             text = if (enabled && running) "运行中" else if (enabled) "已启用" else "已关闭",
                             fg = if (enabled) G.success else G.inkMuted,
@@ -710,8 +710,8 @@ internal fun AgyHiddenModelRouterCard(
                         )
                     }
                     Text(
-                        if (endpoint.isNotBlank()) "本地 Cloud Code 路由网关: $endpoint"
-                        else "自动通过 SetCloudCodeURL 解锁 Argon / Hydrogen / Carbon / Neon / Opus 5.5",
+                        if (endpoint.isNotBlank()) "路由网关：$endpoint"
+                        else "自动解锁 Argon / Hydrogen / Carbon / Neon / Opus 5.5",
                         style = MaterialTheme.typography.labelSmall,
                         color = G.inkMuted,
                     )
@@ -734,7 +734,7 @@ internal fun AgyHiddenModelRouterCard(
             }
 
             if (enabled && hiddenList.isNotEmpty()) {
-                Text("全局强制路由到隐藏模型（或选择「按会话模型」在对话模型选择器中直接选用）：", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                Text("路由模式（按会话模型可在对话中自选）：", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SelectableChip(
                         text = "按会话所选模型",
@@ -744,7 +744,6 @@ internal fun AgyHiddenModelRouterCard(
                                 runCatching {
                                     val res = app.conversations.hub.updateAgyHiddenRouterConfig(org.json.JSONObject().put("overrideAllModelsTo", ""))
                                     cfgJson = res.optJSONObject("config")
-                                    app.conversations.notify("已设为按会话所选模型路由")
                                 }
                             }
                         },
@@ -762,7 +761,6 @@ internal fun AgyHiddenModelRouterCard(
                                     runCatching {
                                         val res = app.conversations.hub.updateAgyHiddenRouterConfig(org.json.JSONObject().put("overrideAllModelsTo", id))
                                         cfgJson = res.optJSONObject("config")
-                                        app.conversations.notify("已开启全局隐藏模型强制路由：$badge")
                                     }
                                 }
                             },

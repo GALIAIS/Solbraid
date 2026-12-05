@@ -53,7 +53,7 @@ fun PcLanDiscoverySheet(
 ) {
     GaliaisSheetScaffold(
         title = "扫描局域网电脑",
-        subtitle = "UDP :29841 广播发现同局域网内运行的 Solbraid 原生桌面程序",
+        subtitle = "局域网发现 Solbraid 桌面代理（UDP 29841）",
         onDismiss = onDismiss,
         footer = {
             SecondaryPillButton("关闭", onClick = onDismiss)
@@ -62,12 +62,12 @@ fun PcLanDiscoverySheet(
     ) {
         if (scanning) {
             CrispCard(background = G.surfaceSubtle) {
-                Text("正在广播扫描局域网内的 Solbraid 桌面代理…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("正在扫描局域网桌面代理…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
             }
         } else if (discovered.isEmpty()) {
             CrispCard(background = G.surfaceSubtle) {
                 Text(
-                    "未发现局域网桌面主机。请确认电脑与手机在同一 Wi-Fi，且电脑运行了原生程序（solbraid-desktop --host 0.0.0.0）并放行 UDP 29841 端口。",
+                    "未发现局域网主机，请确认同一 Wi-Fi 且放行 UDP 29841。",
                     style = MaterialTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
@@ -137,7 +137,7 @@ fun PcRemoteFilesSheet(
 
     GaliaisSheetScaffold(
         title = "远程文件 · ${host.name}",
-        subtitle = "双向推拉支持最大 15–32MB 文件，自动落盘至手机工作区",
+        subtitle = "单文件限 15–32MB，下载保存到工作区",
         onDismiss = onDismiss,
         footer = {
             SecondaryPillButton("上一级", enabled = !loading, onClick = { loadDir(parentOf(currentPath)) })

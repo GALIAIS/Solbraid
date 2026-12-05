@@ -322,7 +322,7 @@ fun SessionInfoSheet(
                                                     runCatching { app.conversations.claude.setMcpPermissionOverride(srv.name, mode, key) }
                                                         .onSuccess { warn ->
                                                             overrideMode = mode
-                                                            app.conversations.notify(warn?.takeIf { it.isNotBlank() } ?: "${srv.name} 权限已设为：$label")
+                                                            warn?.takeIf { it.isNotBlank() }?.let(app.conversations::notify)
                                                         }
                                                         .onFailure { app.conversations.notify("设置失败：${it.message}") }
                                                 }
@@ -440,16 +440,43 @@ fun reasoningSummaryOptions(engine: EngineKind): List<Pair<String, String>> = wh
 }
 
 @Composable
-fun AgentOptionChips(title: String, options: List<Pair<String?, String>>, selected: String?, onSelect: (String?) -> Unit) =
-    AgentOptionChips(title, options, selected, enabled = true, onSelect = onSelect)
+fun AgentOptionChips(
+    title: String,
+    options: List<Pair<String?, String>>,
+    selected: String?,
+    onSelect: (String?) -> Unit,
+) = AgentOptionChips(title, options, selected, enabled = true, compact = false, onSelect = onSelect)
 
 @Composable
-fun AgentOptionChips(title: String, options: List<Pair<String?, String>>, selected: String?, enabled: Boolean, onSelect: (String?) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            options.forEach { (value, label) ->
-                SelectableChip(label, selected = value == selected, enabled = enabled, onClick = { onSelect(value) })
+fun AgentOptionChips(
+    title: String,
+    options: List<Pair<String?, String>>,
+    selected: String?,
+    enabled: Boolean,
+    compact: Boolean = false,
+    onSelect: (String?) -> Unit,
+) {
+    val useSegmented = compact && options.size in 2..5 && options.all { it.second.length <= 4 }
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
+        Text(
+            title,
+            style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = if (compact) G.inkMuted else G.ink,
+        )
+        if (useSegmented) {
+            SegmentedPillBar(
+                options = options,
+                selected = selected,
+                onSelect = onSelect,
+                enabled = enabled,
+                compact = true,
+            )
+        } else {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                options.forEach { (value, label) ->
+                    SelectableChip(label, selected = value == selected, enabled = enabled, onClick = { onSelect(value) })
+                }
             }
         }
     }
@@ -473,21 +500,19 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
         else -> emptyList()
     }
     var expandedOptions by remember(key) { mutableStateOf(false) }
-    var applyingEffort by remember(key) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
         if (efforts.isNotEmpty() || (customProvider != null && state?.effort != null)) {
             val effortOptions = if (isAgy && customProvider == null) efforts.map { it to effortLabel(it) }
             else listOf(null to "默认") + efforts.map { it to effortLabel(it) }
             AgentOptionChips(
-                if (applyingEffort) "推理强度 · 正在应用" else "推理强度", effortOptions,
+                "推理强度",
+                effortOptions,
                 if (customProvider != null) state?.effort else state?.effort ?: thoughtOpt?.currentValue,
-                enabled = !applyingEffort,
+                enabled = true,
+                compact = compact,
             ) { effort ->
-                if (!isAgy || effort != null || customProvider != null) scope.launch {
-                    applyingEffort = true
-                    try { repo.setEffort(key, effort).join() }
-                    finally { applyingEffort = false }
+                if (!isAgy || effort != null || customProvider != null) {
+                    repo.setEffort(key, effort)
                 }
             }
         }
@@ -503,8 +528,13 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
         }
         if (compact && !expandedOptions) return@Column
         if (builtin) {
-            AgentOptionChips("推理摘要", reasoningSummaryOptions(key.engine),
-                state?.reasoningSummary ?: settings.defaultReasoningSummaryFor(key.engine)) {
+            AgentOptionChips(
+                "推理摘要",
+                reasoningSummaryOptions(key.engine),
+                state?.reasoningSummary ?: settings.defaultReasoningSummaryFor(key.engine),
+                enabled = true,
+                compact = compact,
+            ) {
                 if (it != null) repo.setReasoningSummary(key, it)
             }
         }
@@ -525,17 +555,35 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                 }
             }
             if (model?.serviceTiers?.isNotEmpty() == true) {
-                AgentOptionChips("服务档位", listOf(null to "默认") + model.serviceTiers.map { it.id to it.name }, state?.serviceTier) {
+                AgentOptionChips(
+                    "服务档位",
+                    listOf(null to "默认") + model.serviceTiers.map { it.id to it.name },
+                    state?.serviceTier,
+                    enabled = true,
+                    compact = compact,
+                ) {
                     repo.setServiceTier(key, it)
                 }
             }
-            AgentOptionChips("协作模式", dynamicModes, effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode)) {
+            AgentOptionChips(
+                "协作模式",
+                dynamicModes,
+                effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode),
+                enabled = true,
+                compact = compact,
+            ) {
                 if (it != null) repo.setCollaborationMode(key, it)
             }
         } else if (key.engine == EngineKind.CLAUDE && (model?.supportsFastMode == true || !state?.fastModeDisabledReason.isNullOrBlank())) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (model?.supportsFastMode == true) {
-                    AgentOptionChips("快速模式", listOf(null to "默认", "true" to "开启", "false" to "关闭"), state?.fastMode?.toString()) {
+                    AgentOptionChips(
+                        "快速模式",
+                        listOf(null to "默认", "true" to "开启", "false" to "关闭"),
+                        state?.fastMode?.toString(),
+                        enabled = true,
+                        compact = compact,
+                    ) {
                         repo.setFastMode(key, it?.toBooleanStrict())
                     }
                 }
@@ -549,6 +597,8 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                     title = "推理强度",
                     options = thoughtOpt.options.map { it.value to effortLabel(it.value) },
                     selected = state?.effort ?: thoughtOpt.currentValue,
+                    enabled = true,
+                    compact = compact,
                 ) { picked ->
                     if (picked != null) repo.setAcpConfigOption(key, thoughtOpt.id, picked)
                 }
@@ -559,6 +609,8 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                         title = opt.name,
                         options = opt.options.map { it.value to it.name },
                         selected = opt.currentValue,
+                        enabled = true,
+                        compact = compact,
                     ) { picked ->
                         if (picked != null) repo.setAcpConfigOption(key, opt.id, picked)
                     }
@@ -747,33 +799,33 @@ fun FileMentionSheet(files: WorkspaceFiles, cwd: String, onSelect: (String) -> U
 
 fun builtInSlashCommands(engine: EngineKind): List<SlashCommand> = buildList {
     val caps = AgentCatalog.capabilitiesOf(engine)
-    add(SlashCommand("usage", "查看实时配额窗口、订阅状态与会话费用", localAction = "usage"))
-    add(SlashCommand("context", "查看上下文窗口分类拆解与 Token 占比", localAction = "context"))
-    add(SlashCommand("compact", "压缩上下文，总结早期记录释放空间", localAction = "compact"))
-    if (caps.fork) add(SlashCommand("fork", "沿用当前上下文创建新分支会话", localAction = "fork"))
+    add(SlashCommand("usage", "查看实时配额与会话费用", localAction = "usage"))
+    add(SlashCommand("context", "查看上下文窗口拆解与占比", localAction = "context"))
+    add(SlashCommand("compact", "压缩上下文，释放窗口空间", localAction = "compact"))
+    if (caps.fork) add(SlashCommand("fork", "从当前上下文创建分支会话", localAction = "fork"))
     if (engine == EngineKind.CODEX) {
-        add(SlashCommand("queue", "管理 Codex 原生消息队列与顺延指令", localAction = "queue"))
-        add(SlashCommand("tasks", "管理 Codex 后台终端进程", localAction = "tasks"))
-        add(SlashCommand("memory", "查看与管理长期记忆和会话目标锚点", localAction = "memory"))
+        add(SlashCommand("queue", "管理消息队列与后续指令", localAction = "queue"))
+        add(SlashCommand("tasks", "管理后台终端进程", localAction = "tasks"))
+        add(SlashCommand("memory", "管理长期记忆与任务目标", localAction = "memory"))
     }
     if (engine == EngineKind.CLAUDE) {
-        add(SlashCommand("tasks", "将阻塞前景任务转入后台 (Ctrl+B) 或停止任务", localAction = "tasks"))
-        add(SlashCommand("agents", "查看子代理独立思考与工具执行记录", localAction = "agents"))
-        add(SlashCommand("reload", "会话内热重载插件/技能、切换输出风格与 Ultracode", localAction = "reload"))
+        add(SlashCommand("tasks", "管理后台任务与转入后台 (Ctrl+B)", localAction = "tasks"))
+        add(SlashCommand("agents", "查看子代理执行记录", localAction = "agents"))
+        add(SlashCommand("reload", "热重载插件与技能、切换输出风格", localAction = "reload"))
     }
     if (engine == EngineKind.CLAUDE || engine.id == "antigravity" || engine == EngineKind.CODEX) {
         add(SlashCommand("plan", "切换计划 / 协作模式", localAction = "plan"))
-        add(SlashCommand("add-dir", "为当前会话附加额外工作区目录", localAction = "add-dir"))
-        add(SlashCommand("doctor", "执行官方环境与协议健康诊断", localAction = "doctor"))
-        add(SlashCommand("tui", "在原生 CLI 中打开当前会话", localAction = "tui"))
+        add(SlashCommand("add-dir", "附加额外工作区目录", localAction = "add-dir"))
+        add(SlashCommand("doctor", "运行环境与协议诊断", localAction = "doctor"))
+        add(SlashCommand("tui", "在原生 CLI 中打开会话", localAction = "tui"))
     }
     if (caps.archive) {
-        add(SlashCommand("archive", "将当前会话归档，可随时恢复", localAction = "archive"))
+        add(SlashCommand("archive", "归档当前会话", localAction = "archive"))
     }
-    add(SlashCommand("review", "审查当前工作区的未提交改动", localAction = "review"))
-    add(SlashCommand("diff", "打开本轮文件改动总览", localAction = "diff"))
-    add(SlashCommand("preview", "打开本地 Web 服务实时预览", localAction = "preview"))
-    add(SlashCommand("export", "复制当前会话的 Markdown", localAction = "export"))
+    add(SlashCommand("review", "审查未提交的代码改动", localAction = "review"))
+    add(SlashCommand("diff", "查看本轮文件改动总览", localAction = "diff"))
+    add(SlashCommand("preview", "预览本地 Web 服务", localAction = "preview"))
+    add(SlashCommand("export", "复制会话 Markdown", localAction = "export"))
 }
 
 fun slashCommandIcon(cmd: SlashCommand): ImageVector = when {
@@ -833,7 +885,7 @@ fun SlashCommandSheet(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                items(all) { cmd ->
+                items(all, key = { "cmd:${it.name}" }, contentType = { "slash-cmd" }) { cmd ->
                     Surface(onClick = { onPick(cmd) }, shape = D.shape(10.dp), color = Color.Transparent) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
@@ -940,12 +992,7 @@ fun ModelPickerSheet(
 
                     val canSwitchProvider = engine == EngineKind.CODEX || engine == EngineKind.CLAUDE || AgentCatalog.find(engine.id)?.providerBridge != null
                     if (canSwitchProvider && (providers.isNotEmpty() || currentProviderId != null)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SectionLabel("服务商")
-                            if (switchingProvider) {
-                                TagPill("切换中…", fg = G.accent, bg = G.accentContainer)
-                            }
-                        }
+                        SectionLabel("服务商")
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SelectableChip(
                                 text = when (engine.id) {
@@ -955,12 +1002,14 @@ fun ModelPickerSheet(
                                     else -> "Agent 自带配置"
                                 },
                                 selected = activeProvider == null && currentProviderId == null,
+                                enabled = !switchingProvider,
                                 onClick = { if (!switchingProvider && currentProviderId != null) onSelectProvider(null, null) },
                             )
                             providers.forEach { p ->
                                 SelectableChip(
                                     text = "${p.name} · ${p.displayTypeBadge()}",
                                     selected = activeProvider?.id == p.id,
+                                    enabled = !switchingProvider,
                                     onClick = {
                                         if (!switchingProvider && p.id != currentProviderId) {
                                             val only = p.models.singleOrNull()
@@ -1141,14 +1190,21 @@ fun ModelPickerSheet(
                 onSelectProvider(target.id, targetModel.trim())
                 targetProvider = null
             }) {
-            OutlinedTextField(value = targetModel, onValueChange = { targetModel = it }, label = { Text("模型 ID") },
-                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                value = targetModel,
+                onValueChange = { targetModel = it },
+                label = { Text("模型 ID") },
+                singleLine = true,
+                shape = D.fieldShape,
+                colors = galiaisTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
             val matches = remember(target, targetModel) {
                 target.models.filter { it.contains(targetModel.trim(), ignoreCase = true) }
             }
             if (matches.isNotEmpty()) {
                 androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
-                    items(matches.size) { index ->
+                    items(matches.size, key = { matches[it] }, contentType = { "model" }) { index ->
                         val id = matches[index]
                         ModelOptionRow(id, "", id == targetModel, null) { targetModel = id }
                     }
@@ -1230,17 +1286,18 @@ fun ArchivedThreadsSheet(
             if (loading) {
                 GaliaisProgressBar()
             } else if (archived.isEmpty()) {
-                CrispCard(padding = PaddingValues(16.dp)) {
-                    Text("当前没有已归档的会话。", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
-                    Spacer(Modifier.height(4.dp))
-                    Text("可在会话操作菜单中归档，或使用 /archive 指令。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
-                }
+                EmptyStateView(
+                    icon = GaliaisIcons.Archive,
+                    title = "暂无已归档会话",
+                    description = "可在会话操作菜单中归档，或使用 /archive 指令。",
+                    compact = true,
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(archived, key = { it.key.route }) { s ->
+                    items(archived, key = { it.key.route }, contentType = { "archived-session" }) { s ->
                         val busy = restoringId == s.key.route
                         CrispCard(padding = PaddingValues(12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

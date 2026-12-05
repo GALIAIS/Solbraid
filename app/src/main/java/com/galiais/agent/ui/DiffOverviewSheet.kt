@@ -117,22 +117,29 @@ fun DiffOverviewSheet(
                         modifier = Modifier.weight(1f))
                 }
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (selectedSummary) item(key = "summary") {
+                    if (selectedSummary) item(key = "summary", contentType = "diff") {
                         DiffView(FileDiff("本轮汇总改动", "update", turnDiff.orEmpty()))
-                    } else itemsIndexed(selected!!.changes) { _, edit -> DiffView(edit) }
+                    } else itemsIndexed(selected!!.changes, key = { idx, edit -> "${edit.path}:$idx" }, contentType = { _, _ -> "diff" }) { _, edit -> DiffView(edit) }
                 }
             } else {
-                OutlinedTextField(query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("搜索文件路径") }, singleLine = true)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("搜索文件路径") },
+                    singleLine = true,
+                    shape = D.fieldShape,
+                    colors = galiaisTextFieldColors(),
+                )
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = fileListState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (!turnDiff.isNullOrBlank() && query.isBlank()) item(key = "summary") {
+                    if (!turnDiff.isNullOrBlank() && query.isBlank()) item(key = "summary", contentType = "summary-row") {
                         Row(Modifier.fillMaxWidth().clickable { selectedSummary = true }.padding(vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("本轮汇总改动", color = G.accent)
                             AnimatedChevron(expanded = false, tint = G.accent)
                         }
                     }
-                    items(filtered, key = { "file:${it.path}" }) { file ->
+                    items(filtered, key = { "file:${it.path}" }, contentType = { "file-row" }) { file ->
                         val counts by produceState<Pair<Int, Int>?>(null, file.changes) {
                             value = withContext(Dispatchers.Default) {
                                 val context = currentCoroutineContext()

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
@@ -84,6 +83,7 @@ fun UniversalAgentDetailScreen(
     val statuses by app.conversations.hub.statuses.collectAsState()
     val logsMap by app.conversations.hub.installLogs.collectAsState()
     val authMap by app.conversations.hub.authStates.collectAsState()
+    val authCompletedVersion by app.conversations.hub.authCompletedVersion.collectAsState()
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
@@ -126,14 +126,14 @@ fun UniversalAgentDetailScreen(
     var refreshTick by remember { mutableStateOf(0) }
     var loadingDetail by remember { mutableStateOf(false) }
 
-    LaunchedEffect(runtime.ready, agentId, refreshTick, authState?.done, settings.hasAntigravityKey, selectedProviderId) {
+    LaunchedEffect(runtime.ready, agentId, refreshTick, authCompletedVersion, authState?.done, settings.hasAntigravityKey, selectedProviderId) {
         if (runtime.ready) {
             loadingDetail = true
             try {
                 try { app.conversations.hub.refreshStatuses(agentId) } catch (_: Exception) {}
                 authStatus = runCatching { app.conversations.hub.queryAuthStatus(agentId) }.getOrNull() ?: authStatus
                 if (agentId == "antigravity") {
-                    val fetchedModels = runCatching { app.conversations.hub.fetchAgyCatalog(forceRefresh = refreshTick > 0 || authState?.done == true) }.getOrElse { emptyList() }
+                    val fetchedModels = runCatching { app.conversations.hub.fetchAgyCatalog(forceRefresh = refreshTick > 0 || authCompletedVersion > 0 || authState?.done == true) }.getOrElse { emptyList() }
                     if (fetchedModels.isNotEmpty()) agyModels = fetchedModels
                     val fetchedAgents = app.conversations.hub.agyAgents()
                     if (fetchedAgents.isNotEmpty()) agyAgents = fetchedAgents
@@ -243,15 +243,15 @@ fun UniversalAgentDetailScreen(
                         val statusSummary = when {
                             !runtime.ready -> "运行环境未就绪"
                             authStatus?.loggedIn == true -> when (authStatus?.authMethod) {
-                                "llm-gateway" -> "已通过本地网关（LLM Gateway）连接"
-                                "oauth-personal" -> "Google 个人 OAuth 已登录" + (authStatus?.email?.let { " · $it" } ?: "")
-                                "oauth-business" -> "Gemini Enterprise / Business 已登录" + (authStatus?.email?.let { " · $it" } ?: "")
-                                "gemini-api-key" -> "已使用 Gemini API Key 认证"
-                                "agent-platform" -> "已通过 Agent Platform 认证"
+                                "llm-gateway" -> "已通过本地网关连接"
+                                "oauth-personal" -> "已登录（Google 个人）" + (authStatus?.email?.let { " · $it" } ?: "")
+                                "oauth-business" -> "已登录（Gemini Enterprise）" + (authStatus?.email?.let { " · $it" } ?: "")
+                                "gemini-api-key" -> "已认证（Gemini API Key）"
+                                "agent-platform" -> "已认证（Agent Platform）"
                                 else -> "已认证（${authStatus?.authMethod}）"
                             }
-                            agentId == "antigravity" && settings.hasAntigravityKey -> "已加密保存 Gemini API Key"
-                            else -> "未登录（支持 Google OAuth 或 Gemini API Key / 自定义服务商）"
+                            agentId == "antigravity" && settings.hasAntigravityKey -> "已保存 Gemini API Key"
+                            else -> "未登录"
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
@@ -266,14 +266,9 @@ fun UniversalAgentDetailScreen(
                                 TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = app.runtime::start)
                             }
                         }
-                        Text(
-                            "在浏览器中完成授权。如果页面显示授权码，请粘贴到下方。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = G.inkMuted,
-                        )
                         if (agentId == "antigravity" && runtime.ready) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("官方 ACP 认证通道（4 种）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text("认证方式", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(
                                         "oauth-personal" to "Google 个人",
@@ -283,7 +278,7 @@ fun UniversalAgentDetailScreen(
                                     ).forEach { (methodId, label) ->
                                         val active = authStatus?.authMethod == methodId && authStatus?.loggedIn == true
                                         TagPill(
-                                            text = if (active) "$label (当前)" else label,
+                                            text = label,
                                             fg = if (active) G.onAccent else G.ink,
                                             bg = if (active) accent else G.surfaceSubtle,
                                             border = if (active) null else G.border,
@@ -338,18 +333,19 @@ fun UniversalAgentDetailScreen(
                                 })
                             }
                         }
-                        if (authState != null) {
+                        if (authState?.shouldShowPanel == true) {
                             CliInteractiveAuthCard(
                                 app = app,
                                 agentId = agentId,
                                 authState = authState,
                                 onCancel = { scope.launch { app.conversations.hub.cancelAuth(agentId) } },
+                                onDismiss = { app.conversations.hub.dismissAuthState(agentId) },
                             )
                         }
                         if (agentId == "antigravity" && selectedProvider == null) {
                             Hairline()
                             Text(
-                                if (settings.hasAntigravityKey) "Gemini API Key 已加密保存（直连模式生效）" else "或使用 Gemini API Key 直连（免 OAuth）",
+                                if (settings.hasAntigravityKey) "已保存 Gemini API Key" else "Gemini API Key",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.hasAntigravityKey) G.success else G.inkMuted,
                             )
@@ -371,7 +367,7 @@ fun UniversalAgentDetailScreen(
                                         runCatching {
                                             app.settings.setAntigravityApiKey(agyKeyDraft)
                                             agyKeyDraft = ""
-                                            app.conversations.notify("已加密保存 Gemini API Key，新会话生效")
+                                            app.conversations.notify("已保存 Gemini API Key，新会话生效")
                                         }.onFailure { app.conversations.notify("保存失败：${it.message}") }
                                     },
                                 )
@@ -388,7 +384,7 @@ fun UniversalAgentDetailScreen(
                 AgentMultiAccountPoolCard(
                     app = app,
                     agentId = agentId,
-                    refreshTrigger = refreshTick,
+                    refreshTrigger = refreshTick + authCompletedVersion,
                     onAccountChanged = { refreshTick++ },
                 )
             }
@@ -406,26 +402,20 @@ fun UniversalAgentDetailScreen(
                             options = listOf(null to "默认") + (selectedProvider?.reasoningEffortsFor(selectedModel.ifBlank { selectedProvider.models.firstOrNull().orEmpty() })
                                 ?: agyModels.firstOrNull { it.id == selectedModel }?.efforts.orEmpty()).map { it to effortLabel(it) },
                             selected = settings.antigravityEffort,
-                            onSelect = {
-                                app.settings.setAntigravityEffort(it)
-                                app.conversations.notify("Antigravity 默认推理强度已设为：${effortLabel(it)}")
-                            },
+                            onSelect = app.settings::setAntigravityEffort,
                         )
                         Hairline()
-                        Text("默认权限模式（4 档原生模式 + 完全访问）", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("默认权限模式", style = MaterialTheme.typography.titleSmall, color = G.ink)
                         listOf(
-                            Triple("default", "默认询问（Default）", "编辑文件与执行命令前逐次确认"),
-                            Triple("accept-edits", "自动允许编辑（Accept Edits）", "自动放行工作区文件修改，终端命令仍询问"),
-                            Triple("auto", "智能自动（Auto）", "自动放行编辑与安全命令，不可逆操作前确认"),
-                            Triple("plan", "计划模式（Plan）", "先制定清晰计划，审阅后再动手实施"),
-                            Triple("bypass", "完全访问（Skip Permissions）", "以 --dangerously-skip-permissions 启动，跳过全部确认"),
+                            Triple("default", "默认询问", "编辑文件与执行命令前确认"),
+                            Triple("accept-edits", "自动允许编辑", "自动放行文件修改，命令仍确认"),
+                            Triple("auto", "智能自动", "自动放行安全操作，高风险前确认"),
+                            Triple("plan", "计划模式", "先制定计划，确认后再执行"),
+                            Triple("bypass", "完全访问", "跳过全部权限确认"),
                         ).forEach { (modeId, title, desc) ->
                             val active = settings.antigravityPermissionMode == modeId
                             Surface(
-                                onClick = {
-                                    app.settings.setAntigravityPermissionMode(modeId)
-                                    app.conversations.notify("Antigravity 默认模式已设为：$title")
-                                },
+                                onClick = { app.settings.setAntigravityPermissionMode(modeId) },
                                 shape = D.shape(10.dp),
                                 color = if (active) (if (modeId == "bypass") G.warningTint else tint) else G.surfaceSubtle,
                                 border = BorderStroke(0.75.dp, if (active) (if (modeId == "bypass") G.warning else accent).copy(alpha = 0.45f) else G.border),
@@ -446,39 +436,28 @@ fun UniversalAgentDetailScreen(
                         }
                         Hairline()
                         SettingsToggleRow(
-                            title = "终端沙箱隔离（--sandbox）",
-                            subtitle = "限制终端命令的文件与网络访问边界，新建会话生效。",
+                            title = "终端沙箱隔离",
+                            subtitle = "限制命令的文件与网络访问，新会话生效",
                             checked = settings.antigravitySandbox,
-                            onCheckedChange = {
-                                app.settings.setAntigravitySandbox(it)
-                                app.conversations.notify(if (it) "已开启 Antigravity 沙箱隔离" else "已关闭 Antigravity 沙箱隔离")
-                            },
+                            onCheckedChange = app.settings::setAntigravitySandbox,
                         )
                         Hairline()
                         AgentOptionChips(
-                            title = "通信协议（ACP / Stream-JSON）",
+                            title = "通信协议",
                             options = listOf(
-                                "acp" to "ACP 原生交互（默认，支持实时审批）",
-                                "stream-json" to "Stream-JSON（支持 --settings）",
+                                "acp" to "ACP（默认，支持实时审批）",
+                                "stream-json" to "Stream-JSON",
                             ),
                             selected = settings.antigravityTransport,
-                            onSelect = { mode ->
-                                if (mode != null) {
-                                    app.settings.setAntigravityTransport(mode)
-                                    app.conversations.notify("Antigravity 通信协议已切换为：${if (mode == "acp") "ACP 原生交互" else "Stream-JSON 流式"}（新会话生效）")
-                                }
-                            },
+                            onSelect = { mode -> if (mode != null) app.settings.setAntigravityTransport(mode) },
                         )
                         if (agyAgents.isNotEmpty()) {
                             Hairline()
                             AgentOptionChips(
-                                title = "默认子代理角色（--agent）",
+                                title = "默认子代理",
                                 options = listOf(null to "默认") + agyAgents.map { it.first to it.first },
                                 selected = settings.antigravityAgent,
-                                onSelect = {
-                                    app.settings.setAntigravityAgent(it)
-                                    app.conversations.notify("默认子代理已设为：${it ?: "默认"}")
-                                },
+                                onSelect = app.settings::setAntigravityAgent,
                             )
                         }
                     }
@@ -504,7 +483,7 @@ fun UniversalAgentDetailScreen(
                             TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
                         }
                         if (agyPlugins.isEmpty()) {
-                            Text("暂无已安装的 agy 原生插件；资源库的 MCP（~/.gemini/config/mcp_config.json）、Skills 与 GEMINI.md 会自动同步。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("暂无已安装插件，资源库的 MCP 与技能会自动同步。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
                             ScrollableItems(agyPlugins) { plugin ->
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -525,7 +504,6 @@ fun UniversalAgentDetailScreen(
                                             runCatching {
                                                 app.conversations.hub.toggleAgyPlugin(plugin.name, enabled)
                                                 refreshTick++
-                                                app.conversations.notify("${if (enabled) "已启用" else "已停用"}插件 ${plugin.name}")
                                             }.onFailure { app.conversations.notify("切换插件失败：${it.message}") }
                                         }
                                     })
@@ -534,7 +512,7 @@ fun UniversalAgentDetailScreen(
                         }
                         if (agyArtifacts.isNotEmpty()) {
                             Hairline()
-                            Text("Brain 产物记录（${agyArtifacts.size}，点击预览）", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                            Text("产物记录（${agyArtifacts.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink)
                             agyArtifacts.take(12).forEach { art ->
                                 Row(
                                     modifier = Modifier
@@ -620,14 +598,14 @@ fun UniversalAgentDetailScreen(
                     Spacer(Modifier.height(10.dp))
                     if (selectedProvider == null && agentId == "antigravity" && agyModels.isNotEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("账号已授权模型（${agyModels.size} 个）", style = MaterialTheme.typography.labelMedium, color = G.success, modifier = Modifier.weight(1f))
-                            TagPill("刷新列表", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
+                            Text("可用模型（${agyModels.size}）", style = MaterialTheme.typography.labelMedium, color = G.success, modifier = Modifier.weight(1f))
+                            TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
                         }
                         Spacer(Modifier.height(6.dp))
                         Box {
                             PickerField(
-                                label = "快速选择已授权模型",
-                                value = agyModels.firstOrNull { it.id == modelDraft }?.label ?: modelDraft.ifBlank { "引擎默认（由 Antigravity 自动选择）" },
+                                label = "选择模型",
+                                value = agyModels.firstOrNull { it.id == modelDraft }?.label ?: modelDraft.ifBlank { "引擎默认" },
                                 onClick = { modelMenu = true },
                             )
                             GaliaisDropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
@@ -647,7 +625,6 @@ fun UniversalAgentDetailScreen(
                                                 modelDraft = opt.id
                                                 app.settings.setAgentModel(agentId, opt.id)
                                                 modelMenu = false
-                                                app.conversations.notify("已设为默认模型：${opt.label}")
                                             },
                                         )
                                     }
@@ -659,7 +636,7 @@ fun UniversalAgentDetailScreen(
                     OutlinedTextField(
                         value = modelDraft,
                         onValueChange = { modelDraft = it.trim() },
-                        label = { Text("默认模型 ID（留空则使用 Agent 默认）") },
+                        label = { Text("默认模型 ID（留空为默认）") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
@@ -673,7 +650,6 @@ fun UniversalAgentDetailScreen(
                                 SelectableChip(text = m, selected = modelDraft == m, onClick = {
                                     modelDraft = m
                                     app.settings.setAgentModel(agentId, m)
-                                    app.conversations.notify("已保存默认模型：$m")
                                 })
                             }
                         }
@@ -791,27 +767,24 @@ fun UniversalAgentDetailScreen(
             true to runCatching { decodePreviewBitmap(bytes) }.getOrNull()
         }
         val bmp = decoded.second
-        AlertDialog(
+        GaliaisAlertDialog(
+            title = name,
             onDismissRequest = { brainImageTarget = null },
-            containerColor = G.surface,
-            shape = D.dialogShape,
-            title = { Text(name, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
-                    )
-                } else {
-                    Text(if (decoded.first) "图片解码失败" else "正在读取图片…", color = G.inkMuted)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { brainImageTarget = null }) { Text("关闭", color = G.accent) }
-            },
-        )
+            confirmText = "关闭",
+            onConfirm = { brainImageTarget = null },
+            dismissText = null,
+        ) {
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = name,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
+                )
+            } else {
+                Text(if (decoded.first) "图片解码失败" else "正在读取图片…", color = G.inkMuted)
+            }
+        }
     }
 }
 

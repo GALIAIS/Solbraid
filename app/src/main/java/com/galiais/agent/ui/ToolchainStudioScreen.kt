@@ -178,11 +178,13 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 }
             }
 
-            when (section) {
+            KeepAliveTabHost(activeTab = section, modifier = Modifier.fillMaxWidth()) { activeSection ->
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
+            when (activeSection) {
                 "compilers" -> {
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                         Text(
-                            "统一管理编译器、运行时与平台 SDK，支持选择官方稳定版与历史版本并存，经 SHA-256 / SHA-512 校验与冒烟自检后原子切换并注入全局环境。",
+                            "管理多版本编译器、运行时与 SDK，校验后一键切换。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
@@ -275,7 +277,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     val ecos = projectScan?.ecosystems.orEmpty()
                     if (ecos.isEmpty()) {
                         CrispCard(background = G.surfaceSubtle) {
-                            Text("当前目录未检测到 package.json / go.mod / Cargo.toml / pyproject.toml / requirements.txt / build.gradle / pom.xml / pubspec.yaml / *.csproj / CMakeLists.txt / build.zig。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("当前目录未检测到受支持的项目依赖清单。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                         }
                     } else {
                         ecos.forEach { eco ->
@@ -290,7 +292,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                     }
                                     if (eco.ecosystem == "python") {
                                         Text(
-                                            if (eco.envReady) "虚拟环境：已检测到隔离 .venv" else "虚拟环境：同步依赖时将自动创建项目隔离 .venv（兼容 PEP 668）",
+                                            if (eco.envReady) "虚拟环境：已检测到 .venv" else "虚拟环境：同步依赖时自动创建 .venv",
                                             style = MaterialTheme.typography.labelSmall, color = G.inkMuted,
                                         )
                                     }
@@ -383,6 +385,8 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                         lastOutput = lastOutput,
                         onOutput = { lastOutput = it },
                     )
+                }
+            }
                 }
             }
             Spacer(Modifier.height(24.dp))

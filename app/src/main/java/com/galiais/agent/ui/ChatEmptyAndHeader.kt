@@ -24,6 +24,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.EngineKind
 
@@ -212,6 +215,28 @@ internal fun ChatMessageSearchBar(
     }
 }
 
+/** 独立订阅远端桌面连接状态的顶栏副行包装，防止远连状态刷新触发 ChatScreen 顶栏整树重组。 */
+@Composable
+internal fun ChatTopBarStatusRowWithDesktop(
+    app: GaliaisApplication,
+    key: ConversationKey,
+    cwd: String?,
+    status: ChatTopBarStatus,
+    running: Boolean?,
+    turnStartedAt: Long?,
+) {
+    val remoteState by app.remoteConnections.state.collectAsState()
+    val desktopName = remoteState.activeEndpointFor(key.engine.id)?.name
+    ChatTopBarStatusRow(
+        key = key,
+        cwd = cwd,
+        status = status,
+        running = running,
+        turnStartedAt = turnStartedAt,
+        remoteDesktopName = desktopName,
+    )
+}
+
 @Composable
 internal fun ChatTopBarStatusRow(
     key: ConversationKey,
@@ -219,9 +244,13 @@ internal fun ChatTopBarStatusRow(
     status: ChatTopBarStatus,
     running: Boolean?,
     turnStartedAt: Long?,
+    remoteDesktopName: String? = null,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         EngineLabel(key.engine)
+        if (!remoteDesktopName.isNullOrBlank()) {
+            TagPill("桌面 · ${remoteDesktopName.take(14)}", fg = G.success, bg = G.successTint)
+        }
         cwd?.let {
             Text(
                 projectDisplayName(it),

@@ -222,7 +222,7 @@ internal fun PcHostEditorSheet(
             onSelect = { permissionLevel = it },
         )
         Text("目标操作系统", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
-        SettingsToggleRow(title = "允许 Agent 控制当前桌面", subtitle = "关闭时，网页使用后台浏览器，桌面操作需要在专用电脑或虚拟机内以 --dedicated-desktop 启动代理。", checked = allowForeground, onCheckedChange = { allowForeground = it })
+        SettingsToggleRow(title = "允许 Agent 控制当前桌面", subtitle = "关闭时使用后台浏览器，桌面操作需以 --dedicated-desktop 启动", checked = allowForeground, onCheckedChange = { allowForeground = it })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("auto" to "自动", "windows" to "Windows", "macos" to "macOS", "linux" to "Linux").forEach { (id, label) ->
                 SelectableChip(label, selected = osVal == id, onClick = { osVal = id })
@@ -237,7 +237,7 @@ internal fun PcHostEditorSheet(
         if (transport == "lan" || transport == "public") {
             SettingsToggleRow(
                 title = "启用 HTTPS / TLS 加密",
-                subtitle = "公网或不受信任局域网建议开启并固定证书 SHA-256 指纹",
+                subtitle = "公网连接建议开启并固定证书指纹",
                 checked = tls,
                 onCheckedChange = { tls = it },
             )
@@ -263,7 +263,7 @@ internal fun PcPastePairSheet(
     PasteImportSheet(
         app = app,
         title = "粘贴电脑配对 JSON",
-        subtitle = "在电脑运行 pc-agent 后，直接复制控制台底部打印的配对 JSON 并导入",
+        subtitle = "粘贴电脑端代理输出的配对 JSON",
         placeholder = "{\"id\":\"my-pc\",\"transport\":\"usb\",\"address\":\"127.0.0.1\",\"port\":29840,\"token\":\"...\"}",
         confirmLabel = "导入并配对",
         onDismiss = onDismiss,
@@ -331,7 +331,7 @@ internal fun PcWindowsListSheet(
     val scope = rememberCoroutineScope()
     GaliaisSheetScaffold(
         title = "$hostName · 桌面窗口 (${windows.size})",
-        subtitle = "点击按钮直接置顶聚焦、最大化、最小化或关闭远程电脑窗口",
+        subtitle = "管理远程桌面窗口",
         onDismiss = onDismiss,
         footer = {
             SecondaryPillButton("刷新列表", onClick = onRefresh)
@@ -340,9 +340,9 @@ internal fun PcWindowsListSheet(
         },
     ) {
         if (loading) {
-            Text("正在读取电脑可见窗口列表…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+            Text("正在读取窗口列表…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
         } else if (windows.isEmpty()) {
-            CrispCard { Text("未检测到可见桌面窗口（请确认电脑已解锁且处于交互桌面会话）", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+            CrispCard { Text("未检测到可见窗口，请确认电脑已解锁。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
         } else {
             CrispCard(padding = PaddingValues(0.dp)) {
                 windows.forEachIndexed { idx, w ->
