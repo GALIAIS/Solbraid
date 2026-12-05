@@ -9,6 +9,10 @@ import {collectSystemInfo} from "./common.mjs";
 
 const execFileAsync = promisify(execFile);
 
+function escapeAppleScript(str) {
+  return String(str ?? "").replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n\t]+/g, " ");
+}
+
 async function osascript(script, timeout = 15_000) {
   const {stdout} = await execFileAsync("osascript", ["-e", script], {timeout});
   return stdout.trim();
@@ -38,6 +42,24 @@ export async function screenshot(params = {}) {
   }
 }
 
+export async function desktopSecurity() {
+  const focusedPassword = await osascript(`
+tell application "System Events"
+  set frontProc to first application process whose frontmost is true
+  set focused to value of attribute "AXFocusedUIElement" of frontProc
+  set r to role of focused
+  if r is "AXSecureTextField" then return true
+  if r is "AXTextField" then return (subrole of focused is "AXSecureTextField")
+  return false
+end tell`, 8000);
+  const {stdout} = await execFileAsync("/usr/sbin/ioreg", ["-l", "-w", "0"], {timeout: 8000, maxBuffer: 8 * 1024 * 1024});
+  const windows = await windowAction({action: "list"});
+  return {
+    appName: windows.windows.map(w => w.process || "").join(" "),
+    secureInput: focusedPassword === "true" || /"kCGSSessionSecureInputPID"\s*=\s*[1-9]\d*/.test(stdout),
+  };
+}
+
 export async function uiTree(params = {}) {
   const maxNodes = Math.max(10, Math.min(200, Number(params.maxNodes) || 80));
   const query = String(params.query || "").toLowerCase();
@@ -59,12 +81,13 @@ tell application "System Events"
       end try
     end repeat
   end try
-  return outList
+  set AppleScript's text item delimiters to linefeed
+  return outList as string
 end tell`;
   const raw = await osascript(script, 20_000).catch(e => {
     throw new Error(`读取 macOS 辅助功能树失败（请在 系统设置 → 隐私与安全性 → 辅助功能 中授权终端/Node）：${e.message}`);
   });
-  const nodes = raw.split(", ").filter(Boolean).map((entry, idx) => {
+  const nodes = raw.split(/\r?\n/).filter(Boolean).map((entry, idx) => {
     const [role = "", name = "", rect = ""] = entry.split("||");
     const [x = 0, y = 0, w = 0, h = 0] = rect.split(",").map(Number);
     return {id: `ax-${idx}`, controlType: role, name, x, y, width: w, height: h, cx: Math.round(x + w / 2), cy: Math.round(y + h / 2)};
@@ -89,16 +112,17 @@ tell application "System Events"
       end try
     end repeat
   end repeat
-  return rows
+  set AppleScript's text item delimiters to linefeed
+  return rows as string
 end tell`);
-    const windows = out.split(", ").filter(Boolean).map(r => {
+    const windows = out.split(/\r?\n/).filter(Boolean).map(r => {
       const [proc = "", title = "", active = "false", rect = ""] = r.split("||");
       const [x = 0, y = 0, width = 0, height = 0] = rect.split(",").map(Number);
       return {process: proc, title, active: active === "true", x, y, width, height};
     });
     return {ok: true, windows: act === "active" ? windows.filter(w => w.active) : windows};
   }
-  const title = String(params.title || "").replace(/"/g, '\\"');
+  const title = escapeAppleScript(params.title || "");
   if (act === "focus" && title) {
     await osascript(`tell application "${title}" to activate`).catch(async () => {
       await osascript(`tell application "System Events" to set frontmost of (first process whose name contains "${title}") to true`);
@@ -114,13 +138,23 @@ end tell`);
 
 export async function mouseAction(params = {}) {
   const act = String(params.action || "click").toLowerCase();
-  const x = Math.round(Number(params.x) || 0);
-  const y = Math.round(Number(params.y) || 0);
+  const rawX = Number(params.x) || 0;
+  const rawY = Number(params.y) || 0;
+  const rawToX = params.toX !== undefined ? (Number(params.toX) || 0) : rawX;
+  const rawToY = params.toY !== undefined ? (Number(params.toY) || 0) : rawY;
+  const normalized = params.normalized === true;
   const py = `
-import Quartz, time, sys
+import Quartz, time, json
 act = ${JSON.stringify(act)}
-x, y = ${x}, ${y}
-tx, ty = ${Math.round(Number(params.toX) || x)}, ${Math.round(Number(params.toY) || y)}
+x, y = ${rawX}, ${rawY}
+tx, ty = ${rawToX}, ${rawToY}
+if ${normalized ? "True" : "False"}:
+    b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+    x = b.origin.x + (x / 1000.0) * b.size.width
+    y = b.origin.y + (y / 1000.0) * b.size.height
+    tx = b.origin.x + (tx / 1000.0) * b.size.width
+    ty = b.origin.y + (ty / 1000.0) * b.size.height
+x, y, tx, ty = int(round(x)), int(round(y)), int(round(tx)), int(round(ty))
 def post(ev): Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 if act == "move":
     post(Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, (x, y), 0))
@@ -145,9 +179,12 @@ elif act == "drag":
 elif act == "scroll":
     dy = ${Math.round((Number(params.deltaY) || -120) / 40)}
     post(Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, dy))
+print(json.dumps({"x": x, "y": y}))
 `;
-  await execFileAsync("python3", ["-c", py], {timeout: 10_000});
-  return {ok: true, action: act, x, y};
+  const {stdout} = await execFileAsync("python3", ["-c", py], {timeout: 10_000});
+  let pt = {x: Math.round(rawX), y: Math.round(rawY)};
+  try { pt = JSON.parse(stdout.trim()); } catch {}
+  return {ok: true, action: act, x: pt.x, y: pt.y};
 }
 
 export async function keyboardAction(params = {}) {

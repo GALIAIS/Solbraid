@@ -144,7 +144,9 @@ func (b *windowsBackend) WindowAction(params map[string]any) (map[string]any, er
 	hwnd := uintptr(hwndVal)
 	switch act {
 	case "focus":
-		_, _, _ = pShowWindow.Call(hwnd, 9) // SW_RESTORE
+		if iconic, _, _ := pIsIconic.Call(hwnd); iconic != 0 {
+			_, _, _ = pShowWindow.Call(hwnd, 9) // 仅最小化时恢复，保留最大化窗口状态
+		}
 		_, _, _ = pSetForegroundWindow.Call(hwnd)
 	case "minimize":
 		_, _, _ = pShowWindow.Call(hwnd, 6)
@@ -346,11 +348,12 @@ func (b *windowsBackend) SystemAction(params map[string]any) (map[string]any, er
 
 // winUiaWorker keeps a warm STA PowerShell process alive for fast UI Automation queries.
 type winUiaWorker struct {
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout *bufio.Reader
-	done   chan struct{}
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdoutPipe io.ReadCloser
+	stdout     *bufio.Reader
+	done       chan struct{}
 }
 
 const uiaLoopScript = `
@@ -368,6 +371,11 @@ while ($true) {
     $maxN = if ($req.maxNodes) { [Math]::Min(200, [Math]::Max(10, [int]$req.maxNodes)) } else { 100 }
     $q = if ($req.query) { [string]$req.query } else { '' }
     $target = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($req.securityOnly) {
+      if ($null -eq $target) { throw '无法读取当前焦点控件，请检查桌面权限' }
+      @{ ok=$true; secureInput=[bool]$target.Current.IsPassword } | ConvertTo-Json -Compress | Write-Output
+      continue
+    }
     if ($null -eq $target) { $target = $root }
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     $top = $target
@@ -445,6 +453,7 @@ func (w *winUiaWorker) ensureStarted() error {
 	}(cmd, done)
 	w.cmd = cmd
 	w.stdin = sin
+	w.stdoutPipe = sout
 	w.stdout = bufio.NewReader(sout)
 	w.done = done
 	return nil
@@ -471,6 +480,8 @@ func (w *winUiaWorker) query(params map[string]any) (map[string]any, error) {
 		l, e := rd.ReadString('\n')
 		ch <- readRes{line: l, err: e}
 	}()
+	timer := time.NewTimer(12 * time.Second)
+	defer timer.Stop()
 	var line string
 	select {
 	case res := <-ch:
@@ -479,7 +490,7 @@ func (w *winUiaWorker) query(params map[string]any) (map[string]any, error) {
 			return nil, res.err
 		}
 		line = res.line
-	case <-time.After(12 * time.Second):
+	case <-timer.C:
 		w.closeLocked()
 		return nil, fmt.Errorf("Windows UIA 查询超时（12s），已重启工作进程")
 	}
@@ -497,6 +508,10 @@ func (w *winUiaWorker) closeLocked() {
 	if w.stdin != nil {
 		_ = w.stdin.Close()
 		w.stdin = nil
+	}
+	if w.stdoutPipe != nil {
+		_ = w.stdoutPipe.Close()
+		w.stdoutPipe = nil
 	}
 	if w.cmd != nil && w.cmd.Process != nil {
 		_ = w.cmd.Process.Kill()
@@ -534,4 +549,21 @@ func (b *windowsBackend) UITree(params map[string]any) (map[string]any, error) {
 		}
 	}
 	return res, nil
+}
+
+func (b *windowsBackend) DesktopSecurity() (map[string]any, error) {
+	b.uiaOnce.Do(func() { b.uia = &winUiaWorker{} })
+	state, err := b.uia.query(map[string]any{"securityOnly": true})
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, win := range b.listWindows() {
+		names = append(names, win.Process)
+		if strings.EqualFold(strings.TrimSpace(win.Title), "Credential Manager") {
+			names = append(names, "credential manager")
+		}
+	}
+	state["appName"] = strings.Join(names, " ")
+	return state, nil
 }

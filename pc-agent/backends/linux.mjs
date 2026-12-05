@@ -1,5 +1,6 @@
 // Linux 桌面操控后端（自动适配 X11 与 Wayland：grim/scrot/import 截屏、xdotool/ydotool/wtype 键鼠、wmctrl 窗口、AT-SPI2 控件树、wl-copy/xclip 剪贴板）
 import fs from "node:fs/promises";
+import {accessSync, constants as fsConst} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {execFile, spawn} from "node:child_process";
@@ -10,33 +11,98 @@ import {collectSystemInfo} from "./common.mjs";
 const execFileAsync = promisify(execFile);
 const isWayland = () => Boolean(process.env.WAYLAND_DISPLAY);
 
+const cmdCache = new Map();
+let cachedScreenSize = null;
+
 async function hasCmd(cmd) {
-  try { await execFileAsync("which", [cmd], {timeout: 2000}); return true; } catch { return false; }
+  if (cmdCache.has(cmd)) return cmdCache.get(cmd);
+  const dirs = String(process.env.PATH || "/usr/local/bin:/usr/bin:/bin").split(path.delimiter).filter(Boolean);
+  let found = false;
+  for (const d of dirs) {
+    try {
+      accessSync(path.join(d, cmd), fsConst.X_OK);
+      found = true;
+      break;
+    } catch {}
+  }
+  cmdCache.set(cmd, found);
+  return found;
+}
+
+async function resolveScreenSize() {
+  if (cachedScreenSize && Date.now() - cachedScreenSize.ts < 30_000) return cachedScreenSize;
+  if (await hasCmd("xdotool")) {
+    try {
+      const {stdout} = await execFileAsync("xdotool", ["getdisplaygeometry"], {timeout: 2000});
+      const [w, h] = stdout.trim().split(/\s+/).map(Number);
+      if (w > 0 && h > 0) {
+        cachedScreenSize = {w, h, ts: Date.now()};
+        return cachedScreenSize;
+      }
+    } catch {}
+  }
+  if (await hasCmd("xrandr")) {
+    try {
+      const {stdout} = await execFileAsync("xrandr", ["--current"], {timeout: 2500});
+      const m = /(\d{3,5})x(\d{3,5})\s+\d+\.\d+\*/.exec(stdout) || /current\s+(\d{3,5})\s*x\s*(\d{3,5})/.exec(stdout);
+      if (m) {
+        cachedScreenSize = {w: Number(m[1]), h: Number(m[2]), ts: Date.now()};
+        return cachedScreenSize;
+      }
+    } catch {}
+  }
+  return {w: 1920, h: 1080, ts: Date.now()};
 }
 
 export async function screenshot(params = {}) {
-  const tmpPng = path.join(os.tmpdir(), `solbraid-lin-cap-${randomUUID()}.png`);
+  const quality = Math.max(30, Math.min(95, Number(params.quality) || 75));
+  const tmpJpg = path.join(os.tmpdir(), `solbraid-lin-cap-${randomUUID()}.jpg`);
   try {
     if (isWayland() && await hasCmd("grim")) {
-      const args = [];
+      const args = ["-t", "jpeg", "-q", String(quality)];
       if (params.region?.width > 0 && params.region?.height > 0) {
         const r = params.region;
         args.push("-g", `${r.x},${r.y} ${r.width}x${r.height}`);
       }
-      args.push(tmpPng);
+      args.push(tmpJpg);
       await execFileAsync("grim", args, {timeout: 15_000});
     } else if (await hasCmd("scrot")) {
-      await execFileAsync("scrot", ["-o", tmpPng], {timeout: 15_000});
+      await execFileAsync("scrot", ["-o", "-q", String(quality), tmpJpg], {timeout: 15_000});
     } else if (await hasCmd("import")) {
-      await execFileAsync("import", ["-window", "root", tmpPng], {timeout: 15_000});
+      await execFileAsync("import", ["-window", "root", "-quality", String(quality), tmpJpg], {timeout: 15_000});
     } else {
       throw new Error("未检测到截屏工具，请安装 grim（Wayland）或 scrot / imagemagick（X11）");
     }
-    const buf = await fs.readFile(tmpPng);
-    return {ok: true, mimeType: "image/png", imageBase64: buf.toString("base64")};
+    const buf = await fs.readFile(tmpJpg);
+    return {ok: true, mimeType: "image/jpeg", imageBase64: buf.toString("base64")};
   } finally {
-    await fs.rm(tmpPng, {force: true}).catch(() => {});
+    await fs.rm(tmpJpg, {force: true}).catch(() => {});
   }
+}
+
+export async function desktopSecurity() {
+  const script = `import json, pyatspi
+desktop = pyatspi.Registry.getDesktop(0)
+names = []; secure = False; focused = False; count = 0
+def walk(node):
+ global secure, focused, count
+ count += 1
+ if count > 10000: raise RuntimeError("桌面控件过多，无法完整核实安全输入状态")
+ state = node.getState()
+ if state.contains(pyatspi.STATE_FOCUSED):
+  focused = True
+  if node.getRole() == pyatspi.ROLE_PASSWORD_TEXT: secure = True
+ for child in node: walk(child)
+for app in desktop:
+ for frame in app:
+  state = frame.getState()
+  if state.contains(pyatspi.STATE_SHOWING):
+   names.append(app.name or "")
+   walk(frame)
+if not focused: raise RuntimeError("无法读取当前焦点控件，请检查辅助功能权限")
+print(json.dumps({"appName": " ".join(names), "secureInput": secure}))`;
+  const {stdout} = await execFileAsync("python3", ["-c", script], {timeout: 8000});
+  return JSON.parse(stdout);
 }
 
 export async function uiTree(params = {}) {
@@ -105,13 +171,32 @@ export async function windowAction(params = {}) {
 
 export async function mouseAction(params = {}) {
   const act = String(params.action || "click").toLowerCase();
-  const x = Math.round(Number(params.x) || 0);
-  const y = Math.round(Number(params.y) || 0);
+  let x = Number(params.x) || 0;
+  let y = Number(params.y) || 0;
+  let toX = params.toX !== undefined ? (Number(params.toX) || 0) : x;
+  let toY = params.toY !== undefined ? (Number(params.toY) || 0) : y;
+  if (params.normalized === true) {
+    const scr = await resolveScreenSize();
+    x = (x / 1000) * scr.w;
+    y = (y / 1000) * scr.h;
+    toX = (toX / 1000) * scr.w;
+    toY = (toY / 1000) * scr.h;
+  }
+  x = Math.round(x); y = Math.round(y); toX = Math.round(toX); toY = Math.round(toY);
   if (isWayland() && await hasCmd("ydotool")) {
     await execFileAsync("ydotool", ["mousemove", "-a", "-x", String(x), "-y", String(y)]);
     if (act === "click") await execFileAsync("ydotool", ["click", "0xC0"]);
     else if (act === "right_click") await execFileAsync("ydotool", ["click", "0xC1"]);
+    else if (act === "middle_click") await execFileAsync("ydotool", ["click", "0xC2"]);
     else if (act === "double_click") { await execFileAsync("ydotool", ["click", "0xC0"]); await execFileAsync("ydotool", ["click", "0xC0"]); }
+    else if (act === "drag") {
+      await execFileAsync("ydotool", ["click", "0x40"]);
+      await execFileAsync("ydotool", ["mousemove", "-a", "-x", String(toX), "-y", String(toY)]);
+      await execFileAsync("ydotool", ["click", "0x80"]);
+    } else if (act === "scroll") {
+      const steps = Math.max(-10, Math.min(10, Math.round((Number(params.deltaY) || -120) / 40)));
+      await execFileAsync("ydotool", ["mousemove", "-w", "--", "0", String(steps)]);
+    }
     return {ok: true, backend: "ydotool", action: act, x, y};
   }
   if (!(await hasCmd("xdotool"))) throw new Error("未检测到鼠标注入工具，请安装 xdotool（X11）或 ydotool（Wayland）");
@@ -120,7 +205,7 @@ export async function mouseAction(params = {}) {
   else if (act === "double_click") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "click", "--repeat", "2", "1"]);
   else if (act === "right_click") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "click", "3"]);
   else if (act === "middle_click") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "click", "2"]);
-  else if (act === "drag") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "mousedown", "1", "mousemove", String(Math.round(Number(params.toX) || x)), String(Math.round(Number(params.toY) || y)), "mouseup", "1"]);
+  else if (act === "drag") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "mousedown", "1", "mousemove", String(toX), String(toY), "mouseup", "1"]);
   else if (act === "scroll") {
     const btn = (Number(params.deltaY) || -120) > 0 ? "4" : "5";
     const steps = Math.max(1, Math.min(10, Math.round(Math.abs(Number(params.deltaY) || 120) / 80)));
@@ -132,8 +217,29 @@ export async function mouseAction(params = {}) {
 export async function keyboardAction(params = {}) {
   const act = String(params.action || "type").toLowerCase();
   if (isWayland() && await hasCmd("wtype")) {
-    if (act === "type") await execFileAsync("wtype", [String(params.text ?? "")]);
-    else if (act === "key") await execFileAsync("wtype", ["-k", String(params.key || "Return")]);
+    if (act === "type") {
+      await execFileAsync("wtype", ["--", String(params.text ?? "")]);
+      if (params.pressEnter) await execFileAsync("wtype", ["-k", "Return"]);
+    } else if (act === "key") {
+      await execFileAsync("wtype", ["-k", String(params.key || "Return")]);
+    } else if (act === "hotkey") {
+      const keys = (Array.isArray(params.keys) ? params.keys : []).map(k => String(k));
+      const mods = [];
+      let mainKey = "";
+      for (const k of keys) {
+        const low = k.toLowerCase();
+        if (["ctrl", "control"].includes(low)) mods.push("ctrl");
+        else if (["alt", "option"].includes(low)) mods.push("alt");
+        else if (low === "shift") mods.push("shift");
+        else if (["win", "meta", "cmd", "super"].includes(low)) mods.push("logo");
+        else mainKey = k;
+      }
+      const wArgs = [];
+      for (const m of mods) wArgs.push("-M", m);
+      if (mainKey) wArgs.push("-k", mainKey);
+      for (const m of [...mods].reverse()) wArgs.push("-m", m);
+      if (wArgs.length) await execFileAsync("wtype", wArgs);
+    }
     return {ok: true, backend: "wtype", action: act};
   }
   if (!(await hasCmd("xdotool"))) throw new Error("未检测到键盘注入工具，请安装 xdotool（X11）或 wtype（Wayland）");

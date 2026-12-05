@@ -4,9 +4,11 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
 	"os"
@@ -17,7 +19,42 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
+
+func (b *linuxBackend) DesktopSecurity() (map[string]any, error) {
+	const script = `import json, pyatspi
+desktop = pyatspi.Registry.getDesktop(0)
+names = []; secure = False; focused = False; count = 0
+def walk(node):
+ global secure, focused, count
+ count += 1
+ if count > 10000: raise RuntimeError("桌面控件过多，无法完整核实安全输入状态")
+ state = node.getState()
+ if state.contains(pyatspi.STATE_FOCUSED):
+  focused = True
+  if node.getRole() == pyatspi.ROLE_PASSWORD_TEXT: secure = True
+ for child in node: walk(child)
+for app in desktop:
+ for frame in app:
+  state = frame.getState()
+  if state.contains(pyatspi.STATE_SHOWING):
+   names.append(app.name or "")
+   walk(frame)
+if not focused: raise RuntimeError("无法读取当前焦点控件，请检查辅助功能权限")
+print(json.dumps({"appName": " ".join(names), "secureInput": secure}))`
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "python3", "-c", script).Output()
+	if err != nil {
+		return nil, fmt.Errorf("AT-SPI 安全状态读取失败，请检查 python3-pyatspi 与辅助功能权限：%w", err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(out, &state); err != nil {
+		return nil, err
+	}
+	return state, nil
+}
 
 type linuxBackend struct {
 	dimMu sync.Mutex
@@ -126,11 +163,10 @@ func (b *linuxBackend) CaptureScreen(params map[string]any) (*ScreenCaptureResul
 	b.dimMu.Lock()
 	b.lastW, b.lastH = sb.Dx(), sb.Dy()
 	b.dimMu.Unlock()
-	rgba := image.NewRGBA(image.Rect(0, 0, sb.Dx(), sb.Dy()))
-	for y := 0; y < sb.Dy(); y++ {
-		for x := 0; x < sb.Dx(); x++ {
-			rgba.Set(x, y, img.At(sb.Min.X+x, sb.Min.Y+y))
-		}
+	rgba, ok := img.(*image.RGBA)
+	if !ok || sb.Min != (image.Point{}) {
+		rgba = image.NewRGBA(image.Rect(0, 0, sb.Dx(), sb.Dy()))
+		draw.Draw(rgba, rgba.Bounds(), img, sb.Min, draw.Src)
 	}
 	scaled := resizeRGBA(rgba, paramInt(params, "maxWidth", 1280))
 	jpg, err := encodeJPEG(scaled, paramInt(params, "quality", 72))

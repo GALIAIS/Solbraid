@@ -36,6 +36,7 @@ var (
 	pGetWindowThreadProcessId      = modUser32.NewProc("GetWindowThreadProcessId")
 	pGetForegroundWindow           = modUser32.NewProc("GetForegroundWindow")
 	pSetForegroundWindow           = modUser32.NewProc("SetForegroundWindow")
+	pIsIconic                      = modUser32.NewProc("IsIconic")
 	pShowWindow                    = modUser32.NewProc("ShowWindow")
 	pMoveWindow                    = modUser32.NewProc("MoveWindow")
 	pPostMessageW                  = modUser32.NewProc("PostMessageW")

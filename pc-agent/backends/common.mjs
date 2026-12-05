@@ -95,12 +95,38 @@ export async function runShellCommand(params = {}) {
   });
 }
 
+function isProtectedAgentConfigPath(targetPath) {
+  const home = path.resolve(os.homedir());
+  const cfgDir = path.resolve(home, ".solbraid-pc-agent");
+  const abs = path.resolve(targetPath);
+  const norm = p => (process.platform === "win32" ? p.toLowerCase() : p);
+  const nAbs = norm(abs);
+  const nCfg = norm(cfgDir);
+  if (nAbs === nCfg || nAbs.startsWith(nCfg + path.sep)) return true;
+  return false;
+}
+
+function isDangerousDeleteRoot(targetPath) {
+  const abs = path.resolve(targetPath);
+  const home = path.resolve(os.homedir());
+  const root = path.parse(abs).root;
+  const norm = p => (process.platform === "win32" ? p.toLowerCase() : p);
+  return norm(abs) === norm(root) || norm(abs) === norm(home);
+}
+
 export async function handleFilesAction(params = {}) {
   const act = String(params.action || "list").trim().toLowerCase();
   const rawPath = String(params.path || "~");
   const target = rawPath === "~" ? os.homedir()
     : rawPath.startsWith("~/") || rawPath.startsWith("~\\") ? path.resolve(os.homedir(), rawPath.slice(2))
     : path.resolve(rawPath);
+
+  if (isProtectedAgentConfigPath(target)) {
+    throw new Error("安全策略禁止通过文件接口读写或删除 PC Agent 受保护配置目录（~/.solbraid-pc-agent）");
+  }
+  if (act === "delete" && isDangerousDeleteRoot(target)) {
+    throw new Error("安全策略禁止删除磁盘根目录或用户主目录");
+  }
 
   if (act === "stat") {
     const st = await fs.stat(target);
@@ -154,6 +180,30 @@ export async function handleFilesAction(params = {}) {
     return {path: target, size: st.size, base64: buf.toString("base64")};
   }
 
+  if (act === "read_chunk") {
+    const st = await fs.stat(target);
+    if (!st.isFile()) throw new Error(`目标不是普通文件：${target}`);
+    const offset = Math.max(0, Math.floor(Number(params.offset) || 0));
+    const reqLen = Math.max(1, Math.min(2 * 1024 * 1024, Math.floor(Number(params.length) || 512 * 1024)));
+    if (offset >= st.size) return {path: target, offset, bytes: 0, totalSize: st.size, eof: true, base64: ""};
+    const toRead = Math.min(reqLen, st.size - offset);
+    const fh = await fs.open(target, "r");
+    try {
+      const buf = Buffer.allocUnsafe(toRead);
+      const {bytesRead} = await fh.read(buf, 0, toRead, offset);
+      return {
+        path: target,
+        offset,
+        bytes: bytesRead,
+        totalSize: st.size,
+        eof: offset + bytesRead >= st.size,
+        base64: buf.subarray(0, bytesRead).toString("base64"),
+      };
+    } finally {
+      await fh.close();
+    }
+  }
+
   if (act === "write") {
     const content = String(params.content ?? "");
     await fs.mkdir(path.dirname(target), {recursive: true});
@@ -167,6 +217,25 @@ export async function handleFilesAction(params = {}) {
     await fs.mkdir(path.dirname(target), {recursive: true});
     await fs.writeFile(target, buf);
     return {ok: true, path: target, bytes: buf.length};
+  }
+
+  if (act === "write_chunk") {
+    const buf = Buffer.from(String(params.base64 || ""), "base64");
+    if (buf.length > 2 * 1024 * 1024) throw new Error("单分片写入上限 2MB");
+    const offset = Math.max(0, Math.floor(Number(params.offset) || 0));
+    if (offset + buf.length > 256 * 1024 * 1024) throw new Error("流式写入超过 256MB 上限");
+    const truncate = params.truncate === true;
+    await fs.mkdir(path.dirname(target), {recursive: true});
+    const fh = await fs.open(target, truncate ? "w" : "r+").catch(async err => {
+      if (!truncate && err.code === "ENOENT") return await fs.open(target, "w");
+      throw err;
+    });
+    try {
+      if (buf.length > 0) await fh.write(buf, 0, buf.length, offset);
+      return {ok: true, path: target, offset, bytes: buf.length, eof: params.eof === true};
+    } finally {
+      await fh.close();
+    }
   }
 
   if (act === "delete") {

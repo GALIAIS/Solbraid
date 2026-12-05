@@ -94,11 +94,15 @@ export function createRelayServer(options = {}) {
     if (!ch.pollRes || ch.pendingJobs.length === 0) return;
     const res = ch.pollRes;
     ch.pollRes = null;
+    if (res.destroyed || res.writableEnded) return;
     const job = ch.pendingJobs.shift();
     try {
       res.writeHead(200, {"content-type": "application/json"});
       res.end(JSON.stringify(job));
-    } catch {}
+    } catch {
+      // 若 poll 响应已断开，将任务重新放回队头避免丢单
+      ch.pendingJobs.unshift(job);
+    }
   }
 
   const gcTimer = setInterval(() => {
@@ -176,9 +180,18 @@ export function createRelayServer(options = {}) {
 
     if (endpoint === "reply" && req.method === "POST") {
       ch.lastSeen = Date.now();
-      const raw = await readBody(req).catch(() => "");
+      let raw;
+      try {
+        raw = await readBody(req);
+      } catch {
+        if (!res.destroyed && !res.writableEnded) { res.writeHead(413); res.end(); }
+        return;
+      }
       let payload;
-      try { payload = JSON.parse(raw); } catch { res.writeHead(400); res.end(); return; }
+      try { payload = JSON.parse(raw); } catch {
+        if (!res.destroyed && !res.writableEnded) { res.writeHead(400); res.end(); }
+        return;
+      }
       const waiter = ch.waitingReplies.get(payload.reqId);
       if (waiter) {
         ch.waitingReplies.delete(payload.reqId);
@@ -199,7 +212,14 @@ export function createRelayServer(options = {}) {
         res.end(JSON.stringify({ok: false, error: "中继队列已满，请稍后重试"}));
         return;
       }
-      const body = await readBody(req).catch(() => "");
+      let body;
+      try {
+        body = await readBody(req);
+      } catch {
+        if (!res.destroyed && !res.writableEnded) { res.writeHead(413); res.end(); }
+        return;
+      }
+      if (res.destroyed) return;
       if (ch.waitingReplies.size >= MAX_PENDING_PER_CHANNEL) {
         res.writeHead(429); res.end(); return;
       }

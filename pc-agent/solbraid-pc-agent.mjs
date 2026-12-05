@@ -10,7 +10,7 @@ import http from "node:http";
 import https from "node:https";
 import {createHash, createHmac, randomBytes, timingSafeEqual} from "node:crypto";
 import {collectSystemInfo, handleFilesAction, runShellCommand} from "./backends/common.mjs";
-import {handleBrowserCdp} from "./backends/browser-cdp.mjs";
+import {handleBrowserCdp, closeAllCdpConnections} from "./backends/browser-cdp.mjs";
 import * as winBackend from "./backends/windows.mjs";
 import * as macBackend from "./backends/macos.mjs";
 import * as linuxBackend from "./backends/linux.mjs";
@@ -22,6 +22,30 @@ const AUDIT_FILE = path.join(CONFIG_DIR, "audit.jsonl");
 
 const VALID_PERMS = new Set(["observe", "operate", "admin"]);
 const HIGH_RISK_SHELL_RE = /\b(rm\s+-rf|rmdir\s+\/s|del\s+\/[fq]|format\s+[a-z]:|diskpart|shutdown|reboot|poweroff|halt|mkfs|dd\s+if=|reg\s+delete|bcdedit|Remove-Item\s+.*-Recurse\s+.*-Force|Stop-Computer|Restart-Computer|Clear-Disk)\b/i;
+
+const HARD_DENY_DESKTOP_APP_TOKENS = [
+  "1password", "bitwarden", "keepass", "keepassxc", "lastpass", "dashlane", "enpass",
+  "keychain access", "com.apple.keychainaccess", "credential manager",
+  "securityagent", "coreautha", "localauthentication", "consent.exe", "polkit",
+  "solbraid",
+];
+
+function checkDesktopAppTier(method, params = {}) {
+  if (method === "agent/ping" || method === "agent/capabilities") return;
+  if (params?.isPassword === true || params?.secureInput === true) {
+    throw Object.assign(new Error("电脑端安全策略拦截：检测到密码框或安全输入环境，禁止自动化操作"), {status: 403});
+  }
+  const haystack = [params?.appName, params?.app, params?.windowTitle, params?.title]
+    .filter(v => typeof v === "string" && v.trim())
+    .join(" ")
+    .toLowerCase();
+  if (!haystack) return;
+  for (const tok of HARD_DENY_DESKTOP_APP_TOKENS) {
+    if (haystack.includes(tok)) {
+      throw Object.assign(new Error(`电脑端安全策略硬拒绝操控敏感系统/凭据应用：${tok}`), {status: 403});
+    }
+  }
+}
 
 function parseCliArgs(argv) {
   const opts = {};
@@ -74,7 +98,7 @@ function requiredTierFor(method, params = {}) {
     return {tier: "operate", highRisk: false};
   }
   if (method === "pc/files") {
-    if (!act || ["list", "stat", "read", "read_base64", "search"].includes(act)) return {tier: "observe", highRisk: false};
+    if (!act || ["list", "stat", "read", "read_base64", "read_chunk", "search"].includes(act)) return {tier: "observe", highRisk: false};
     if (act === "delete") return {tier: "admin", highRisk: true};
     return {tier: "operate", highRisk: false};
   }
@@ -85,7 +109,7 @@ function requiredTierFor(method, params = {}) {
     return {tier: "operate", highRisk: false};
   }
   if (method === "pc/browser" || method === "pc/background_browser") {
-    return {tier: (!act || ["tabs", "read", "screenshot"].includes(act)) ? "observe" : "operate", highRisk: false};
+    return {tier: (!act || ["tabs", "read", "snapshot", "wait_for", "screenshot", "webmcp_list"].includes(act)) ? "observe" : "operate", highRisk: false};
   }
   return {tier: "operate", highRisk: false};
 }
@@ -149,6 +173,18 @@ export function createPcAgentApp(options = {}) {
     if (a.length !== b.length || !timingSafeEqual(a, b)) {
       return {ok: false, status: 401, error: "HMAC 签名校验失败"};
     }
+    if (seenNonces.size >= 4096) {
+      for (const [k, seenAt] of seenNonces) {
+        if (now - seenAt > 180_000) seenNonces.delete(k);
+      }
+      if (seenNonces.size >= 16384) {
+        let drop = seenNonces.size - 8192;
+        for (const k of seenNonces.keys()) {
+          seenNonces.delete(k);
+          if (--drop <= 0) break;
+        }
+      }
+    }
     seenNonces.set(nonce, now);
     return {ok: true};
   }
@@ -164,6 +200,7 @@ export function createPcAgentApp(options = {}) {
     if (fs.existsSync(stopFile) && method !== "agent/ping") {
       throw Object.assign(new Error(`电脑端急停文件生效中（${stopFile}），删除该文件后恢复操控`), {status: 403});
     }
+    checkDesktopAppTier(method, params);
     if (method.startsWith("workspace/")) {
       if (!options.dedicatedDesktop) throw Object.assign(new Error("请在专用电脑或虚拟机内以 --dedicated-desktop 启动 PC Agent"), {status: 403});
       const action = method.slice("workspace/".length);
@@ -181,6 +218,13 @@ export function createPcAgentApp(options = {}) {
       throw Object.assign(new Error(`电脑端拒绝未确认的高危操作：${method}`), {status: 403});
     }
 
+    if (["pc/screenshot", "pc/ui_tree", "pc/window", "pc/mouse", "pc/keyboard", "pc/clipboard"].includes(method)) {
+      let observed;
+      try { observed = await backend.desktopSecurity(); }
+      catch (cause) { throw Object.assign(new Error("无法核实桌面安全状态，请检查辅助功能权限", {cause}), {status: 403}); }
+      if (typeof observed?.secureInput !== "boolean") throw Object.assign(new Error("桌面后端未返回有效的安全输入状态"), {status: 403});
+      checkDesktopAppTier(method, observed);
+    }
     switch (method) {
       case "agent/ping":
         return {
@@ -301,23 +345,48 @@ export function createPcAgentApp(options = {}) {
     if (!config.relayUrl) return;
     const base = config.relayUrl.replace(/\/+$/, "");
     const pairEnc = encodeURIComponent(config.pairId);
+    const MAX_CONCURRENT_RELAY = 6;
+    let inflight = 0;
+    const inflightWaiters = [];
+    const acquireSlot = () => inflight < MAX_CONCURRENT_RELAY
+      ? (inflight++, Promise.resolve())
+      : new Promise(resolve => inflightWaiters.push(() => { inflight++; resolve(); }));
+    const releaseSlot = () => {
+      inflight = Math.max(0, inflight - 1);
+      if (inflightWaiters.length > 0 && inflight < MAX_CONCURRENT_RELAY) inflightWaiters.shift()();
+    };
     while (!relayStopped) {
       try {
-        const res = await fetch(`${base}/relay/${pairEnc}/poll`, {
-          headers: relayAuthHeaders("poll"),
-          signal: AbortSignal.timeout(30_000),
-        });
-        if (res.status === 204) continue;
-        if (!res.ok) { await new Promise(r => setTimeout(r, 2000)); continue; }
-        const job = await res.json();
-        if (!job?.reqId) continue;
-        const result = await handleSignedRpcPayload(job.headers || {}, String(job.body || ""));
-        await fetch(`${base}/relay/${pairEnc}/reply`, {
-          method: "POST",
-          headers: {"content-type": "application/json", ...relayAuthHeaders("reply")},
-          body: JSON.stringify({reqId: job.reqId, status: result.status, body: result.body}),
-          signal: AbortSignal.timeout(15_000),
-        });
+        await acquireSlot();
+        if (relayStopped) { releaseSlot(); break; }
+        let job = null;
+        try {
+          const res = await fetch(`${base}/relay/${pairEnc}/poll`, {
+            headers: relayAuthHeaders("poll"),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (res.status === 204) { releaseSlot(); continue; }
+          if (!res.ok) { releaseSlot(); await new Promise(r => setTimeout(r, 2000)); continue; }
+          job = await res.json();
+        } catch (err) {
+          releaseSlot();
+          throw err;
+        }
+        if (!job?.reqId) { releaseSlot(); continue; }
+        // 并发处理中继任务并立即继续长轮询，防止长命令导致中继 35s 误报离线
+        void (async () => {
+          try {
+            const result = await handleSignedRpcPayload(job.headers || {}, String(job.body || ""));
+            await fetch(`${base}/relay/${pairEnc}/reply`, {
+              method: "POST",
+              headers: {"content-type": "application/json", ...relayAuthHeaders("reply")},
+              body: JSON.stringify({reqId: job.reqId, status: result.status, body: result.body}),
+              signal: AbortSignal.timeout(15_000),
+            }).catch(() => {});
+          } finally {
+            releaseSlot();
+          }
+        })();
       } catch {
         if (!relayStopped) await new Promise(r => setTimeout(r, 2000));
       }
@@ -341,6 +410,8 @@ export function createPcAgentApp(options = {}) {
     }),
     stop: () => {
       relayStopped = true;
+      closeAllCdpConnections();
+      if (typeof backend.close === "function") { try { backend.close(); } catch {} }
       return new Promise(resolve => server.close(() => resolve()));
     },
   };

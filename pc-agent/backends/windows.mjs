@@ -22,6 +22,7 @@ public static class SolbraidWin32 {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
@@ -126,65 +127,158 @@ function cleanPsError(raw) {
   return s;
 }
 
-function runPsJson(bodyScript, payload = {}, timeoutMs = 25_000) {
-  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
-  const full = `
+const PS_WORKER_BOOT = `
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
-$payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payloadB64}')) | ConvertFrom-Json
-${bodyScript}
-`;
-  const encoded = Buffer.from(full, "utf16le").toString("base64");
-  return new Promise((resolve, reject) => {
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const child = spawn("powershell.exe", [
-      "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded,
-    ], {stdio: ["ignore", "pipe", "pipe"], windowsHide: true});
-    const finish = (err, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (err) reject(err); else resolve(val);
-    };
-    const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch {}
-      finish(new Error(`Windows PowerShell 操作超时 (${Math.round(timeoutMs / 1000)}s)`));
-    }, timeoutMs);
-    child.on("error", err => finish(err));
-    child.stdout.on("data", d => { stdout += d.toString("utf8"); });
-    child.stderr.on("data", d => { stderr += d.toString("utf8"); });
-    child.on("close", code => {
-      if (code !== 0) {
-        const cleaned = cleanPsError(stderr) || cleanPsError(stdout) || `PowerShell exit ${code}`;
-        if (/CopyFromScreen[\s\S]*handle is invalid|句柄无效/i.test(cleaned)) {
-          return finish(new Error("无法截取 Windows 桌面（The handle is invalid）：当前电脑处于锁屏/安全桌面，或 pc-agent 运行在非交互会话中。请在已解锁的交互桌面终端运行 start-windows.ps1。"));
-        }
-        return finish(new Error(cleaned));
-      }
-      const trimmed = stdout.trim();
-      if (!trimmed) return finish(null, {});
-      try {
-        const lastJsonIdx = trimmed.lastIndexOf("\n");
-        const candidate = lastJsonIdx >= 0 && trimmed.slice(lastJsonIdx + 1).trim().startsWith("{")
-          ? trimmed.slice(lastJsonIdx + 1).trim()
-          : trimmed;
-        finish(null, JSON.parse(candidate));
-      } catch (e) {
-        finish(new Error(`解析 Windows 输出失败：${e.message} | ${trimmed.slice(0, 200)}`));
-      }
-    });
-  });
-}
-
-const WIN32_BOOT = `
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+try { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes } catch {}
 Add-Type -TypeDefinition @'
 ${WIN32_CSHARP}
 '@ -Language CSharp
 [SolbraidWin32]::InitDpi()
+while ($true) {
+  $line = [Console]::In.ReadLine()
+  if ($null -eq $line) { break }
+  if (-not $line.Trim()) { continue }
+  $reqId = ''
+  try {
+    $envReq = $line | ConvertFrom-Json
+    $reqId = "$($envReq.id)"
+    $payload = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envReq.payloadB64)) | ConvertFrom-Json
+    $code = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($envReq.scriptB64))
+    $out = (& ([scriptblock]::Create($code))) | Out-String
+    $outTrim = $out.Trim()
+    $resp = [ordered]@{ id = $reqId; ok = $true; raw = $outTrim } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($resp)
+  } catch {
+    $resp = [ordered]@{ id = $reqId; ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
+    [Console]::Out.WriteLine($resp)
+  }
+}
+`;
+
+let psWorker = null;
+let psQueue = Promise.resolve();
+let psReqSeq = 0;
+
+function resetPsWorker() {
+  const cur = psWorker;
+  psWorker = null;
+  if (!cur) return;
+  try { cur.child.stdin?.end(); } catch {}
+  try { cur.child.kill("SIGKILL"); } catch {}
+}
+
+function ensurePsWorker() {
+  if (psWorker && psWorker.child.exitCode === null && !psWorker.child.killed && psWorker.child.stdin?.writable) {
+    return psWorker;
+  }
+  resetPsWorker();
+  const encoded = Buffer.from(PS_WORKER_BOOT, "utf16le").toString("base64");
+  const child = spawn("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded,
+  ], {stdio: ["pipe", "pipe", "pipe"], windowsHide: true});
+  const state = {child, buf: "", waiter: null};
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", chunk => {
+    state.buf += chunk;
+    let nl;
+    while ((nl = state.buf.indexOf("\n")) >= 0) {
+      const line = state.buf.slice(0, nl).trim();
+      state.buf = state.buf.slice(nl + 1);
+      if (!line || !state.waiter) continue;
+      let parsed;
+      try { parsed = JSON.parse(line); } catch { continue; }
+      if (parsed?.id === state.waiter.id) {
+        const w = state.waiter;
+        state.waiter = null;
+        w.resolve(parsed);
+      }
+    }
+  });
+  child.once("error", err => {
+    if (state.waiter) { const w = state.waiter; state.waiter = null; w.reject(err); }
+    if (psWorker === state) psWorker = null;
+  });
+  child.once("exit", code => {
+    if (state.waiter) { const w = state.waiter; state.waiter = null; w.reject(new Error(`Windows PowerShell 工作进程退出 (${code})`)); }
+    if (psWorker === state) psWorker = null;
+  });
+  psWorker = state;
+  return state;
+}
+
+export function close() {
+  resetPsWorker();
+}
+
+function runPsJson(bodyScript, payload = {}, timeoutMs = 25_000) {
+  const execOne = () => new Promise((resolve, reject) => {
+    const worker = ensurePsWorker();
+    const id = `ps-${++psReqSeq}`;
+    const req = {
+      id,
+      payloadB64: Buffer.from(JSON.stringify(payload), "utf8").toString("base64"),
+      scriptB64: Buffer.from(bodyScript, "utf8").toString("base64"),
+    };
+    let settled = false;
+    const finish = (err, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (worker.waiter?.id === id) worker.waiter = null;
+      if (err) reject(err); else resolve(val);
+    };
+    const timer = setTimeout(() => {
+      resetPsWorker();
+      finish(new Error(`Windows PowerShell 操作超时 (${Math.round(timeoutMs / 1000)}s)`));
+    }, timeoutMs);
+    worker.waiter = {
+      id,
+      reject: err => finish(err),
+      resolve: msg => {
+        if (!msg.ok) {
+          const cleaned = cleanPsError(msg.error || "PowerShell 执行失败");
+          if (/CopyFromScreen[\s\S]*handle is invalid|句柄无效/i.test(cleaned)) {
+            return finish(new Error("无法截取 Windows 桌面（The handle is invalid）：当前电脑处于锁屏/安全桌面，或 pc-agent 运行在非交互会话中。请在已解锁的交互桌面终端运行 start-windows.ps1。"));
+          }
+          return finish(new Error(cleaned));
+        }
+        const trimmed = String(msg.raw || "").trim();
+        if (!trimmed) return finish(null, {});
+        try {
+          const lastJsonIdx = trimmed.lastIndexOf("\n");
+          const candidate = lastJsonIdx >= 0 && trimmed.slice(lastJsonIdx + 1).trim().startsWith("{")
+            ? trimmed.slice(lastJsonIdx + 1).trim()
+            : trimmed;
+          finish(null, JSON.parse(candidate));
+        } catch (e) {
+          finish(new Error(`解析 Windows 输出失败：${e.message} | ${trimmed.slice(0, 200)}`));
+        }
+      },
+    };
+    try {
+      worker.child.stdin.write(JSON.stringify(req) + "\n");
+    } catch (err) {
+      resetPsWorker();
+      finish(err);
+    }
+  });
+  const run = psQueue.then(execOne, execOne);
+  psQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+const WIN32_BOOT = `
+if (-not ('SolbraidWin32' -as [type])) {
+  Add-Type -TypeDefinition @'
+${WIN32_CSHARP}
+'@ -Language CSharp
+  [SolbraidWin32]::InitDpi()
+}
 `;
 
 import {collectSystemInfo} from "./common.mjs";
@@ -271,6 +365,20 @@ $ms.Dispose(); $finalBmp.Dispose()
   return await runPsJson(ps, params, 25_000);
 }
 
+export async function desktopSecurity() {
+  return await runPsJson(`
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+${WIN32_BOOT}
+$focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+if ($null -eq $focused) { throw '无法读取当前焦点控件' }
+$names = [SolbraidWin32]::ListWindows() | ForEach-Object {
+  $_.process
+  if ($_.title -eq 'Credential Manager') { 'credential manager' }
+}
+@{ appName=($names -join ' '); secureInput=[bool]$focused.Current.IsPassword } | ConvertTo-Json -Compress
+`, {}, 8000);
+}
+
 export async function uiTree(params = {}) {
   const ps = `
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -347,12 +455,12 @@ $act = "$($payload.action)".ToLowerInvariant()
 $wins = [SolbraidWin32]::ListWindows()
 if ($act -eq 'list' -or $act -eq '') {
   [ordered]@{ ok = $true; count = $wins.Count; windows = @($wins) } | ConvertTo-Json -Compress -Depth 4
-  exit 0
+  return
 }
 if ($act -eq 'active') {
   $hit = $wins | Where-Object { $_.active } | Select-Object -First 1
   [ordered]@{ ok = $true; window = $hit } | ConvertTo-Json -Compress -Depth 4
-  exit 0
+  return
 }
 $target = $null
 if ($payload.hwnd) { $target = $wins | Where-Object { $_.hwnd -eq "$($payload.hwnd)" } | Select-Object -First 1 }
@@ -361,7 +469,7 @@ elseif ($payload.title) { $target = $wins | Where-Object { $_.title -like "*$($p
 if (-not $target) { throw "未匹配到目标窗口" }
 $h = [IntPtr]([long]$target.hwnd)
 switch ($act) {
-  'focus'    { [SolbraidWin32]::ShowWindow($h, 9) | Out-Null; [SolbraidWin32]::SetForegroundWindow($h) | Out-Null }
+  'focus'    { if ([SolbraidWin32]::IsIconic($h)) { [SolbraidWin32]::ShowWindow($h, 9) | Out-Null }; [SolbraidWin32]::SetForegroundWindow($h) | Out-Null }
   'restore'  { [SolbraidWin32]::ShowWindow($h, 9) | Out-Null }
   'minimize' { [SolbraidWin32]::ShowWindow($h, 6) | Out-Null }
   'maximize' { [SolbraidWin32]::ShowWindow($h, 3) | Out-Null }

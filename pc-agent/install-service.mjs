@@ -12,15 +12,21 @@ const agentPath = path.join(__dirname, "solbraid-pc-agent.mjs");
 const action = process.argv[2] || "status";
 const rest = process.argv.slice(3);
 
-let host = "127.0.0.1", port = 29840, permission = "operate", relay = "";
+let host = "127.0.0.1", port = 29840, permission = "operate", relay = "", relaySecret = "";
 for (let i = 0; i < rest.length; i++) {
   if (rest[i] === "--host") host = rest[++i] || host;
   else if (rest[i] === "--port") port = Number(rest[++i]) || port;
   else if (rest[i] === "--permission") permission = rest[++i] || permission;
   else if (rest[i] === "--relay") relay = rest[++i] || "";
+  else if (rest[i] === "--relay-secret") relaySecret = rest[++i] || "";
 }
 
-const agentArgs = [agentPath, "--host", host, "--port", String(port), "--permission", permission, ...(relay ? ["--relay", relay] : [])];
+const agentArgs = [
+  agentPath, "--host", host, "--port", String(port), "--permission", permission,
+  ...(relay ? ["--relay", relay] : []),
+  ...(relaySecret ? ["--relay-secret", relaySecret] : []),
+];
+const escapeXml = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 if (process.platform === "win32") {
   const taskName = "SolbraidPcAgent";
@@ -43,7 +49,7 @@ if (process.platform === "win32") {
   const plist = path.join(plistDir, "com.galiais.solbraid.pc-agent.plist");
   if (action === "install") {
     fs.mkdirSync(plistDir, {recursive: true});
-    const xmlArgs = [process.execPath, ...agentArgs].map(a => `    <string>${a}</string>`).join("\n");
+    const xmlArgs = [process.execPath, ...agentArgs].map(a => `    <string>${escapeXml(a)}</string>`).join("\n");
     fs.writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>

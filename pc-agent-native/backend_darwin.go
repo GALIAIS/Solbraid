@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image"
+	"image/draw"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -28,6 +29,7 @@ import Foundation
 import CoreGraphics
 import AppKit
 import ApplicationServices
+import Carbon
 
 func postMouse(_ type: CGEventType, _ x: Double, _ y: Double, _ btn: CGMouseButton, _ clicks: Int64 = 1) {
     let pt = CGPoint(x: x, y: y)
@@ -61,6 +63,24 @@ func resolveCoords(_ req: [String: Any], _ rawX: Double, _ rawY: Double) -> (Dou
 
 func handle(_ req: [String: Any]) -> [String: Any] {
     let op = (req["op"] as? String) ?? ""
+    if op == "security" {
+        guard AXIsProcessTrusted() else { return ["ok": false, "error": "请授予辅助功能权限以核实安全输入状态"] }
+        let system = AXUIElementCreateSystemWide()
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let value = focused, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return ["ok": false, "error": "无法读取当前焦点控件"]
+        }
+        let element = unsafeBitCast(value, to: AXUIElement.self)
+        var subrole: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        guard status == .success || status == .attributeUnsupported || status == .noValue else {
+            return ["ok": false, "error": "无法核实焦点控件类型"]
+        }
+        let names = NSWorkspace.shared.runningApplications.filter { !$0.isHidden && $0.activationPolicy == .regular }
+            .flatMap { [$0.localizedName ?? "", $0.bundleIdentifier ?? ""] }.joined(separator: " ")
+        return ["ok": true, "appName": names, "secureInput": IsSecureEventInputEnabled() || (subrole as? String) == "AXSecureTextField"]
+    }
     if (op == "mouse" || op == "type") && !AXIsProcessTrusted() {
         return ["ok": false, "error": "macOS 辅助功能未授权，请在 系统设置 → 隐私与安全性 → 辅助功能 中授权 solbraid-desktop"]
     }
@@ -167,6 +187,10 @@ func (b *darwinBackend) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closeHelperLocked()
+}
+
+func (b *darwinBackend) DesktopSecurity() (map[string]any, error) {
+	return b.callSwiftHelper(map[string]any{"op": "security"})
 }
 
 func (b *darwinBackend) callSwiftHelper(payload map[string]any) (map[string]any, error) {
@@ -281,11 +305,10 @@ func (b *darwinBackend) CaptureScreen(params map[string]any) (*ScreenCaptureResu
 		return nil, err
 	}
 	sb := img.Bounds()
-	rgba := image.NewRGBA(image.Rect(0, 0, sb.Dx(), sb.Dy()))
-	for y := 0; y < sb.Dy(); y++ {
-		for x := 0; x < sb.Dx(); x++ {
-			rgba.Set(x, y, img.At(sb.Min.X+x, sb.Min.Y+y))
-		}
+	rgba, ok := img.(*image.RGBA)
+	if !ok || sb.Min != (image.Point{}) {
+		rgba = image.NewRGBA(image.Rect(0, 0, sb.Dx(), sb.Dy()))
+		draw.Draw(rgba, rgba.Bounds(), img, sb.Min, draw.Src)
 	}
 	scaled := resizeRGBA(rgba, paramInt(params, "maxWidth", 1280))
 	jpg, err := encodeJPEG(scaled, paramInt(params, "quality", 72))
