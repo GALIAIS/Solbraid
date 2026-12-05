@@ -11,6 +11,7 @@ import https from "node:https";
 import {createHash, createHmac, randomBytes, timingSafeEqual} from "node:crypto";
 import {collectSystemInfo, handleFilesAction, runShellCommand} from "./backends/common.mjs";
 import {handleBrowserCdp, closeAllCdpConnections} from "./backends/browser-cdp.mjs";
+import {createUsbPhoneWatcher} from "./usb-watcher.mjs";
 import * as winBackend from "./backends/windows.mjs";
 import * as macBackend from "./backends/macos.mjs";
 import * as linuxBackend from "./backends/linux.mjs";
@@ -65,8 +66,14 @@ function parseCliArgs(argv) {
     else if (a === "--config-dir") opts.configDir = argv[++i];
     else if (a === "--ephemeral") opts.ephemeralConfig = true;
     else if (a === "--dedicated-desktop") opts.dedicatedDesktop = true;
+    else if (a === "--no-usb-watch") opts.noUsbWatch = true;
   }
   return opts;
+}
+
+function isLoopbackAddr(addr) {
+  const ip = String(addr || "").replace(/^::ffff:/i, "").trim();
+  return ip === "127.0.0.1" || ip === "::1" || ip === "localhost";
 }
 
 function selectPlatformBackend() {
@@ -229,7 +236,8 @@ export function createPcAgentApp(options = {}) {
       case "agent/ping":
         return {
           ok: true,
-          version: "1.0.0",
+          version: "1.1.0",
+          engine: "node",
           platform: process.platform,
           arch: process.arch,
           hostname: os.hostname(),
@@ -238,6 +246,8 @@ export function createPcAgentApp(options = {}) {
           emergencyStopActive: fs.existsSync(stopFile),
           dedicatedDesktop: options.dedicatedDesktop === true,
           pairId: config.pairId,
+          usbAutoDetect: !options.ephemeralConfig && options.noUsbWatch !== true,
+          usbDevices: usbWatcher ? usbWatcher.snapshot() : [],
         };
       case "pc/screenshot":
         return await backend.screenshot(params);
@@ -294,11 +304,55 @@ export function createPcAgentApp(options = {}) {
     }
   }
 
+  let usbWatcher = null;
   const handler = async (req, res) => {
     const url = new URL(req.url || "/", "http://127.0.0.1");
     if (req.method === "GET" && url.pathname === "/health") {
       res.writeHead(200, {"content-type": "application/json"});
-      res.end(JSON.stringify({ok: true, platform: process.platform, hostname: os.hostname(), permissionLevel: config.permissionLevel}));
+      res.end(JSON.stringify({
+        ok: true,
+        engine: "node",
+        version: "1.1.0",
+        platform: process.platform,
+        arch: process.arch,
+        hostname: os.hostname(),
+        permissionLevel: config.permissionLevel,
+        tls: Boolean(config.tls),
+        tlsFingerprint,
+        usbAutoDetect: Boolean(usbWatcher),
+        usbDevices: usbWatcher ? usbWatcher.snapshot() : [],
+      }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/usb-hello") {
+      if (!isLoopbackAddr(req.socket?.remoteAddress)) {
+        res.writeHead(403, {"content-type": "application/json"});
+        res.end(JSON.stringify({ok: false, error: "loopback only"}));
+        return;
+      }
+      const sys = collectSystemInfo();
+      const host = os.hostname();
+      res.writeHead(200, {"content-type": "application/json; charset=utf-8", "cache-control": "no-store"});
+      res.end(JSON.stringify({
+        ok: true,
+        magic: "SOLBRAID_USB_V1",
+        id: host.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "desktop",
+        name: host,
+        hostname: host,
+        os: process.platform === "win32" ? "windows" : process.platform,
+        arch: process.arch === "x64" ? "amd64" : process.arch,
+        port: config.port,
+        lanAddress: sys.networks[0]?.address || "",
+        mac: sys.networks[0]?.mac || "",
+        tls: Boolean(config.tls),
+        tlsFingerprint,
+        pairId: config.pairId,
+        permissionLevel: config.permissionLevel,
+        emergencyStopActive: fs.existsSync(stopFile),
+        engine: "node",
+        version: "1.1.0",
+        usbDevices: usbWatcher ? usbWatcher.snapshot() : [],
+      }));
       return;
     }
     if (req.method !== "POST" || url.pathname !== "/rpc") {
@@ -405,11 +459,23 @@ export function createPcAgentApp(options = {}) {
         const actualPort = typeof addr === "object" && addr ? addr.port : config.port;
         config.port = actualPort;
         if (config.relayUrl) void startRelayLoop();
+        if (!options.ephemeralConfig && options.noUsbWatch !== true && actualPort > 0) {
+          usbWatcher = createUsbPhoneWatcher({
+            port: actualPort,
+            onDetected: dev => {
+              const label = dev.model || dev.serial;
+              const desc = dev.solbraidRunning ? "检测到运行中的 Solbraid，已自动唤醒识别" : "已建立 USB 直连通道";
+              console.log(`[USB] 已识别手机 ${label} (${dev.serial})：${desc} (127.0.0.1:${actualPort})`);
+            },
+          });
+          usbWatcher.start();
+        }
         resolve({host: config.host, port: actualPort, tlsFingerprint, config});
       });
     }),
     stop: () => {
       relayStopped = true;
+      if (usbWatcher) { try { usbWatcher.stop(); } catch {} usbWatcher = null; }
       closeAllCdpConnections();
       if (typeof backend.close === "function") { try { backend.close(); } catch {} }
       return new Promise(resolve => server.close(() => resolve()));

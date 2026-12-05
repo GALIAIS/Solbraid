@@ -8,6 +8,7 @@ import com.galiais.agent.engine.PcHostInfo
 import com.galiais.agent.engine.PcProcessItem
 import com.galiais.agent.engine.PcRemoteFileEntry
 import com.galiais.agent.engine.PcSystemInfo
+import com.galiais.agent.engine.PcUsbDetectedHost
 import com.galiais.agent.engine.PcWindowItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -135,5 +136,37 @@ class ComputerUseModelTest {
         val si = PcSystemInfo.fromJson(JSONObject().put("hostname", "GALIAIS").put("platform", "windows").put("arch", "amd64").put("cpus", 16).put("engine", "native-go"))
         assertEquals(16, si.cpus)
         assertEquals("native-go", si.engine)
+    }
+
+    @Test
+    fun `parses USB auto-detected host and builds prefilled USB draft`() {
+        val detected = PcUsbDetectedHost.fromJson(
+            JSONObject()
+                .put("id", "work-pc")
+                .put("name", "Workstation")
+                .put("hostname", "WORK-PC")
+                .put("os", "windows")
+                .put("arch", "amd64")
+                .put("port", 29840)
+                .put("tls", true)
+                .put("tlsFingerprint", "AABBCC")
+                .put("mac", "11:22:33:44:55:66")
+                .put("engine", "native-go")
+                .put("matchedHostId", "host-1")
+                .put("matchedHostName", "办公室电脑")
+                .put("verified", true)
+                .put("latencyMs", 7),
+        )
+        assertEquals("办公室电脑", detected.displayName)
+        assertTrue(detected.verified)
+        assertEquals(7, detected.latencyMs)
+
+        val draft = detected.toDraft("tok-usb")
+        assertEquals("usb", draft.transport)
+        assertEquals("127.0.0.1", draft.address)
+        assertEquals(29840, draft.port)
+        assertTrue(draft.tls)
+        assertEquals("AABBCC", draft.tlsFingerprint)
+        assertEquals("tok-usb", draft.token)
     }
 }

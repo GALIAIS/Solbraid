@@ -234,10 +234,10 @@ internal fun PcHostEditorSheet(
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
         )
-        if (transport == "lan" || transport == "public") {
+        if (transport == "lan" || transport == "public" || transport == "usb") {
             SettingsToggleRow(
                 title = "启用 HTTPS / TLS 加密",
-                subtitle = "公网连接建议开启并固定证书指纹",
+                subtitle = "开启 --auto-tls 或公网连接时建议固定证书指纹",
                 checked = tls,
                 onCheckedChange = { tls = it },
             )
@@ -286,10 +286,26 @@ internal fun PcAgentSetupGuideDialog(app: GaliaisApplication, onDismiss: () -> U
         app.conversations.notify("已复制：$label")
     }
     val blocks = listOf(
-        Triple("原生电脑代理", "可在「构建部署」栏离线编译或通过 SSH 部署，支持自签 TLS 与局域网发现", "solbraid-desktop --host 0.0.0.0 --port 29840 --auto-tls --permission operate"),
-        Triple("Windows USB 连接", "适合手机 USB 连接 Windows 电脑，自动配置 adb reverse", "powershell -ExecutionPolicy Bypass -File pc-agent/start-windows.ps1"),
-        Triple("手动建立 USB adb reverse", "macOS / Linux USB 连手机时执行", "adb reverse tcp:29840 tcp:29840"),
-        Triple("公网中继", "在公网服务器启动中继，在电脑启动代理。两端与手机使用同一中继密钥。", "node pc-agent/solbraid-relay.mjs --port 29845 --secret YOUR_RELAY_SECRET\nsolbraid-desktop --relay https://your-relay --pair-id my-pc --relay-secret YOUR_RELAY_SECRET"),
+        Triple(
+            "一键安装开机自启 + 后台托盘（原生版推荐）",
+            "安装后自动开机自启、最小化驻留到系统托盘，插上运行 Solbraid 的手机即自动识别直连（双击 exe 也可直接最小化托盘）",
+            "solbraid-desktop.exe --host 0.0.0.0 --port 29840 --auto-tls --permission operate --install",
+        ),
+        Triple(
+            "Windows 一键安装脚本（支持原生版 / Node 托盘版）",
+            "自动配置登录自启、隐藏黑框后台驻留、托盘右键复制配对 JSON 与 USB 手机自动识别",
+            "powershell -ExecutionPolicy Bypass -File pc-agent/install-windows.ps1 -BindHost 0.0.0.0 -Port 29840",
+        ),
+        Triple(
+            "macOS / Linux 安装后台自启守护",
+            "自动注册 LaunchAgent 或 systemd/XDG 登录自启，内置零轮询 USB 手机识别（卸载用 --uninstall-service）",
+            "./solbraid-desktop --host 0.0.0.0 --port 29840 --auto-tls --install",
+        ),
+        Triple(
+            "公网中继",
+            "在公网服务器启动中继，在电脑启动代理。两端与手机使用同一中继密钥。",
+            "node pc-agent/solbraid-relay.mjs --port 29845 --secret YOUR_RELAY_SECRET\nsolbraid-desktop --relay https://your-relay --pair-id my-pc --relay-secret YOUR_RELAY_SECRET --install",
+        ),
     )
     GaliaisSheetScaffold(
         title = "电脑代理启动指南",

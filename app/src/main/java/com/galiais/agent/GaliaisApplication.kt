@@ -1,6 +1,10 @@
 package com.galiais.agent
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import android.util.AtomicFile
@@ -14,6 +18,7 @@ import com.galiais.agent.engine.RemoteConnectionRepository
 import com.galiais.agent.engine.RuntimeClient
 import com.galiais.agent.engine.SuperAgentCoordinator
 import com.galiais.agent.engine.ToolchainRepository
+import com.galiais.agent.engine.UsbPcBridgeReceiver
 import com.galiais.agent.engine.fs.UnifiedFileRepository
 import com.galiais.agent.engine.mobile.MobileUseEngine
 import java.io.File
@@ -54,6 +59,25 @@ class GaliaisApplication : Application() {
         // 原生 Root / PRoot 模式已脱离旧 QEMU 方案，不再冷启动常驻 VmNetworkBroker 线程与抽象 Socket。
         runtime.bind()
         conversations.toString() // 立即开始订阅运行服务事件
+        registerUsbAutoDetectReceiver()
+    }
+
+    private fun registerUsbAutoDetectReceiver() {
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(UsbPcBridgeReceiver.ACTION_USB_STATE)
+                addAction(Intent.ACTION_POWER_CONNECTED)
+            }
+            val receiver = UsbPcBridgeReceiver()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                registerReceiver(receiver, filter)
+            }
+        }.onFailure {
+            Log.w("GaliaisApp", "注册 USB 插线自动识别监听失败: ${it.message}")
+        }
     }
 
     private fun readPersistedNetworkName(file: File): String? {

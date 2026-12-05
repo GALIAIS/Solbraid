@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -20,7 +21,7 @@ import (
 	"time"
 )
 
-const agentVersion = "2.0.0-ultimate"
+const agentVersion = "2.1.0-ultimate"
 
 type DesktopAgent struct {
 	cfg              *AgentConfig
@@ -30,8 +31,11 @@ type DesktopAgent struct {
 	ephemeral        bool
 	dedicatedDesktop bool
 	tlsFingerprint   string
+	uiSecret         string
 	auth             *AuthVerifier
 	backend          OSBackend
+	usbWatcher       *UsbPhoneWatcher
+	tray             *TrayController
 	auditMu          sync.Mutex
 	streamSem        chan struct{}
 }
@@ -43,10 +47,25 @@ func newDesktopAgent(cfg *AgentConfig, cfgDir string, ephemeral bool, backend OS
 		stopFile:  filepath.Join(cfgDir, "STOP"),
 		auditFile: filepath.Join(cfgDir, "audit.jsonl"),
 		ephemeral: ephemeral,
+		uiSecret:  randomHex(24),
 		auth:      NewAuthVerifier(cfg.Token),
 		backend:   backend,
 		streamSem: make(chan struct{}, 4),
 	}
+}
+
+func (a *DesktopAgent) usbDevicesSnapshot() []UsbPhoneInfo {
+	if a.usbWatcher == nil {
+		return nil
+	}
+	return a.usbWatcher.Snapshot()
+}
+
+func (a *DesktopAgent) usbReadyCount() int {
+	if a.usbWatcher == nil {
+		return 0
+	}
+	return a.usbWatcher.ReadySolbraidCount()
 }
 
 func (a *DesktopAgent) logAudit(entry map[string]any) {
@@ -130,6 +149,10 @@ func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, a
 			"webmcp":              true,
 			"cdpPipe":             runtime.GOOS != "windows",
 			"appTierGuard":        true,
+			"usbAutoDetect":       !a.cfg.DisableUsbWatch,
+			"usbDevices":          a.usbDevicesSnapshot(),
+			"trayActive":          a.tray != nil && a.tray.Active(),
+			"autostart":           isAutostartInstalled(),
 		}, nil
 
 	case "agent/capabilities":
@@ -232,10 +255,12 @@ func (a *DesktopAgent) handleSignedRPC(headers map[string]string, rawBody []byte
 	status, data, err := a.dispatchRPC(req.Method, req.Params)
 	ms := time.Since(started).Milliseconds()
 	if err != nil {
-		a.logAudit(map[string]any{"method": req.Method, "ok": false, "status": status, "ms": ms, "error": err.Error()})
+		go a.logAudit(map[string]any{"method": req.Method, "ok": false, "status": status, "ms": ms, "error": err.Error()})
 		return reply(status, map[string]any{"ok": false, "id": req.ID, "error": err.Error()})
 	}
-	a.logAudit(map[string]any{"method": req.Method, "ok": true, "ms": ms})
+	if req.Method != "agent/ping" && req.Method != "agent/capabilities" {
+		go a.logAudit(map[string]any{"method": req.Method, "ok": true, "ms": ms})
+	}
 	return reply(http.StatusOK, map[string]any{"ok": true, "id": req.ID, "data": data})
 }
 
@@ -345,8 +370,15 @@ func (a *DesktopAgent) httpHandler() http.Handler {
 			"permissionLevel": a.cfg.PermissionLevel,
 			"tls":             a.cfg.TLS,
 			"tlsFingerprint":  a.tlsFingerprint,
+			"usbAutoDetect":   !a.cfg.DisableUsbWatch,
+			"usbReadyCount":   a.usbReadyCount(),
+			"usbDevices":      a.usbDevicesSnapshot(),
+			"trayActive":      a.tray != nil && a.tray.Active(),
+			"autostart":       isAutostartInstalled(),
 		})
 	})
+	mux.HandleFunc("/usb-hello", a.handleUsbHello)
+	mux.HandleFunc("/pair-ui", a.handlePairUI)
 	mux.HandleFunc("/rpc", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, `{"ok":false,"error":"Method Not Allowed"}`, http.StatusMethodNotAllowed)
@@ -428,6 +460,9 @@ func loadOrInitConfig(cfgDir string, cli map[string]any, ephemeral bool) (*Agent
 	if v, ok := cli["noDiscovery"].(bool); ok && v {
 		cfg.DisableDiscover = true
 	}
+	if v, ok := cli["noUsbWatch"].(bool); ok && v {
+		cfg.DisableUsbWatch = true
+	}
 	if !ephemeral {
 		raw, _ := json.MarshalIndent(cfg, "", "  ")
 		_ = os.WriteFile(cfgFile, append(raw, '\n'), 0o600)
@@ -454,16 +489,61 @@ func main() {
 	cfgDirFlag := flag.String("config-dir", defaultCfgDir, "配置与急停文件目录")
 	ephemeralFlag := flag.Bool("ephemeral", false, "临时运行，不落盘 config/audit")
 	noDiscFlag := flag.Bool("no-discovery", false, "关闭局域网 UDP 发现广播")
+	noUsbWatchFlag := flag.Bool("no-usb-watch", false, "关闭 USB 手机插线自动识别与 adb reverse")
+	trayFlag := flag.Bool("tray", false, "最小化到系统托盘并后台驻留（Windows 自动隐藏控制台窗口）")
+	bgFlag := flag.Bool("background", false, "以独立后台守护进程启动并立即返回")
+	fgFlag := flag.Bool("foreground", false, "强制在前台保留终端窗口")
+	installAllFlag := flag.Bool("install", false, "一键安装开机自启并立即在后台驻留启动")
 	installSvc := flag.Bool("install-service", false, "注册并启用开机自启服务")
-	uninstallSvc := flag.Bool("uninstall-service", false, "卸载开机自启服务")
+	uninstallSvc := flag.Bool("uninstall-service", false, "停止后台进程并卸载开机自启服务")
+	statusFlag := flag.Bool("status", false, "查看当前后台驻留状态与开机自启配置")
+	stopFlag := flag.Bool("stop", false, "停止正在后台驻留的 Solbraid 电脑代理")
 	printPairJSON := flag.Bool("print-pair-json", false, "仅输出当前配对 JSON 后退出")
 	versionFlag := flag.Bool("version", false, "打印版本号")
 	dedicated := flag.Bool("dedicated-desktop", false, "将本次运行所在的桌面专供已配对的 Agent 操作")
 	newSandbox := flag.Bool("windows-sandbox", false, "在本机启动新的 Windows Sandbox 并在其中运行 PC Agent")
 	flag.Parse()
 
+	isCliInvocation := *versionFlag || *statusFlag || *stopFlag || *printPairJSON || *installAllFlag || *installSvc || *uninstallSvc || *bgFlag || *fgFlag || *newSandbox
+	if isCliInvocation {
+		attachParentConsoleIfCLI()
+	}
+
 	if *versionFlag {
 		fmt.Printf("solbraid-desktop %s (%s/%s)\n", agentVersion, runtime.GOOS, runtime.GOARCH)
+		return
+	}
+	if *statusFlag {
+		st, err := readInstanceState(*cfgDirFlag)
+		running := err == nil && st != nil && isProcessAlive(st.PID)
+		if running {
+			scheme := "http"
+			if st.TLS {
+				scheme = "https"
+			}
+			fmt.Printf("运行状态: 运行中 (PID %d, %s://%s:%d, 托盘=%v)\n", st.PID, scheme, st.Host, st.Port, st.Tray)
+		} else {
+			fmt.Println("运行状态: 未运行")
+		}
+		fmt.Printf("开机自启: %v\n", isAutostartInstalled())
+		if cfg, err := loadOrInitConfig(*cfgDirFlag, map[string]any{}, true); err == nil && cfg.Token != "" {
+			fmt.Printf("配对令牌: %s\n", cfg.Token)
+		}
+		fmt.Printf("配置目录: %s\n", *cfgDirFlag)
+		fmt.Printf("日志文件: %s\n", logFilePath(*cfgDirFlag))
+		return
+	}
+	if *stopFlag {
+		stopped, pid, err := stopRunningInstance(*cfgDirFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "停止后台进程失败: %v\n", err)
+			os.Exit(1)
+		}
+		if stopped {
+			fmt.Printf("已停止后台驻留的 Solbraid 电脑代理 (PID %d)\n", pid)
+		} else {
+			fmt.Println("当前没有正在后台运行的 Solbraid 电脑代理")
+		}
 		return
 	}
 	if *newSandbox {
@@ -491,7 +571,7 @@ func main() {
 		"host": *hostFlag, "token": tokVal, "permission": *permFlag,
 		"relay": *relayFlag, "relaySecret": *relaySecretFlag, "pairId": *pairIDFlag,
 		"tls": *tlsFlag, "autoTls": *autoTLSFlag, "cert": *certFlag, "key": *keyFlag,
-		"noDiscovery": *noDiscFlag,
+		"noDiscovery": *noDiscFlag, "noUsbWatch": *noUsbWatchFlag,
 	}
 	if *portFlag >= 0 {
 		cli["port"] = *portFlag
@@ -524,6 +604,60 @@ func main() {
 		fmt.Println(buildPairingJSON(cfg, tlsFP))
 		return
 	}
+	if *installAllFlag {
+		_, _, _ = stopRunningInstance(*cfgDirFlag)
+		if err := manageAutostartService("install", cfg); err != nil {
+			fmt.Fprintf(os.Stderr, "安装自启服务失败: %v\n", err)
+			os.Exit(1)
+		}
+		// On Windows and XDG-only Linux, also launch immediately in background tray mode so installation takes effect right away.
+		if runtime.GOOS == "windows" {
+			var pid int
+			runTask := exec.Command("schtasks.exe", "/Run", "/TN", winTaskName)
+			configureHiddenCmd(runTask)
+			if runTask.Run() == nil {
+				deadline := time.Now().Add(2500 * time.Millisecond)
+				for time.Now().Before(deadline) {
+					if st, err := readInstanceState(*cfgDirFlag); err == nil && st != nil && st.PID > 0 && isProcessAlive(st.PID) {
+						pid = st.PID
+						break
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			}
+			if pid == 0 {
+				exe, _ := os.Executable()
+				exe, _ = filepath.Abs(exe)
+				bgArgs := buildAutostartArgs(cfg, runtime.GOOS)
+				if *cfgDirFlag != defaultCfgDir {
+					bgArgs = append(bgArgs, "--config-dir", *cfgDirFlag)
+				}
+				var err error
+				pid, err = startDetachedSelf(exe, bgArgs, logFilePath(*cfgDirFlag))
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "后台启动失败: %v\n", err)
+					os.Exit(1)
+				}
+			}
+			fmt.Printf("已在后台启动并最小化到系统托盘 (PID %d)\n", pid)
+		} else {
+			if st, err := readInstanceState(*cfgDirFlag); err != nil || st == nil || !isProcessAlive(st.PID) {
+				exe, _ := os.Executable()
+				exe, _ = filepath.Abs(exe)
+				bgArgs := buildAutostartArgs(cfg, runtime.GOOS)
+				if *cfgDirFlag != defaultCfgDir {
+					bgArgs = append(bgArgs, "--config-dir", *cfgDirFlag)
+				}
+				if pid, err := startDetachedSelf(exe, bgArgs, logFilePath(*cfgDirFlag)); err == nil {
+					fmt.Printf("已在后台驻留启动 (PID %d)\n", pid)
+				}
+			}
+		}
+		fmt.Printf("配对令牌: %s\n", cfg.Token)
+		fmt.Println("手机端配对 JSON:")
+		fmt.Println(buildPairingJSON(cfg, tlsFP))
+		return
+	}
 	if *installSvc {
 		if err := manageAutostartService("install", cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "安装自启服务失败: %v\n", err)
@@ -532,11 +666,62 @@ func main() {
 		return
 	}
 	if *uninstallSvc {
+		stopped, pid, _ := stopRunningInstance(*cfgDirFlag)
+		if stopped {
+			fmt.Printf("已停止后台进程 (PID %d)\n", pid)
+		}
 		if err := manageAutostartService("uninstall", cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "卸载自启服务失败: %v\n", err)
 			os.Exit(1)
 		}
 		return
+	}
+	if *bgFlag {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "无法定位当前程序路径: %v\n", err)
+			os.Exit(1)
+		}
+		exe, _ = filepath.Abs(exe)
+		bgArgs := buildAutostartArgs(cfg, runtime.GOOS)
+		if *cfgDirFlag != defaultCfgDir {
+			bgArgs = append(bgArgs, "--config-dir", *cfgDirFlag)
+		}
+		if *dedicated {
+			bgArgs = append(bgArgs, "--dedicated-desktop")
+		}
+		pid, err := startDetachedSelf(exe, bgArgs, logFilePath(*cfgDirFlag))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "后台启动失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("Solbraid 电脑代理已在后台驻留启动 (PID %d)\n", pid)
+		fmt.Printf("日志文件: %s\n", logFilePath(*cfgDirFlag))
+		return
+	}
+
+	autoTrayOnWin := runtime.GOOS == "windows" && !*fgFlag && !*ephemeralFlag && (*trayFlag || isStandaloneDoubleClick())
+	trayMode := *trayFlag || autoTrayOnWin
+	if autoTrayOnWin {
+		setConsoleVisible(false)
+		st, statErr := os.Stdout.Stat()
+		if statErr != nil || st == nil || (st.Mode()&os.ModeCharDevice) != 0 {
+			if logF, err := openBoundedLogFile(logFilePath(*cfgDirFlag)); err == nil {
+				os.Stdout = logF
+				os.Stderr = logF
+				defer logF.Close()
+			}
+		}
+	}
+
+	var instanceLock *InstanceLock
+	if !*ephemeralFlag {
+		instanceLock, err = acquireInstanceLock(*cfgDirFlag, cfg, trayMode)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
+			os.Exit(1)
+		}
+		defer instanceLock.Release()
 	}
 
 	backend := newOSBackend()
@@ -552,6 +737,7 @@ func main() {
 	}
 	if tcpAddr, ok := ln.Addr().(*net.TCPAddr); ok {
 		cfg.Port = tcpAddr.Port
+		instanceLock.UpdatePort(cfg.Port)
 	}
 
 	srv := &http.Server{
@@ -576,6 +762,44 @@ func main() {
 		go agent.runRelayLoop(ctx)
 	}
 
+	quitCh := make(chan struct{})
+	var quitOnce sync.Once
+	triggerQuit := func() {
+		quitOnce.Do(func() { close(quitCh) })
+	}
+
+	if trayMode && !*ephemeralFlag {
+		agent.tray = startSystemTray(agent, !autoTrayOnWin, triggerQuit)
+		if agent.tray != nil {
+			defer agent.tray.Stop()
+		}
+	}
+
+	if !cfg.DisableUsbWatch && !*ephemeralFlag {
+		agent.usbWatcher = newUsbPhoneWatcher(cfg.Port, func(devices []UsbPhoneInfo, newlyDetected *UsbPhoneInfo) {
+			if agent.tray != nil {
+				agent.tray.Refresh()
+			}
+			if newlyDetected != nil {
+				label := newlyDetected.Model
+				if label == "" {
+					label = newlyDetected.Serial
+				}
+				stateDesc := "已自动建立 USB 直连通道"
+				if newlyDetected.SolbraidRunning {
+					stateDesc = "检测到正在运行 Solbraid，已自动建立 USB 直连并唤醒识别"
+				}
+				fmt.Printf("[USB] 已识别手机 %s (%s)：%s (127.0.0.1:%d)\n", label, newlyDetected.Serial, stateDesc, cfg.Port)
+				if agent.tray != nil {
+					agent.tray.Notify("已识别到 Solbraid 手机", fmt.Sprintf("%s · %s", label, stateDesc))
+				} else {
+					sendNonWinOrNoopNotify("已识别到 Solbraid 手机", fmt.Sprintf("%s · %s", label, stateDesc))
+				}
+			}
+		})
+		go agent.usbWatcher.Run(ctx)
+	}
+
 	host, _ := os.Hostname()
 	fmt.Println("========================================")
 	fmt.Printf("Solbraid Native Desktop Agent %s 已启动\n", agentVersion)
@@ -584,6 +808,7 @@ func main() {
 		fmt.Println("此桌面已设为 Agent 专用。按 Ctrl+C 停止。")
 	}
 	fmt.Printf("监听: %s | 权限档位: %s\n", formatBannerAddr(cfg, tlsFP), cfg.PermissionLevel)
+	fmt.Printf("USB 自动识别: %v | 系统托盘: %v | 开机自启: %v\n", !cfg.DisableUsbWatch && !*ephemeralFlag, agent.tray != nil && agent.tray.Active(), isAutostartInstalled())
 	if cfg.RelayURL != "" {
 		fmt.Printf("公网中继: %s (pairId=%s)\n", cfg.RelayURL, cfg.PairID)
 	}
@@ -597,12 +822,16 @@ func main() {
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintf(os.Stderr, "服务异常退出: %v\n", err)
+			triggerQuit()
 		}
 	}()
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	<-sigCh
+	select {
+	case <-sigCh:
+	case <-quitCh:
+	}
 	cancel()
 	closeAllCdpPools()
 	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)

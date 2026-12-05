@@ -469,3 +469,96 @@ func TestPipeBrowserRoutingEvalExceptionAndResizeRGBA(t *testing.T) {
 		t.Fatalf("unexpected 1x1 resize bounds: %v", tiny.Bounds())
 	}
 }
+
+func TestUsbHelloLoopbackAutostartAndInstanceLock(t *testing.T) {
+	tmp := t.TempDir()
+	cfg := &AgentConfig{
+		Host: "127.0.0.1", Port: 29840, Token: "super-secret-token-never-leak",
+		PermissionLevel: "operate", PairID: "desk-usb-1", RelaySecret: "secret-relay-never-leak",
+	}
+	agent := newDesktopAgent(cfg, tmp, true, &fakeBackend{})
+	handler := agent.httpHandler()
+
+	// 1. /usb-hello from loopback returns metadata and NEVER leaks token or relaySecret.
+	reqLoop := httptest.NewRequest(http.MethodGet, "/usb-hello", nil)
+	reqLoop.RemoteAddr = "127.0.0.1:51234"
+	recLoop := httptest.NewRecorder()
+	handler.ServeHTTP(recLoop, reqLoop)
+	if recLoop.Code != http.StatusOK {
+		t.Fatalf("expected 200 on loopback /usb-hello, got %d", recLoop.Code)
+	}
+	rawBody := recLoop.Body.String()
+	if strings.Contains(rawBody, cfg.Token) || strings.Contains(rawBody, cfg.RelaySecret) {
+		t.Fatalf("/usb-hello leaked secret material: %s", rawBody)
+	}
+	var usbPayload map[string]any
+	if err := json.Unmarshal([]byte(rawBody), &usbPayload); err != nil {
+		t.Fatalf("invalid json from /usb-hello: %v", err)
+	}
+	if usbPayload["magic"] != "SOLBRAID_USB_V1" || usbPayload["pairId"] != "desk-usb-1" {
+		t.Fatalf("unexpected /usb-hello payload: %#v", usbPayload)
+	}
+
+	// 2. /usb-hello from non-loopback MUST be rejected with 403.
+	reqLan := httptest.NewRequest(http.MethodGet, "/usb-hello", nil)
+	reqLan.RemoteAddr = "192.168.1.42:51234"
+	recLan := httptest.NewRecorder()
+	handler.ServeHTTP(recLan, reqLan)
+	if recLan.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on non-loopback /usb-hello, got %d", recLan.Code)
+	}
+
+	// 3. /pair-ui requires matching local uiSecret and rejects cross-site/non-loopback.
+	reqPairNoKey := httptest.NewRequest(http.MethodGet, "/pair-ui", nil)
+	reqPairNoKey.RemoteAddr = "127.0.0.1:51234"
+	recPairNoKey := httptest.NewRecorder()
+	handler.ServeHTTP(recPairNoKey, reqPairNoKey)
+	if recPairNoKey.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on /pair-ui without key, got %d", recPairNoKey.Code)
+	}
+	reqPairOK := httptest.NewRequest(http.MethodGet, "/pair-ui?k="+agent.uiSecret, nil)
+	reqPairOK.RemoteAddr = "127.0.0.1:51234"
+	recPairOK := httptest.NewRecorder()
+	handler.ServeHTTP(recPairOK, reqPairOK)
+	if recPairOK.Code != http.StatusOK || !strings.Contains(recPairOK.Body.String(), "Solbraid 电脑代理") {
+		t.Fatalf("expected 200 HTML page on /pair-ui with key, got %d", recPairOK.Code)
+	}
+
+	// 4. ADB host:track-devices parser handles multiple devices and empty payloads.
+	parsed := parseAdbTrackDevices("R5CT12345\tdevice\r\nemulator-5554\toffline\nBADLINE\n")
+	if len(parsed) != 2 || parsed["R5CT12345"] != "device" || parsed["emulator-5554"] != "offline" {
+		t.Fatalf("unexpected adb track parse result: %#v", parsed)
+	}
+	if len(parseAdbTrackDevices("")) != 0 {
+		t.Fatalf("expected empty map for empty payload")
+	}
+
+	// 5. Autostart args include --tray on Windows and NEVER include token/relaySecret.
+	winArgs := buildAutostartArgs(cfg, "windows")
+	joinedWin := strings.Join(winArgs, " ")
+	if !strings.Contains(joinedWin, "--tray") {
+		t.Fatalf("windows autostart args should include --tray: %v", winArgs)
+	}
+	if strings.Contains(joinedWin, cfg.Token) || strings.Contains(joinedWin, cfg.RelaySecret) {
+		t.Fatalf("autostart args must never expose secrets: %v", winArgs)
+	}
+	taskXML := buildWindowsTaskXML(`C:\Program Files\Solbraid\solbraid-desktop.exe`, winArgs)
+	if !strings.Contains(taskXML, "<Hidden>true</Hidden>") || !strings.Contains(taskXML, "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>") {
+		t.Fatalf("unexpected Windows task XML: %s", taskXML)
+	}
+
+	// 6. Single-instance PID lock writes, updates port, and releases cleanly.
+	lock, err := acquireInstanceLock(tmp, cfg, true)
+	if err != nil {
+		t.Fatalf("acquireInstanceLock failed: %v", err)
+	}
+	lock.UpdatePort(29999)
+	st, err := readInstanceState(tmp)
+	if err != nil || st.Port != 29999 || st.PID != os.Getpid() || !st.Tray {
+		t.Fatalf("unexpected instance state: %#v err=%v", st, err)
+	}
+	lock.Release()
+	if _, err := os.Stat(pidFilePath(tmp)); !os.IsNotExist(err) {
+		t.Fatalf("expected pid file removed after Release, err=%v", err)
+	}
+}
