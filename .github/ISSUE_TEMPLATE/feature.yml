@@ -1,15 +1,58 @@
-name: 功能建议
-description: 提出新功能或现有流程的改进建议
+name: 功能建议（Feature Request）
+description: 提出新功能构想或现有交互流程的改进建议
+title: "[Feature]: "
+labels:
+  - enhancement
 body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出任何有助于提升移动端 AI 编码与工作台体验的建议！
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 涉及模块
+      options:
+        - 会话与多代理协同（Codex / Claude / Antigravity）
+        - 文件管理器、编辑器与外部存储（SAF）
+        - Linux 运行环境、终端与工具链
+        - 模型服务商、账号池与用量统计
+        - SSH 与远程电脑操控（Computer Use）
+        - 灵动岛、通知与快捷交互
+        - 外观主题、排版与渲染（Markdown / 公式 / Artifact）
+        - 插件微内核与扩展生态
+        - 其他
+    validations:
+      required: true
+
   - type: textarea
     id: problem
     attributes:
-      label: 使用场景与当前限制
+      label: 使用场景与当前痛点
+      description: 你想完成什么任务？目前使用中遇到了哪些不便或限制？
+      placeholder: 例如：当前在挂载外部手机目录后切换标签页再回来会丢失位置...
     validations:
       required: true
+
   - type: textarea
     id: outcome
     attributes:
-      label: 期望结果
+      label: 期望方案与效果
+      description: 你希望 Solbraid 如何交互或实现？可以结合截图或参考案例描述。
     validations:
       required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 已尝试的替代方案（可选）
+      description: 目前你是否使用其他变通方式？有没有参考过的类似工具？
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: 参与意愿（可选）
+      options:
+        - label: 我愿意协助测试新功能的预发布版本
+        - label: 如果方案确认，我有意愿提交 PR 参与实现

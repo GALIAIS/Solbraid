@@ -1,0 +1,91 @@
+name: 闪退 / 性能与后台保活问题
+description: 报告应用闪退、卡顿掉帧、ANR、后台被杀或耗电发热异常
+title: "[Crash/Perf]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        闪退、后台保活与耗电问题通常和设备 ROM（HyperOS / ColorOS / OriginOS / OneUI 等）及权限策略高度相关。
+        请尽量补全以下诊断字段，帮助我们快速复现与定位。
+
+  - type: dropdown
+    id: issue_kind
+    attributes:
+      label: 问题类型
+      options:
+        - 应用直接闪退 / 崩溃
+        - 界面卡死无响应（ANR）
+        - 后台保活耗电异常 / 发热
+        - 切后台或熄屏后运行环境 / 会话被系统查杀
+        - 页面掉帧 / 流式输出闪烁卡顿
+    validations:
+      required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Solbraid 应用版本
+      placeholder: 例如：v1.0.2
+    validations:
+      required: true
+
+  - type: input
+    id: device_env
+    attributes:
+      label: 设备型号、ROM 与 Android 版本
+      placeholder: 例如：Redmi K70 / HyperOS 3.0.308.0 / Android 16
+    validations:
+      required: true
+
+  - type: dropdown
+    id: keepalive_mode
+    attributes:
+      label: 运行模式与保活状态
+      options:
+        - Root chroot + 系统级保活加固
+        - Root chroot（未开启保活加固）
+        - 免 Root PRoot + 电池优化白名单
+        - 免 Root PRoot（默认系统电池策略）
+        - 纯前台使用 / 未启动本地运行环境
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: permissions
+    attributes:
+      label: 已授予的相关权限与状态（可多选）
+      options:
+        - label: 已忽略电池优化（Doze 白名单）
+        - label: 已允许后台自启动 / 后台无限制运行
+        - label: 已开启灵动岛 / 悬浮窗权限
+        - label: 已授予所有文件访问权限（MANAGE_EXTERNAL_STORAGE）
+        - label: 已启用 Root（Magisk / KernelSU / APatch）或 Shizuku
+
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 触发场景与现象描述
+      description: 闪退请提供精确操作步骤；耗电或杀后台请说明息屏/静置时长、是否正在运行 Agent、掉电百分比等。
+      placeholder: |
+        例如：
+        - 触发操作：...
+        - 息屏静置时长：例如 8 小时（无活跃 Agent 任务）
+        - 系统电池统计耗电占比与后台活跃时间：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 崩溃日志 / 保活诊断 / 电池统计截图
+      description: 建议附上系统耗电详情截图、「设置 → 运行环境」保活诊断状态或 adb logcat 崩溃堆栈（请脱敏敏感信息）。
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认移除日志、截图中的 Token、私钥与个人敏感信息
+          required: true

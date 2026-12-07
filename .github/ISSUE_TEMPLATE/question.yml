@@ -1,0 +1,45 @@
+name: 使用咨询与环境配置（Question）
+description: 关于环境部署、服务商配置、远程配对、插件或日常使用的疑问
+title: "[Question]: "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        如果你在安装环境、配置模型服务商、SSH / 电脑代理配对或使用功能时遇到疑问，可以在这里提问。
+        如确认是程序故障，请改用「故障报告」模板以便快速排查。
+
+  - type: dropdown
+    id: topic
+    attributes:
+      label: 咨询主题
+      options:
+        - 本地 Linux 环境安装与模式选择（Root chroot / 免 Root PRoot）
+        - Codex / Claude / Antigravity 登录、多账号与服务商配置
+        - 文件管理、外部目录挂载（SAF）与工作区同步
+        - SSH 远程连接与电脑操控代理配对
+        - 插件开发、MCP / Hooks / Skills 扩展
+        - 其他使用问题
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 设备与应用版本（可选）
+      placeholder: 例如：Solbraid v1.0.2 / Android 15 / Root 模式
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题描述
+      description: 请清晰说明你希望达成的目标以及卡住的具体环节。
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: 已尝试的方法（可选）
+      description: 你已经尝试过哪些配置或排查步骤？结果如何？

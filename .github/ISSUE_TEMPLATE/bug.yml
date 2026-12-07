@@ -1,27 +1,124 @@
-name: 故障报告
-description: 报告可复现的故障或兼容性问题
+name: 故障报告（Bug Report）
+description: 报告功能异常、逻辑错误、渲染问题或兼容故障
+title: "[Bug]: "
+labels:
+  - bug
 body:
-  - type: input
-    id: environment
+  - type: markdown
     attributes:
-      label: 运行环境
-      description: 应用版本、Android 版本、设备型号和运行模式。涉及 Agent 时请附上其版本。
+      value: |
+        感谢反馈 Solbraid 的问题！请尽量填写完整信息，帮助我们快速定位与复现。
+        提交前请先搜索已有 Issues 避免重复，并**务必移除日志或截图中的 API Key、Token、私钥及隐私对话内容**。
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 问题所属模块
+      description: 请选择最接近的功能模块
+      options:
+        - 会话与多代理协同（Codex / Claude / Antigravity / 子代理委派）
+        - 文件管理器与外部存储（SAF 挂载 / 编辑器 / 预览 / 传输）
+        - Linux 运行环境与后台保活（Root chroot / 免 Root PRoot）
+        - 模型服务商与账号池（Provider / 网关 / 协议检测 / 额度）
+        - 终端、SSH 与远程电脑操控（Computer Use / SFTP / USB 桥接）
+        - 灵动岛、悬浮气泡与通知交互
+        - 界面布局、主题与 Markdown / 公式 / SVG / Artifact 渲染
+        - 插件微内核、扩展（MCP / Hooks / Skills）与本机自构建
+        - 其他 / 不确定
     validations:
       required: true
+
+  - type: input
+    id: app_version
+    attributes:
+      label: Solbraid 应用版本
+      description: 可在「设置 → 关于」查看版本号与构建类型
+      placeholder: 例如：v1.0.2 (Release APK) 或本机自构建 commit hash
+    validations:
+      required: true
+
+  - type: input
+    id: device_env
+    attributes:
+      label: 设备型号与系统版本
+      description: 手机品牌型号、ROM 版本与 Android 版本
+      placeholder: 例如：Redmi K70 / HyperOS 3.0.308.0 / Android 16
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime_mode
+    attributes:
+      label: 本地运行模式
+      options:
+        - Root chroot 模式
+        - 免 Root PRoot 模式
+        - 尚未启动本地 Linux 环境
+        - 不涉及 / 不确定
+    validations:
+      required: true
+
+  - type: input
+    id: engine_info
+    attributes:
+      label: 相关 Agent 引擎与模型（如涉及）
+      description: 若问题发生在会话、工具调用或委派中，请说明引擎、模型与接入方式
+      placeholder: 例如：Codex (gpt-5.4 xhigh) / Claude Code / Antigravity，官方账号或自定义中转站
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 复现频率
+      options:
+        - 每次必现（100%）
+        - 高频复现
+        - 偶发（难以稳定复现）
+    validations:
+      required: true
+
   - type: textarea
     id: reproduce
     attributes:
       label: 复现步骤
+      description: 请按操作顺序写出最小复现路径
+      placeholder: |
+        1. 进入「文件」页面，点击右下角「+」
+        2. 选择「挂载外部手机目录 (SAF)」
+        3. 在系统文件选择器中选定某个文件夹
+        4. 返回应用后观察现象
     validations:
       required: true
+
   - type: textarea
-    id: result
+    id: actual_behavior
     attributes:
-      label: 实际结果与预期结果
+      label: 实际结果
+      description: 实际发生了什么现象？（如报错文案、界面错位、无响应、数据丢失等）
     validations:
       required: true
+
   - type: textarea
-    id: error
+    id: expected_behavior
     attributes:
-      label: 相关错误
-      description: 可附上第一条相关错误或截图，请移除令牌、私钥和私人会话内容。
+      label: 预期结果
+      description: 你期望正常情况下应该发生什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs_and_screenshots
+    attributes:
+      label: 日志、报错信息与截图
+      description: 可直接粘贴报错原文、运行环境诊断信息或拖入截图/录屏；请勿包含密钥、Cookie 或私密会话内容。
+      placeholder: |
+        在此粘贴错误堆栈、相关日志或拖入截图...
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认移除日志、截图中的所有 API Key、Token、私钥及隐私内容
+          required: true
+        - label: 我已确认在最新正式版本中仍可复现，且仓库中暂无重复 Issue
+          required: false
