@@ -1,5 +1,7 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.GaliaisTextField
+
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import com.galiais.agent.ui.CodeContent
@@ -35,10 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +107,7 @@ import com.galiais.agent.ui.Mono
 import com.galiais.agent.ui.PrimaryPillButton
 import com.galiais.agent.ui.RPrefs
 import com.galiais.agent.ui.SecondaryPillButton
+import com.galiais.agent.ui.SelectableChip
 import com.galiais.agent.ui.SyncFullscreenDialogWindow
 import com.galiais.agent.ui.SyntaxHighlight
 import com.galiais.agent.ui.TagPill
@@ -819,11 +820,11 @@ fun CodeEditorDialog(
                             )
                             if (fileRef.scope.isRootElevated) {
                                 Surface(shape = D.shape(4.dp), color = G.warningTint) {
-                                    Text("ROOT", fontFamily = Mono, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = G.warning, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                    Text("ROOT", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = G.warning, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                 }
                             }
                         }
-                        Text(fileRef.path, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fileRef.path, fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!largeFileMode) {
                         IconButton(
@@ -1002,7 +1003,7 @@ fun CodeEditorDialog(
                     ) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(
+                                GaliaisTextField(
                                     value = findQuery,
                                     onValueChange = { findQuery = it },
                                     placeholder = { Text("查找内容…", fontSize = 12.sp) },
@@ -1039,7 +1040,7 @@ fun CodeEditorDialog(
                                 ) {
                                     Icon(GaliaisIcons.ArrowDown, contentDescription = "下一个匹配", tint = if (matches.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(16.dp))
                                 }
-                                IconButton(onClick = { showFindBar = false }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { showFindBar = false }, modifier = Modifier.size(38.dp)) {
                                     Icon(GaliaisIcons.Close, contentDescription = "关闭查找", tint = G.inkMuted, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -1049,7 +1050,7 @@ fun CodeEditorDialog(
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(
+                                GaliaisTextField(
                                     value = replaceQuery,
                                     onValueChange = { replaceQuery = it },
                                     placeholder = { Text("替换为…", fontSize = 12.sp) },
@@ -1092,8 +1093,8 @@ fun CodeEditorDialog(
                                 }) else null)
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TagPill(".* 正则", fg = if (findRegex) G.onAccent else G.inkMuted, bg = if (findRegex) G.accent else G.surfaceSubtle, border = if (findRegex) null else G.border, onClick = { findRegex = !findRegex })
-                                TagPill("Aa 区分大小写", fg = if (findCase) G.onAccent else G.inkMuted, bg = if (findCase) G.accent else G.surfaceSubtle, border = if (findCase) null else G.border, onClick = { findCase = !findCase })
+                                SelectableChip(".* 正则", selected = findRegex, role = androidx.compose.ui.semantics.Role.Checkbox, onClick = { findRegex = !findRegex })
+                                SelectableChip("Aa 区分大小写", selected = findCase, role = androidx.compose.ui.semantics.Role.Checkbox, onClick = { findCase = !findCase })
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     if (matches.isEmpty()) "0/0 处匹配" else "${activeIdx + 1}/${matches.size}${if (searchResult.truncated) "+" else ""} 处匹配",
@@ -1134,12 +1135,12 @@ fun CodeEditorDialog(
                                 color = G.ink,
                                 modifier = Modifier.weight(1f),
                             )
-                            TagPill("恢复", fg = G.onAccent, bg = G.accent, onClick = {
+                            CompactActionButton(text = "恢复", primary = true, onClick = {
                                 applyEdit(TextFieldValue(draft.draftText), forcePushUndo = true)
                                 pendingRecoveryDraft = null
                                 app.conversations.notify("已恢复未保存草稿")
                             })
-                            TagPill("忽略", fg = G.inkMuted, bg = G.surface, border = G.border, onClick = {
+                            CompactActionButton(text = "忽略", onClick = {
                                 pendingRecoveryDraft = null
                                 scope.launch(Dispatchers.IO) { EditorDraftStore.clearDraft(app, fileRef) }
                             })
@@ -1175,7 +1176,7 @@ fun CodeEditorDialog(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (editingLargePage) {
-                                    TagPill("退出编辑", fg = G.inkMuted, bg = G.surface, border = G.border, onClick = {
+                                    CompactActionButton(text = "退出编辑", onClick = {
                                         if (!saving) requestDiscardingEdits { editingLargePage = false }
                                     })
                                 } else {
@@ -1194,10 +1195,10 @@ fun CodeEditorDialog(
                             Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.surface, border = BorderStroke(0.75.dp, G.border)) {
                                 Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        OutlinedTextField(
+                                        GaliaisTextField(
                                             value = largeSearchQuery,
                                             onValueChange = { largeSearchQuery = it },
-                                            placeholder = { Text("流式搜索整份大文件（零 OOM）…", fontSize = 12.sp) },
+                                            placeholder = { Text("搜索整份文件…", fontSize = 12.sp) },
                                             singleLine = true,
                                             isError = largeSearchError != null,
                                             shape = D.fieldShape,
@@ -1205,13 +1206,13 @@ fun CodeEditorDialog(
                                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                                             modifier = Modifier.weight(1f),
                                         )
-                                        IconButton(onClick = { showLargeSearch = false }, modifier = Modifier.size(30.dp)) {
+                                        IconButton(onClick = { showLargeSearch = false }, modifier = Modifier.size(38.dp)) {
                                             Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        TagPill(".* 正则", fg = if (largeSearchRegex) G.onAccent else G.inkMuted, bg = if (largeSearchRegex) G.accent else G.surfaceSubtle, border = if (largeSearchRegex) null else G.border, onClick = { largeSearchRegex = !largeSearchRegex })
-                                        TagPill("Aa", fg = if (largeSearchCase) G.onAccent else G.inkMuted, bg = if (largeSearchCase) G.accent else G.surfaceSubtle, border = if (largeSearchCase) null else G.border, onClick = { largeSearchCase = !largeSearchCase })
+                                        SelectableChip(".* 正则", selected = largeSearchRegex, role = androidx.compose.ui.semantics.Role.Checkbox, onClick = { largeSearchRegex = !largeSearchRegex })
+                                        SelectableChip("Aa", selected = largeSearchCase, role = androidx.compose.ui.semantics.Role.Checkbox, onClick = { largeSearchCase = !largeSearchCase })
                                         Spacer(Modifier.weight(1f))
                                         Text(
                                             if (largeSearchBusy) "流式扫描中…" else if (largeSearchError != null) "搜索失败" else "命中 ${largeSearchHits.size} 处",
@@ -1235,7 +1236,7 @@ fun CodeEditorDialog(
                                                     modifier = Modifier.fillMaxWidth(),
                                                 ) {
                                                     Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        Text("L${hit.lineNumber}", fontFamily = Mono, fontSize = 10.5.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
+                                                        Text("L${hit.lineNumber}", fontFamily = Mono, fontSize = 11.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
                                                         Text(hit.previewLine, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                                     }
                                                 }
@@ -1404,9 +1405,9 @@ fun CodeEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TagPill("Tab", fg = G.accent, bg = G.accentContainer, onClick = { indentSelectedLines(outdent = false) })
-                        TagPill("反缩进", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { indentSelectedLines(outdent = true) })
-                        TagPill("注释", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { toggleLineComment() })
+                        CompactActionButton(text = "Tab", tonal = true, onClick = { indentSelectedLines(outdent = false) })
+                        CompactActionButton(text = "反缩进", onClick = { indentSelectedLines(outdent = true) })
+                        CompactActionButton(text = "注释", onClick = { toggleLineComment() })
                         ACCESSORY_SYMBOLS.forEach { sym ->
                             Surface(
                                 onClick = { insertAtCursor(sym) },
@@ -1491,21 +1492,21 @@ fun CodeEditorDialog(
             text = { Text("${fileRef.name} 有未保存的更改。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TextButton(onClick = {
+                    CompactActionButton(text = "不保存退出", danger = true, onClick = {
                         val action = pendingDiscardAction ?: onDismiss
                         pendingDiscardAction = null
                         confirmDiscard = false
                         scope.launch(Dispatchers.IO) { EditorDraftStore.clearDraft(app, fileRef) }
                         action()
-                    }) { Text("不保存退出", color = G.danger) }
-                    TextButton(onClick = {
+                    })
+                    CompactActionButton(text = "立即保存", primary = true, onClick = {
                         confirmDiscard = false
                         pendingDiscardAction = null
                         if (largeFileMode && editingLargePage) performSaveLargePage() else performSave(force = false)
-                    }) { Text("立即保存", color = G.accent, fontWeight = FontWeight.SemiBold) }
+                    })
                 }
             },
-            dismissButton = { TextButton(onClick = { confirmDiscard = false; pendingDiscardAction = null }) { Text("继续编辑", color = G.inkMuted) } },
+            dismissButton = { CompactActionButton(text = "继续编辑", ghost = true, onClick = { confirmDiscard = false; pendingDiscardAction = null }) },
         )
     }
 
@@ -1534,17 +1535,20 @@ fun CodeEditorDialog(
                 }
             },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = { performSaveAsCopy() }) { Text("另存为副本", color = G.ink) }
-                    TextButton(onClick = {
+                androidx.compose.foundation.layout.FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CompactActionButton(text = "另存为副本", ghost = true, onClick = { performSaveAsCopy() })
+                    CompactActionButton(text = "加载最新", ghost = true, onClick = {
                         field = TextFieldValue(disk); savedText = disk; conflictDiskText = null
                         scope.launch(Dispatchers.IO) { EditorDraftStore.clearDraft(app, fileRef) }
                         app.conversations.notify("已加载磁盘最新内容")
-                    }) { Text("加载最新", color = G.accent) }
-                    TextButton(onClick = { conflictDiskText = null; performSave(force = true) }) { Text("强制覆盖", color = G.danger, fontWeight = FontWeight.SemiBold) }
+                    })
+                    CompactActionButton(text = "强制覆盖", danger = true, onClick = { conflictDiskText = null; performSave(force = true) })
                 }
             },
-            dismissButton = { TextButton(onClick = { conflictDiskText = null }) { Text("取消", color = G.inkMuted) } },
+            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { conflictDiskText = null }) },
         )
     }
 
@@ -1573,7 +1577,7 @@ fun CodeEditorDialog(
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TagPill(sym.kind.uppercase(), fg = G.accent, bg = G.accentContainer)
-                                    Text(sym.label, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(sym.label, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("L${sym.line}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
                                 }
                             }
@@ -1591,7 +1595,7 @@ fun CodeEditorDialog(
             title = "跳转至指定行",
             text = {
                 val maxLine = if (largeFileMode) (largeLineIndex?.totalLines ?: 1) else (field.text.count { it == '\n' } + 1)
-                OutlinedTextField(
+                GaliaisTextField(
                     value = lineInput,
                     onValueChange = { lineInput = it.filter(Char::isDigit) },
                     label = { Text("行号 (1..$maxLine)") },
@@ -1602,12 +1606,12 @@ fun CodeEditorDialog(
                 )
             },
             confirmButton = {
-                TextButton(enabled = lineInput.isNotBlank(), onClick = {
+                CompactActionButton(text = "跳转", primary = true, enabled = lineInput.isNotBlank(), onClick = {
                     lineInput.toIntOrNull()?.let { jumpToLine(it) }
                     showGoToLine = false
-                }) { Text("跳转", color = G.accent, fontWeight = FontWeight.SemiBold) }
+                })
             },
-            dismissButton = { TextButton(onClick = { showGoToLine = false }) { Text("取消", color = G.inkMuted) } },
+            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { showGoToLine = false }) },
         )
     }
 

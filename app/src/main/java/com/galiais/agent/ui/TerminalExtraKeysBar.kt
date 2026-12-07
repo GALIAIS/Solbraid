@@ -54,10 +54,10 @@ import com.galiais.agent.engine.terminal.TerminalKey
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal val TermMuted = Color(0xFF8B949E)
-internal val TermGreen = Color(0xFF4ADE80)
-internal val TermAmber = Color(0xFFFBBF24)
-internal val TermRed = Color(0xFFF87171)
+internal val TermMuted = DarkOverlayTokens.inkSubtle
+internal val TermGreen = DarkOverlayTokens.success
+internal val TermAmber = DarkOverlayTokens.warning
+internal val TermRed = DarkOverlayTokens.danger
 
 /**
  * 自研 PowerShell / Termux 风格双排终端扩展键栏（固定高度零抖动）：
@@ -143,7 +143,7 @@ internal fun TerminalExtraKeysDock(
                         onValueChange = onCommandLineChange,
                         enabled = usable,
                         singleLine = true,
-                        textStyle = TextStyle(color = scheme.fgColor, fontFamily = Mono, fontSize = 12.5.sp),
+                        textStyle = TextStyle(color = scheme.fgColor, fontFamily = Mono, fontSize = 12.sp),
                         cursorBrush = SolidColor(scheme.accentColor),
                         visualTransformation = psHighlightTransform,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -162,7 +162,7 @@ internal fun TerminalExtraKeysDock(
                 ) {
                     Text(
                         "执行",
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = if (usable && commandLine.isNotEmpty()) scheme.bgColor else TermMuted,
                     )

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4,user-scalable=yes" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src blob: data:;" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' blob: data:; child-src 'self' blob: data:;" />
 <title>Solbraid Artifact Studio</title>
 <script>
 (function(){
@@ -117,7 +117,16 @@ body.inline .chart-card { background: transparent; border: 0; padding: 4px 2px; 
 body.dark .err-banner { background: #3b1318; color: #fca5a5; border-color: #7f1d1d; }
 .md-table-wrap { overflow-x: auto; margin: 12px 0; border-radius: 11px; border: 1px solid var(--border); background: var(--paper); }
 .md-doc table { border-collapse: collapse; width: 100%; margin: 0; font-size: 13.5px; }
-.md-doc th, .md-doc td { border-bottom: 1px solid var(--border); padding: 8px 12px; text-align: left; }
+.md-doc th, .md-doc td { border-bottom: 1px solid var(--border); padding: 8px 12px; text-align: left; vertical-align: top; line-height: 1.55; }
+.md-doc td ul, .md-doc td ol { margin: 2px 0 2px 16px; }
+.md-doc td li { margin: 2px 0; }
+.md-doc td p { margin: 0 0 4px; }
+.md-doc td p:last-child { margin-bottom: 0; }
+.md-doc kbd { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84em; background: var(--surface); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; }
+.md-doc mark { background: rgba(245, 158, 11, 0.24); color: inherit; padding: 0 3px; border-radius: 3px; }
+.md-doc details { margin: 10px 0; border: 1px solid var(--border); border-radius: 11px; background: var(--paper); overflow: hidden; }
+.md-doc details > summary { cursor: pointer; padding: 8px 12px; background: var(--surface); font-weight: 600; color: var(--ink); }
+.md-doc details > .md-details-body { padding: 10px 12px; }
 .md-doc tr:last-child td { border-bottom: 0; }
 .md-doc tbody tr:nth-child(even) { background: rgba(128, 138, 158, 0.045); }
 .md-doc th { background: var(--surface); font-weight: 600; color: var(--ink); }

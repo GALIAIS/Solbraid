@@ -7,6 +7,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.galiais.agent.engine.mobile.MobileUseConfig
+import com.galiais.agent.island.DynamicIslandConfig
+import com.galiais.agent.island.ISLAND_MODE_AUTO
+import com.galiais.agent.island.ISLAND_MODES
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +74,14 @@ data class SettingsState(
     val delegationDefaultEffort: String? = null,
     /** 对话交互体验与常规编辑器/渲染设置。 */
     val autoScroll: Boolean = true,
+    /** Claude 式「提问置顶 + 动态底部留白」流式阅读：发消息后提问平滑置顶，回复向下生长零追字。 */
+    val anchorTopStreaming: Boolean = true,
+    /** Android 13+ GPU 渐进磨砂边缘（顶栏与底部输入区边缘动态毛玻璃）。 */
+    val progressiveGlassChrome: Boolean = true,
+    /** Agent 审批 / 异步提问到达时播放极轻提示音（自动遵循系统静音/勿扰模式）。 */
+    val approvalSoundEnabled: Boolean = true,
+    /** 流式输出逐字揭示时叠加极轻线性马达刻度反馈（对标 ChatGPT 触觉开关，默认关闭）。 */
+    val streamingHaptics: Boolean = false,
     val expandThinking: Boolean = false,
     val showTokenUsage: Boolean = true,
     val enterToSend: Boolean = false,
@@ -101,6 +112,8 @@ data class SettingsState(
     val runtimeMode: String? = null,
     val autoStartRuntime: Boolean = true,
     val keepRuntimeOnExit: Boolean = true,
+    /** 停止运行环境后保持轻量化宿主常驻待命（零 Agent / 零唤醒锁），可从通知栏或快捷磁贴随时重新拉起环境。 */
+    val residentStandby: Boolean = false,
     /** Root chroot 自动系统级加固（cgroup 逃逸、oom_score_adj=-500、Doze/Netpolicy/AppOps 白名单）。 */
     val chrootSystemHardening: Boolean = true,
     /** Root chroot 事件驱动低耗能守卫（空闲零唤醒深睡，杀后台熄屏跑任务时按需接管内核 WakeLock 并限时释放）。 */
@@ -129,6 +142,8 @@ data class SettingsState(
     val selfBuild: SelfBuildConfig = SelfBuildConfig(),
     /** 双模式 AI 手机操控（Mobile-Use）配置：chroot/Root 与 PRoot/无障碍统一护栏与后端路由。 */
     val mobileUse: MobileUseConfig = MobileUseConfig(),
+    /** 灵动岛 / Android 16 实时更新 / 厂商实况通知与悬浮降级配置。 */
+    val dynamicIsland: DynamicIslandConfig = DynamicIslandConfig(),
 ) {
     /** 兼容旧调用：明暗模式。 */
     val themeMode: String get() = theme.mode
@@ -620,6 +635,10 @@ class AppSettings(context: Context) {
             delegationDefaultModel = prefs.getString("delegation.defaultModel", null)?.trim()?.takeIf { it.isNotEmpty() },
             delegationDefaultEffort = prefs.getString("delegation.defaultEffort", null)?.trim()?.takeIf { it.isNotEmpty() },
             autoScroll = prefs.getBoolean("chat.autoScroll", true),
+            anchorTopStreaming = prefs.getBoolean("chat.anchorTopStreaming", true),
+            progressiveGlassChrome = prefs.getBoolean("ui.progressiveGlassChrome", true),
+            approvalSoundEnabled = prefs.getBoolean("chat.approvalSoundEnabled", true),
+            streamingHaptics = prefs.getBoolean("chat.streamingHaptics", false),
             expandThinking = prefs.getBoolean("chat.expandThinking", false),
             showTokenUsage = prefs.getBoolean("chat.showTokenUsage", true),
             enterToSend = prefs.getBoolean("chat.enterToSend", false),
@@ -643,6 +662,7 @@ class AppSettings(context: Context) {
             runtimeMode = prefs.getString("runtime.mode", null)?.takeIf { it == RUNTIME_MODE_ROOT || it == RUNTIME_MODE_PROOT },
             autoStartRuntime = prefs.getBoolean("runtime.autoStart", true),
             keepRuntimeOnExit = prefs.getBoolean("runtime.keepOnExit", true),
+            residentStandby = prefs.getBoolean("runtime.residentStandby", false),
             chrootSystemHardening = prefs.getBoolean("runtime.chrootSystemHardening", true),
             chrootPowerGuard = prefs.getBoolean("runtime.chrootPowerGuard", true),
             chrootDisablePhantomKiller = prefs.getBoolean("runtime.chrootDisablePhantomKiller", false),
@@ -668,6 +688,17 @@ class AppSettings(context: Context) {
             mobileUse = prefs.getString(MOBILE_USE_CONFIG_KEY, null).let { raw ->
                 memoizedParse(MOBILE_USE_CONFIG_KEY, raw) { MobileUseConfig.fromJson(raw) }
             },
+            dynamicIsland = DynamicIslandConfig(
+                enabled = prefs.getBoolean("island.enabled", true),
+                mode = prefs.getString("island.mode", ISLAND_MODE_AUTO)?.takeIf { it in ISLAND_MODES } ?: ISLAND_MODE_AUTO,
+                overlayFallback = prefs.getBoolean("island.overlayFallback", false),
+                showInForeground = prefs.getBoolean("island.showInForeground", false),
+                showAgentProgress = prefs.getBoolean("island.showAgentProgress", true),
+                showApprovalsAndQuestions = prefs.getBoolean("island.showApprovalsAndQuestions", true),
+                showCompletionToast = prefs.getBoolean("island.showCompletionToast", true),
+                overlayOffsetYDp = prefs.getInt("island.overlayOffsetYDp", 6).coerceIn(0, 96),
+                bubblesEnabled = prefs.getBoolean("island.bubblesEnabled", false),
+            ),
         )
     }
 
@@ -684,6 +715,22 @@ class AppSettings(context: Context) {
     fun setMobileUseConfig(config: MobileUseConfig) {
         val validated = config.validated()
         edit { putString(MOBILE_USE_CONFIG_KEY, validated.toJson().toString()) }
+    }
+
+    fun updateDynamicIsland(transform: (DynamicIslandConfig) -> DynamicIslandConfig) {
+        val next = transform(stateFlow.value.dynamicIsland).normalized()
+        if (next == stateFlow.value.dynamicIsland) return
+        edit {
+            putBoolean("island.enabled", next.enabled)
+            putString("island.mode", next.mode)
+            putBoolean("island.overlayFallback", next.overlayFallback)
+            putBoolean("island.showInForeground", next.showInForeground)
+            putBoolean("island.showAgentProgress", next.showAgentProgress)
+            putBoolean("island.showApprovalsAndQuestions", next.showApprovalsAndQuestions)
+            putBoolean("island.showCompletionToast", next.showCompletionToast)
+            putInt("island.overlayOffsetYDp", next.overlayOffsetYDp)
+            putBoolean("island.bubblesEnabled", next.bubblesEnabled)
+        }
     }
 
     private fun loadRoleRoutes(validProviderIds: Set<String>): Map<String, RoleRouteConfig> {
@@ -855,6 +902,10 @@ class AppSettings(context: Context) {
     }
     fun resetDelegationDefaults() = setDelegationDefaults(null, null, null, null)
     fun setAutoScroll(value: Boolean) = edit { putBoolean("chat.autoScroll", value) }
+    fun setAnchorTopStreaming(value: Boolean) = edit { putBoolean("chat.anchorTopStreaming", value) }
+    fun setProgressiveGlassChrome(value: Boolean) = edit { putBoolean("ui.progressiveGlassChrome", value) }
+    fun setApprovalSoundEnabled(value: Boolean) = edit { putBoolean("chat.approvalSoundEnabled", value) }
+    fun setStreamingHaptics(value: Boolean) = edit { putBoolean("chat.streamingHaptics", value) }
     fun setExpandThinking(value: Boolean) = edit { putBoolean("chat.expandThinking", value) }
     fun setShowTokenUsage(value: Boolean) = edit { putBoolean("chat.showTokenUsage", value) }
     fun setEnterToSend(value: Boolean) = edit { putBoolean("chat.enterToSend", value) }
@@ -916,6 +967,10 @@ class AppSettings(context: Context) {
             "general.fileEditorWordWrap",
             "general.editorTabSize",
             "chat.autoScroll",
+            "chat.anchorTopStreaming",
+            "ui.progressiveGlassChrome",
+            "chat.approvalSoundEnabled",
+            "chat.streamingHaptics",
             "chat.expandThinking",
             "chat.showTokenUsage",
             "chat.enterToSend",
@@ -945,6 +1000,7 @@ class AppSettings(context: Context) {
     }
     fun setAutoStartRuntime(value: Boolean) = edit { putBoolean("runtime.autoStart", value) }
     fun setKeepRuntimeOnExit(value: Boolean) = edit { putBoolean("runtime.keepOnExit", value) }
+    fun setResidentStandby(value: Boolean) = edit { putBoolean("runtime.residentStandby", value) }
     fun setChrootSystemHardening(value: Boolean) = edit { putBoolean("runtime.chrootSystemHardening", value) }
     fun setChrootPowerGuard(value: Boolean) = edit { putBoolean("runtime.chrootPowerGuard", value) }
     fun setChrootDisablePhantomKiller(value: Boolean) = edit { putBoolean("runtime.chrootDisablePhantomKiller", value) }

@@ -26,7 +26,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -109,70 +108,37 @@ fun ApprovalCardContainer(
         "hazard_header" -> g.borderStrong
         else -> g.border
     }
-    val shadow = if (LocalFlatCardContext.current) {
-        0.dp
-    } else when (style) {
-        "soft_halo" -> if (g.dark) 2.dp else 4.dp
-        else -> if (d.cardStyle == "elevated" && !g.dark) 2.dp else 0.dp
-    }
-
-    val haloMod = (if (style == "soft_halo") {
-        modifier
-            .fillMaxWidth()
-            .border(3.dp, g.warning.copy(alpha = 0.16f), RoundedCornerShape(d.cardRadius + 3.dp))
-            .padding(2.dp)
-    } else modifier.fillMaxWidth()).let { base ->
-        if (shadow > 0.dp) {
-            base.shadow(
-                elevation = shadow,
-                shape = shape,
-                clip = false,
-                ambientColor = softShadowAmbient(g),
-                spotColor = softShadowSpot(g),
-            )
-        } else base
-    }
-
     Surface(
-        modifier = haloMod,
+        modifier = modifier.fillMaxWidth(),
         shape = shape,
         color = bg,
-        border = BorderStroke(if (style == "hazard_header") 1.25.dp else 0.75.dp, borderColor),
+        border = BorderStroke(
+            when (style) {
+                "hazard_header", "soft_halo" -> 1.1.dp
+                else -> 0.8.dp
+            },
+            borderColor,
+        ),
         shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
     ) {
         val innerDrawMod = when (style) {
             "top_glow" -> Modifier.drawBehind {
-                val glowRadius = size.width.coerceAtLeast(1f) * 0.72f
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(g.warning.copy(alpha = if (g.dark) 0.15f else 0.11f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, 0f),
-                        radius = glowRadius,
-                    ),
-                )
-                val inset = size.width * 0.14f
+                val inset = 16.dp.toPx().coerceAtMost(size.width * 0.18f)
                 drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, g.warning, Color.Transparent),
-                        startX = inset,
-                        endX = size.width - inset,
-                    ),
+                    color = g.warning,
                     start = Offset(inset, 1.dp.toPx()),
                     end = Offset(size.width - inset, 1.dp.toPx()),
                     strokeWidth = 2.dp.toPx(),
                 )
             }
             "accent_rail" -> Modifier.drawBehind {
-                val railW = 3.2.dp.toPx()
+                val railW = 3.dp.toPx()
                 val insetX = 9.dp.toPx()
                 val insetY = 12.dp.toPx()
                 val railH = (size.height - insetY * 2f).coerceAtLeast(12.dp.toPx())
                 drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(g.warning, g.warning.copy(alpha = 0.45f)),
-                        startY = insetY,
-                        endY = insetY + railH,
-                    ),
+                    color = g.warning,
                     topLeft = Offset(insetX, insetY),
                     size = Size(railW, railH),
                     cornerRadius = CornerRadius(railW, railW),
@@ -233,9 +199,9 @@ fun ApprovalCardContainer(
                         Box(
                             modifier = Modifier
                                 .size(24.dp)
-                                .clip(RoundedCornerShape(7.dp))
+                                .clip(D.shape(7.dp))
                                 .background(g.warningTint)
-                                .border(1.dp, g.warning.copy(alpha = 0.30f), RoundedCornerShape(7.dp)),
+                                .border(1.dp, g.warning.copy(alpha = 0.30f), D.shape(7.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -281,6 +247,7 @@ fun DockedApprovalPanel(
     modifier: Modifier = Modifier,
 ) {
     if (requests.isEmpty()) return
+    val haptics = rememberSolbraidHaptics()
     var activeRequestId by remember { mutableStateOf<Any?>(null) }
     val safeIndex = requests.indexOfFirst { it.requestId == activeRequestId }.takeIf { it >= 0 } ?: 0
     val active = requests[safeIndex]
@@ -299,16 +266,21 @@ fun DockedApprovalPanel(
                 compactMode = isCompactHeight,
                 queuePosition = if (requests.size > 1) "${safeIndex + 1}/${requests.size}" else null,
                 onPrevQueue = if (requests.size > 1) ({
+                    haptics.segmentTick()
                     val prev = (safeIndex - 1 + requests.size) % requests.size
                     activeRequestId = requests[prev].requestId
                 }) else null,
                 onNextQueue = if (requests.size > 1) ({
+                    haptics.segmentTick()
                     val next = (safeIndex + 1) % requests.size
                     activeRequestId = requests[next].requestId
                 }) else null,
                 onOpenArtifact = onOpenArtifact,
                 onConfigureDelegation = onConfigureDelegation,
-                onDecision = { onDecision(active, it) },
+                onDecision = { dec ->
+                    if (dec is Decision.Deny) haptics.reject() else haptics.confirm()
+                    onDecision(active, dec)
+                },
             )
         }
     }
@@ -424,7 +396,7 @@ fun RequestCard(
                 }
                 is PendingRequest.FileApproval -> {
                     request.grantRoot?.takeIf { it.isNotBlank() }?.let {
-                        Text("目录授权：$it", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted)
+                        Text("目录授权：$it", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                     }
                     request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
                     if (request.changes.isEmpty()) Text("引擎未提供文件改动预览", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
@@ -433,7 +405,7 @@ fun RequestCard(
                 is PendingRequest.ToolApproval -> {
                     request.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.ink) }
                     request.blockedPath?.takeIf { it.isNotBlank() }?.let {
-                        Text("涉及路径：$it", fontFamily = Mono, fontSize = 11.5.sp, color = G.warning)
+                        Text("涉及路径：$it", fontFamily = Mono, fontSize = 12.sp, color = G.warning)
                     }
                     request.reason?.takeIf { it.isNotBlank() && it != request.description }?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
@@ -447,7 +419,7 @@ fun RequestCard(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = D.shape(10.dp),
                                 color = G.surfaceSubtle,
-                                border = BorderStroke(0.75.dp, G.border),
+                                border = BorderStroke(D.borderWidth, G.border),
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Markdown(request.planMarkdown, compact = true, onOpenArtifact = onOpenArtifact)
@@ -462,7 +434,7 @@ fun RequestCard(
                                                 content = request.planMarkdown,
                                             )
                                         }
-                                        TagPill("全屏查看方案", fg = G.accent, bg = G.accentContainer, onClick = { onOpenArtifact(planArt) })
+                                        CompactActionButton(text = "全屏查看方案", tonal = true, onClick = { onOpenArtifact(planArt) })
                                     }
                                 }
                             }
@@ -495,7 +467,7 @@ fun RequestCard(
                                 .clickable { runCatching { uriHandler.openUri(u) } },
                             shape = D.shape(10.dp),
                             color = G.accentContainer.copy(alpha = if (G.dark) 0.28f else 0.55f),
-                            border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.45f)),
+                            border = BorderStroke(D.borderWidth, G.accent.copy(alpha = 0.45f)),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
@@ -550,7 +522,7 @@ fun RequestCard(
         if (request is PendingRequest.UserInput || hasSchemaForm) return@ApprovalCardContainer
 
         if (denying) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = reason,
                 onValueChange = { reason = it.take(500) },
                 label = { Text("告诉 Agent 原因或改用其他做法（选填）") },
@@ -752,7 +724,7 @@ private fun DecisionButtonsRow(
                 Row(Modifier.fillMaxWidth().selectable(selected == index, role = Role.RadioButton, onClick = { selected = index })
                     .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RadioButton(selected = selected == index, onClick = null)
+                    GaliaisRadio(selected = selected == index)
                     Text(option.label, style = MaterialTheme.typography.bodyMedium, color = G.ink)
                 }
                 if (selected == index) SelectionContainer {
@@ -908,7 +880,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
                 }
             }
             if (question.options.isEmpty() || question.allowOther) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = customText[question.id] ?: "",
                     enabled = enabled,
                     onValueChange = { v ->
@@ -1183,7 +1155,7 @@ fun JsonSchemaForm(
                     }
                 }
                 "string_array" -> {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = textValues[field.name] ?: field.defaultMultiValues.joinToString("\n"),
                         onValueChange = { textValues[field.name] = it },
                         label = { Text(field.title + if (field.required) " *（每行或逗号分隔）" else "（每行或逗号分隔）") },
@@ -1199,7 +1171,7 @@ fun JsonSchemaForm(
                         field.name.contains("secret", ignoreCase = true) ||
                         field.name.contains("token", ignoreCase = true) ||
                         field.name.contains("password", ignoreCase = true)
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = textValues[field.name] ?: "",
                         onValueChange = { textValues[field.name] = it },
                         label = { Text(field.title + if (field.required) " *" else "") },

@@ -55,6 +55,7 @@ data class CreateOptions(
     /** 子代理已解析完整配置：null 也应保留，不能再次回落到全局模型选项。 */
     val inheritConfiguration: Boolean = false,
     val parent: ConversationKey? = null,
+    val parentKind: ConversationParentKind? = null,
     /** 子会话不再注册委派工具，避免两个引擎互相递归委派。 */
     val allowDelegation: Boolean = true,
 )
@@ -92,6 +93,8 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     internal val messageImages = MessageImageStore(java.io.File(runtime.app.filesDir, "conversation-images"))
     private val executionPlans = ExecutionPlanStore(java.io.File(runtime.app.filesDir, "execution-plans"))
     private val executionPlanWrites = kotlinx.coroutines.sync.Mutex()
+    internal val snapshotCache = ConversationSnapshotCache(java.io.File(runtime.app.filesDir, "conversation-snapshots"))
+    private val snapshotSaveJobs = mutableMapOf<ConversationKey, Job>()
 
     internal suspend fun retainSentImages(key: ConversationKey, id: String, text: String, attachments: List<ImageAttachment>): TimelineItem.UserMessage =
         withContext(Dispatchers.IO) {
@@ -112,6 +115,34 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     private val loadingJobs = mutableMapOf<ConversationKey, Job>()
     private val loadedOrder = LinkedHashSet<ConversationKey>()
     @Volatile private var activeConversationKey: ConversationKey? = null
+    @Volatile private var externalApprovalNotificationHandler: (() -> Boolean)? = null
+    @Volatile private var activeConversationObserver: ((ConversationKey?) -> Unit)? = null
+    private val pendingOpenConversationFlow = MutableStateFlow<ConversationKey?>(null)
+    /** 从灵动岛或系统通知深链点击打开指定会话时触发的一次性导航请求。 */
+    val pendingOpenConversation: StateFlow<ConversationKey?> = pendingOpenConversationFlow.asStateFlow()
+
+    /**
+     * 由 DynamicIslandCoordinator 在初始化完成后反向挂载回调，严格保持
+     * `ConversationRepository -> (无反向依赖)` 与 `DynamicIslandCoordinator -> ConversationRepository` 的单向 DAG，
+     * 彻底杜绝冷启动时 `conversations <-> dynamicIsland` 惰性重入导致的双仓库僵尸实例。
+     */
+    internal fun attachDynamicIslandHooks(
+        handlesApprovalNotifications: () -> Boolean,
+        onActiveConversationChanged: (ConversationKey?) -> Unit,
+    ) {
+        externalApprovalNotificationHandler = handlesApprovalNotifications
+        activeConversationObserver = onActiveConversationChanged
+        onActiveConversationChanged(activeConversationKey)
+        syncApprovalNotification(requestsFlow.value)
+    }
+
+    fun requestOpenConversation(key: ConversationKey) {
+        pendingOpenConversationFlow.value = key
+    }
+
+    fun consumePendingOpenConversation(key: ConversationKey) {
+        if (pendingOpenConversationFlow.value == key) pendingOpenConversationFlow.value = null
+    }
 
     private fun refreshAnyAgentRunning() {
         anyAgentRunningFlow.value =
@@ -131,10 +162,14 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         activeConversationKey = key
         loadedOrder.remove(key)
         loadedOrder.add(key)
+        activeConversationObserver?.invoke(key)
     }
 
     fun clearActiveConversation(key: ConversationKey) {
-        if (activeConversationKey == key) activeConversationKey = null
+        if (activeConversationKey == key) {
+            activeConversationKey = null
+            activeConversationObserver?.invoke(null)
+        }
     }
 
     private fun recordLoadedAndEvictIfNeeded(key: ConversationKey) {
@@ -328,6 +363,12 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     private fun syncApprovalNotification(list: List<PendingRequest>) {
         val ctx = runtime.app
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        // 当灵动岛开启并接管审批/提问提醒时，避免同时弹出重复的旧版审批通知（通过已注入的回调查询，绝不反向触达 Application lazy）。
+        val handledByIsland = externalApprovalNotificationHandler?.invoke() == true
+        if (handledByIsland) {
+            nm.cancel(VmRuntimeService.APPROVAL_NOTIFICATION)
+            return
+        }
         val first = list.firstOrNull()
         if (first == null) {
             nm.cancel(VmRuntimeService.APPROVAL_NOTIFICATION)
@@ -391,7 +432,9 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     private fun mergeListedSummary(listed: ConversationSummary, previous: ConversationState?, current: ConversationState?): ConversationState {
         if (current == null) return initialState(listed).copy(running = listed.running)
         val title = if (current.summary.title != previous?.summary?.title) current.summary.title else listed.title
-        return current.copy(summary = listed.copy(title = title, parent = listed.parent ?: current.summary.parent))
+        val resolvedParent = listed.parent ?: current.summary.parent
+        val resolvedParentKind = if (resolvedParent == null) null else current.summary.parentKind ?: listed.parentKind
+        return current.copy(summary = listed.copy(title = title, parent = resolvedParent, parentKind = resolvedParentKind))
     }
 
     /** 重新拉取内置与已安装外部 Agent 的会话列表；已打开会话的时间线保留。 */
@@ -591,12 +634,31 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         val summaryChanged = existing.summary != next.summary || existing.running != next.running || !current.containsKey(key)
         publishConversations(current + (key to next), syncSummaryList = summaryChanged)
         if (next.loaded && !existing.loaded) recordLoadedAndEvictIfNeeded(key)
+        // 指纹防抖持久化：仅在空闲且有已加载消息时异步分块落盘，支撑下次切换 <10ms 零白屏秒开
+        if (next.loaded && !next.running && next.items.isNotEmpty() &&
+            (next.items !== existing.items || existing.running || !existing.loaded)
+        ) {
+            scheduleSnapshotSave(key, next)
+        }
+    }
+
+    private fun scheduleSnapshotSave(key: ConversationKey, snapshotState: ConversationState) {
+        snapshotSaveJobs.remove(key)?.cancel()
+        snapshotSaveJobs[key] = scope.launch {
+            delay(350L)
+            val latest = state(key) ?: snapshotState
+            if (!latest.loaded || latest.running || latest.items.isEmpty()) return@launch
+            withContext(Dispatchers.IO) {
+                runCatching { snapshotCache.save(key, latest) }
+            }
+        }
     }
 
     fun remove(key: ConversationKey) {
         pendingDeltas.remove(key)
         lastFlushAtMs.remove(key)
         loadingJobs.remove(key)?.cancel()
+        snapshotSaveJobs.remove(key)?.cancel()
         loadedOrder.remove(key)
         delegation.clearSession(key)
         publishConversations(conversationsFlow.value - key)
@@ -814,6 +876,22 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         val job = launchOperation("打开会话失败") {
             if (current?.loadingEarlier == true || current?.historyError != null) {
                 update(key) { it.copy(loadingEarlier = false, historyError = null) }
+            }
+            // 秒开快照预水合：在远端/运行时加载完成前先用本地分块快照秒出首屏，零空白等待
+            if (!reload && state(key)?.items.isNullOrEmpty() && state(key)?.loaded != true) {
+                val snap = withContext(Dispatchers.IO) { snapshotCache.load(key) }
+                if (snap != null && snap.items.isNotEmpty()) {
+                    val curNow = state(key)
+                    if (curNow == null || (curNow.items.isEmpty() && !curNow.loaded)) {
+                        val hydrated = withContext(Dispatchers.IO) {
+                            snap.items.map { restoreMessageMetadata(key, it) }
+                        }
+                        update(key, restoringHistory = true) { st ->
+                            if (st.items.isNotEmpty() || st.loaded) st
+                            else st.copy(items = hydrated, model = st.model ?: snap.model)
+                        }
+                    }
+                }
             }
             try {
                 withEngineOperation(key.engine.id) { adapter(key.engine).load(key) }
@@ -1705,6 +1783,8 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             delegation.cancelConversation(key)
             adapter(key.engine).delete(key)
             executionPlanWrites.withLock { withContext(Dispatchers.IO) { executionPlans.delete(key) } }
+            snapshotSaveJobs.remove(key)?.cancel()
+            withContext(Dispatchers.IO) { snapshotCache.delete(key) }
             settings.removeConversationOptions(key)
             arenaGroupsFlow.value = arenaGroupsFlow.value
                 .mapValues { (_, list) -> list.filterNot { it == key } }

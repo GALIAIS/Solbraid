@@ -19,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -148,8 +147,8 @@ fun AttentionInboxStrip(
                             if (ticket.stage == TicketStage.AWAITING_REVIEW && (ticket.addedLines > 0 || ticket.removedLines > 0)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("${ticket.filesChanged.size} 文件", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                                    Text("+${ticket.addedLines}", fontFamily = Mono, fontSize = 10.5.sp, color = G.success)
-                                    Text("-${ticket.removedLines}", fontFamily = Mono, fontSize = 10.5.sp, color = G.danger)
+                                    Text("+${ticket.addedLines}", fontFamily = Mono, fontSize = 11.sp, color = G.success)
+                                    Text("-${ticket.removedLines}", fontFamily = Mono, fontSize = 11.sp, color = G.danger)
                                 }
                             }
                             if (!ticket.error.isNullOrBlank()) {
@@ -159,7 +158,7 @@ fun AttentionInboxStrip(
                         }
                         if (ticket.stage == TicketStage.AWAITING_REVIEW) {
                             if (ticket.diffText.isNotBlank()) {
-                                TagPill("Diff", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { diffTicket = ticket })
+                                CompactActionButton(text = "Diff", onClick = { diffTicket = ticket })
                             }
                             TagPill(
                                 if (ticket.id in busyTickets) "处理中…" else "合并",
@@ -305,7 +304,7 @@ fun SuperAgentBoardSheet(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("工单 #${idx + 1}", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 if (draftList.size > 1) {
-                                    TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = { draftList.removeAt(idx) })
+                                    CompactActionButton(text = "移除", danger = true, onClick = { draftList.removeAt(idx) })
                                 }
                             }
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -322,7 +321,7 @@ fun SuperAgentBoardSheet(
                                     )
                                 }
                             }
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = spec.title,
                                 onValueChange = { draftList[idx] = spec.copy(title = it) },
                                 label = { Text("工单标题（可选）") },
@@ -331,7 +330,7 @@ fun SuperAgentBoardSheet(
                                 colors = galiaisTextFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = spec.task,
                                 onValueChange = { draftList[idx] = spec.copy(task = it) },
                                 label = { Text("任务目标、修改范围与验收要求") },
@@ -407,19 +406,19 @@ fun SuperAgentBoardSheet(
                                 if (t.filesChanged.isNotEmpty() || t.addedLines > 0 || t.removedLines > 0) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text("已改 ${t.filesChanged.size} 文件", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                                        Text("+${t.addedLines}", fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.success)
-                                        Text("-${t.removedLines}", fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.danger)
+                                        Text("+${t.addedLines}", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.success)
+                                        Text("-${t.removedLines}", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.danger)
                                     }
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     t.childConversation?.let { child ->
-                                        TagPill("打开会话", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                                        CompactActionButton(text = "打开会话", onClick = {
                                             onDismiss()
                                             onOpenConversation(child)
                                         })
                                     }
                                     if (t.stage == TicketStage.AWAITING_REVIEW || t.diffText.isNotBlank()) {
-                                        TagPill("查看变更", fg = G.accent, bg = G.accentContainer, onClick = {
+                                        CompactActionButton(text = "查看变更", tonal = true, onClick = {
                                             scope.launch {
                                                 val refreshed = app.superAgent.refreshTicketDiff(t.id) ?: t
                                                 diffTicket = refreshed
@@ -582,7 +581,7 @@ fun SuperAgentSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostStat
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = modelDraft,
                             onValueChange = { modelDraft = it.trim() },
                             label = { Text("指定模型 ID（留空遵循该引擎默认）") },

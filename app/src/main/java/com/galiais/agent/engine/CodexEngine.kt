@@ -71,13 +71,26 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     private fun key(threadId: String) = ConversationKey(EngineKind.CODEX, threadId)
     private suspend fun call(method: String, params: JSONObject? = null) = runtime.requestObject(kind, method, params)
 
-    private fun summary(thread: JSONObject, parent: ConversationKey? = null): ConversationSummary {
+    private fun summary(
+        thread: JSONObject,
+        parent: ConversationKey? = null,
+        parentKind: ConversationParentKind? = null,
+    ): ConversationSummary {
         val preview = thread.optString("preview")
         val title = displayThreadTitle(thread.str("name"), preview)
+        val nativeParent = thread.str("parentThreadId")?.let(::key)
+        val resolvedParent = nativeParent ?: parent
+        val resolvedParentKind = when {
+            resolvedParent == null -> null
+            parentKind != null -> parentKind
+            nativeParent != null -> ConversationParentKind.FORK
+            else -> null
+        }
         return ConversationSummary(key(thread.getString("id")), title, preview, thread.str("cwd"),
             normalizeTime(thread.optLong("updatedAt", thread.optLong("createdAt"))),
             running = thread.obj("status")?.optString("type") == "active",
-            parent = thread.str("parentThreadId")?.let(::key) ?: parent)
+            parent = resolvedParent,
+            parentKind = resolvedParentKind)
     }
 
     private val gatewayWire = "solbraid"
@@ -234,11 +247,26 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         val providerId = id
         if (providerId != null) threadProviderIds[key.id] = providerId else threadProviderIds.remove(key.id)
         repo.update(key) { state ->
-            state.copy(providerId = providerId,
-                model = if (state.model == current?.model) binding?.model ?: resumed.str("model") ?: state.model else state.model,
-                effort = if (saved == null && state.effort == current?.effort) resumed.str("reasoningEffort") else state.effort,
-                serviceTier = if (saved == null) resumed.str("serviceTier") else state.serviceTier,
-                collaborationMode = state.collaborationMode ?: resumed.obj("collaborationMode")?.str("mode"))
+            // 保护已持久化的父子关系与选项，防止 attach 在任何竞态下回写空字段抹掉 parent/effort/approvalPolicy。
+            val base = if (saved != null) {
+                val savedParent = saved.parent?.takeUnless { it == state.summary.key }
+                val mergedParent = state.summary.parent ?: savedParent
+                val mergedParentKind = if (mergedParent == null) null else state.summary.parentKind ?: saved.parentKind
+                state.copy(
+                    summary = state.summary.copy(parent = mergedParent, parentKind = mergedParentKind),
+                    effort = state.effort ?: saved.effort,
+                    approvalPolicy = state.approvalPolicy ?: saved.approvalPolicy,
+                    approvalsReviewer = state.approvalsReviewer ?: saved.approvalsReviewer,
+                    reasoningSummary = state.reasoningSummary ?: saved.reasoningSummary,
+                    serviceTier = state.serviceTier ?: saved.serviceTier,
+                    webSearch = state.webSearch ?: saved.webSearch,
+                )
+            } else state
+            base.copy(providerId = providerId,
+                model = if (base.model == current?.model) binding?.model ?: resumed.str("model") ?: base.model else base.model,
+                effort = if (saved == null && base.effort == current?.effort) resumed.str("reasoningEffort") else base.effort,
+                serviceTier = if (saved == null) resumed.str("serviceTier") else base.serviceTier,
+                collaborationMode = base.collaborationMode ?: resumed.obj("collaborationMode")?.str("mode"))
         }
         repo.persistOptions(key)
         return resumed.getJSONObject("thread")
@@ -292,7 +320,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         if (providerId != null) threadProviderIds[key.id] = providerId else threadProviderIds.remove(key.id)
         repo.update(key, restoringHistory = true) { state ->
             val turnChanged = state.activeTurnId != before?.activeTurnId || state.running != (before?.running == true)
-            val loadedSummary = summary(thread, state.summary.parent)
+            val loadedSummary = summary(thread, state.summary.parent, state.summary.parentKind)
             state.copy(summary = if (before?.summary?.title == state.summary.title) loadedSummary else loadedSummary.copy(title = state.summary.title),
                 items = state.mergeHistoryItems(before, page.items), loaded = true, historyCursor = page.nextCursor,
                 running = if (turnChanged) state.running else page.activeTurnId != null,
@@ -464,7 +492,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         newEmptyThreads += key.id
         if (provider != null) threadProviderIds[key.id] = provider.id else threadProviderIds.remove(key.id)
         repo.update(key) { state ->
-            state.copy(summary = summary(thread, options.parent ?: state.summary.parent).copy(title = state.summary.title.takeUnless { it == "新会话" } ?: "新会话"),
+            state.copy(summary = summary(thread, options.parent ?: state.summary.parent, options.parentKind ?: state.summary.parentKind).copy(title = state.summary.title.takeUnless { it == "新会话" } ?: "新会话"),
                 loaded = true, providerId = provider?.id, model = binding?.model ?: started.str("model") ?: resolvedModel,
                 effort = effort,
                 approvalPolicy = approvalPolicy,
@@ -719,7 +747,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
     suspend fun revertBeforeTurn(key: ConversationKey, beforeTurnId: String): ConversationSummary {
         attach(key)
         val result = call("thread/revert", jsonOf("threadId" to key.id, "beforeTurnId" to beforeTurnId))
-        return summary(result.getJSONObject("thread"), repo.state(key)?.summary?.parent)
+        return summary(result.getJSONObject("thread"), repo.state(key)?.summary?.parent, repo.state(key)?.summary?.parentKind)
     }
 
     suspend fun archive(key: ConversationKey) {
@@ -876,7 +904,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         val providerId = binding?.providerId
         repo.update(newKey) { state ->
             state.copy(
-                summary = summary(thread, key),
+                summary = summary(thread, key, ConversationParentKind.FORK),
                 loaded = false,
                 providerId = providerId,
                 model = binding?.model ?: forked.str("model") ?: current.model,
@@ -889,6 +917,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 webSearch = current.webSearch,
             )
         }
+        repo.persistOptions(newKey)
         return newKey
     }
 
@@ -1331,7 +1360,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
         attached += next.id
         if (knownEmpty) newEmptyThreads += next.id
         repo.update(next) {
-            current.copy(summary = summary(thread, current.summary.parent).copy(title = title ?: current.summary.title, cwd = cwd),
+            current.copy(summary = summary(thread, current.summary.parent, current.summary.parentKind).copy(title = title ?: current.summary.title, cwd = cwd),
                 loaded = knownEmpty, historyCursor = null, historyError = null,
                 loadingEarlier = false, providerId = providerId, model = newRoute?.model ?: result.str("model") ?: nextModel,
                 effort = null, serviceTier = null, tokenUsage = current.tokenUsage?.copy(contextWindow = window))
@@ -1579,7 +1608,7 @@ class CodexEngine(private val repo: ConversationRepository) : EngineAdapter {
                 if (startedProvider != null) threadProviderIds[tid] = startedProvider else threadProviderIds.remove(tid)
                 repo.update(key) {
                     it.copy(
-                        summary = summary(thread, it.summary.parent).let { s -> if (it.summary.title != "新会话" && thread.str("name") == null) s.copy(title = it.summary.title) else s },
+                        summary = summary(thread, it.summary.parent, it.summary.parentKind).let { s -> if (it.summary.title != "新会话" && thread.str("name") == null) s.copy(title = it.summary.title) else s },
                         providerId = startedProvider,
                     )
                 }

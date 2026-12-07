@@ -18,9 +18,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,7 +59,7 @@ fun SshKeyPassphraseDialog(app: GaliaisApplication, name: String, onDismiss: () 
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("口令加密保存在本机，用于 SSH、SFTP 和隧道认证。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                OutlinedTextField(
+                GaliaisTextField(
                     value = value,
                     onValueChange = { value = it },
                     enabled = !busy,
@@ -76,8 +74,8 @@ fun SshKeyPassphraseDialog(app: GaliaisApplication, name: String, onDismiss: () 
                 error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
             }
         },
-        confirmButton = { TextButton(onClick = { save(value) }, enabled = !busy && value.isNotEmpty()) { Text(if (busy) "正在校验" else "保存", color = G.accent, fontWeight = FontWeight.SemiBold) } },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消", color = G.inkMuted) } },
+        confirmButton = { CompactActionButton(text = if (busy) "正在校验" else "保存", primary = true, onClick = { save(value) }, enabled = !busy && value.isNotEmpty()) },
+        dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = onDismiss, enabled = !busy) },
     )
 }
 
@@ -201,14 +199,14 @@ fun SshQuickExecSheet(
                     "GPU" to "nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv",
                     "进程 Top" to "ps aux --sort=-%mem | head -n 15",
                 ).forEach { (label, cmd) ->
-                    TagPill(label, fg = G.accent, bg = G.accentContainer, onClick = { execute(cmd) })
+                    CompactActionButton(text = label, tonal = true, onClick = { execute(cmd) })
                 }
             }
             androidx.compose.foundation.layout.Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = command,
                     onValueChange = { command = it },
                     label = { Text("远端 Shell 命令") },
@@ -238,7 +236,7 @@ fun SshQuickExecSheet(
                     ) {
                         Text("$ $lastCommand", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.codeInk, modifier = Modifier.weight(1f), maxLines = 1)
                         TagPill("exit ${res.exitCode} · ${res.durationMs}ms", fg = if (res.exitCode == 0) G.success else G.danger, bg = if (res.exitCode == 0) G.successTint else G.dangerTint)
-                        TagPill("复制", fg = G.accent, bg = G.accentContainer, onClick = {
+                        CompactActionButton(text = "复制", tonal = true, onClick = {
                             scope.launch {
                                 clipboard.setClipEntry(android.content.ClipData.newPlainText("ssh-exec", output).toClipEntry())
                                 app.conversations.notify("已复制远端输出")

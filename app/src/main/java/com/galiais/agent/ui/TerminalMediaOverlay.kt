@@ -193,14 +193,14 @@ internal fun TerminalVideoPlayerOverlay(
     val playerBody: @Composable (Modifier) -> Unit = { boxMod ->
         Column(
             modifier = boxMod
-                .background(Color(0xFF0A0D14)),
+                .background(DarkOverlayTokens.backdrop),
         ) {
             // 顶部紧凑控制栏（支持 PiP 拖拽）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(34.dp)
-                    .background(Color(0xFF121722))
+                    .height(38.dp)
+                    .background(DarkOverlayTokens.chrome)
                     .let { m ->
                         if (!fullscreen) {
                             m.pointerInput(Unit) {
@@ -222,21 +222,21 @@ internal fun TerminalVideoPlayerOverlay(
                     fontFamily = Mono,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFE6EDF3),
+                    color = DarkOverlayTokens.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = { fullscreen = !fullscreen }, modifier = Modifier.size(26.dp)) {
+                IconButton(onClick = { fullscreen = !fullscreen }, modifier = Modifier.size(36.dp)) {
                     Icon(
                         if (fullscreen) GaliaisIcons.Minimize else GaliaisIcons.Maximize,
                         contentDescription = if (fullscreen) "切为悬浮窗" else "全屏播放",
-                        tint = Color(0xFFB1BAC4),
-                        modifier = Modifier.size(14.dp),
+                        tint = DarkOverlayTokens.inkMuted,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
-                    Icon(GaliaisIcons.Close, contentDescription = "关闭视频", tint = Color(0xFFB1BAC4), modifier = Modifier.size(14.dp))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    Icon(GaliaisIcons.Close, contentDescription = "关闭视频", tint = DarkOverlayTokens.inkMuted, modifier = Modifier.size(16.dp))
                 }
             }
 
@@ -250,7 +250,7 @@ internal fun TerminalVideoPlayerOverlay(
             ) {
                 val uri = resolvedUri
                 if (errorMsg != null) {
-                    Text(errorMsg!!, color = TermRed, fontSize = 11.5.sp, modifier = Modifier.padding(12.dp))
+                    Text(errorMsg!!, color = TermRed, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
                 } else if (uri != null) {
                     AndroidView(
                         factory = { ctx ->
@@ -284,7 +284,7 @@ internal fun TerminalVideoPlayerOverlay(
                     )
                 }
                 if (loading && errorMsg == null) {
-                    Text("正在缓冲视频…", fontFamily = Mono, fontSize = 11.sp, color = Color(0xFF8B949E))
+                    Text("正在缓冲视频…", fontFamily = Mono, fontSize = 11.sp, color = DarkOverlayTokens.inkSubtle)
                 }
             }
 
@@ -292,7 +292,7 @@ internal fun TerminalVideoPlayerOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF121722))
+                    .background(DarkOverlayTokens.chrome)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
                 if (durationMs > 0) {
@@ -306,7 +306,7 @@ internal fun TerminalVideoPlayerOverlay(
                         colors = SliderDefaults.colors(
                             thumbColor = scheme.accentColor,
                             activeTrackColor = scheme.accentColor,
-                            inactiveTrackColor = Color(0xFF2B3445),
+                            inactiveTrackColor = DarkOverlayTokens.trackInactive,
                         ),
                         modifier = Modifier.fillMaxWidth().height(24.dp),
                     )
@@ -344,7 +344,7 @@ internal fun TerminalVideoPlayerOverlay(
                         if (durationMs > 0) "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}" else "LIVE",
                         fontFamily = Mono,
                         fontSize = 10.sp,
-                        color = Color(0xFF8B949E),
+                        color = DarkOverlayTokens.inkSubtle,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
@@ -354,8 +354,8 @@ internal fun TerminalVideoPlayerOverlay(
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.accentColor,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF1F293A))
+                            .clip(D.shape(4.dp))
+                            .background(DarkOverlayTokens.trackInactive)
                             .clickable {
                                 speed = when {
                                     speed < 0.9f -> 1f
@@ -371,10 +371,10 @@ internal fun TerminalVideoPlayerOverlay(
                         if (muted) "静音" else "有声",
                         fontFamily = Mono,
                         fontSize = 10.sp,
-                        color = if (muted) TermAmber else Color(0xFFB1BAC4),
+                        color = if (muted) TermAmber else DarkOverlayTokens.inkMuted,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFF1F293A))
+                            .clip(D.shape(4.dp))
+                            .background(DarkOverlayTokens.trackInactive)
                             .clickable {
                                 muted = !muted
                                 applyAudioAndSpeed(mediaPlayerRef)
@@ -409,15 +409,8 @@ internal fun TerminalVideoPlayerOverlay(
                     .offset { IntOffset(pipOffsetX.roundToInt(), pipOffsetY.roundToInt()) }
                     .width(268.dp)
                     .height(216.dp)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        clip = false,
-                        ambientColor = softShadowAmbient(G),
-                        spotColor = softShadowSpot(G),
-                    )
                     .clip(RoundedCornerShape(12.dp))
-                    .border(1.dp, scheme.accentColor.copy(alpha = 0.75f), RoundedCornerShape(12.dp)),
+                    .border(1.dp, scheme.accentColor.copy(alpha = 0.78f), RoundedCornerShape(12.dp)),
             )
         }
     }

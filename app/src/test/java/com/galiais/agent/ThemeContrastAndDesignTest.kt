@@ -317,6 +317,18 @@ class ThemeContrastAndDesignTest {
             val elevatedLum = ColorEngine.relativeLuminance(colors.surfaceElevated)
             assertTrue("$tone surface brighter than canvas", surfaceLum > canvasLum)
             assertTrue("$tone elevated brighter than surface", elevatedLum > surfaceLum)
+            assertTrue("$tone chartSeries populated", colors.chartSeries.size >= 8)
+        }
+    }
+
+    @Test
+    fun lightPapersKeepCardSurfaceBrighterThanCanvas() {
+        for (paper in ThemeConfig.PAPERS) {
+            val colors = galiaisColors(ThemeConfig(paper = paper), dark = false)
+            val canvasLum = ColorEngine.relativeLuminance(colors.canvas)
+            val surfaceLum = ColorEngine.relativeLuminance(colors.surface)
+            assertTrue("$paper surface brighter than canvas", surfaceLum > canvasLum)
+            assertTrue("$paper chartSeries populated", colors.chartSeries.size >= 8)
         }
     }
 

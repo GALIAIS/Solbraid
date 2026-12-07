@@ -146,7 +146,7 @@ fun GaliaisTopBar(
 }
 
 /**
- * 轻量交互动作按钮（与主/次按钮同源设计语言，32dp 精致高度 + 微按压反馈，与只读 TagPill 清晰分层）。
+ * 轻量交互动作按钮（与主/次按钮同源设计语言，36dp 舒适触控高度 + 扁平色阶按压反馈，支持 ghost 轻量文字形态）。
  */
 @Composable
 fun CompactActionButton(
@@ -158,6 +158,7 @@ fun CompactActionButton(
     primary: Boolean = false,
     tonal: Boolean = false,
     danger: Boolean = false,
+    ghost: Boolean = false,
 ) {
     val g = G
     val d = D
@@ -165,8 +166,8 @@ fun CompactActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (enabled && pressed) 0.965f else 1f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 950f),
+        targetValue = if (enabled && pressed) 0.94f else 1f,
+        animationSpec = GaliaisMotion.BouncyPressSpring,
         label = "compactScale",
     )
     val fg = when {
@@ -174,44 +175,49 @@ fun CompactActionButton(
         danger -> g.danger
         primary -> if (isTonalStyle) g.onAccentContainer else g.onAccent
         tonal -> g.onAccentContainer
+        ghost -> g.accent
         else -> g.ink
     }
     val baseBg = when {
-        !enabled -> g.surfaceSubtle.copy(alpha = 0.55f)
+        ghost -> Color.Transparent
+        !enabled -> g.surfaceSubtle.copy(alpha = 0.52f)
         danger -> g.dangerTint
-        primary -> if (isTonalStyle) lerp(g.accentContainer, g.accent, if (g.dark) 0.10f else 0.04f) else g.accent
+        primary -> if (isTonalStyle) g.accentContainer else g.accent
         tonal -> g.accentContainer
-        isTonalStyle -> lerp(g.surface, g.surfaceSubtle, if (g.dark) 0.70f else 0.65f)
-        else -> if (g.dark) lerp(g.surface, g.surfaceSubtle, 0.42f) else g.surface
+        g.dark -> g.surfaceSubtle
+        else -> lerp(g.surface, g.surfaceSubtle, 0.78f)
+    }
+    val pressedBg = when {
+        ghost && danger -> g.dangerTint.copy(alpha = 0.7f)
+        ghost -> g.surfaceSubtle.copy(alpha = if (g.dark) 0.75f else 0.85f)
+        else -> lerp(baseBg, if (g.dark) Color.White else g.ink, 0.08f)
     }
     val bg by animateColorAsState(
-        targetValue = if (enabled && pressed) lerp(baseBg, if (g.dark) Color.White else g.ink, 0.06f) else baseBg,
+        targetValue = if (enabled && pressed) pressedBg else baseBg,
         animationSpec = tween(100),
         label = "compactBg",
     )
     val border = when {
-        !enabled -> g.border.copy(alpha = 0.48f)
-        danger -> g.danger.copy(alpha = 0.26f)
-        primary && !isTonalStyle -> null
-        primary || tonal -> g.accent.copy(alpha = if (g.dark) 0.30f else 0.20f)
-        else -> g.border.copy(alpha = if (g.dark) 0.80f else 0.86f)
+        ghost || danger || primary || tonal -> null
+        !enabled -> g.border.copy(alpha = 0.40f)
+        else -> g.border.copy(alpha = if (g.dark) 0.65f else 0.62f)
     }
     val shape = d.chipShape
     Row(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .defaultMinSize(minHeight = 32.dp)
-            .alpha(if (enabled) 1f else 0.60f)
+            .defaultMinSize(minHeight = d.space(36.dp).coerceIn(34.dp, 38.dp))
+            .alpha(if (enabled) 1f else 0.56f)
             .clip(shape)
             .background(bg)
-            .let { if (border != null) it.border(0.75.dp, border, shape) else it }
+            .let { if (border != null) it.border(d.hairline, border, shape) else it }
             .clickable(enabled = enabled, interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 5.5.dp),
+            .padding(horizontal = if (ghost) 10.dp else 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.5.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
         }
         Text(
             text = text,
@@ -414,8 +420,8 @@ fun GaliaisAlertDialog(
 ) {
     AlertDialog(
         modifier = Modifier.border(
-            width = if (D.cardStyle == "hardware_tactile") 1.25.dp else 0.85.dp,
-            color = G.borderStrong.copy(alpha = if (G.dark) 0.78f else 0.42f),
+            width = if (D.cardStyle == "hardware_tactile") 1.15.dp else 0.9.dp,
+            color = G.borderStrong.copy(alpha = if (G.dark) 0.78f else 0.62f),
             shape = D.dialogShape,
         ),
         onDismissRequest = onDismissRequest,
@@ -465,8 +471,8 @@ fun GaliaisAlertDialog(
 ) {
     AlertDialog(
         modifier = Modifier.border(
-            width = if (D.cardStyle == "hardware_tactile") 1.25.dp else 0.85.dp,
-            color = G.borderStrong.copy(alpha = if (G.dark) 0.78f else 0.42f),
+            width = if (D.cardStyle == "hardware_tactile") 1.15.dp else 0.9.dp,
+            color = G.borderStrong.copy(alpha = if (G.dark) 0.78f else 0.62f),
             shape = D.dialogShape,
         ),
         onDismissRequest = onDismissRequest,
@@ -684,7 +690,7 @@ fun PickerField(
             enabled = enabled,
             shape = D.fieldShape,
             color = if (enabled) G.surface else G.surfaceSubtle.copy(alpha = 0.62f),
-            border = BorderStroke(0.75.dp, G.borderStrong.copy(alpha = if (enabled) 0.65f else 0.40f)),
+            border = BorderStroke(D.borderWidth, G.borderStrong.copy(alpha = if (enabled) 0.65f else 0.40f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(

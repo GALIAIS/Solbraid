@@ -44,10 +44,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -604,7 +602,7 @@ fun TerminalSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                IconButton(onClick = ::returnToChatOrDismiss, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = ::returnToChatOrDismiss, modifier = Modifier.size(38.dp)) {
                     Icon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = scheme.fgColor, modifier = Modifier.size(18.dp))
                 }
 
@@ -669,7 +667,7 @@ fun TerminalSheet(
                                 }
                                 StatusGlyph(visual = tabVisual, color = dotColor, size = 12.dp)
                                 if (session.isSsh) {
-                                    Text("SSH", fontFamily = Mono, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = scheme.accentColor)
+                                    Text("SSH", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = scheme.accentColor)
                                 }
                                 Text(
                                     dynTitle.ifBlank { session.title },
@@ -682,10 +680,10 @@ fun TerminalSheet(
                                     modifier = Modifier.widthIn(max = 104.dp),
                                 )
                                 Box(
-                                    modifier = Modifier.size(20.dp).clip(CircleShape).clickable { requestCloseSession(session) },
+                                    modifier = Modifier.size(28.dp).clip(CircleShape).clickable { requestCloseSession(session) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = TermMuted, modifier = Modifier.size(12.dp))
+                                    Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = TermMuted, modifier = Modifier.size(13.dp))
                                 }
                             }
                         }
@@ -706,7 +704,7 @@ fun TerminalSheet(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0x33F87171))
+                            .background(DarkOverlayTokens.danger.copy(alpha = 0.2f))
                             .border(0.75.dp, TermRed, RoundedCornerShape(6.dp))
                             .clickable {
                                 val saved = focusedSession.stopTranscript()
@@ -714,7 +712,7 @@ fun TerminalSheet(
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        Text("REC", fontFamily = Mono, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = TermRed)
+                        Text("REC", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TermRed)
                     }
                 }
 
@@ -761,7 +759,7 @@ fun TerminalSheet(
                 val activeLocalDir = focusedLiveCwd.takeIf { focusedSession != null && !focusedSession.isSsh && it.startsWith("/") } ?: cwd
                 val extraProjects = remember(appSettings.projects, cwd) { appSettings.projects.filter { it != cwd } }
                 Box {
-                    IconButton(enabled = sessions.size < 8, onClick = { showNewMenu = true }, modifier = Modifier.size(34.dp)) {
+                    IconButton(enabled = sessions.size < 8, onClick = { showNewMenu = true }, modifier = Modifier.size(38.dp)) {
                         Icon(GaliaisIcons.Add, contentDescription = "新建终端", tint = if (sessions.size < 8) scheme.fgColor else TermMuted, modifier = Modifier.size(18.dp))
                     }
                     GaliaisDropdownMenu(expanded = showNewMenu, onDismissRequest = { showNewMenu = false }) {
@@ -817,7 +815,7 @@ fun TerminalSheet(
 
                 // 更多选项菜单（主题/光标、分屏控制、广播输入、导出日志、复制粘贴、URL、清屏与重置）
                 Box {
-                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(34.dp)) {
+                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
                         Icon(GaliaisIcons.MoreHoriz, contentDescription = "终端选项", tint = scheme.fgColor, modifier = Modifier.size(18.dp))
                     }
                     GaliaisDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
@@ -974,12 +972,12 @@ fun TerminalSheet(
 
             errorBanner?.let { msg ->
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF33181D)).padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().background(G.dangerTint).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(msg, Modifier.weight(1f), color = TermRed, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { errorBanner = null }) { Text("关闭", color = scheme.accentColor) }
+                    CompactActionButton(text = "关闭", ghost = true, onClick = { errorBanner = null })
                 }
             }
 
@@ -1403,7 +1401,7 @@ fun TerminalSheet(
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = mediaInput,
                             onValueChange = { mediaInput = it },
                             label = { Text("文件路径或视频 URL") },
@@ -1416,16 +1414,13 @@ fun TerminalSheet(
                     }
                 },
                 confirmButton = {
-                    TextButton(
-                        enabled = mediaInput.isNotBlank(),
-                        onClick = {
+                    CompactActionButton(text = "立即播放/渲染", ghost = true, enabled = mediaInput.isNotBlank(), onClick = {
                             val src = mediaInput.trim()
                             showMediaUrlDialog = false
                             openTerminalMediaInput(src)
-                        },
-                    ) { Text("立即播放/渲染", color = scheme.accentColor, fontWeight = FontWeight.SemiBold) }
+                        })
                 },
-                dismissButton = { TextButton(onClick = { showMediaUrlDialog = false }) { Text("取消", color = G.inkMuted) } },
+                dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { showMediaUrlDialog = false }) },
             )
         }
         pasteDraft?.let { draft ->
@@ -1553,7 +1548,7 @@ fun TerminalSheet(
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = { detectedUrls = null }) { Text("关闭", color = G.inkMuted) } },
+                confirmButton = { CompactActionButton(text = "关闭", ghost = true, onClick = { detectedUrls = null }) },
             )
         }
         PluginSlotOverlayHost(

@@ -42,10 +42,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +77,7 @@ import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.R
 import com.galiais.agent.engine.AgentCatalog
 import com.galiais.agent.engine.ConversationKey
+import com.galiais.agent.engine.ConversationParentKind
 import com.galiais.agent.engine.ConversationSummary
 import com.galiais.agent.engine.CreateOptions
 import com.galiais.agent.engine.DEFAULT_WORKSPACE
@@ -566,7 +565,7 @@ fun ConversationListScreen(
                                         },
                                     shape = D.shape(10.dp),
                                     color = G.surfaceSubtle,
-                                    border = BorderStroke(0.75.dp, G.border),
+                                    border = BorderStroke(D.borderWidth, G.border),
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -640,11 +639,9 @@ fun ConversationListScreen(
                             }
                             if (hasMore && !activeFilterOrSearch) {
                                 item(key = "project-more-$dir", contentType = "project_more") {
-                                    TextButton(onClick = {
+                                    CompactActionButton(text = if (showAll) "收起" else "展开其余 ${sessions.size - visibleCount} 个会话", ghost = true, onClick = {
                                         expandedLists = ArrayList(if (showAll) expandedLists - dir else expandedLists + dir)
-                                    }) {
-                                        Text(if (showAll) "收起" else "展开其余 ${sessions.size - visibleCount} 个会话")
-                                    }
+                                    })
                                 }
                             }
                         }
@@ -804,6 +801,7 @@ fun RuntimeBadge(runtime: RuntimeSnapshot) {
     val pct = runtime.progress?.let { (it.coerceIn(0f, 1f) * 100).toInt() }
     val (label, visual, color, bg) = when {
         runtime.ready -> listOf("运行中", StatusVisual.SUCCESS, G.success, G.successTint)
+        runtime.standby -> listOf("待命中", StatusVisual.PENDING, G.accent, G.accentContainer)
         runtime.state == "error" -> listOf("运行异常", StatusVisual.DANGER, G.danger, G.dangerTint)
         runtime.maintenance -> listOf("维护中", StatusVisual.WARNING, G.warning, G.warningTint)
         runtime.state == "stopping" -> listOf("停止中", StatusVisual.RUNNING, G.warning, G.warningTint)
@@ -819,7 +817,7 @@ fun RuntimeBadge(runtime: RuntimeSnapshot) {
         color = badgeColor,
         background = bg as Color,
         progress = if (runtime.busy && !runtime.maintenance && runtime.state != "stopping") runtime.progress else null,
-        textColor = if (runtime.ready || runtime.busy || runtime.state == "error" || runtime.maintenance) badgeColor else G.inkMuted,
+        textColor = if (runtime.ready || runtime.standby || runtime.busy || runtime.state == "error" || runtime.maintenance) badgeColor else G.inkMuted,
     )
 }
 
@@ -832,6 +830,7 @@ fun RuntimeCard(
     onStop: () -> Unit,
     installed: Boolean = false,
     onRestart: (() -> Unit)? = null,
+    onExitStandby: (() -> Unit)? = null,
 ) {
     val isProot = runtime.mode == RUNTIME_MODE_PROOT
     CrispCard {
@@ -935,6 +934,24 @@ fun RuntimeCard(
                     SecondaryPillButton("重启环境", onClick = onRestart, modifier = Modifier.weight(1f))
                 }
                 SecondaryPillButton("停止运行环境", onClick = onStop, enabled = runtime.state != "stopping", modifier = Modifier.weight(1f))
+            }
+        } else if (runtime.standby && onExitStandby != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PrimaryPillButton(
+                    text = if (!installed) "安装并启动" else "启动运行环境",
+                    solid = true,
+                    onClick = onStart,
+                    enabled = runtime.bound,
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryPillButton(
+                    text = "退出常驻",
+                    onClick = onExitStandby,
+                    modifier = Modifier.weight(0.75f),
+                )
             }
         } else {
             PrimaryPillButton(
@@ -1048,7 +1065,7 @@ private fun ConversationRow(
                         Text(
                             it,
                             fontFamily = Mono,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = G.inkSubtle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1058,8 +1075,10 @@ private fun ConversationRow(
                 }
                 if (summary.parent != null || !summary.tag.isNullOrBlank() || !summary.gitBranch.isNullOrBlank() || hasPendingRequest) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(D.space(6.dp)), verticalArrangement = Arrangement.spacedBy(D.space(2.dp))) {
-                        if (summary.parent != null) {
-                            TagPill("分支", fg = G.inkMuted, bg = G.surfaceSubtle)
+                        when (summary.resolvedParentKind()) {
+                            ConversationParentKind.DELEGATION -> TagPill("子代理", fg = G.onAccentContainer, bg = G.accentContainer)
+                            ConversationParentKind.FORK -> TagPill("分支", fg = G.inkMuted, bg = G.surfaceSubtle)
+                            null -> Unit
                         }
                         summary.tag?.takeIf { it.isNotBlank() }?.let { t ->
                             TagPill("#$t", fg = G.claude, bg = G.claudeTint)
@@ -1145,7 +1164,7 @@ private fun ConversationRow(
                 }
             },
         ) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = tagDraft,
                 onValueChange = { tagDraft = it.take(40) },
                 placeholder = { Text("留空则清除标签，如 bugfix / release", color = G.inkSubtle) },
@@ -1178,7 +1197,7 @@ fun TextInputDialog(title: String, initial: String, onDismiss: () -> Unit, onCon
         confirmEnabled = value.isNotBlank(),
         onConfirm = { onConfirm(value.trim()) },
     ) {
-        OutlinedTextField(
+        GaliaisTextField(
             value = value,
             onValueChange = { value = it.take(200) },
             singleLine = true,
@@ -1282,7 +1301,7 @@ private fun NewConversationSheet(
                         )
                     }
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = arenaPrompt,
                     onValueChange = { arenaPrompt = it },
                     label = { Text("任务描述") },
@@ -1317,7 +1336,7 @@ private fun NewConversationSheet(
                         modifier = Modifier.fillMaxWidth(),
                         shape = D.shape(12.dp),
                         color = G.surfaceSubtle,
-                        border = BorderStroke(0.75.dp, G.border),
+                        border = BorderStroke(D.borderWidth, G.border),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1369,7 +1388,7 @@ private fun NewConversationSheet(
             // 模型选择与快速标签
             if (selectedProvider != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = model,
                         onValueChange = { model = it.trim() },
                         label = { Text("模型 ID") },
@@ -1402,7 +1421,7 @@ private fun NewConversationSheet(
                     }
                 }
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = cwd,
                 onValueChange = { cwd = it },
                 label = { Text("工作目录（Linux 路径）") },

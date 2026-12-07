@@ -31,6 +31,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 本地运行环境前台服务（支持 Root 原生 chroot 优先 + 免 Root PRoot 双模式，含实时配置进度上报）。
@@ -39,6 +40,8 @@ class VmRuntimeService : Service() {
     companion object {
         const val START = "com.galiais.agent.START_RUNTIME"
         const val STOP = "com.galiais.agent.STOP_RUNTIME"
+        const val STANDBY = "com.galiais.agent.STANDBY_RUNTIME"
+        const val EXIT_STANDBY = "com.galiais.agent.EXIT_STANDBY"
         const val RESTART = "com.galiais.agent.RESTART_RUNTIME"
         const val MAINTAIN = "com.galiais.agent.MAINTAIN_RUNTIME"
         const val APPROVE_REQ = "com.galiais.agent.APPROVE_REQ"
@@ -67,7 +70,28 @@ class VmRuntimeService : Service() {
         /** 同进程内直接请求停止正在运行的运行服务，避免 Android 12+ 后台调用 startService() 抛出异常。 */
         fun requestStopIfRunning(): Boolean {
             val instance = activeInstance ?: return false
-            instance.main.post { instance.requestStop() }
+            instance.main.post { instance.requestStop(exitStandby = false) }
+            return true
+        }
+
+        /** 同进程内仅在服务已处于 started+standby 前台态时走快捷路径，避免绕过 onStartCommand 导致非 started 绑定服务缺失 START_STICKY。 */
+        fun requestStartIfRunning(mode: String? = null): Boolean {
+            val instance = activeInstance ?: return false
+            if (instance.destroyed.get() || !instance.startedByCommand || instance.state != "standby") return false
+            instance.main.post {
+                if (instance.destroyed.get() || !instance.startedByCommand) return@post
+                if (!instance.busy && instance.state == "standby") {
+                    instance.exitStandbyRequested.set(false)
+                    instance.beginRun(mode ?: instance.settings.effectiveRuntimeMode)
+                }
+            }
+            return true
+        }
+
+        /** 同进程内请求彻底退出待命常驻前台服务。 */
+        fun requestExitStandbyIfRunning(): Boolean {
+            val instance = activeInstance ?: return false
+            instance.main.post { instance.requestExitStandby() }
             return true
         }
     }
@@ -99,10 +123,17 @@ class VmRuntimeService : Service() {
 
     inner class LocalBinder : Binder() { val runtime: VmRuntimeService get() = this@VmRuntimeService }
     private val worker = Executors.newSingleThreadExecutor()
+    private val hardeningExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "solbraid-root-harden").apply { isDaemon = true }
+    }
     private val main = Handler(Looper.getMainLooper())
     private val cancelled = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
+    private val exitStandbyRequested = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
+    private val lifecycleGen = AtomicLong(0L)
+    @Volatile private var startedByCommand = false
+    private var pendingNotifyRunnable: Runnable? = null
     private val observers = CopyOnWriteArraySet<(RuntimePacket) -> Unit>()
     private val reloadingChannels = CopyOnWriteArraySet<String>()
     private val recoveringChannels = CopyOnWriteArraySet<String>()
@@ -149,6 +180,7 @@ class VmRuntimeService : Service() {
     private var turnWifiLock: WifiManager.WifiLock? = null
     @Volatile private var activeTurnRunning = false
     @Volatile private var screenOff = false
+    @Volatile private var appForeground = true
     private val hubAutoHealing = AtomicBoolean(false)
     private var screenReceiverRegistered = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -224,11 +256,18 @@ class VmRuntimeService : Service() {
     val isWifiLockHeld: Boolean
         get() = synchronized(lockSync) { turnWifiLock?.isHeld == true }
 
+    fun setAppForeground(foreground: Boolean) {
+        if (appForeground == foreground) return
+        appForeground = foreground
+        broadcastPowerStateToMux()
+    }
+
     private fun broadcastPowerStateToMux() {
         if (state != "ready" || stopping.get()) return
         val payload = JSONObject()
             .put("activeTurn", activeTurnRunning)
             .put("screenOff", screenOff)
+            .put("appForeground", appForeground)
         val targets = listOfNotNull(engine, claude, agentHub, gateway)
         if (targets.isEmpty()) return
         worker.execute {
@@ -238,27 +277,56 @@ class VmRuntimeService : Service() {
         }
     }
 
+    private fun targetStateFile(): File = File(filesDir, "runtime-target.state")
+
+    private fun writeTargetState(target: String) {
+        runCatching {
+            val tmp = File(filesDir, "runtime-target.state.tmp")
+            tmp.writeText("$target\n", Charsets.UTF_8)
+            if (!tmp.renameTo(targetStateFile())) {
+                targetStateFile().writeText("$target\n", Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun readTargetState(): String? = runCatching {
+        val f = targetStateFile()
+        if (!f.isFile) null else f.readText(Charsets.UTF_8).trim().takeIf { it in setOf("running", "standby", "stopped") }
+    }.getOrNull()
+
+    private fun cancelPendingNotificationUpdate() {
+        pendingNotifyRunnable?.let { main.removeCallbacks(it) }
+        pendingNotifyRunnable = null
+    }
+
     private fun scheduleAsyncRootHardening(mode: String) {
         if (mode != RUNTIME_MODE_ROOT || !settings.keepRuntimeOnExit) return
+        val expectedGen = lifecycleGen.get()
         val applyPolicy = settings.chrootSystemHardening
         val startGuard = settings.chrootPowerGuard
         val disablePhantom = settings.chrootDisablePhantomKiller
-        kotlin.concurrent.thread(isDaemon = true, name = "solbraid-root-harden") {
-            runCatching {
-                if (applyPolicy) {
-                    RuntimeKeepAliveManager.applyRootSystemHardeningSync(
-                        context = this@VmRuntimeService,
-                        disablePhantomKiller = disablePhantom,
-                        startPowerGuard = startGuard,
-                    )
-                } else {
-                    RuntimeKeepAliveManager.setRootSystemHardeningSync(
-                        context = this@VmRuntimeService,
-                        enabled = false,
-                        disablePhantomKiller = disablePhantom,
-                        startPowerGuard = startGuard,
-                    )
-                    if (startGuard) RuntimeKeepAliveManager.setRootPowerGuardSync(this@VmRuntimeService, true)
+        runCatching {
+            hardeningExecutor.execute {
+                if (destroyed.get() || stopping.get() || lifecycleGen.get() != expectedGen || state != "ready") return@execute
+                runCatching {
+                    if (applyPolicy) {
+                        RuntimeKeepAliveManager.applyRootSystemHardeningSync(
+                            context = this@VmRuntimeService,
+                            disablePhantomKiller = disablePhantom,
+                            startPowerGuard = startGuard,
+                        )
+                    } else {
+                        RuntimeKeepAliveManager.setRootSystemHardeningSync(
+                            context = this@VmRuntimeService,
+                            enabled = false,
+                            disablePhantomKiller = disablePhantom,
+                            startPowerGuard = startGuard,
+                        )
+                        if (startGuard && lifecycleGen.get() == expectedGen && !stopping.get()) {
+                            RuntimeKeepAliveManager.setRootPowerGuardSync(this@VmRuntimeService, true)
+                        }
+                    }
                 }
             }
         }
@@ -341,65 +409,131 @@ class VmRuntimeService : Service() {
     }
     override fun onBind(intent: Intent?): IBinder = LocalBinder()
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // Android 12+ 要求 startForegroundService 启动后 5 秒内必须调用 startForeground()，避免任何提前返回触发 ForegroundServiceDidNotStartInTimeException
-        val needsForeground = intent?.action in setOf(START, RESTART, MAINTAIN) || intent == null
+        // Android 12+ 要求 startForegroundService 启动后 5 秒内必须调用 startForeground()，非停止/审批类指令均先进入前台防止超时崩溃
+        val needsForeground = intent == null || intent.action !in setOf(STOP, EXIT_STANDBY, APPROVE_REQ, DENY_REQ)
         if (needsForeground) {
             runCatching {
-                startForeground(NOTIFICATION, notification(if (busy) message else "正在准备本地运行环境"))
+                val initText = when {
+                    busy -> message
+                    intent?.action == STANDBY -> "Agent 与耗电模块已停止，随时可启动"
+                    else -> "正在准备本地运行环境"
+                }
+                startForeground(NOTIFICATION, notification(initText))
             }
         }
-        val stickyMode = if (settings.keepRuntimeOnExit) START_STICKY else START_NOT_STICKY
+        val stickyMode = if (settings.keepRuntimeOnExit || settings.residentStandby) START_STICKY else START_NOT_STICKY
         when (intent?.action) {
-            STOP -> { requestStop(); return START_NOT_STICKY }
-            RESTART -> { requestRestart(intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode); return stickyMode }
-            MAINTAIN -> { requestMaintenance(intent); return START_NOT_STICKY }
+            STOP -> {
+                if (settings.residentStandby) startedByCommand = true
+                requestStop(exitStandby = false)
+                return if (settings.residentStandby) START_STICKY else START_NOT_STICKY
+            }
+            EXIT_STANDBY -> {
+                requestExitStandby()
+                return START_NOT_STICKY
+            }
+            STANDBY -> {
+                startedByCommand = true
+                if (!busy && state != "ready") {
+                    enterStandbyMode()
+                }
+                return START_STICKY
+            }
+            RESTART -> {
+                startedByCommand = true
+                exitStandbyRequested.set(false)
+                requestRestart(intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode)
+                return stickyMode
+            }
+            MAINTAIN -> {
+                startedByCommand = true
+                requestMaintenance(intent)
+                return START_NOT_STICKY
+            }
             APPROVE_REQ, DENY_REQ -> {
                 val eng = intent.getStringExtra(EXTRA_ENGINE)
                 val reqId = intent.getStringExtra(EXTRA_REQ_ID)
                 if (!eng.isNullOrBlank() && !reqId.isNullOrBlank()) {
                     (application as GaliaisApplication).conversations.resolveFromNotification(eng, reqId, intent.action == APPROVE_REQ)
                 }
-                if (!busy) stopSelf()
-                return START_NOT_STICKY
+                if (!busy && state != "standby") {
+                    startedByCommand = false
+                    stopSelf()
+                }
+                return if (state == "standby") START_STICKY else START_NOT_STICKY
             }
         }
         if (intent == null) {
-            // 系统因低内存杀掉服务后由 START_STICKY 自动拉起：若开启后台保活且环境已安装，则立即无缝重连/恢复守护通道
+            // 系统因低内存杀掉服务后由 START_STICKY 自动拉起：严格按持久化目标状态恢复，不靠 mux 残留猜测用户意图。
             val chosenMode = settings.runtimeMode ?: settings.effectiveRuntimeMode
             val linux = LinuxRuntime(this, chosenMode)
-            if (settings.keepRuntimeOnExit && linux.ready && linux.vmProvisioned) {
+            val target = readTargetState()
+            val shouldRun = when (target) {
+                "running" -> settings.keepRuntimeOnExit && linux.ready && linux.vmProvisioned
+                "standby", "stopped" -> false
+                else -> settings.keepRuntimeOnExit && linux.ready && linux.vmProvisioned
+            }
+            if (shouldRun) {
+                startedByCommand = true
                 if (!busy) beginRun(chosenMode)
                 return START_STICKY
             }
+            if ((target == "standby" || (target == null && settings.residentStandby)) && settings.residentStandby) {
+                startedByCommand = true
+                if (!busy) enterStandbyMode()
+                return START_STICKY
+            }
             if (!busy) {
+                startedByCommand = false
+                cancelPendingNotificationUpdate()
                 stopForeground(STOP_FOREGROUND_REMOVE)
+                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
                 stopSelf()
             }
             return START_NOT_STICKY
         }
+        startedByCommand = true
         if (busy) {
             return stickyMode
         }
+        exitStandbyRequested.set(false)
         beginRun(intent.getStringExtra(EXTRA_MODE) ?: settings.effectiveRuntimeMode)
         return stickyMode
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (state == "standby" && settings.residentStandby) {
+            // 轻量化常驻待命模式：划卡不退出宿主待命壳，零 Agent、零唤醒锁。
+            super.onTaskRemoved(rootIntent)
+            return
+        }
         if (busy && !maintaining) {
             if (!settings.keepRuntimeOnExit) stopRuntime()
             else if (state == "ready") {
                 val bgText = if (activeMode == RUNTIME_MODE_ROOT) {
-                    "Root 系统级低耗能保活中（空闲深度休眠，可从通知栏返回）"
+                    "Root 后台运行中，可从通知栏返回"
                 } else {
-                    "PRoot 前台低耗能保活中（可从通知栏返回）"
+                    "PRoot 后台运行中，可从通知栏返回"
                 }
                 update("ready", bgText, progress = 1f)
+                // 划卡时 AMS 会重算宿主进程优先级，Root 模式下延迟补一次异步加固
+                if (activeMode == RUNTIME_MODE_ROOT) {
+                    main.postDelayed({
+                        if (!destroyed.get() && !stopping.get() && state == "ready") {
+                            scheduleAsyncRootHardening(activeMode)
+                        }
+                    }, 1200L)
+                }
             }
-        } else if (!busy) stopSelf()
+        } else if (!busy && !(state == "standby" && settings.residentStandby)) {
+            stopSelf()
+        }
         super.onTaskRemoved(rootIntent)
     }
 
     private fun beginRun(mode: String) {
+        lifecycleGen.incrementAndGet()
+        writeTargetState("running")
         busy = true
         resetBackupReady = false
         activeMode = mode
@@ -414,7 +548,9 @@ class VmRuntimeService : Service() {
         installControl = RunControl()
         if (!startForegroundSafely(if (firstTimeSetup) "正在安装运行环境" else "正在准备本地运行环境")) {
             busy = false
-            update("error", "系统当前限制在后台启动前台服务，请打开应用后重试", progress = null, step = 0, label = "")
+            startedByCommand = false
+            writeTargetState(if (settings.residentStandby) "standby" else "stopped")
+            update("error", "系统当前限制在后台启动前台服务，请打开应用后重试", progress = null, step = 0, label = "", postNotification = false)
             stopSelf()
             return
         }
@@ -603,7 +739,15 @@ class VmRuntimeService : Service() {
         firstTimeSetup = firstTimeSetup,
     )
 
-    private fun update(next: String, text: String, progress: Float? = this.progress, step: Int = this.stepIndex, label: String = this.stepLabel) {
+    private fun update(
+        next: String,
+        text: String,
+        progress: Float? = this.progress,
+        step: Int = this.stepIndex,
+        label: String = this.stepLabel,
+        postNotification: Boolean = true,
+    ) {
+        val stateChanged = state != next
         state = next
         message = text
         this.progress = progress?.coerceIn(0f, 1f)
@@ -611,7 +755,19 @@ class VmRuntimeService : Service() {
         this.stepLabel = label
         val notifyText = if (progress != null && next in setOf("preparing", "downloading", "starting-vm", "starting-engine"))
             "${(progress.coerceIn(0f, 1f) * 100).toInt()}% · $text" else text
-        main.post { getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(notifyText)) }
+        val task = Runnable {
+            if (postNotification && !destroyed.get()) {
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification(notifyText))
+            }
+            if (stateChanged) RuntimeQuickTileService.requestRefresh(this)
+        }
+        cancelPendingNotificationUpdate()
+        if (postNotification) {
+            pendingNotifyRunnable = task
+            main.post(task)
+        } else if (stateChanged) {
+            main.post { RuntimeQuickTileService.requestRefresh(this) }
+        }
         emit(snapshot())
     }
     private fun emit(packet: RuntimePacket) {
@@ -911,26 +1067,15 @@ class VmRuntimeService : Service() {
                         val wl = turnWakeLock ?: getSystemService(PowerManager::class.java)
                             ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:active-turn")
                             ?.also { it.setReferenceCounted(false); turnWakeLock = it }
-                        // 单次租约 20 分钟并每 15 分钟自动续期，防止超长任务超过 25 分钟后掉锁被 Android Doze/netd 拦截（EPERM/EOF）
+                        // 单次租约 20 分钟并每 15 分钟自动续期，防止超长任务超过 25 分钟后掉锁被 Android Doze/netd 拦截（EPERM/EOF）；
+                        // 不再申请 WIFI_MODE_FULL_LOW_LATENCY（会禁止高通 Wi-Fi 芯片进入 DTIM 省电休眠，HTTP/SSE 流式请求仅凭 Doze/Netpolicy 白名单即可保活）。
                         wl?.acquire(20 * 60 * 1000L)
                     }
-                    runCatching {
-                        val wifi = turnWifiLock ?: applicationContext.getSystemService(WifiManager::class.java)?.let { wm ->
-                            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                            } else {
-                                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                            }
-                            wm.createWifiLock(lockMode, "GALIAIS:active-turn-wifi").also {
-                                it.setReferenceCounted(false)
-                                turnWifiLock = it
-                            }
-                        }
-                        if (wifi != null && !wifi.isHeld) wifi.acquire()
-                    }
+                    runCatching { turnWifiLock?.let { if (it.isHeld) it.release() } }
+                    turnWifiLock = null
                 }
                 main.postDelayed(wakeLockRenewRunnable, 15 * 60 * 1000L)
-                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("Agent 任务执行中（熄屏防休眠 + 网络保活）"))
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("Agent 任务执行中（熄屏防休眠）"))
                 broadcastPowerStateToMux()
             } else {
                 releaseTurnLocks()
@@ -1024,9 +1169,9 @@ class VmRuntimeService : Service() {
                 val readyText = when {
                     recovered -> "$modeTag 环境已就绪（安全模式）"
                     restoredSnapshot -> "$modeTag 环境已就绪，项目备份已恢复"
-                    reattached -> "已重连 $modeTag 后台保活引擎"
-                    settings.keepRuntimeOnExit && !proot -> "Root 系统级低耗能保活中（空闲深度休眠）"
-                    settings.keepRuntimeOnExit -> "PRoot 前台低耗能保活中"
+                    reattached -> if (proot) "PRoot 后台运行中" else "Root 后台运行中"
+                    settings.keepRuntimeOnExit && !proot -> "Root 后台运行中"
+                    settings.keepRuntimeOnExit -> "PRoot 后台运行中"
                     else -> "$modeTag 环境已就绪"
                 }
                 hubAutoHealing.set(false)
@@ -1165,8 +1310,80 @@ class VmRuntimeService : Service() {
         beginRun(mode)
     }
 
-    private fun requestStop() {
+    private fun enterStandbyMode() {
+        val expectedGen = lifecycleGen.incrementAndGet()
+        writeTargetState("standby")
+        cancelPendingNotificationUpdate()
+        main.removeCallbacks(dnsSyncRunnable)
+        main.removeCallbacks(wakeLockRenewRunnable)
+        releaseAllPowerLocks()
+        activeTurnRunning = false
+        busy = false
+        stopping.set(false)
+        reattached = false
+        firstTimeSetup = false
+        exitStandbyRequested.set(false)
+        activeMode = settings.effectiveRuntimeMode
+        val standbyText = "Agent 与耗电模块已停止，随时可启动"
+        state = "standby"
+        message = standbyText
+        progress = null
+        stepIndex = 0
+        stepLabel = ""
+        if (!startForegroundSafely(standbyText)) {
+            startedByCommand = false
+            writeTargetState("stopped")
+            update("stopped", "运行环境已停止", progress = null, step = 0, label = "", postNotification = false)
+            stopSelf()
+            return
+        }
+        emit(snapshot())
+        RuntimeQuickTileService.requestRefresh(this)
+        if (activeMode == RUNTIME_MODE_ROOT && settings.chrootSystemHardening) {
+            runCatching {
+                hardeningExecutor.execute {
+                    if (destroyed.get() || stopping.get() || lifecycleGen.get() != expectedGen || state != "standby") return@execute
+                    runCatching { RuntimeKeepAliveManager.hardenHostOnlySync(this@VmRuntimeService) }
+                }
+            }
+        }
+    }
+
+    private fun requestExitStandby() {
+        exitStandbyRequested.set(true)
+        lifecycleGen.incrementAndGet()
+        writeTargetState("stopped")
+        if (busy || daemonPresent(settings.effectiveRuntimeMode)) {
+            requestStop(exitStandby = true)
+            return
+        }
+        cancelPendingNotificationUpdate()
+        main.removeCallbacks(dnsSyncRunnable)
+        main.removeCallbacks(wakeLockRenewRunnable)
+        releaseAllPowerLocks()
+        activeTurnRunning = false
+        startedByCommand = false
+        update("stopped", "运行环境已停止", progress = null, step = 0, label = "", postNotification = false)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+        stopSelf()
+    }
+
+    private fun stopPowerGuardSerialized(): Exception? = try {
+        hardeningExecutor.submit<Unit> {
+            RuntimeKeepAliveManager.setRootPowerGuardSync(this@VmRuntimeService, false)
+        }.get(16, TimeUnit.SECONDS)
+        null
+    } catch (e: Exception) {
+        (e as? java.util.concurrent.ExecutionException)?.cause as? Exception ?: e
+    }
+
+    private fun requestStop(exitStandby: Boolean = false) {
         if (maintaining || state == "backing-up") return
+        exitStandbyRequested.set(exitStandby)
+        lifecycleGen.incrementAndGet()
+        val wantStandby = !exitStandby && settings.residentStandby && !destroyed.get()
+        writeTargetState(if (wantStandby) "standby" else "stopped")
         pendingMaintenance = null
         pendingRestartMode = null
         if (busy) { stopRuntime(null, killDaemons = true); return }
@@ -1177,24 +1394,29 @@ class VmRuntimeService : Service() {
             startForegroundSafely("正在停止后台引擎")
             update("stopping", "正在停止后台引擎", progress = null)
             kotlin.concurrent.thread(name = "stop-detached-mux") {
-                val failure = try { stopMuxDaemons(mode); null } catch (error: Exception) { error.message }
+                val errors = mutableListOf<String>()
                 if (mode == RUNTIME_MODE_ROOT) {
-                    runCatching { RuntimeKeepAliveManager.setRootPowerGuardSync(this, false) }
+                    stopPowerGuardSerialized()?.let { errors += (it.message ?: "停止 Root 守卫失败") }
                 }
-                main.post {
-                    busy = false
-                    stopping.set(false)
-                    update(if (failure == null) "stopped" else "error", failure ?: "运行环境已停止", progress = null)
-                    stopForeground(if (failure == null) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
-                    if (failure == null) getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
-                    if (!busy) stopSelf()
-                }
+                try { stopMuxDaemons(mode) } catch (error: Exception) { errors += (error.message ?: "停止后台引擎失败") }
+                val failure = errors.takeIf { it.isNotEmpty() }?.joinToString("；")
+                main.post { finishStop(failure) }
             }
-        } else stopSelf()
+        } else if (wantStandby) {
+            enterStandbyMode()
+        } else {
+            cancelPendingNotificationUpdate()
+            startedByCommand = false
+            update("stopped", "运行环境已停止", progress = null, step = 0, label = "", postNotification = false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+            stopSelf()
+        }
     }
 
     private fun stopRuntime(error: String? = null, killDaemons: Boolean = error == null, statusText: String = "正在停止本地引擎") {
         if (!stopping.compareAndSet(false, true)) return
+        lifecycleGen.incrementAndGet()
         synchronized(processLock) { cancelled.set(true) }
         installControl.cancel()
         val mode = activeMode
@@ -1202,6 +1424,10 @@ class VmRuntimeService : Service() {
         Thread({
             var failure = error
             fun record(cleanup: Exception) { failure = (failure?.plus("；") ?: "") + cleanup.message }
+            // 串行等待所有在途加固任务完成后再停 Root 守卫，彻底杜绝迟到的异步加固删掉停止标记并恢复守卫
+            if (killDaemons && mode == RUNTIME_MODE_ROOT) {
+                stopPowerGuardSerialized()?.let(::record)
+            }
             try { agentHub?.close() } catch (cleanup: Exception) { record(cleanup) }
             try { engine?.close() } catch (cleanup: Exception) { record(cleanup) }
             try { claude?.close() } catch (cleanup: Exception) { record(cleanup) }
@@ -1216,9 +1442,6 @@ class VmRuntimeService : Service() {
             command = null
             if (killDaemons && daemonPresent(mode)) {
                 try { stopMuxDaemons(mode) } catch (cleanup: Exception) { record(cleanup) }
-            }
-            if (killDaemons && mode == RUNTIME_MODE_ROOT) {
-                runCatching { RuntimeKeepAliveManager.setRootPowerGuardSync(this, false) }
             }
             if (destroyed.get()) { worker.shutdown() }
             main.post { finishStop(failure) }
@@ -1243,11 +1466,26 @@ class VmRuntimeService : Service() {
             beginRun(restartMode)
             return
         }
+        main.removeCallbacks(dnsSyncRunnable)
         main.removeCallbacks(wakeLockRenewRunnable)
         releaseAllPowerLocks()
         activeTurnRunning = false
-        update(if (finalFailure == null) "stopped" else "error", finalFailure ?: "运行环境已停止", progress = null, step = 0, label = "")
-        stopForeground(if (finalFailure == null) STOP_FOREGROUND_REMOVE else STOP_FOREGROUND_DETACH)
+        if (finalFailure == null && !destroyed.get() && settings.residentStandby && !exitStandbyRequested.get()) {
+            enterStandbyMode()
+            return
+        }
+        exitStandbyRequested.set(false)
+        startedByCommand = false
+        cancelPendingNotificationUpdate()
+        if (finalFailure == null) {
+            writeTargetState("stopped")
+            update("stopped", "运行环境已停止", progress = null, step = 0, label = "", postNotification = false)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java).cancel(NOTIFICATION)
+        } else {
+            update("error", finalFailure, progress = null, step = 0, label = "", postNotification = true)
+            stopForeground(STOP_FOREGROUND_DETACH)
+        }
         stopSelf()
     }
 
@@ -1380,21 +1618,48 @@ class VmRuntimeService : Service() {
             Intent(this, VmRuntimeActionReceiver::class.java).setAction(STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val start = PendingIntent.getBroadcast(
+            this,
+            3,
+            Intent(this, VmRuntimeActionReceiver::class.java).setAction(START),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val exitStandby = PendingIntent.getBroadcast(
+            this,
+            4,
+            Intent(this, VmRuntimeActionReceiver::class.java).setAction(EXIT_STANDBY),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val isStandby = state == "standby"
+        val title = when {
+            state == "ready" -> "Solbraid · 本地环境运行中"
+            isStandby -> "Solbraid · 常驻待命"
+            else -> "Solbraid 本地运行环境"
+        }
         val builder = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notif_runtime)
-            .setContentTitle(if (state == "ready") "Solbraid · 本地环境运行中" else "Solbraid 本地运行环境")
+            .setContentTitle(title)
             .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(open).setOngoing(busy).setShowWhen(false)
+            .setContentIntent(open).setOngoing(busy || isStandby).setShowWhen(false)
         val p = progress
         if (p != null && state in setOf("preparing", "downloading", "starting-vm", "starting-engine")) {
             builder.setProgress(100, (p.coerceIn(0f, 1f) * 100).toInt(), false)
         }
-        if (!maintaining && busy) builder.addAction(Notification.Action.Builder(null, "停止运行环境", stop).build())
+        if (isStandby) {
+            builder.addAction(Notification.Action.Builder(null, "启动运行环境", start).build())
+            builder.addAction(Notification.Action.Builder(null, "退出常驻", exitStandby).build())
+        } else if (!maintaining && busy) {
+            builder.addAction(Notification.Action.Builder(null, "停止运行环境", stop).build())
+        }
         return builder.build()
     }
     override fun onDestroy() {
         destroyed.set(true)
+        startedByCommand = false
+        lifecycleGen.incrementAndGet()
         if (activeInstance === this) activeInstance = null
+        cancelPendingNotificationUpdate()
         main.removeCallbacks(dnsSyncRunnable)
+        runCatching { hardeningExecutor.shutdownNow() }
         if (screenReceiverRegistered) {
             runCatching { unregisterReceiver(screenReceiver) }
             screenReceiverRegistered = false
@@ -1418,13 +1683,30 @@ class VmRuntimeActionReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: android.content.Context, intent: Intent?) {
         val app = context.applicationContext as? GaliaisApplication ?: return
         when (intent?.action) {
+            VmRuntimeService.START -> {
+                val mode = app.settings.state.value.effectiveRuntimeMode
+                if (!VmRuntimeService.requestStartIfRunning(mode)) app.runtime.start()
+            }
             VmRuntimeService.STOP -> if (!VmRuntimeService.requestStopIfRunning()) app.runtime.stop()
+            VmRuntimeService.EXIT_STANDBY -> if (!VmRuntimeService.requestExitStandbyIfRunning()) app.runtime.exitStandby()
             VmRuntimeService.APPROVE_REQ, VmRuntimeService.DENY_REQ -> {
                 val eng = intent.getStringExtra(VmRuntimeService.EXTRA_ENGINE)
                 val reqId = intent.getStringExtra(VmRuntimeService.EXTRA_REQ_ID)
                 if (!eng.isNullOrBlank() && !reqId.isNullOrBlank()) {
                     app.conversations.resolveFromNotification(eng, reqId, intent.action == VmRuntimeService.APPROVE_REQ)
                 }
+            }
+            com.galiais.agent.island.DynamicIslandNotificationAdapter.ACTION_INTERRUPT_CONV -> {
+                val eng = intent.getStringExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ENGINE)
+                val id = intent.getStringExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ID)
+                if (!eng.isNullOrBlank() && !id.isNullOrBlank()) {
+                    app.conversations.interrupt(
+                        com.galiais.agent.engine.ConversationKey(com.galiais.agent.engine.EngineKind.of(eng), id),
+                    )
+                }
+            }
+            com.galiais.agent.island.DynamicIslandNotificationAdapter.ACTION_DISMISS_ISLAND -> {
+                app.dynamicIsland.dismissCurrentIsland()
             }
         }
     }

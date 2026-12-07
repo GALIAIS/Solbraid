@@ -2,6 +2,7 @@ package com.galiais.agent.engine.fs
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
@@ -73,6 +74,12 @@ class UnifiedFileRepository(
     private val safTreesFlow = MutableStateFlow(loadSafTrees())
     val mountedSafTrees: StateFlow<List<MountedSafTree>> = safTreesFlow.asStateFlow()
 
+    private val lastPathByScope = ConcurrentHashMap<FileScope, String>().apply {
+        FileScope.entries.forEach { sc ->
+            prefs.getString("scope.last.${sc.id}", null)?.takeIf { it.isNotBlank() }?.let { put(sc, it) }
+        }
+    }
+
     private val pendingSharedUrisFlow = MutableStateFlow<List<Uri>>(emptyList())
     val pendingSharedUris: StateFlow<List<Uri>> = pendingSharedUrisFlow.asStateFlow()
 
@@ -122,6 +129,7 @@ class UnifiedFileRepository(
 
     fun navigate(scope: FileScope, path: String) {
         val norm = normalizeVfsPath(path)
+        rememberScopePath(scope, norm)
         updateActiveTab { cur ->
             if (cur.scope == scope && cur.path == norm) cur
             else cur.copy(
@@ -134,12 +142,32 @@ class UnifiedFileRepository(
     }
 
     fun switchScope(scope: FileScope) {
-        val targetPath = when (scope) {
+        val cur = activeTab
+        if (cur.scope == scope) return
+        rememberScopePath(cur.scope, cur.path)
+        val defaultPath = when (scope) {
             FileScope.LINUX_WORKSPACE -> settings.state.value.defaultCwd
             FileScope.ANDROID_STORAGE -> Environment.getExternalStorageDirectory().absolutePath
             else -> scope.defaultRoot
         }
+        val targetPath = resolveScopeSwitchTarget(
+            targetScope = scope,
+            rememberedPath = lastPathByScope[scope],
+            defaultPath = defaultPath,
+            mountedSafTrees = safTreesFlow.value,
+            hasDirectAndroidStorageAccess = LocalFsHelper.hasAllFilesAccess(app) || hasRoot,
+        )
         navigate(scope, targetPath)
+    }
+
+    private fun rememberScopePath(scope: FileScope, normPath: String) {
+        lastPathByScope[scope] = normPath
+        prefs.edit().putString("scope.last.${scope.id}", normPath).apply()
+    }
+
+    private fun clearRememberedScopePath(scope: FileScope) {
+        lastPathByScope.remove(scope)
+        prefs.edit().remove("scope.last.${scope.id}").apply()
     }
 
     fun goBack(): Boolean {
@@ -147,6 +175,7 @@ class UnifiedFileRepository(
         val prev = cur.backStack.lastOrNull() ?: return false
         val prevScope = FileScope.of(prev.substringBefore('|'))
         val prevPath = prev.substringAfter('|', "/")
+        rememberScopePath(prevScope, prevPath)
         updateActiveTab {
             it.copy(
                 scope = prevScope,
@@ -163,6 +192,7 @@ class UnifiedFileRepository(
         val next = cur.forwardStack.lastOrNull() ?: return false
         val nextScope = FileScope.of(next.substringBefore('|'))
         val nextPath = next.substringAfter('|', "/")
+        rememberScopePath(nextScope, nextPath)
         updateActiveTab {
             it.copy(
                 scope = nextScope,
@@ -239,17 +269,73 @@ class UnifiedFileRepository(
     }
 
     fun mountSafTree(uri: Uri, displayName: String): MountedSafTree {
-        val id = UUID.randomUUID().toString().take(8)
-        val entry = MountedSafTree(id, uri.toString(), displayName.ifBlank { "外部目录" })
-        val next = safTreesFlow.value.filterNot { it.uriString == entry.uriString } + entry
-        safTreesFlow.value = next
-        val arr = JSONArray().apply { next.forEach { put(it.toJson()) } }
-        prefs.edit().putString("saf.trees", arr.toString()).apply()
+        val uriStr = uri.toString()
+        val cleanName = displayName.ifBlank { "外部目录" }
+        val existing = safTreesFlow.value.firstOrNull { it.uriString == uriStr }
+        val entry = existing?.copy(displayName = cleanName)
+            ?: MountedSafTree(UUID.randomUUID().toString().take(8), uriStr, cleanName)
+        val next = safTreesFlow.value.filterNot { it.id == entry.id } + entry
+        saveSafTrees(next)
         return entry
     }
 
+    internal fun updateSafTreeMetadata(treeId: String, workspaceMirrorPath: String?, lastSyncedAtMs: Long): MountedSafTree? {
+        var updated: MountedSafTree? = null
+        val next = safTreesFlow.value.map { tree ->
+            if (tree.id == treeId) {
+                tree.copy(workspaceMirrorPath = workspaceMirrorPath, lastSyncedAtMs = lastSyncedAtMs).also { updated = it }
+            } else {
+                tree
+            }
+        }
+        if (updated != null) saveSafTrees(next)
+        return updated
+    }
+
+    fun findSafTreeForWorkspacePath(path: String): MountedSafTree? {
+        val norm = normalizeVfsPath(path)
+        return safTreesFlow.value.firstOrNull { tree ->
+            val mirror = tree.workspaceMirrorPath?.let(::normalizeVfsPath) ?: return@firstOrNull false
+            norm == mirror || norm.startsWith("$mirror/")
+        }
+    }
+
     fun unmountSafTree(id: String) {
+        val removed = safTreesFlow.value.firstOrNull { it.id == id }
         val next = safTreesFlow.value.filterNot { it.id == id }
+        saveSafTrees(next)
+        if (removed != null && next.none { it.uriString == removed.uriString }) {
+            runCatching {
+                app.contentResolver.releasePersistableUriPermission(
+                    Uri.parse(removed.uriString),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+        }
+        val prefix = "saf://$id"
+        val fallbackPath = if (!LocalFsHelper.hasAllFilesAccess(app) && !hasRoot && next.isNotEmpty()) {
+            "saf://${next.last().id}"
+        } else {
+            Environment.getExternalStorageDirectory().absolutePath
+        }
+        val rememberedAndroid = lastPathByScope[FileScope.ANDROID_STORAGE]
+        if (rememberedAndroid != null && (rememberedAndroid == prefix || rememberedAndroid.startsWith("$prefix/"))) {
+            if (next.isNotEmpty() && fallbackPath.startsWith("saf://")) {
+                rememberScopePath(FileScope.ANDROID_STORAGE, fallbackPath)
+            } else {
+                clearRememberedScopePath(FileScope.ANDROID_STORAGE)
+            }
+        }
+        tabsFlow.value = tabsFlow.value.map { tab ->
+            if (tab.scope == FileScope.ANDROID_STORAGE && (tab.path == prefix || tab.path.startsWith("$prefix/"))) {
+                tab.copy(path = fallbackPath)
+            } else {
+                tab
+            }
+        }
+    }
+
+    private fun saveSafTrees(next: List<MountedSafTree>) {
         safTreesFlow.value = next
         val arr = JSONArray().apply { next.forEach { put(it.toJson()) } }
         prefs.edit().putString("saf.trees", arr.toString()).apply()
@@ -409,7 +495,13 @@ class UnifiedFileRepository(
             ?: throw IllegalStateException("外部目录挂载已失效，请重新选择目录")
         val treeUri = Uri.parse(tree.uriString)
         val docIdEncoded = withoutScheme.substringAfter('/', "")
-        val docId = if (docIdEncoded.isEmpty()) DocumentsContract.getTreeDocumentId(treeUri) else Uri.decode(docIdEncoded)
+        val docId = if (docIdEncoded.isEmpty()) {
+            runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrElse {
+                throw IllegalStateException("外部目录挂载信息无效，请重新挂载", it)
+            }
+        } else {
+            Uri.decode(docIdEncoded)
+        }
         return Triple(tree, treeUri, docId)
     }
 
@@ -513,13 +605,38 @@ class UnifiedFileRepository(
     }
 
     suspend fun queryMountInfo(scope: FileScope, path: String): MountInfo? = withContext(Dispatchers.IO) {
+        if (isSafPath(scope, normalizeVfsPath(path))) return@withContext null
         if (!hasRoot && usesRootBackend(scope)) return@withContext null
         val phys = physicalPathFor(scope, path)
         if (hasRoot) runCatching { rootDaemon.queryMountInfo(phys) }.getOrNull() else null
     }
 
     suspend fun computeDirStats(ref: FileRef): DirStats = withContext(Dispatchers.IO) {
-        val phys = physicalPathFor(ref.scope, ref.normalizedPath)
+        val norm = ref.normalizedPath
+        if (isSafPath(ref.scope, norm)) {
+            val (tree, treeUri, rootDocId) = parseSafRef(norm)
+            var bytes = 0L; var files = 0; var dirs = 0
+            val visited = HashSet<String>()
+            fun walkSaf(docId: String, depth: Int) {
+                if (depth > 32 || !visited.add(docId)) return
+                val children = runCatching {
+                    LocalFsHelper.listSafChildren(app, treeUri, docId, "saf://${tree.id}")
+                }.getOrDefault(emptyList())
+                for (child in children) {
+                    if (child.isDirectory) {
+                        dirs++
+                        val childDocId = Uri.decode(child.path.removePrefix("saf://${tree.id}/"))
+                        walkSaf(childDocId, depth + 1)
+                    } else {
+                        files++
+                        bytes += child.size.coerceAtLeast(0L)
+                    }
+                }
+            }
+            walkSaf(rootDocId, 0)
+            return@withContext DirStats(bytes, files, dirs)
+        }
+        val phys = physicalPathFor(ref.scope, norm)
         if (usesRootBackend(ref.scope) || !File(phys).canRead()) {
             rootDaemon.computeDirStats(phys)
         } else {
@@ -1140,6 +1257,7 @@ class UnifiedFileRepository(
     }
 
     suspend fun chmod(ref: FileRef, octal: String, recursive: Boolean) = withContext(Dispatchers.IO) {
+        require(!isSafPath(ref.scope, ref.normalizedPath)) { "外部 SAF 目录不支持修改 POSIX 权限" }
         assertWriteAllowed(ref.scope, ref.normalizedPath)
         val phys = physicalPathFor(ref.scope, ref.normalizedPath)
         if (usesRootBackend(ref.scope) || hasRoot) {
@@ -1151,18 +1269,21 @@ class UnifiedFileRepository(
     }
 
     suspend fun chown(ref: FileRef, ownerSpec: String, recursive: Boolean) = withContext(Dispatchers.IO) {
+        require(!isSafPath(ref.scope, ref.normalizedPath)) { "外部 SAF 目录不支持修改文件属主" }
         assertWriteAllowed(ref.scope, ref.normalizedPath)
         check(hasRoot) { "修改文件属主（chown）需要 Root 权限" }
         rootDaemon.chown(physicalPathFor(ref.scope, ref.normalizedPath), ownerSpec, recursive)
     }
 
     suspend fun chcon(ref: FileRef, contextSpec: String, recursive: Boolean) = withContext(Dispatchers.IO) {
+        require(!isSafPath(ref.scope, ref.normalizedPath)) { "外部 SAF 目录不支持修改 SELinux 上下文" }
         assertWriteAllowed(ref.scope, ref.normalizedPath)
         check(hasRoot) { "修改 SELinux 上下文（chcon）需要 Root 权限" }
         rootDaemon.chcon(physicalPathFor(ref.scope, ref.normalizedPath), contextSpec, recursive)
     }
 
     suspend fun createSymlink(scope: FileScope, dirPath: String, linkName: String, target: String) = withContext(Dispatchers.IO) {
+        require(!isSafPath(scope, normalizeVfsPath(dirPath))) { "外部 SAF 目录不支持创建符号链接" }
         val linkVPath = joinVfsPath(dirPath, linkName)
         assertWriteAllowed(scope, linkVPath)
         val phys = physicalPathFor(scope, linkVPath)

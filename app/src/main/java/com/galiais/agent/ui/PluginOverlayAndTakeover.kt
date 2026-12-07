@@ -211,19 +211,12 @@ fun PluginGlobalOverlayLayer(
                     when {
                         isCardMode && liveCard != null && !collapsed -> {
                             Surface(
-                                modifier = Modifier
-                                    .widthIn(min = 180.dp, max = 280.dp)
-                                    .shadow(
-                                        elevation = 6.dp,
-                                        shape = D.shape(16.dp),
-                                        clip = false,
-                                        ambientColor = softShadowAmbient(G),
-                                        spotColor = softShadowSpot(G),
-                                    ),
+                                modifier = Modifier.widthIn(min = 180.dp, max = 280.dp),
                                 shape = D.shape(16.dp),
-                                color = G.surface.copy(alpha = 0.96f),
-                                border = BorderStroke(1.dp, G.borderStrong),
+                                color = G.surfaceElevated.copy(alpha = 0.98f),
+                                border = BorderStroke(0.9.dp, G.borderStrong),
                                 shadowElevation = 0.dp,
+                                tonalElevation = 0.dp,
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -237,7 +230,7 @@ fun PluginGlobalOverlayLayer(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
                                         )
-                                        TagPill("收起", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { collapsed = true })
+                                        CompactActionButton(text = "收起", onClick = { collapsed = true })
                                     }
                                     PluginSduiBannerCard(
                                         app = app,
@@ -256,19 +249,12 @@ fun PluginGlobalOverlayLayer(
                         slot.displayMode == "fab" -> {
                             Surface(
                                 onClick = { triggerOverlay() },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .shadow(
-                                        elevation = 6.dp,
-                                        shape = D.fabShape,
-                                        clip = false,
-                                        ambientColor = softShadowAmbient(G),
-                                        spotColor = softShadowSpot(G),
-                                    ),
+                                modifier = Modifier.size(48.dp),
                                 shape = D.fabShape,
                                 color = G.accent,
                                 contentColor = G.onAccent,
                                 shadowElevation = 0.dp,
+                                tonalElevation = 0.dp,
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     val txt = slot.badge.ifBlank { slot.label.take(2) }
@@ -283,17 +269,11 @@ fun PluginGlobalOverlayLayer(
                         else -> {
                             Surface(
                                 onClick = { if (isCardMode && collapsed) collapsed = false else triggerOverlay() },
-                                modifier = Modifier.shadow(
-                                    elevation = 5.dp,
-                                    shape = CircleShape,
-                                    clip = false,
-                                    ambientColor = softShadowAmbient(G),
-                                    spotColor = softShadowSpot(G),
-                                ),
                                 shape = CircleShape,
-                                color = G.surface.copy(alpha = 0.96f),
-                                border = BorderStroke(1.dp, G.accent.copy(alpha = 0.45f)),
+                                color = G.surfaceElevated.copy(alpha = 0.98f),
+                                border = BorderStroke(0.9.dp, G.accent.copy(alpha = 0.45f)),
                                 shadowElevation = 0.dp,
+                                tonalElevation = 0.dp,
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -531,8 +511,9 @@ fun PluginPageTakeoverHost(
                     .padding(bottom = bottomChrome + 10.dp),
                 shape = CircleShape,
                 color = G.accentContainer,
-                border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.5f)),
-                shadowElevation = 4.dp,
+                border = BorderStroke(D.borderWidth, G.accent.copy(alpha = 0.5f)),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
             ) {
                 Text(
                     "切回插件页",
@@ -558,7 +539,7 @@ fun PluginPageTakeoverHost(
             onBack = onBack,
             applyStatusBarPadding = onBack != null,
             actions = {
-                TagPill("切回原版", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { bypassTakeover = true })
+                CompactActionButton(text = "切回原版", onClick = { bypassTakeover = true })
             },
         )
         PluginFullTabScreen(

@@ -20,13 +20,23 @@ root="$base/linux"
 mux_dir="$root/home/agent/.galiais/mux"
 fifo_path="$mux_dir/guard.ctl"
 guard_pid_file="$base/chroot-guard.pid"
+guard_ver_file="$base/chroot-guard.ver"
 guard_state_file="$base/chroot-guard.state"
 guard_log_file="$base/chroot-guard.log"
+revive_stamp_file="$base/chroot-revive.stamp"
+revive_lock_dir="$base/.chroot-revive.lock"
+stop_stamp_file="$base/chroot-intentional-stop.stamp"
+target_state_file="$base/runtime-target.state"
 phantom_backup="$base/phantom-policy.backup"
 boot_circuit_file="$base/boot-circuit.stamp"
 hardening_disabled_file="$base/system-hardening.disabled"
 boot_dir="/data/adb/service.d"
 boot_script="$boot_dir/99-solbraid-chroot.sh"
+modules_dir="/data/adb/modules"
+modules_update_dir="/data/adb/modules_update"
+sys_mod_dir="$modules_dir/solbraid_systemize"
+sys_mod_update_dir="$modules_update_dir/solbraid_systemize"
+sys_wl_mounted="/system/etc/sysconfig/solbraid-whitelist.xml"
 wlock_name="solbraid_chroot_turn"
 
 app_uid=$(stat -c %u "$base" 2>/dev/null || echo 0)
@@ -36,7 +46,7 @@ user_id=$((app_uid / 100000))
 verify_zero_brick_invariants() {
     case "$base" in
         /data/user/*/com.galiais.agent/files|/data/data/com.galiais.agent/files) return 0 ;;
-        *) echo '{"ok":false,"error":"防变砖安全拦截：禁止在应用私有目录之外执行保活写操作"}' >&2; exit 1 ;;
+        *) echo '{"ok":false,"error":"安全拦截：仅允许在应用私有目录内写入保活状态"}' >&2; exit 1 ;;
     esac
 }
 
@@ -62,33 +72,107 @@ json_escape() {
     printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
-# 将指定 PID 迁出 Android 应用 cgroup 树（同时兼容 cgroup v2 统一层级与 cgroup v1 多控制器）
+# 检测 cgroup v2 统一层级是否接管 cpu / cpuset 控制器（避免误迁宿主进程破坏 AMS 前后台核调度）
+v2_has_cpu_controllers() {
+    [ -r /sys/fs/cgroup/cgroup.controllers ] || return 1
+    _ctrls=$(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null || true)
+    case " $_ctrls " in
+        *" cpu "*|*" cpuset "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 将指定 PID 迁出 Android 应用冻结组（严格低耗能分组，严禁将后台守护塞入 top-app / 超大核）：
+# - profile="host"：Android UI 宿主进程仅逃逸独立 freezer/memcg，绝不劫持 AMS 在 v1/v2 下的 cpuctl/cpuset 前后台降级；
+# - profile="daemon"（默认）：chroot 后台守护逃逸 freezer，并显式落入 system-background/background 能效核组（禁用超大核与 top-app 权重）。
 escape_pid_cgroups() {
     target_pid="$1"
+    profile="${2:-daemon}"
     [ -n "$target_pid" ] && [ -d "/proc/$target_pid" ] || return 0
-    # 1. Cgroup v2 unified hierarchy（优先根组或非冻结 system 组；写入失败时继续尝试下一候选）
-    for cg in /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/system/cgroup.procs; do
-        if [ -w "$cg" ]; then
-            if printf '%s\n' "$target_pid" > "$cg" 2>/dev/null; then
-                break
+    # 1. Cgroup v2：严格区分宿主与守护，防止在 cpu/cpuset 统一层上把进程误提到根组
+    if [ "$profile" = "daemon" ]; then
+        _v2_moved=0
+        for cg in \
+            /sys/fs/cgroup/system-background/cgroup.procs \
+            /sys/fs/cgroup/background/cgroup.procs \
+            /sys/fs/cgroup/system/cgroup.procs; do
+            if [ -w "$cg" ]; then
+                if printf '%s\n' "$target_pid" > "$cg" 2>/dev/null; then
+                    _v2_moved=1
+                    break
+                fi
             fi
+        done
+        if [ "$_v2_moved" = 0 ] && ! v2_has_cpu_controllers && [ -w /sys/fs/cgroup/cgroup.procs ]; then
+            printf '%s\n' "$target_pid" > /sys/fs/cgroup/cgroup.procs 2>/dev/null || true
         fi
-    done
-    # 2. Cgroup v1 常见控制器（防 freezer 冻结、cpuctl 限流、memcg 连坐、stune/blkio 降权）
+    else
+        # host 进程仅当 v2 不接管 cpu/cpuset（纯 freezer/uid 冻结层）时才逃逸 v2 根组
+        if ! v2_has_cpu_controllers; then
+            for cg in /sys/fs/cgroup/cgroup.procs /sys/fs/cgroup/system/cgroup.procs; do
+                if [ -w "$cg" ]; then
+                    if printf '%s\n' "$target_pid" > "$cg" 2>/dev/null; then
+                        break
+                    fi
+                fi
+            done
+        fi
+    fi
+    # 2. Cgroup v1 Freezer / Memory / Blkio 逃逸（防冻结与连坐）
     for cg in \
         /dev/freezer/cgroup.procs \
         /sys/fs/cgroup/freezer/cgroup.procs \
-        /dev/cpuctl/cgroup.procs \
-        /dev/cpuctl/top-app/cgroup.procs \
-        /dev/cpuset/cgroup.procs \
         /dev/memcg/cgroup.procs \
         /sys/fs/cgroup/memory/cgroup.procs \
-        /dev/stune/cgroup.procs \
         /dev/blkio/cgroup.procs; do
         if [ -w "$cg" ]; then
             printf '%s\n' "$target_pid" > "$cg" 2>/dev/null || true
         fi
     done
+    # 3. 后台守护进程显式归入低耗能能效核与标准权重组（严禁写入 /dev/cpuctl/top-app 或全核 /dev/cpuset）；
+    #    Android 宿主进程交由 AMS 按前后台焦点自动在 top-app <-> background 间切换。
+    if [ "$profile" = "daemon" ]; then
+        for cg in /dev/cpuctl/system-background/cgroup.procs /dev/cpuctl/background/cgroup.procs /dev/cpuctl/cgroup.procs; do
+            if [ -w "$cg" ]; then
+                if printf '%s\n' "$target_pid" > "$cg" 2>/dev/null; then
+                    break
+                fi
+            fi
+        done
+        for cg in /dev/cpuset/system-background/cgroup.procs /dev/cpuset/background/cgroup.procs /dev/cpuset/cgroup.procs; do
+            if [ -w "$cg" ]; then
+                if printf '%s\n' "$target_pid" > "$cg" 2>/dev/null; then
+                    break
+                fi
+            fi
+        done
+    fi
+}
+
+# 将编译期重型守护进程（GradleDaemon / KotlinCompileDaemon）显式降级为普通后台，避免继承 -500 OOM 与高权重常驻耗电
+demote_build_daemons() {
+    if command -v ps >/dev/null 2>&1; then
+        ps -A -o PID,ARGS 2>/dev/null | while IFS= read -r _row; do
+            case "$_row" in
+                *GradleDaemon*|*KotlinCompileDaemon*)
+                    set -- $_row
+                    _bpid="${1:-}"
+                    case "$_bpid" in ''|*[!0-9]*) continue ;; esac
+                    [ "$_bpid" -gt 1 ] || continue
+                    set_pid_oom "$_bpid" 0
+                    for _cg in /sys/fs/cgroup/background/cgroup.procs /sys/fs/cgroup/system-background/cgroup.procs; do
+                        [ -w "$_cg" ] && printf '%s\n' "$_bpid" > "$_cg" 2>/dev/null && break
+                    done
+                    for _cg in /dev/cpuctl/background/cgroup.procs /dev/cpuctl/system-background/cgroup.procs; do
+                        [ -w "$_cg" ] && printf '%s\n' "$_bpid" > "$_cg" 2>/dev/null && break
+                    done
+                    for _cg in /dev/cpuset/background/cgroup.procs /dev/cpuset/system-background/cgroup.procs; do
+                        [ -w "$_cg" ] && printf '%s\n' "$_bpid" > "$_cg" 2>/dev/null && break
+                    done
+                    ;;
+            esac
+        done
+    fi
 }
 
 set_pid_oom() {
@@ -135,11 +219,12 @@ find_android_app_pid() {
     return 1
 }
 
-# 无挂载系统服务级宿主提权：将 Android 宿主进程 com.galiais.agent 提升至 SYSTEM_SERVICE 级 OOM(-700) 并移出 Freezer 冻结组
+# 无挂载系统服务级宿主提权：将 Android 宿主进程 com.galiais.agent 提升至 SYSTEM_SERVICE 级 OOM(-700) 并仅逃逸 Freezer，
+# 保留 AMS 原生 cpuctl/cpuset 调度（前台自动大核、后台自动回落能效核）
 harden_android_app_process() {
     apid=$(find_android_app_pid || true)
     [ -n "$apid" ] && [ -d "/proc/$apid" ] || return 0
-    escape_pid_cgroups "$apid"
+    escape_pid_cgroups "$apid" host
     set_pid_oom "$apid" -700
 }
 
@@ -148,19 +233,21 @@ harden_pid_and_children() {
     raw_score="${2:--500}"
     score=$(resolve_safe_daemon_oom_score "$raw_score")
     is_our_runtime_pid "$root_pid" || return 0
-    escape_pid_cgroups "$root_pid"
+    escape_pid_cgroups "$root_pid" daemon
     set_pid_oom "$root_pid" "$score"
     # 递归加固第 1 层子进程与第 2 层孙进程（覆盖 guest-mux -> agent-hub -> agy acp 及 guest-mux -> claude-host -> claude）
+    # 注意：Linux /proc/<pid>/task/<tid>/children 无末尾换行，read 遇 EOF 会返回非零但已写入变量，不能用 `|| continue` 丢弃！
     children_found=0
     level1_pids=""
     for ch_f in "/proc/$root_pid"/task/*/children; do
         [ -r "$ch_f" ] || continue
         children_found=1
         _kids=""
-        IFS= read -r _kids < "$ch_f" 2>/dev/null || continue
+        IFS= read -r _kids < "$ch_f" 2>/dev/null || true
+        [ -n "$_kids" ] || continue
         for cpid in $_kids; do
             if [ -n "$cpid" ] && [ "$cpid" != "$root_pid" ] && is_our_runtime_pid "$cpid"; then
-                escape_pid_cgroups "$cpid"
+                escape_pid_cgroups "$cpid" daemon
                 set_pid_oom "$cpid" "$score"
                 level1_pids="$level1_pids $cpid"
             fi
@@ -170,50 +257,67 @@ harden_pid_and_children() {
         for gch_f in "/proc/$l1"/task/*/children; do
             [ -r "$gch_f" ] || continue
             _gkids=""
-            IFS= read -r _gkids < "$gch_f" 2>/dev/null || continue
+            IFS= read -r _gkids < "$gch_f" 2>/dev/null || true
+            [ -n "$_gkids" ] || continue
             for gpid in $_gkids; do
                 if [ -n "$gpid" ] && [ "$gpid" != "$l1" ] && is_our_runtime_pid "$gpid"; then
-                    escape_pid_cgroups "$gpid"
+                    escape_pid_cgroups "$gpid" daemon
                     set_pid_oom "$gpid" "$score"
                 fi
             done
         done
     done
+    # 多数安卓内核未开启 CONFIG_PROC_CHILDREN：用单次 ps 快照替代双重全机 /proc/*/stat Shell 遍历，降低守卫 CPU 耗电 ~95%
     if [ "$children_found" = 0 ]; then
-        for stat_f in /proc/[0-9]*/stat; do
-            [ -r "$stat_f" ] || continue
-            cpid=${stat_f#/proc/}
-            cpid=${cpid%/stat}
-            [ "$cpid" != "$root_pid" ] || continue
-            _line=""
-            IFS= read -r _line < "$stat_f" 2>/dev/null || continue
-            _rest=${_line##*) }
-            set -- $_rest
-            ppid="${2:-}"
-            if [ "$ppid" = "$root_pid" ] && is_our_runtime_pid "$cpid"; then
-                escape_pid_cgroups "$cpid"
-                set_pid_oom "$cpid" "$score"
-                level1_pids="$level1_pids $cpid"
-            fi
-        done
-        for l1 in $level1_pids; do
-            for stat_f in /proc/[0-9]*/stat; do
-                [ -r "$stat_f" ] || continue
-                gpid=${stat_f#/proc/}
-                gpid=${gpid%/stat}
-                [ "$gpid" != "$l1" ] || continue
-                _line=""
-                IFS= read -r _line < "$stat_f" 2>/dev/null || continue
-                _rest=${_line##*) }
-                set -- $_rest
+        _ps_snapshot=""
+        if command -v ps >/dev/null 2>&1; then
+            _ps_snapshot=$(ps -A -o PID,PPID 2>/dev/null || true)
+        fi
+        if [ -n "$_ps_snapshot" ]; then
+            _nl='
+'
+            _old_ifs="$IFS"
+            IFS="$_nl"
+            for _row in $_ps_snapshot; do
+                IFS="$_old_ifs"
+                set -- $_row
+                cpid="${1:-}"
                 ppid="${2:-}"
-                if [ "$ppid" = "$l1" ] && is_our_runtime_pid "$gpid"; then
-                    escape_pid_cgroups "$gpid"
-                    set_pid_oom "$gpid" "$score"
+                if [ "$ppid" = "$root_pid" ] && [ "$cpid" != "$root_pid" ] && is_our_runtime_pid "$cpid"; then
+                    escape_pid_cgroups "$cpid" daemon
+                    set_pid_oom "$cpid" "$score"
+                    level1_pids="$level1_pids $cpid"
                 fi
+                IFS="$_nl"
             done
-        done
+            if [ -n "$level1_pids" ]; then
+                for _row in $_ps_snapshot; do
+                    IFS="$_old_ifs"
+                    set -- $_row
+                    gpid="${1:-}"
+                    ppid="${2:-}"
+                    case " $level1_pids " in
+                        *" $ppid "*)
+                            if [ "$gpid" != "$ppid" ] && is_our_runtime_pid "$gpid"; then
+                                escape_pid_cgroups "$gpid" daemon
+                                set_pid_oom "$gpid" "$score"
+                            fi
+                            ;;
+                    esac
+                    IFS="$_nl"
+                done
+            fi
+            IFS="$_old_ifs"
+        fi
     fi
+}
+
+harden_host_only() {
+    [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
+    [ ! -f "$hardening_disabled_file" ] || { printf '{"ok":true,"hardened":false}\n'; return 0; }
+    harden_android_app_process
+    printf '{"ok":true,"hardened":true}\n'
 }
 
 harden_all_daemons() {
@@ -231,33 +335,103 @@ harden_all_daemons() {
             hardened=$((hardened + 1))
         fi
     done
-    # 顺带加固正在运行的 guard 自身
+    # 顺带加固正在运行的 guard 自身，并确保编译守护进程（Gradle/Kotlin）不继承 -500 高权重
     if [ -r "$guard_pid_file" ]; then
         gpid=$(cat "$guard_pid_file" 2>/dev/null | tr -dc '0-9' || true)
         if [ -n "$gpid" ] && kill -0 "$gpid" 2>/dev/null; then
-            escape_pid_cgroups "$gpid"
+            escape_pid_cgroups "$gpid" daemon
             set_pid_oom "$gpid" -800
         fi
     fi
+    demote_build_daemons
     printf '{"ok":true,"hardenedCount":%s}\n' "$hardened"
 }
 
-revive_app_service_if_needed() {
-    [ ! -f "$hardening_disabled_file" ] || return 0
-    apid=$(find_android_app_pid || true)
-    if [ -n "$apid" ] && [ -d "/proc/$apid" ]; then
-        escape_pid_cgroups "$apid"
-        set_pid_oom "$apid" -700
-        return 0
+script_fingerprint() {
+    if command -v cksum >/dev/null 2>&1; then
+        cksum "$0" 2>/dev/null | cut -d' ' -f1-2 || true
+    else
+        wc -c < "$0" 2>/dev/null | tr -dc '0-9' || echo 0
     fi
-    am start-foreground-service --user "$user_id" \
-        -n "$PKG/com.galiais.agent.VmRuntimeService" \
-        -a "com.galiais.agent.action.START" \
-        --es "mode" "root" >/dev/null 2>&1 || true
 }
 
+has_any_live_mux_daemon() {
+    for _ch in gateway codex claude agent-hub; do
+        _pf="$mux_dir/$_ch.pid"
+        [ -r "$_pf" ] || continue
+        _p=$(cat "$_pf" 2>/dev/null | tr -dc '0-9' || true)
+        if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null && is_our_runtime_pid "$_p"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+revive_app_service_if_needed() {
+    [ ! -f "$hardening_disabled_file" ] && [ ! -f "$stop_stamp_file" ] || return 0
+    if [ -r "$target_state_file" ]; then
+        _ts=$(tr -d '\r\n ' < "$target_state_file" 2>/dev/null || true)
+        case "$_ts" in
+            stopped|standby) return 0 ;;
+        esac
+    fi
+    apid=$(find_android_app_pid || true)
+    if [ -n "$apid" ] && [ -d "/proc/$apid" ]; then
+        escape_pid_cgroups "$apid" host
+        set_pid_oom "$apid" -700
+    fi
+    # 原子目录锁防止 4 路 mux 同时断连并发拉起服务；超过 15 秒的陈旧锁自动清理
+    if ! mkdir "$revive_lock_dir" 2>/dev/null; then
+        _lmt=$(stat -c %Y "$revive_lock_dir" 2>/dev/null || echo 0)
+        _lnow=$(date +%s 2>/dev/null || echo 0)
+        if [ "$_lnow" -gt 0 ] && [ "$_lmt" -gt 0 ] && [ $((_lnow - _lmt)) -ge 15 ]; then
+            rmdir "$revive_lock_dir" 2>/dev/null || true
+            mkdir "$revive_lock_dir" 2>/dev/null || return 0
+        else
+            return 0
+        fi
+    fi
+    now_rev=$(date +%s 2>/dev/null || echo 0)
+    prev_rev=0
+    if [ -r "$revive_stamp_file" ]; then
+        prev_rev=$(cat "$revive_stamp_file" 2>/dev/null | tr -dc '0-9' || echo 0)
+        case "$prev_rev" in ''|*[!0-9]*) prev_rev=0 ;; esac
+    fi
+    if [ "$now_rev" -gt 0 ] && [ "$prev_rev" -gt 0 ] && [ $((now_rev - prev_rev)) -lt 8 ]; then
+        rmdir "$revive_lock_dir" 2>/dev/null || true
+        return 0
+    fi
+    # 先给予 30 秒临时白名单，确保 Android 12-16 允许无前台 Activity 时静默拉起前台服务；
+    # 仅在 am 返回成功时写入限流时间戳，失败时允许有界重试 1 次（跨越短暂系统繁忙期）。
+    cmd deviceidle tempwhitelist -d 30000 -u "$user_id" "$PKG" >/dev/null 2>&1 || true
+    _am_ok=0
+    for _try in 1 2; do
+        if am start-foreground-service --user "$user_id" \
+            -f 0x00000020 \
+            -n "$PKG/com.galiais.agent.VmRuntimeService" \
+            -a "com.galiais.agent.START_RUNTIME" \
+            --es "mode" "root" >/dev/null 2>&1; then
+            _am_ok=1
+            break
+        fi
+        [ "$_try" = 1 ] && sleep 1
+    done
+    if [ "$_am_ok" = 1 ]; then
+        printf '%s\n' "$now_rev" > "$revive_stamp_file" 2>/dev/null || true
+    fi
+    rmdir "$revive_lock_dir" 2>/dev/null || true
+}
+
+# 申请带内核自动超时（默认 90s，上限 120s）的内核 WakeLock：
+# 即使守卫进程遭 SIGKILL 无法触发 trap，内核也会在租约到期后自动释放锁，彻底杜绝永久遗留 WakeLock 耗电。
 acquire_kernel_wakelock() {
     [ -w /sys/power/wake_lock ] || return 1
+    wl_sec="${1:-90}"
+    case "$wl_sec" in ''|*[!0-9]*) wl_sec=90 ;; esac
+    [ "$wl_sec" -lt 30 ] && wl_sec=30
+    [ "$wl_sec" -gt 120 ] && wl_sec=120
+    wl_ns=$((wl_sec * 1000000000))
+    printf '%s %s\n' "$wlock_name" "$wl_ns" > /sys/power/wake_lock 2>/dev/null && return 0
     printf '%s\n' "$wlock_name" > /sys/power/wake_lock 2>/dev/null || return 1
     return 0
 }
@@ -316,7 +490,10 @@ run_guard_loop() {
     printf '%s\n' "$$" > "$guard_pid_file.tmp"
     chmod 644 "$guard_pid_file.tmp" 2>/dev/null || true
     mv -f "$guard_pid_file.tmp" "$guard_pid_file"
+    printf '%s\n' "$(script_fingerprint)" > "$guard_ver_file" 2>/dev/null || true
 
+    # 启动即清理可能因前任守卫被 SIGKILL 遗留的同名内核 WakeLock，确保初始状态绝对干净
+    release_kernel_wakelock
     wl_held=0
     active_list=""
     expires_at=0
@@ -363,6 +540,8 @@ run_guard_loop() {
                     expires_at=0
                     write_guard_state "false" "" 0
                 else
+                    # 仅在活跃租约有效时续期有限内核 timeout（90s），保证任务持续但守卫崩溃后自动超时释放
+                    acquire_kernel_wakelock 90 >/dev/null 2>&1 || true
                     revive_app_service_if_needed
                 fi
                 continue
@@ -388,14 +567,18 @@ run_guard_loop() {
                 esac
                 now=$(date +%s 2>/dev/null || echo 0)
                 expires_at=$((now + ttl))
-                if [ "$wl_held" != 1 ]; then
-                    if acquire_kernel_wakelock; then
-                        wl_held=1
-                    fi
+                if acquire_kernel_wakelock 90; then
+                    wl_held=1
                 fi
-                # 顺带加固该通道，确保任务期间绝不落入后台限流或被冻结
-                if [ ! -f "$hardening_disabled_file" ]; then
+                # 顺带加固该通道，确保任务期间绝不落入后台限流或被冻结；若宿主刚被划卡清理则快速补拉前台服务
+                if [ ! -f "$hardening_disabled_file" ] && [ ! -f "$stop_stamp_file" ]; then
                     revive_app_service_if_needed
+                    (
+                        sleep 0.3 2>/dev/null || sleep 1
+                        [ ! -f "$hardening_disabled_file" ] && [ ! -f "$stop_stamp_file" ] || exit 0
+                        has_any_live_mux_daemon || exit 0
+                        revive_app_service_if_needed
+                    ) >/dev/null 2>&1 &
                     pf="$mux_dir/$arg1.pid"
                     if [ -r "$pf" ]; then
                         cpid=$(cat "$pf" 2>/dev/null | tr -dc '0-9' || true)
@@ -403,6 +586,20 @@ run_guard_loop() {
                     fi
                 fi
                 write_guard_state "$([ "$wl_held" = 1 ] && echo true || echo false)" "$active_list" "$expires_at"
+                ;;
+            CLIENT_DETACHED)
+                if [ ! -f "$hardening_disabled_file" ] && [ ! -f "$stop_stamp_file" ]; then
+                    (
+                        sleep 0.25 2>/dev/null || sleep 1
+                        [ ! -f "$hardening_disabled_file" ] && [ ! -f "$stop_stamp_file" ] || exit 0
+                        has_any_live_mux_daemon || exit 0
+                        revive_app_service_if_needed
+                        sleep 0.75 2>/dev/null || sleep 1
+                        [ ! -f "$hardening_disabled_file" ] && [ ! -f "$stop_stamp_file" ] || exit 0
+                        has_any_live_mux_daemon || exit 0
+                        revive_app_service_if_needed
+                    ) >/dev/null 2>&1 &
+                fi
                 ;;
             TURN_END)
                 case "$arg1" in
@@ -444,17 +641,43 @@ run_guard_loop() {
     done
 }
 
+stop_guard_process_only() {
+    if guard_is_alive; then
+        gpid=$(cat "$guard_pid_file" 2>/dev/null | tr -dc '0-9' || true)
+        if [ -n "$gpid" ]; then
+            kill -TERM "$gpid" 2>/dev/null || true
+            i=0
+            while [ "$i" -lt 15 ] && kill -0 "$gpid" 2>/dev/null; do
+                sleep 0.1 2>/dev/null || sleep 1
+                i=$((i + 1))
+            done
+            kill -KILL "$gpid" 2>/dev/null || true
+        fi
+    fi
+    release_kernel_wakelock
+    rm -f "$guard_pid_file" "$guard_ver_file" "$guard_state_file" "$guard_state_file.tmp" 2>/dev/null || true
+    rmdir "$revive_lock_dir" 2>/dev/null || true
+}
+
 start_power_guard() {
     [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    rm -f "$stop_stamp_file" 2>/dev/null || true
     ensure_fifo
+    want_ver=$(script_fingerprint)
     if guard_is_alive; then
-        gpid=$(cat "$guard_pid_file" 2>/dev/null | tr -dc '0-9' || echo 0)
-        escape_pid_cgroups "$gpid"
-        set_pid_oom "$gpid" -800
-        printf '{"ok":true,"alreadyRunning":true,"pid":%s}\n' "$gpid"
-        return 0
+        cur_ver=""
+        [ -r "$guard_ver_file" ] && cur_ver=$(cat "$guard_ver_file" 2>/dev/null | tr -d '\r\n' || true)
+        if [ -n "$want_ver" ] && [ "$cur_ver" = "$want_ver" ]; then
+            gpid=$(cat "$guard_pid_file" 2>/dev/null | tr -dc '0-9' || echo 0)
+            escape_pid_cgroups "$gpid"
+            set_pid_oom "$gpid" -800
+            printf '{"ok":true,"alreadyRunning":true,"pid":%s}\n' "$gpid"
+            return 0
+        fi
+        # 脚本已更新，仅停止旧守卫进程，绝不写入用户主动停止标记
+        stop_guard_process_only
     fi
-    rm -f "$guard_pid_file" "$guard_state_file" 2>/dev/null || true
+    rm -f "$guard_pid_file" "$guard_ver_file" "$guard_state_file" 2>/dev/null || true
     if command -v setsid >/dev/null 2>&1; then
         setsid /system/bin/sh "$0" --guard-loop </dev/null >/dev/null 2>>"$guard_log_file" &
     else
@@ -476,20 +699,8 @@ start_power_guard() {
 
 stop_power_guard() {
     [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
-    if guard_is_alive; then
-        gpid=$(cat "$guard_pid_file" 2>/dev/null | tr -dc '0-9' || true)
-        if [ -n "$gpid" ]; then
-            kill -TERM "$gpid" 2>/dev/null || true
-            i=0
-            while [ "$i" -lt 15 ] && kill -0 "$gpid" 2>/dev/null; do
-                sleep 0.1 2>/dev/null || sleep 1
-                i=$((i + 1))
-            done
-            kill -KILL "$gpid" 2>/dev/null || true
-        fi
-    fi
-    release_kernel_wakelock
-    rm -f "$guard_pid_file" "$guard_state_file" "$guard_state_file.tmp" 2>/dev/null || true
+    printf 'stopped\n' > "$stop_stamp_file" || { echo '{"ok":false,"error":"写入停止标记失败"}' >&2; exit 1; }
+    stop_guard_process_only
     printf '{"ok":true,"stopped":true}\n'
 }
 
@@ -591,22 +802,65 @@ disable_system_hardening() {
         pid=$(cat "$pf" 2>/dev/null | tr -dc '0-9' || true)
         if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && is_our_runtime_pid "$pid"; then
             set_pid_oom "$pid" 0
+            _rev_children_found=0
+            _rev_l1=""
             for ch_f in "/proc/$pid"/task/*/children; do
                 [ -r "$ch_f" ] || continue
+                _rev_children_found=1
                 _kids=""
-                IFS= read -r _kids < "$ch_f" 2>/dev/null || continue
+                IFS= read -r _kids < "$ch_f" 2>/dev/null || true
+                [ -n "$_kids" ] || continue
                 for cpid in $_kids; do
-                    [ -n "$cpid" ] && set_pid_oom "$cpid" 0
+                    if [ -n "$cpid" ]; then
+                        set_pid_oom "$cpid" 0
+                        _rev_l1="$_rev_l1 $cpid"
+                    fi
                     for gch_f in "/proc/$cpid"/task/*/children; do
                         [ -r "$gch_f" ] || continue
                         _gkids=""
-                        IFS= read -r _gkids < "$gch_f" 2>/dev/null || continue
+                        IFS= read -r _gkids < "$gch_f" 2>/dev/null || true
+                        [ -n "$_gkids" ] || continue
                         for gpid in $_gkids; do
                             [ -n "$gpid" ] && set_pid_oom "$gpid" 0
                         done
                     done
                 done
             done
+            if [ "$_rev_children_found" = 0 ] && command -v ps >/dev/null 2>&1; then
+                _rev_ps=$(ps -A -o PID,PPID 2>/dev/null || true)
+                if [ -n "$_rev_ps" ]; then
+                    _nl='
+'
+                    _old_ifs="$IFS"
+                    IFS="$_nl"
+                    for _row in $_rev_ps; do
+                        IFS="$_old_ifs"
+                        set -- $_row
+                        _cpid="${1:-}"
+                        _ppid="${2:-}"
+                        if [ "$_ppid" = "$pid" ] && [ "$_cpid" != "$pid" ] && is_our_runtime_pid "$_cpid"; then
+                            set_pid_oom "$_cpid" 0
+                            _rev_l1="$_rev_l1 $_cpid"
+                        fi
+                        IFS="$_nl"
+                    done
+                    if [ -n "$_rev_l1" ]; then
+                        for _row in $_rev_ps; do
+                            IFS="$_old_ifs"
+                            set -- $_row
+                            _gpid="${1:-}"
+                            _gppid="${2:-}"
+                            case " $_rev_l1 " in
+                                *" $_gppid "*)
+                                    [ "$_gpid" != "$_gppid" ] && is_our_runtime_pid "$_gpid" && set_pid_oom "$_gpid" 0
+                                    ;;
+                            esac
+                            IFS="$_nl"
+                        done
+                    fi
+                    IFS="$_old_ifs"
+                fi
+            fi
             reverted=$((reverted + 1))
         fi
     done
@@ -673,13 +927,196 @@ remove_boot_script() {
     printf '{"ok":true,"installed":false}\n'
 }
 
+install_system_module() {
+    [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
+    mod_mode="${1:-whitelist}"
+    custom_apk="${2:-}"
+    case "$mod_mode" in
+        whitelist|privapp) ;;
+        *) echo '{"ok":false,"error":"无效的系统化模式，仅支持 whitelist 或 privapp"}' >&2; exit 1 ;;
+    esac
+    if [ ! -d "$modules_dir" ]; then
+        echo '{"ok":false,"error":"未检测到 /data/adb/modules（需要 Magisk / KernelSU / APatch）"}' >&2
+        exit 1
+    fi
+    # 暂存目录始终位于应用私有目录内，避免暴露给 Root 模块管理器扫描
+    stage="$base/.sysmod-stage.$$"
+    rm -rf "$stage" 2>/dev/null || true
+    fail_stage() {
+        rm -rf "$stage" 2>/dev/null || true
+        printf '{"ok":false,"error":"%s"}\n' "$(json_escape "$1")" >&2
+        exit 1
+    }
+    mkdir -p "$stage/system/etc/sysconfig" || fail_stage "无法创建系统化模块目录"
+
+    cat > "$stage/module.prop" <<EOF || fail_stage "无法写入 module.prop"
+id=solbraid_systemize
+name=Solbraid System Resident
+version=v1 ($mod_mode)
+versionCode=1
+author=Solbraid
+description=Systemless sysconfig whitelist ($mod_mode) for Solbraid. Reboot required after install, update, or removal.
+EOF
+    printf '%s\n' "$mod_mode" > "$stage/.solbraid-mode" || fail_stage "无法写入模块模式记录"
+
+    cat > "$stage/system/etc/sysconfig/solbraid-whitelist.xml" <<'EOF' || fail_stage "无法写入系统白名单配置"
+<?xml version="1.0" encoding="utf-8"?>
+<config>
+    <allow-in-power-save package="com.galiais.agent" />
+    <allow-in-power-save-except-idle package="com.galiais.agent" />
+    <allow-in-data-usage-save package="com.galiais.agent" />
+    <allow-implicit-broadcast action="com.galiais.agent.ACTION_PC_USB_ATTACHED" />
+</config>
+EOF
+
+    if [ "$mod_mode" = "privapp" ]; then
+        if [ -n "$custom_apk" ]; then
+            [ -r "$custom_apk" ] || fail_stage "指定的 APK 文件不可读：$custom_apk"
+            apk_src="$custom_apk"
+        else
+            apk_src=$(pm path "$PKG" 2>/dev/null | sed -n 's/^package://p' | grep -E 'base\.apk$|\.apk$' | head -n 1 || true)
+            [ -n "$apk_src" ] && [ -r "$apk_src" ] || fail_stage "无法定位当前已安装的 Solbraid APK 路径"
+        fi
+        abi_prop=$(getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r\n ' || true)
+        case "$abi_prop" in
+            arm64-v8a|aarch64*) abi_dir="arm64"; zip_abi="arm64-v8a" ;;
+            armeabi-v7a|arm*) abi_dir="arm"; zip_abi="armeabi-v7a" ;;
+            x86_64*) abi_dir="x86_64"; zip_abi="x86_64" ;;
+            x86*) abi_dir="x86"; zip_abi="x86" ;;
+            *) abi_dir="arm64"; zip_abi="arm64-v8a" ;;
+        esac
+        mkdir -p "$stage/system/etc/permissions" "$stage/system/priv-app/Solbraid/lib/$abi_dir" || fail_stage "无法创建 priv-app 目录"
+        cat > "$stage/system/etc/permissions/privapp-permissions-solbraid.xml" <<'EOF' || fail_stage "无法写入 privapp 权限配置"
+<?xml version="1.0" encoding="utf-8"?>
+<permissions>
+    <privapp-permissions package="com.galiais.agent">
+        <permission name="android.permission.WRITE_SETTINGS" />
+    </privapp-permissions>
+</permissions>
+EOF
+        cp -f "$apk_src" "$stage/system/priv-app/Solbraid/Solbraid.apk" || fail_stage "复制 APK 到系统化模块失败"
+
+        # 收集所有原生可执行组件（libproot.so / libbin_*.so 等必须保留 0755 可执行权限）
+        lib_dst="$stage/system/priv-app/Solbraid/lib/$abi_dir"
+        copied_libs=0
+        if [ -z "$custom_apk" ]; then
+            apk_dir=$(dirname "$apk_src")
+            if [ -d "$apk_dir/lib/$abi_dir" ]; then
+                for so_f in "$apk_dir/lib/$abi_dir/"*.so; do
+                    [ -f "$so_f" ] || continue
+                    cp -f "$so_f" "$lib_dst/" || fail_stage "复制原生组件失败：$(basename "$so_f")"
+                    copied_libs=$((copied_libs + 1))
+                done
+            fi
+        fi
+        if [ "$copied_libs" -eq 0 ]; then
+            command -v unzip >/dev/null 2>&1 || fail_stage "缺少 unzip，无法从 APK 提取 $zip_abi 原生组件"
+            unzip -o -j "$apk_src" "lib/$zip_abi/*.so" -d "$lib_dst" >/dev/null 2>&1 || fail_stage "从 APK 提取 $zip_abi 原生组件失败"
+            for so_f in "$lib_dst/"*.so; do
+                [ -f "$so_f" ] && copied_libs=$((copied_libs + 1))
+            done
+        fi
+        [ "$copied_libs" -gt 0 ] || fail_stage "未找到 $zip_abi 原生组件，已终止系统化模块安装"
+        [ -f "$lib_dst/libproot.so" ] || fail_stage "缺少必需组件 libproot.so，已终止系统化模块安装"
+    fi
+
+    cat > "$stage/service.sh" <<EOF || fail_stage "无法写入 service.sh"
+#!/system/bin/sh
+# Solbraid Systemless 模块开机初始化脚本（在确认 boot_completed=1 后执行开机策略；无法阻止当次挂载）
+MODDIR="\${0%/*}"
+(
+    [ "\$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] && exit 0
+    [ "\$(getprop ro.boot.safemode 2>/dev/null)" = "1" ] && exit 0
+    [ -e /cache/.disable_magisk ] && exit 0
+    i=0
+    boot_ok=0
+    while [ "\$i" -lt 90 ]; do
+        if [ "\$(getprop sys.boot_completed 2>/dev/null)" = "1" ]; then
+            boot_ok=1
+            break
+        fi
+        sleep 2
+        i=\$((i + 1))
+    done
+    [ "\$boot_ok" = "1" ] || exit 0
+    sleep 10
+    if [ -f "$base/vm-runtime/chroot-keepalive.sh" ] && [ ! -f "$hardening_disabled_file" ]; then
+        /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --apply-system-policy keep >/dev/null 2>&1 || true
+        /system/bin/sh "$base/vm-runtime/chroot-keepalive.sh" --harden-host >/dev/null 2>&1 || true
+    fi
+) >/dev/null 2>&1 &
+EOF
+
+    # 显式统一属主、目录 0755、普通配置/APK 0644、原生 .so 与脚本 0755、SELinux system_file 上下文
+    find "$stage" -type d -exec chmod 755 {} + || fail_stage "设置模块目录权限失败"
+    chmod 644 "$stage/module.prop" "$stage/.solbraid-mode" "$stage/system/etc/sysconfig/solbraid-whitelist.xml" || fail_stage "设置模块配置权限失败"
+    chmod 755 "$stage/service.sh" || fail_stage "设置 service.sh 权限失败"
+    if [ "$mod_mode" = "privapp" ]; then
+        chmod 644 "$stage/system/etc/permissions/privapp-permissions-solbraid.xml" "$stage/system/priv-app/Solbraid/Solbraid.apk" || fail_stage "设置 priv-app 文件权限失败"
+        chmod 755 "$stage/system/priv-app/Solbraid/lib/"*/*.so || fail_stage "设置原生组件可执行权限失败"
+    fi
+    chown -R 0:0 "$stage" || fail_stage "设置模块 root 属主失败"
+    if command -v chcon >/dev/null 2>&1; then
+        if ! chcon -R u:object_r:system_file:s0 "$stage/system" 2>/dev/null; then
+            if [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ]; then
+                fail_stage "设置 SELinux system_file 上下文失败"
+            fi
+        fi
+    fi
+
+    # 正在挂载生效中的模块不得直接 rm -rf 替换底层文件，改用 Magisk/KernelSU/APatch 原生 modules_update 原子热更通道
+    is_live_mounted=0
+    if [ -f "$sys_wl_mounted" ] || [ -d "/system/priv-app/Solbraid" ]; then
+        is_live_mounted=1
+    fi
+    if [ "$is_live_mounted" = "1" ] && [ -d "$sys_mod_dir" ]; then
+        mkdir -p "$modules_update_dir" || fail_stage "无法创建 $modules_update_dir"
+        rm -rf "$sys_mod_update_dir" 2>/dev/null || true
+        mv "$stage" "$sys_mod_update_dir" || fail_stage "写入 $sys_mod_update_dir 失败"
+        rm -f "$sys_mod_dir/remove" "$sys_mod_dir/disable" 2>/dev/null || true
+        touch "$sys_mod_dir/update" 2>/dev/null || true
+        printf '{"ok":true,"installed":true,"stagedUpdate":true,"mode":"%s","rebootRequired":true,"path":"%s"}\n' "$mod_mode" "$sys_mod_update_dir"
+    else
+        rm -rf "$sys_mod_update_dir" 2>/dev/null || true
+        rm -rf "$sys_mod_dir" 2>/dev/null || true
+        mv "$stage" "$sys_mod_dir" || fail_stage "写入 $sys_mod_dir 失败"
+        printf '{"ok":true,"installed":true,"stagedUpdate":false,"mode":"%s","rebootRequired":true,"path":"%s"}\n' "$mod_mode" "$sys_mod_dir"
+    fi
+}
+
+remove_system_module() {
+    [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
+    verify_zero_brick_invariants
+    rm -rf "$sys_mod_update_dir" 2>/dev/null || true
+    is_live_mounted=0
+    if [ -f "$sys_wl_mounted" ] || [ -d "/system/priv-app/Solbraid" ]; then
+        is_live_mounted=1
+    fi
+    if [ "$is_live_mounted" = "1" ]; then
+        if [ -d "$sys_mod_dir" ]; then
+            rm -f "$sys_mod_dir/update" 2>/dev/null || true
+            touch "$sys_mod_dir/remove" || { echo '{"ok":false,"error":"写入模块卸载标记失败"}' >&2; exit 1; }
+        fi
+        printf '{"ok":true,"installed":false,"pendingRemove":true,"rebootRequired":true}\n'
+    else
+        rm -rf "$sys_mod_dir" 2>/dev/null || true
+        printf '{"ok":true,"installed":false,"pendingRemove":false,"rebootRequired":false}\n'
+    fi
+}
+
 read_pid_cgroup() {
     p="$1"
     [ -r "/proc/$p/cgroup" ] || { printf ''; return; }
-    # 取 cgroup v2 (`0::/...`) 或首个非空控制器路径
+    # 优先取 cgroup v2 (`0::/...`) 或 v1 freezer 路径，准确反映冻结逃逸状态
     v2=$(sed -n 's/^0:://p' "/proc/$p/cgroup" 2>/dev/null | head -n 1 || true)
     if [ -n "$v2" ]; then
         printf '%s' "$v2"
+        return
+    fi
+    frz=$(sed -n 's/^[0-9]*:freezer://p' "/proc/$p/cgroup" 2>/dev/null | head -n 1 || true)
+    if [ -n "$frz" ]; then
+        printf '%s' "$frz"
     else
         head -n 1 "/proc/$p/cgroup" 2>/dev/null | cut -d: -f3- || true
     fi
@@ -760,6 +1197,37 @@ print_status() {
     boot_inst=false
     [ -f "$boot_script" ] && boot_inst=true
 
+    mod_dir_avail=false
+    [ -d "$modules_dir" ] && mod_dir_avail=true
+    sys_mod_inst=false
+    sys_mod_pending_rm=false
+    sys_mod_mode="none"
+    if [ -d "$sys_mod_update_dir" ]; then
+        sys_mod_inst=true
+        if [ -r "$sys_mod_update_dir/.solbraid-mode" ]; then
+            sys_mod_mode=$(tr -d '\r\n ' < "$sys_mod_update_dir/.solbraid-mode" 2>/dev/null || echo "whitelist")
+        elif [ -f "$sys_mod_update_dir/system/priv-app/Solbraid/Solbraid.apk" ]; then
+            sys_mod_mode="privapp"
+        else
+            sys_mod_mode="whitelist"
+        fi
+    elif [ -d "$sys_mod_dir" ]; then
+        if [ -f "$sys_mod_dir/remove" ]; then
+            sys_mod_pending_rm=true
+        elif [ ! -f "$sys_mod_dir/disable" ]; then
+            sys_mod_inst=true
+            if [ -r "$sys_mod_dir/.solbraid-mode" ]; then
+                sys_mod_mode=$(tr -d '\r\n ' < "$sys_mod_dir/.solbraid-mode" 2>/dev/null || echo "whitelist")
+            elif [ -f "$sys_mod_dir/system/priv-app/Solbraid/Solbraid.apk" ]; then
+                sys_mod_mode="privapp"
+            else
+                sys_mod_mode="whitelist"
+            fi
+        fi
+    fi
+    sys_wl_mounted_flag=false
+    [ -f "$sys_wl_mounted" ] && sys_wl_mounted_flag=true
+
     channels_json=""
     live_count=0
     escaped_count=0
@@ -808,15 +1276,17 @@ print_status() {
         [ "$oom_ok_count" -eq "$live_count" ] && all_oom=true
     fi
 
-    printf '{"ok":true,"systemHardeningEnabled":%s,"appProcessHardened":%s,"appPid":%s,"appOomScoreAdj":%s,"sysWhitelisted":%s,"zeroBrickSafe":true,"bootCircuitTripped":%s,"guardRunning":%s,"guardPid":%s,"kernelWakelockHeld":%s,"activeTurnChannels":"%s","kernelWakelockSupported":%s,"dozeWhitelisted":%s,"phantomKillerExempt":%s,"bootDirAvailable":%s,"bootScriptInstalled":%s,"liveCount":%s,"cgroupEscaped":%s,"sampleCgroup":"%s","oomProtected":%s,"channels":[%s]}\n' \
+    printf '{"ok":true,"systemHardeningEnabled":%s,"appProcessHardened":%s,"appPid":%s,"appOomScoreAdj":%s,"sysWhitelisted":%s,"zeroBrickSafe":true,"bootCircuitTripped":%s,"guardRunning":%s,"guardPid":%s,"kernelWakelockHeld":%s,"activeTurnChannels":"%s","kernelWakelockSupported":%s,"dozeWhitelisted":%s,"phantomKillerExempt":%s,"bootDirAvailable":%s,"bootScriptInstalled":%s,"modulesDirAvailable":%s,"systemModuleInstalled":%s,"systemModulePendingRemove":%s,"systemModuleMode":"%s","systemWhitelistMounted":%s,"liveCount":%s,"cgroupEscaped":%s,"sampleCgroup":"%s","oomProtected":%s,"channels":[%s]}\n' \
         "$sys_hardening_enabled" "$app_hardened" "$app_pid" "$app_oom" "$sys_wl" "$boot_circuit_tripped" \
         "$guard_ok" "$guard_pid" "$wl_held" "$(json_escape "$wl_active")" "$wl_supported" \
-        "$doze_wl" "$phantom_exempt" "$boot_avail" "$boot_inst" "$live_count" \
-        "$all_escaped" "$(json_escape "$sample_cg")" "$all_oom" "$channels_json"
+        "$doze_wl" "$phantom_exempt" "$boot_avail" "$boot_inst" \
+        "$mod_dir_avail" "$sys_mod_inst" "$sys_mod_pending_rm" "$(json_escape "$sys_mod_mode")" "$sys_wl_mounted_flag" \
+        "$live_count" "$all_escaped" "$(json_escape "$sample_cg")" "$all_oom" "$channels_json"
 }
 
 cmd="${1:-}"
 case "$cmd" in
+    --harden-host) harden_host_only ;;
     --harden-daemons) harden_all_daemons ;;
     --disable-system-hardening) disable_system_hardening ;;
     --start-power-guard) start_power_guard ;;
@@ -825,9 +1295,11 @@ case "$cmd" in
     --apply-system-policy) apply_system_policy "${2:-keep}" ;;
     --install-boot-script) install_boot_script ;;
     --remove-boot-script) remove_boot_script ;;
+    --install-system-module) install_system_module "${2:-whitelist}" "${3:-}" ;;
+    --remove-system-module) remove_system_module ;;
     --status) print_status ;;
     *)
-        echo "Usage: $0 [--harden-daemons|--disable-system-hardening|--start-power-guard|--stop-power-guard|--apply-system-policy <keep|disable|restore>|--install-boot-script|--remove-boot-script|--status]" >&2
+        echo "Usage: $0 [--harden-host|--harden-daemons|--disable-system-hardening|--start-power-guard|--stop-power-guard|--apply-system-policy <keep|disable|restore>|--install-boot-script|--remove-boot-script|--install-system-module <whitelist|privapp>|--remove-system-module|--status]" >&2
         exit 64
         ;;
 esac

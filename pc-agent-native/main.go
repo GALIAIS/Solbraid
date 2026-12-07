@@ -493,7 +493,7 @@ func main() {
 	trayFlag := flag.Bool("tray", false, "最小化到系统托盘并后台驻留（Windows 自动隐藏控制台窗口）")
 	bgFlag := flag.Bool("background", false, "以独立后台守护进程启动并立即返回")
 	fgFlag := flag.Bool("foreground", false, "强制在前台保留终端窗口")
-	installAllFlag := flag.Bool("install", false, "一键安装开机自启并立即在后台驻留启动")
+	installAllFlag := flag.Bool("install", false, "安装开机自启并立即在后台驻留启动")
 	installSvc := flag.Bool("install-service", false, "注册并启用开机自启服务")
 	uninstallSvc := flag.Bool("uninstall-service", false, "停止后台进程并卸载开机自启服务")
 	statusFlag := flag.Bool("status", false, "查看当前后台驻留状态与开机自启配置")

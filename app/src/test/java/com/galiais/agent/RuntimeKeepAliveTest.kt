@@ -2,6 +2,7 @@ package com.galiais.agent
 
 import com.galiais.agent.engine.RUNTIME_MODE_PROOT
 import com.galiais.agent.engine.RUNTIME_MODE_ROOT
+import com.galiais.agent.engine.RuntimeSnapshot
 import com.galiais.agent.engine.mobile.parseShizukuSentinelExitCode
 import com.galiais.agent.ui.searchSettingsDestinations
 import org.junit.Assert.assertEquals
@@ -146,7 +147,35 @@ class RuntimeKeepAliveTest {
     fun runtimeServiceStopIfRunningAndRpcTimeoutContractsAreSafe() {
         // When no VmRuntimeService instance is running, requestStopIfRunning must safely return false without crashing
         assertFalse(VmRuntimeService.requestStopIfRunning())
+        assertFalse(VmRuntimeService.requestStartIfRunning())
+        assertFalse(VmRuntimeService.requestExitStandbyIfRunning())
         // CliRpcConnection.NO_TIMEOUT_MS must be 0L so long-running toolchain installs never violate MAX_TIMEOUT_MS
         assertEquals(0L, CliRpcConnection.NO_TIMEOUT_MS)
+    }
+
+    @Test
+    fun parseChrootKeepAliveStatusParsesSystemModuleTelemetryAndStandbySnapshot() {
+        val raw = """{"guardRunning":false,"modulesDirAvailable":true,"systemModuleInstalled":true,"systemModulePendingRemove":false,"systemModuleMode":"privapp","systemWhitelistMounted":true,"liveCount":0,"channels":[]}"""
+        val base = KeepAliveDiagnostics(
+            mode = RUNTIME_MODE_ROOT,
+            rootAvailable = true,
+            isSystemApp = true,
+            isPersistentApp = true,
+        )
+        val parsed = parseChrootKeepAliveStatus(raw, base)
+        assertNull(parsed.error)
+        assertTrue(parsed.modulesDirAvailable)
+        assertTrue(parsed.systemModuleInstalled)
+        assertFalse(parsed.systemModulePendingRemove)
+        assertEquals("privapp", parsed.systemModuleMode)
+        assertTrue(parsed.systemWhitelistMounted)
+        assertTrue(parsed.isSystemApp)
+        assertTrue(parsed.isPersistentApp)
+
+        val standby = RuntimeSnapshot(state = "standby", message = "Agent 与耗电模块已停止，随时可启动", bound = true)
+        assertTrue(standby.standby)
+        assertTrue(standby.idle)
+        assertFalse(standby.ready)
+        assertFalse(standby.busy)
     }
 }

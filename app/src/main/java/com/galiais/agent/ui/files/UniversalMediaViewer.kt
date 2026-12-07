@@ -102,6 +102,7 @@ import com.galiais.agent.ui.HeaderProgressSlot
 import com.galiais.agent.ui.Mono
 import com.galiais.agent.ui.PrimaryPillButton
 import com.galiais.agent.ui.SecondaryPillButton
+import com.galiais.agent.ui.SelectableChip
 import com.galiais.agent.ui.SyncFullscreenDialogWindow
 import com.galiais.agent.ui.TagPill
 import kotlinx.coroutines.Dispatchers
@@ -222,7 +223,7 @@ fun UniversalFileViewerDialog(
                         Text(
                             "${stagedFile?.let { formatFileSize(it.length()) } ?: "…"} · ${activeRef.scope.shortLabel}",
                             fontFamily = Mono,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             color = G.inkMuted,
                             maxLines = 1,
                         )
@@ -478,9 +479,9 @@ private fun ImageGalleryViewer(
         ) {
             Text("${pager.currentPage + 1} / ${siblings.size}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
             Spacer(Modifier.weight(1f))
-            TagPill("旋转 90°", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { rotation = (rotation + 90f) % 360f })
-            TagPill(if (checkerboard) "深色底" else "透明网格", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { checkerboard = !checkerboard })
-            TagPill("EXIF", fg = G.accent, bg = G.accentContainer, onClick = { showExif = !showExif })
+            CompactActionButton(text = "旋转 90°", onClick = { rotation = (rotation + 90f) % 360f })
+            CompactActionButton(text = if (checkerboard) "深色底" else "透明网格", onClick = { checkerboard = !checkerboard })
+            CompactActionButton(text = "EXIF", tonal = true, onClick = { showExif = !showExif })
         }
         if (showExif && currentFile != null) {
             val exifFile = currentFile!!
@@ -552,10 +553,10 @@ private fun NativePdfViewer(file: File) {
         ) {
             Text("共 $pageCount 页", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
             Spacer(Modifier.weight(1f))
-            TagPill("缩放 ${(scale * 100).toInt()}%", fg = G.ink, bg = G.surface, border = G.border, onClick = {
+            CompactActionButton(text = "缩放 ${(scale * 100).toInt()}%", onClick = {
                 scale = when { scale < 1.3f -> 1.5f; scale < 1.9f -> 2.0f; else -> 1.0f }
             })
-            TagPill(if (invertDark) "原色模式" else "深色反色", fg = G.accent, bg = G.accentContainer, onClick = { invertDark = !invertDark })
+            CompactActionButton(text = if (invertDark) "原色模式" else "深色反色", tonal = true, onClick = { invertDark = !invertDark })
         }
         val invertFilter = remember {
             ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(
@@ -607,7 +608,7 @@ private fun NativePdfViewer(file: File) {
                             bmp = rendered
                         }
                     }
-                    Surface(shape = D.shape(8.dp), color = Color.White, border = BorderStroke(0.5.dp, G.border), modifier = Modifier.fillMaxWidth()) {
+                    Surface(shape = D.shape(8.dp), color = Color.White, border = BorderStroke(D.hairline, G.border), modifier = Modifier.fillMaxWidth()) {
                         Column {
                             if (bmp != null) {
                                 Box(
@@ -628,7 +629,7 @@ private fun NativePdfViewer(file: File) {
                                     Text("渲染第 ${idx + 1} 页…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                                 }
                             }
-                            Text("第 ${idx + 1} / $pageCount 页", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, modifier = Modifier.align(Alignment.End).padding(6.dp))
+                            Text("第 ${idx + 1} / $pageCount 页", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, modifier = Modifier.align(Alignment.End).padding(6.dp))
                         }
                     }
                 }
@@ -707,13 +708,13 @@ private fun NativeVideoPlayer(file: File) {
                     },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${formatMediaMs(posMs)} / ${formatMediaMs(durationMs)}", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted)
+                    Text("${formatMediaMs(posMs)} / ${formatMediaMs(durationMs)}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                     Spacer(Modifier.weight(1f))
-                    TagPill("${speed}x", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                    CompactActionButton(text = "${speed}x", onClick = {
                         speed = when { speed < 0.9f -> 1.0f; speed < 1.2f -> 1.25f; speed < 1.45f -> 1.5f; speed < 1.9f -> 2.0f; else -> 0.5f }
                         runCatching { mediaPlayerRef?.let { it.playbackParams = it.playbackParams.setSpeed(speed) } }
                     })
-                    TagPill(if (muted) "取消静音" else "静音", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                    CompactActionButton(text = if (muted) "取消静音" else "静音", onClick = {
                         muted = !muted
                         val vol = if (muted) 0f else 1f
                         runCatching { mediaPlayerRef?.setVolume(vol, vol) }
@@ -794,11 +795,11 @@ private fun NativeAudioPlayer(file: File, fileName: String) {
                     SecondaryPillButton("+10s", onClick = { mp?.let { it.seekTo((it.currentPosition + 10_000).coerceAtMost(it.duration)) } })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TagPill("倍速 ${speed}x", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                    CompactActionButton(text = "倍速 ${speed}x", onClick = {
                         speed = when { speed < 0.9f -> 1.0f; speed < 1.2f -> 1.25f; speed < 1.45f -> 1.5f; speed < 1.9f -> 2.0f; else -> 0.75f }
                         runCatching { mp?.let { it.playbackParams = it.playbackParams.setSpeed(speed) } }
                     })
-                    TagPill(if (loop) "循环:开" else "循环:关", fg = if (loop) G.accent else G.inkMuted, bg = if (loop) G.accentContainer else G.surfaceSubtle, onClick = {
+                    SelectableChip(if (loop) "循环:开" else "循环:关", selected = loop, role = androidx.compose.ui.semantics.Role.Checkbox, onClick = {
                         loop = !loop
                         mp?.isLooping = loop
                     })

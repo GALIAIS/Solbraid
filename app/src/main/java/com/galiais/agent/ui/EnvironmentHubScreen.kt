@@ -27,10 +27,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -298,7 +296,7 @@ fun EnvironmentHubScreen(
                                             if (app.envSsh.hasEnvSecret(item.id)) "••••••••（Android Keystore 加密存储）" else "（未填写 Secret 值）"
                                         } else item.value.ifBlank { "(空值)" },
                                         fontFamily = Mono,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         color = G.inkMuted,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
@@ -308,7 +306,7 @@ fun EnvironmentHubScreen(
                                     }
                                 }
                                 GaliaisSwitch(checked = item.enabled, onCheckedChange = { app.envSsh.toggleEnvVar(item.id, it) })
-                                IconButton(onClick = { deletingVar = item }, modifier = Modifier.size(34.dp)) {
+                                IconButton(onClick = { deletingVar = item }, modifier = Modifier.size(38.dp)) {
                                     Icon(GaliaisIcons.Trash, contentDescription = "删除变量", tint = G.danger, modifier = Modifier.size(16.dp))
                                 }
                             }
@@ -340,7 +338,7 @@ fun EnvironmentHubScreen(
                 SectionLabel("自定义 PATH 与 Shell 初始化")
                 CrispCard(padding = PaddingValues(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = extraPathsText,
                             onValueChange = { extraPathsText = it },
                             label = { Text("前置 PATH 目录（每行一条）") },
@@ -352,7 +350,7 @@ fun EnvironmentHubScreen(
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = aliasesText,
                             onValueChange = { aliasesText = it },
                             label = { Text("Shell 别名（每行格式：alias=command）") },
@@ -364,7 +362,7 @@ fun EnvironmentHubScreen(
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = shellSnippet,
                             onValueChange = { shellSnippet = it },
                             label = { Text("Shell 启动脚本片段（写入 ~/.galiais/env/profile.sh）") },
@@ -382,7 +380,7 @@ fun EnvironmentHubScreen(
                 SectionLabel("Git 全局身份与行为")
                 CrispCard(padding = PaddingValues(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = gitName,
                             onValueChange = { gitName = it },
                             label = { Text("user.name（提交作者名）") },
@@ -391,7 +389,7 @@ fun EnvironmentHubScreen(
                             colors = galiaisTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = gitEmail,
                             onValueChange = { gitEmail = it.trim() },
                             label = { Text("user.email（提交邮箱）") },
@@ -402,7 +400,7 @@ fun EnvironmentHubScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = gitBranch,
                                 onValueChange = { gitBranch = it.trim() },
                                 label = { Text("默认分支名") },
@@ -413,7 +411,7 @@ fun EnvironmentHubScreen(
                                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.weight(1f),
                             )
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = gitAutoCrlf,
                                 onValueChange = { gitAutoCrlf = it.trim() },
                                 label = { Text("core.autocrlf") },
@@ -477,7 +475,7 @@ fun EnvironmentHubScreen(
                 CrispCard(padding = PaddingValues(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("$selectedDotEnvCwd/.env", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("$selectedDotEnvCwd/.env", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             TagPill(if (dotEnvExists) "已存在" else "新建", fg = if (dotEnvExists) G.success else G.inkMuted, bg = if (dotEnvExists) G.successTint else G.surfaceSubtle)
                             TagPill("重新读取", fg = G.accent, bg = G.accentContainer,
                                 onClick = if (runtime.ready && !dotEnvLoading && !dotEnvSaving) ({ requestDotEnvRead(selectedDotEnvCwd) }) else null)
@@ -496,7 +494,7 @@ fun EnvironmentHubScreen(
                             }
                         } else {
                             dotEnvError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = dotEnvContent,
                                 onValueChange = { dotEnvContent = it },
                                 enabled = !dotEnvLoading && !dotEnvSaving && dotEnvLoadedCwd == selectedDotEnvCwd,
@@ -654,7 +652,7 @@ private fun EnvVarEditorSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(if (initial == null) "添加环境变量" else "编辑环境变量 · ${initial.key}", style = MaterialTheme.typography.titleLarge, color = G.ink)
-            OutlinedTextField(
+            GaliaisTextField(
                 value = key,
                 onValueChange = { key = it.trim() },
                 label = { Text("变量名（KEY）") },
@@ -665,7 +663,7 @@ private fun EnvVarEditorSheet(
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = value,
                 onValueChange = { value = it },
                 label = {
@@ -709,7 +707,7 @@ private fun EnvVarEditorSheet(
                     SelectableChip(p.substringAfterLast('/').ifBlank { p }, selected = scopeTag == tag, onClick = { scopeTag = tag })
                 }
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = note,
                 onValueChange = { note = it },
                 label = { Text("备注（可选）") },
@@ -774,7 +772,7 @@ private fun DotEnvImportDialog(
                         SelectableChip(p.substringAfterLast('/').ifBlank { p }, selected = scopeTag == tag, onClick = { scopeTag = tag })
                     }
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = raw,
                     onValueChange = { raw = it },
                     label = { Text("粘贴 KEY=VALUE 文本") },
@@ -798,13 +796,13 @@ private fun DotEnvImportDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            CompactActionButton(text = "导入", primary = true, onClick = {
                 try { onImport(raw, scopeTag, autoSecret) }
                 catch (e: Exception) { error = e.message ?: "导入失败" }
-            }) { Text("导入", color = G.accent, fontWeight = FontWeight.SemiBold) }
+            })
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) }
+            CompactActionButton(text = "取消", ghost = true, onClick = onDismiss)
         },
     )
 }

@@ -107,6 +107,18 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     private fun handleIncomingShareIntent(app: GaliaisApplication, incoming: Intent?) {
         if (incoming == null) return
+        val openEngine = incoming.getStringExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ENGINE)
+        val openConvId = incoming.getStringExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ID)
+        if (!openEngine.isNullOrBlank() && !openConvId.isNullOrBlank()) {
+            app.conversations.requestOpenConversation(
+                com.galiais.agent.engine.ConversationKey(
+                    com.galiais.agent.engine.EngineKind.of(openEngine),
+                    openConvId,
+                ),
+            )
+            incoming.removeExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ENGINE)
+            incoming.removeExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ID)
+        }
         val uris = when (incoming.action) {
             Intent.ACTION_SEND -> listOfNotNull(
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

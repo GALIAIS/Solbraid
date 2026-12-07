@@ -160,7 +160,7 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     if (next != null && next != scope) change { scope = next }
                 }
                 if (scope == "project") {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = cwdDraft,
                         onValueChange = { cwdDraft = it },
                         label = { Text("项目绝对路径") },
@@ -180,7 +180,7 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                             enabled = !busy, onClick = { openFile(name) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = fileDraft,
                     onValueChange = { fileDraft = it },
                     label = { Text("配置文件相对路径") },
@@ -219,7 +219,7 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     }
                     SecondaryPillButton("添加配置字段", enabled = !busy, onClick = { fieldEditor = jsonOf("pointer" to "/", "kind" to "string", "value" to "") })
                 } else {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = draft,
                         onValueChange = { draft = it },
                         label = { Text("${doc.optString("format").uppercase()} 内容") },
@@ -304,23 +304,17 @@ private fun ConfigFieldDialog(field: JSONObject, busy: Boolean, error: String, o
         title = "编辑配置字段",
         onDismissRequest = { if (!busy) onDismiss() },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = { onApply(pointer, kind, value, false) }) {
-                Text("应用到草稿", color = if (!busy) G.accent else G.inkSubtle, fontWeight = FontWeight.SemiBold)
-            }
+            CompactActionButton(text = "应用到草稿", primary = true, enabled = !busy, onClick = { onApply(pointer, kind, value, false) })
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(enabled = !busy, onClick = { onApply(pointer, kind, value, true) }) {
-                    Text("删除字段", color = if (!busy) G.danger else G.inkSubtle)
-                }
-                TextButton(enabled = !busy, onClick = onDismiss) {
-                    Text("取消", color = G.inkMuted)
-                }
+                CompactActionButton(text = "删除字段", danger = true, enabled = !busy, onClick = { onApply(pointer, kind, value, true) })
+                CompactActionButton(text = "取消", ghost = true, enabled = !busy, onClick = onDismiss)
             }
         },
     ) {
         if (error.isNotEmpty()) Text(error, color = G.danger, style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(
+        GaliaisTextField(
             value = pointer,
             onValueChange = { pointer = it },
             label = { Text("字段路径，如 /permissions/allow") },
@@ -339,7 +333,7 @@ private fun ConfigFieldDialog(field: JSONObject, busy: Boolean, error: String, o
         if (kind == "boolean") {
             GaliaisSwitch(checked = value == "true", onCheckedChange = { value = it.toString() }, enabled = !busy)
         } else {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = value,
                 onValueChange = { value = it },
                 label = { Text(if (kind == "string") "值" else "原格式的值，如 1000 或 [\"read\"]") },

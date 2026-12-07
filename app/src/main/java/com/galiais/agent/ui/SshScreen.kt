@@ -258,9 +258,9 @@ fun SshScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(D.shape(12.dp))
                             .background(G.surface)
-                            .border(0.75.dp, G.border, RoundedCornerShape(12.dp))
+                            .border(0.75.dp, G.border, D.shape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -268,7 +268,7 @@ fun SshScreen(
                         Text(
                             "活跃 ${liveSessions.size}/8",
                             fontFamily = Mono,
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = G.inkMuted,
                         )
@@ -291,16 +291,16 @@ fun SshScreen(
                                 }
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(D.shape(8.dp))
                                         .background(G.surfaceSubtle)
-                                        .border(0.75.dp, G.border, RoundedCornerShape(8.dp))
+                                        .border(0.75.dp, G.border, D.shape(8.dp))
                                         .clickable { onOpenTerminalSession(sess.id) }
                                         .padding(start = 7.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 ) {
                                     StatusGlyph(visual = statusVisual, color = dotColor, size = 12.5.dp)
-                                    Text(if (sess.isSsh) "SSH" else "LOCAL", fontFamily = Mono, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = if (sess.isSsh) G.accent else G.success)
+                                    Text(if (sess.isSsh) "SSH" else "LOCAL", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (sess.isSsh) G.accent else G.success)
                                     Text(sess.title, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
                                     Box(
                                         modifier = Modifier
@@ -395,7 +395,7 @@ fun SshScreen(
                                         value = hostSearchQuery,
                                         onValueChange = { hostSearchQuery = it },
                                         singleLine = true,
-                                        textStyle = TextStyle(color = G.ink, fontSize = 12.5.sp),
+                                        textStyle = TextStyle(color = G.ink, fontSize = 12.sp),
                                         cursorBrush = SolidColor(G.accent),
                                         modifier = Modifier.fillMaxWidth(),
                                     )
@@ -492,7 +492,7 @@ fun SshScreen(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Icon(GaliaisIcons.Terminal, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
-                                        Text(if (liveHostSession != null) "切回" else "连接", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.onAccent, maxLines = 1)
+                                        Text(if (liveHostSession != null) "切回" else "连接", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.onAccent, maxLines = 1)
                                     }
                                     Box(
                                         modifier = Modifier
@@ -646,10 +646,10 @@ fun SshScreen(
                                                     .background(G.accentContainer)
                                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                                             ) {
-                                                Text(host.alias, fontFamily = Mono, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(host.alias, fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             if (test?.ok == true) {
-                                                Text("${test.latencyMs}ms", fontFamily = Mono, fontSize = 9.5.sp, color = G.success, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 64.dp))
+                                                Text("${test.latencyMs}ms", fontFamily = Mono, fontSize = 10.sp, color = G.success, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 64.dp))
                                             }
                                         }
                                         val authLabel = if (host.authType == "password") "密码" else host.keyName.ifBlank { "默认密钥" }
@@ -675,7 +675,7 @@ fun SshScreen(
                                     Text(
                                         "连接失败：${test.error}",
                                         fontFamily = Mono,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 11.sp,
                                         color = G.danger,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -730,9 +730,9 @@ fun SshScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(D.shape(10.dp))
                                             .background(tunnelBg)
-                                            .border(0.75.dp, tunnelTint.copy(alpha = if (running || busy) 0.28f else 0.16f), RoundedCornerShape(10.dp)),
+                                            .border(0.75.dp, tunnelTint.copy(alpha = if (running || busy) 0.28f else 0.16f), D.shape(10.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (busy) StatusProgressArc(G.warning, size = 17.dp, strokeWidth = 2.dp)
@@ -741,8 +741,8 @@ fun SshScreen(
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Text(preset.name, style = MaterialTheme.typography.bodyMedium, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                                            Box(Modifier.clip(RoundedCornerShape(5.dp)).background(G.accentContainer).padding(horizontal = 5.dp, vertical = 1.dp)) {
-                                                Text(preset.alias, fontFamily = Mono, fontSize = 9.5.sp, color = G.accent)
+                                            Box(Modifier.clip(D.shape(5.dp)).background(G.accentContainer).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                                                Text(preset.alias, fontFamily = Mono, fontSize = 10.sp, color = G.accent)
                                             }
                                         }
                                         Text(preset.summary(), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -750,7 +750,7 @@ fun SshScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                         if (running) {
                                             if (preset.mode == "local") {
-                                                TagPill("预览 :${preset.localPort}", fg = G.accent, bg = G.accentContainer, onClick = { previewPort = preset.localPort })
+                                                CompactActionButton(text = "预览 :${preset.localPort}", tonal = true, onClick = { previewPort = preset.localPort })
                                             }
                                             CompactActionButton(if (busy) "停止中" else "停止", enabled = !busy, onClick = {
                                                 busyTunnelIds[preset.id] = true
@@ -771,7 +771,7 @@ fun SshScreen(
                                                 }
                                             })
                                         }
-                                        IconButton(enabled = !busy, onClick = { deletingTunnel = preset }, modifier = Modifier.size(30.dp)) {
+                                        IconButton(enabled = !busy, onClick = { deletingTunnel = preset }, modifier = Modifier.size(38.dp)) {
                                             Icon(GaliaisIcons.Trash, contentDescription = "删除隧道", tint = G.danger, modifier = Modifier.size(15.dp))
                                         }
                                     }
@@ -814,16 +814,16 @@ fun SshScreen(
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
-                                        .clip(RoundedCornerShape(9.dp))
+                                        .clip(D.shape(9.dp))
                                         .background(G.surfaceSubtle)
-                                        .border(0.5.dp, G.border, RoundedCornerShape(9.dp)),
+                                        .border(0.5.dp, G.border, D.shape(9.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(GaliaisIcons.Key, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(key.name, fontFamily = Mono, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        Text(key.name, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         TagPill("${key.keyType}${if (key.bits > 0) " ${key.bits}" else ""}", fg = G.inkMuted, bg = G.surfaceSubtle)
                                         if (key.isDefault) TagPill("默认", fg = G.success, bg = G.successTint)
                                     }
@@ -833,15 +833,15 @@ fun SshScreen(
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     if (key.publicKey.isNotBlank()) {
-                                        TagPill("公钥", fg = G.accent, bg = G.accentContainer, onClick = {
+                                        CompactActionButton(text = "公钥", tonal = true, onClick = {
                                             scope.launch {
                                                 clipboard.setClipEntry(ClipData.newPlainText("ssh-pub", key.publicKey).toClipEntry())
                                                 app.conversations.notify("已复制公钥：${key.name}.pub")
                                             }
                                         })
                                     }
-                                    TagPill("口令", fg = G.ink, bg = G.surfaceSubtle, onClick = { passphraseKey = key.name })
-                                    IconButton(onClick = { deletingKey = key.name }, modifier = Modifier.size(28.dp)) {
+                                    CompactActionButton(text = "口令", onClick = { passphraseKey = key.name })
+                                    IconButton(onClick = { deletingKey = key.name }, modifier = Modifier.size(38.dp)) {
                                         Icon(GaliaisIcons.Trash, contentDescription = "删除密钥", tint = G.danger, modifier = Modifier.size(14.dp))
                                     }
                                 }

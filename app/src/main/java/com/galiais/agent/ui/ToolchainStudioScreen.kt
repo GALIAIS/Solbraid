@@ -15,7 +15,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -106,18 +105,13 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         contentPadding = PaddingValues(0.dp),
         actions = {
             if (runtime.ready) {
-                TagPill(
-                    text = "刷新",
-                    fg = G.accent,
-                    bg = G.accentContainer,
-                    onClick = {
+                CompactActionButton(text = "刷新", tonal = true, onClick = {
                         scope.launch {
                             runCatching { app.toolchains.refreshToolchains() }
                             if (section == "deps" || section == "build") runCatching { app.toolchains.scanProject(selectedCwd) }
                             if (section == "build") runCatching { app.toolchains.refreshCaches() }
                         }
-                    },
-                )
+                    })
             }
         },
     ) {
@@ -158,9 +152,9 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                             Text(p.message.ifBlank { p.stage }, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
                             Text("${p.percent.coerceIn(0, 100)}%", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.accent)
                             if (busyOp) {
-                                TagPill("终止", fg = G.danger, bg = G.dangerTint, onClick = { scope.launch { app.toolchains.cancelActive() } })
+                                CompactActionButton(text = "终止", danger = true, onClick = { scope.launch { app.toolchains.cancelActive() } })
                             } else {
-                                TagPill("收起", fg = G.inkMuted, bg = G.surface, onClick = { app.toolchains.clearProgress() })
+                                CompactActionButton(text = "收起", onClick = { app.toolchains.clearProgress() })
                             }
                         }
                         LinearProgressIndicator(
@@ -184,7 +178,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 "compilers" -> {
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                         Text(
-                            "管理多版本编译器、运行时与 SDK，校验后一键切换。",
+                            "管理多版本编译器、运行时与 SDK，校验后切换生效。",
                             style = MaterialTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
@@ -264,11 +258,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                     hints.forEach { h ->
                                         val tc = tcSnap.toolchains.find { it.id == h.toolchainId }
                                         val cleanReq = h.required.replace(Regex("[^0-9A-Za-z._-]"), "")
-                                        TagPill(
-                                            text = "${h.toolchainId} ${h.required} (${h.source})",
-                                            fg = G.accent, bg = G.accentContainer,
-                                            onClick = { if (tc != null && runtime.ready) manageTarget = tc to cleanReq },
-                                        )
+                                        CompactActionButton(text = "${h.toolchainId} ${h.required} (${h.source})", tonal = true, onClick = { if (tc != null && runtime.ready) manageTarget = tc to cleanReq })
                                     }
                                 }
                             }
@@ -297,13 +287,13 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                         )
                                     }
                                     if (reqTc != null && !reqTc.installed) {
-                                        TagPill("缺少 ${reqTc.name} · 选择版本安装", fg = G.danger, bg = G.dangerTint, onClick = {
+                                        CompactActionButton(text = "缺少 ${reqTc.name} · 选择版本安装", danger = true, onClick = {
                                             if (runtime.ready) manageTarget = reqTc to ""
                                         })
                                     }
                                     if (eco.ecosystem in setOf("node", "go", "rust", "python", "maven", "dart", "dotnet")) {
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            TagPill("同步依赖", fg = G.onAccent, bg = G.accent, onClick = {
+                                            CompactActionButton(text = "同步依赖", primary = true, onClick = {
                                                 if (!busyOp && runtime.ready) {
                                                     localBusyOp = true
                                                     scope.launch {
@@ -314,9 +304,9 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                                 }
                                             })
                                             if (eco.ecosystem != "maven") {
-                                                TagPill("添加依赖", fg = G.accent, bg = G.accentContainer, onClick = { addDepEco = eco })
+                                                CompactActionButton(text = "添加依赖", tonal = true, onClick = { addDepEco = eco })
                                             }
-                                            TagPill("检查更新", fg = G.ink, bg = G.surfaceSubtle, onClick = {
+                                            CompactActionButton(text = "检查更新", onClick = {
                                                 if (!busyOp && runtime.ready) {
                                                     localBusyOp = true
                                                     scope.launch {
@@ -336,7 +326,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                                 Text(d.version, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
                                                 if (d.dev) TagPill("dev", fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 if (eco.ecosystem in setOf("node", "rust", "python", "dart", "dotnet")) {
-                                                    TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                    CompactActionButton(text = "移除", danger = true, onClick = {
                                                         if (!busyOp && runtime.ready) {
                                                             localBusyOp = true
                                                             scope.launch {
@@ -452,7 +442,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 })
             },
         ) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = pkgText,
                 onValueChange = { pkgText = it },
                 label = { Text("包名（如 axios / fastapi / serde）") },

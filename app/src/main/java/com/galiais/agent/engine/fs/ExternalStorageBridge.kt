@@ -36,18 +36,139 @@ object ExternalStorageBridge {
         }
     }
 
+    internal fun decodePercentSafe(raw: String): String =
+        runCatching { java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrDefault(raw)
+
+    /**
+     * 从 SAF Tree/Document ID 或 URI 尾部提取可读的目录/文件名，作为 ContentResolver 查询失败时的安全回退。
+     * 示例：`primary:Download/Projects` -> `Projects`；`primary:` -> `内部存储`。
+     */
+    internal fun extractFallbackDisplayName(
+        rawUriString: String?,
+        lastPathSegment: String?,
+        treeDocId: String?,
+        defaultName: String = "file",
+    ): String {
+        fun parseDocIdLike(candidate: String?): String? {
+            val decoded = candidate?.trim()?.takeIf { it.isNotEmpty() }?.let(::decodePercentSafe)?.trim()?.trimEnd('/')
+                ?: return null
+            if (decoded.isEmpty()) return null
+            val colonIdx = decoded.indexOf(':')
+            if (colonIdx >= 0) {
+                val volume = decoded.substring(0, colonIdx).trim()
+                val relPath = decoded.substring(colonIdx + 1).trim('/')
+                if (relPath.isNotEmpty()) {
+                    val leaf = relPath.substringAfterLast('/').trim()
+                    if (leaf.isNotEmpty()) return leaf
+                }
+                return when (volume.lowercase()) {
+                    "primary" -> "内部存储"
+                    "home" -> "文档"
+                    "" -> null
+                    else -> volume
+                }
+            }
+            val leaf = decoded.substringAfterLast('/').trim()
+            return leaf.takeIf { it.isNotEmpty() && it != "tree" && it != "document" }
+        }
+
+        parseDocIdLike(treeDocId)?.let { return it }
+        parseDocIdLike(lastPathSegment)?.let { return it }
+        val rawTail = rawUriString
+            ?.substringBefore('?')
+            ?.substringBefore('#')
+            ?.trimEnd('/')
+            ?.substringAfterLast('/')
+        parseDocIdLike(rawTail)?.let { return it }
+        return defaultName
+    }
+
+    /** 按优先级返回尝试持久化 SAF URI 权限的标志位组合（若 ROM/提供程序仅授予只读权限，自动回退为仅持久化 READ）。 */
+    internal fun persistableGrantFlagCandidates(grantedFlags: Int): List<Int> {
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val rw = read or write
+        val masked = grantedFlags and rw
+        return buildList {
+            if (masked != 0) {
+                add(masked)
+                if ((masked and read) != 0 && masked != read) add(read)
+            } else {
+                add(rw)
+                add(read)
+            }
+        }.distinct()
+    }
+
+    /**
+     * 安全持久化 SAF 目录授权：先按返回 Intent 授权掩码（或 READ|WRITE）尝试，若提供程序仅允许只读则自动降级持久化 READ，
+     * 避免一次性请求 READ|WRITE 抛出 SecurityException 导致连读权限也未持久化。返回实际成功持久化的 flags（0 表示仅会话内有效）。
+     */
+    fun takePersistableTreePermission(context: Context, treeUri: Uri, grantedFlags: Int = 0): Int {
+        for (flags in persistableGrantFlagCandidates(grantedFlags)) {
+            if (runCatching { context.contentResolver.takePersistableUriPermission(treeUri, flags) }.isSuccess) {
+                return flags
+            }
+        }
+        return 0
+    }
+
+    /**
+     * 安全查询文档或 SAF 目录树的显示名称：
+     * - `OpenDocumentTree` 返回的是原始 Tree URI（`/tree/<docId>`），在 Android/HyperOS 的 DocumentsProvider 上直接 `query()`
+     *   会触发 `UnsupportedOperationException: Unsupported Uri`；此处先转换为 `buildDocumentUriUsingTree` 再查询；
+     * - 任何 Provider 异常（UnsupportedOperationException / SecurityException / IllegalArgumentException）均兜底回退，绝不崩溃。
+     */
     fun queryDisplayName(context: Context, uri: Uri): String {
-        return context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-            if (c.moveToFirst()) c.getString(0) else null
-        }?.trim()?.takeIf { it.isNotEmpty() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.ifBlank { null }
-            ?: "file"
+        val isTree = runCatching { DocumentsContract.isTreeUri(uri) }.getOrDefault(false)
+        val treeDocId = if (isTree) runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() else null
+        val isDocument = runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)
+        val queryUri = if (isTree && !isDocument && !treeDocId.isNullOrBlank()) {
+            runCatching { DocumentsContract.buildDocumentUriUsingTree(uri, treeDocId) }.getOrNull() ?: uri
+        } else {
+            uri
+        }
+        val queried = runCatching {
+            context.contentResolver.query(queryUri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (c.moveToFirst()) {
+                    val col = if (idx >= 0) idx else 0
+                    if (!c.isNull(col)) c.getString(col) else null
+                } else null
+            }
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackDocId = if (isDocument) {
+            runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        } else {
+            treeDocId
+        }
+        return queried ?: extractFallbackDisplayName(
+            rawUriString = runCatching { uri.toString() }.getOrNull(),
+            lastPathSegment = runCatching { uri.lastPathSegment }.getOrNull(),
+            treeDocId = fallbackDocId,
+            defaultName = if (isTree && !isDocument) "外部目录" else "file",
+        )
     }
 
     fun queryFileSize(context: Context, uri: Uri): Long {
-        return context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
-        } ?: -1L
+        val isTree = runCatching { DocumentsContract.isTreeUri(uri) }.getOrDefault(false)
+        val isDocument = runCatching { DocumentsContract.isDocumentUri(context, uri) }.getOrDefault(false)
+        val queryUri = if (isTree && !isDocument) {
+            runCatching {
+                DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
+            }.getOrNull() ?: uri
+        } else {
+            uri
+        }
+        return runCatching {
+            context.contentResolver.query(queryUri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                if (c.moveToFirst()) {
+                    val col = if (idx >= 0) idx else 0
+                    if (!c.isNull(col)) c.getLong(col) else -1L
+                } else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
     }
 
     /** 一键将任意本地可读文件保存到手机 `Download/Solbraid/`（Android 10+ 零额外权限）。 */
@@ -171,7 +292,9 @@ object ExternalStorageBridge {
 
     /** 递归列出 SAF 选定文件夹树中的所有相对路径与文档 URI，用于整文件夹上传。 */
     fun walkDocumentTree(context: Context, treeUri: Uri): List<Pair<String, Uri>> {
-        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrElse {
+            throw IllegalStateException("所选路径不是有效的外部文件夹授权", it)
+        }
         val results = mutableListOf<Pair<String, Uri>>()
         fun walk(parentDocId: String, relPrefix: String, depth: Int) {
             if (depth > 48) return
@@ -181,15 +304,25 @@ object ExternalStorageBridge {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
             )
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+            val cursor = try {
+                context.contentResolver.query(childrenUri, projection, null, null, null)
+            } catch (e: SecurityException) {
+                throw IllegalStateException("外部文件夹访问权限不足，请重新选择", e)
+            } catch (e: UnsupportedOperationException) {
+                throw IllegalStateException("当前文件提供程序不支持读取该文件夹内容", e)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalStateException("外部文件夹地址无效，请重新选择", e)
+            }
+            cursor?.use { c ->
                 val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 while (c.moveToNext()) {
-                    val docId = if (idxId >= 0) c.getString(idxId).orEmpty() else continue
-                    val rawName = if (idxName >= 0) c.getString(idxName).orEmpty() else continue
+                    val docId = if (idxId >= 0 && !c.isNull(idxId)) c.getString(idxId).orEmpty() else continue
+                    if (docId.isEmpty()) continue
+                    val rawName = if (idxName >= 0 && !c.isNull(idxName)) c.getString(idxName).orEmpty() else continue
                     val safe = sanitizeFilename(rawName)
-                    val mime = if (idxMime >= 0) c.getString(idxMime).orEmpty() else ""
+                    val mime = if (idxMime >= 0 && !c.isNull(idxMime)) c.getString(idxMime).orEmpty() else ""
                     val rel = if (relPrefix.isEmpty()) safe else "$relPrefix/$safe"
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                         walk(docId, rel, depth + 1)

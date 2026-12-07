@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,7 +50,7 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         SectionLabel("默认工作区")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = cwdDraft,
                     onValueChange = { cwdDraft = it },
                     label = { Text("默认工作目录（Linux 路径）") },
@@ -82,13 +81,16 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         }
 
         SectionLabel("Agent 协作")
-        CrispCard {
-            SettingsToggleRow(
-                title = "允许跨 Agent 委派",
-                subtitle = "允许创建独立子会话，遵循会话权限与目录信任",
-                checked = settings.delegationEnabled,
-                onCheckedChange = app.settings::setDelegationEnabled,
-            )
+        CrispCard(padding = PaddingValues(0.dp)) {
+            androidx.compose.foundation.layout.Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                SettingsToggleRow(
+                    title = "允许跨 Agent 委派",
+                    subtitle = "允许创建独立子会话，遵循会话权限与目录信任",
+                    checked = settings.delegationEnabled,
+                    onCheckedChange = app.settings::setDelegationEnabled,
+                )
+            }
+            Hairline(Modifier.padding(horizontal = 14.dp))
             SettingsNavRow(
                 icon = GaliaisIcons.GitBranch,
                 title = "默认子代理 Agent / 模型",

@@ -244,14 +244,20 @@ suspend fun UnifiedFileRepository.importExternalUris(
                     extractDir.deleteRecursively()
                 }
             } else {
-                var dstPath = joinVfsPath(targetDir, rawName)
-                val exists = runCatching { stat(FileRef(targetScope, dstPath)); true }.getOrDefault(false)
-                if (exists) {
-                    when (conflictPolicy) {
-                        ConflictPolicy.SKIP -> continue
-                        ConflictPolicy.RENAME, ConflictPolicy.ASK -> dstPath = resolveUniquePath(targetScope, targetDir, rawName)
-                        ConflictPolicy.OVERWRITE -> Unit
+                val dstRef = if (isSafPath(targetScope, targetDir)) {
+                    prepareTransferTarget(targetScope, targetDir, rawName, directory = false, policy = conflictPolicy)
+                        ?: continue
+                } else {
+                    var dstPath = joinVfsPath(targetDir, rawName)
+                    val exists = runCatching { stat(FileRef(targetScope, dstPath)); true }.getOrDefault(false)
+                    if (exists) {
+                        when (conflictPolicy) {
+                            ConflictPolicy.SKIP -> continue
+                            ConflictPolicy.RENAME, ConflictPolicy.ASK -> dstPath = resolveUniquePath(targetScope, targetDir, rawName)
+                            ConflictPolicy.OVERWRITE -> Unit
+                        }
                     }
+                    FileRef(targetScope, dstPath)
                 }
                 val tmp = rootDaemon.newStageFile("up-")
                 try {
@@ -261,7 +267,7 @@ suspend fun UnifiedFileRepository.importExternalUris(
                         }
                     } ?: error("无法读取外部文件：$rawName")
                     bytesDone += tmp.length()
-                    writeLocalFileTo(FileRef(targetScope, dstPath), tmp)
+                    writeLocalFileTo(dstRef, tmp)
                     totalFiles++
                 } finally {
                     tmp.delete()
@@ -384,23 +390,55 @@ suspend fun UnifiedFileRepository.exportSingleFileToUri(ref: FileRef, destUri: U
     }
 }
 
+private suspend fun UnifiedFileRepository.stageSafDirectoryToLocal(ref: FileRef, dstDir: File, depth: Int = 0) {
+    if (depth > 32) return
+    dstDir.mkdirs()
+    val children = list(ref.scope, ref.normalizedPath, includeHidden = true)
+    for (child in children) {
+        val safeName = ExternalStorageBridge.sanitizeFilename(child.name)
+        val childDst = File(dstDir, safeName)
+        if (child.isDirectory) {
+            stageSafDirectoryToLocal(child.ref, childDst, depth + 1)
+        } else {
+            val staged = stageReadableFile(child.ref)
+            staged.inputStream().use { input -> childDst.outputStream().use { out -> input.copyTo(out) } }
+        }
+    }
+}
+
+private suspend fun UnifiedFileRepository.stageRefsForArchive(refs: List<FileRef>, stagedDir: File): List<Pair<String, File>> =
+    refs.map { ref ->
+        val norm = ref.normalizedPath
+        if (isSafPath(ref.scope, norm)) {
+            val node = runCatching { stat(ref) }.getOrNull()
+            val entryName = ExternalStorageBridge.sanitizeFilename(node?.name ?: ref.name)
+            if (node?.isDirectory == true) {
+                val sub = File(stagedDir, entryName).apply { mkdirs() }
+                stageSafDirectoryToLocal(ref, sub)
+                entryName to sub
+            } else {
+                entryName to stageReadableFile(ref)
+            }
+        } else {
+            val phys = File(physicalPathFor(ref.scope, norm))
+            if (!usesRootBackend(ref.scope) && phys.exists() && phys.canRead()) {
+                ref.name to phys
+            } else if (runCatching { stat(ref).isDirectory }.getOrDefault(false)) {
+                val sub = File(stagedDir, ExternalStorageBridge.sanitizeFilename(ref.name)).apply { mkdirs() }
+                rootDaemon.stageDirectoryToReadable(phys.absolutePath, sub)
+                ref.name to sub
+            } else {
+                ref.name to stageReadableFile(ref)
+            }
+        }
+    }
+
 /** 流式打包选定文件/目录为 ZIP 并写入目标 URI（或原地保存）。 */
 suspend fun UnifiedFileRepository.compressToZipUri(refs: List<FileRef>, destUri: Uri, excludeBuildDirs: Boolean = false): Int =
     withContext(Dispatchers.IO) {
         val stagedDir = File(app.cacheDir, "zip-out-${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         try {
-            val sources = refs.map { ref ->
-                val phys = File(physicalPathFor(ref.scope, ref.normalizedPath))
-                if (!usesRootBackend(ref.scope) && phys.exists() && phys.canRead()) {
-                    ref.name to phys
-                } else if (runCatching { stat(ref).isDirectory }.getOrDefault(false)) {
-                    val sub = File(stagedDir, ExternalStorageBridge.sanitizeFilename(ref.name)).apply { mkdirs() }
-                    rootDaemon.stageDirectoryToReadable(phys.absolutePath, sub)
-                    ref.name to sub
-                } else {
-                    ref.name to stageReadableFile(ref)
-                }
-            }
+            val sources = stageRefsForArchive(refs, stagedDir)
             runTrackedTransfer(title = "打包导出 ZIP", totalItems = refs.size) { cancelled, report ->
                 app.contentResolver.openOutputStream(destUri, "wt")?.use { out ->
                     ArchiveEngine.createZipStream(sources, out, excludeBuildDirs, cancelled) { item, done, bytes ->
@@ -420,18 +458,7 @@ suspend fun UnifiedFileRepository.compressInPlace(refs: List<FileRef>, targetSco
         val tmpZip = rootDaemon.newStageFile("pack-")
         val stagedDir = File(app.cacheDir, "zip-in-${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         try {
-            val sources = refs.map { ref ->
-                val phys = File(physicalPathFor(ref.scope, ref.normalizedPath))
-                if (!usesRootBackend(ref.scope) && phys.exists() && phys.canRead()) {
-                    ref.name to phys
-                } else if (runCatching { stat(ref).isDirectory }.getOrDefault(false)) {
-                    val sub = File(stagedDir, ExternalStorageBridge.sanitizeFilename(ref.name)).apply { mkdirs() }
-                    rootDaemon.stageDirectoryToReadable(phys.absolutePath, sub)
-                    ref.name to sub
-                } else {
-                    ref.name to stageReadableFile(ref)
-                }
-            }
+            val sources = stageRefsForArchive(refs, stagedDir)
             runTrackedTransfer(title = "压缩为 $cleanName", totalItems = refs.size) { cancelled, report ->
                 tmpZip.outputStream().use { out ->
                     ArchiveEngine.createZipStream(sources, out, excludeBuildDirs = false, cancelled = cancelled) { item, done, bytes ->
@@ -439,7 +466,12 @@ suspend fun UnifiedFileRepository.compressInPlace(refs: List<FileRef>, targetSco
                     }
                 }
             }
-            val dstRef = FileRef(targetScope, joinVfsPath(targetDir, cleanName))
+            val dstRef = if (isSafPath(targetScope, targetDir)) {
+                prepareTransferTarget(targetScope, targetDir, cleanName, directory = false, policy = ConflictPolicy.RENAME)
+                    ?: error("无法在外部 SAF 目录创建压缩包：$cleanName")
+            } else {
+                FileRef(targetScope, joinVfsPath(targetDir, cleanName))
+            }
             writeLocalFileTo(dstRef, tmpZip)
             dstRef
         } finally {
@@ -564,7 +596,11 @@ suspend fun UnifiedFileRepository.batchRename(
     val regex = if (useRegex && findText.isNotEmpty()) Regex(findText) else null
     var renamed = 0
     refs.forEachIndexed { idx, ref ->
-        val old = ref.name
+        val old = if (isSafPath(ref.scope, ref.normalizedPath)) {
+            runCatching { stat(ref).name }.getOrDefault(ref.name)
+        } else {
+            ref.name
+        }
         val stem = old.substringBeforeLast('.', old)
         val ext = old.substringAfterLast('.', "").let { if (it == old || it.isEmpty()) "" else ".$it" }
         var nextStem = when {
@@ -594,8 +630,67 @@ suspend fun UnifiedFileRepository.search(
 ): List<SearchHit> = withContext(Dispatchers.IO) {
     val q = query.trim()
     if (q.isEmpty()) return@withContext emptyList()
-    val physRoot = physicalPathFor(scope, rootPath)
     val normRoot = normalizeVfsPath(rootPath)
+    if (isSafPath(scope, normRoot)) {
+        val pattern = if (useRegex) {
+            val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+            runCatching { Regex(q, opts) }.getOrNull() ?: return@withContext emptyList()
+        } else null
+        val (tree, treeUri, rootDocId) = parseSafRef(normRoot)
+        val hits = ArrayList<SearchHit>()
+        val skipDirs = setOf(".git", "node_modules", ".gradle", "build", "__pycache__", ".venv")
+        val visited = HashSet<String>()
+        fun walkSaf(docId: String, depth: Int) {
+            if (depth > 16 || hits.size >= maxResults || !visited.add(docId)) return
+            val children = runCatching {
+                LocalFsHelper.listSafChildren(app, treeUri, docId, "saf://${tree.id}")
+            }.getOrDefault(emptyList())
+            for (node in children) {
+                if (hits.size >= maxResults) return
+                val childDocId = Uri.decode(node.path.removePrefix("saf://${tree.id}/"))
+                if (node.isDirectory) {
+                    if (node.name in skipDirs) continue
+                    if (!contentSearch) {
+                        val matched = pattern?.containsMatchIn(node.name) ?: node.name.contains(q, ignoreCase = !caseSensitive)
+                        if (matched) hits += SearchHit(scope, node.path, node.name, isDirectory = true)
+                    }
+                    walkSaf(childDocId, depth + 1)
+                } else {
+                    if (!contentSearch) {
+                        val matched = pattern?.containsMatchIn(node.name) ?: node.name.contains(q, ignoreCase = !caseSensitive)
+                        if (matched) hits += SearchHit(scope, node.path, node.name, isDirectory = false, size = node.size)
+                    } else {
+                        if (node.size > 512L * 1024) continue
+                        runCatching {
+                            val bytes = LocalFsHelper.openSafInput(app, treeUri, childDocId).use { inp ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(16_384)
+                                var total = 0
+                                while (total < 512 * 1024) {
+                                    val n = inp.read(buf, 0, minOf(buf.size, 512 * 1024 - total))
+                                    if (n <= 0) break
+                                    out.write(buf, 0, n)
+                                    total += n
+                                }
+                                out.toByteArray()
+                            }
+                            if (TextCodec.looksBinary(bytes.copyOf(minOf(bytes.size, 512)))) return@runCatching
+                            bytes.toString(Charsets.UTF_8).lineSequence().forEachIndexed { idx, line ->
+                                if (hits.size >= maxResults) return@forEachIndexed
+                                val matched = pattern?.containsMatchIn(line) ?: line.contains(q, ignoreCase = !caseSensitive)
+                                if (matched) {
+                                    hits += SearchHit(scope, node.path, node.name, false, idx + 1, line.trim().take(160), node.size)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walkSaf(rootDocId, 0)
+        return@withContext hits
+    }
+    val physRoot = physicalPathFor(scope, normRoot)
     if (usesRootBackend(scope) || !File(physRoot).canRead()) {
         return@withContext if (contentSearch) {
             rootDaemon.grepContent(physRoot, normRoot, scope, q, useRegex, caseSensitive, maxResults)
@@ -669,12 +764,41 @@ suspend fun UnifiedFileRepository.search(
 
 /** 分析当前目录各子项的磁盘空间占用排行（自动跳过符号链接以防循环遍历）。 */
 suspend fun UnifiedFileRepository.analyzeDiskUsage(scope: FileScope, path: String): List<DiskUsageEntry> = withContext(Dispatchers.IO) {
-    val phys = physicalPathFor(scope, path)
+    val norm = normalizeVfsPath(path)
+    if (isSafPath(scope, norm)) {
+        val (tree, treeUri, rootDocId) = parseSafRef(norm)
+        val topChildren = LocalFsHelper.listSafChildren(app, treeUri, rootDocId, "saf://${tree.id}")
+        return@withContext topChildren.map { child ->
+            if (!child.isDirectory) {
+                DiskUsageEntry(child.name, child.path, false, child.size.coerceAtLeast(0L), 1)
+            } else {
+                var bytes = 0L
+                var count = 0
+                val visited = HashSet<String>()
+                fun walkSafSize(docId: String, depth: Int) {
+                    if (depth > 16 || !visited.add(docId)) return
+                    val items = runCatching {
+                        LocalFsHelper.listSafChildren(app, treeUri, docId, "saf://${tree.id}")
+                    }.getOrDefault(emptyList())
+                    for (item in items) {
+                        if (item.isDirectory) {
+                            walkSafSize(Uri.decode(item.path.removePrefix("saf://${tree.id}/")), depth + 1)
+                        } else {
+                            bytes += item.size.coerceAtLeast(0L)
+                            count++
+                        }
+                    }
+                }
+                walkSafSize(Uri.decode(child.path.removePrefix("saf://${tree.id}/")), 0)
+                DiskUsageEntry(child.name, child.path, true, bytes, count)
+            }
+        }.sortedByDescending { it.bytes }
+    }
+    val phys = physicalPathFor(scope, norm)
     if (usesRootBackend(scope) || !File(phys).canRead()) {
-        return@withContext rootDaemon.analyzeDiskUsage(phys, path)
+        return@withContext rootDaemon.analyzeDiskUsage(phys, norm)
     }
     val dir = File(phys)
-    val norm = normalizeVfsPath(path)
     dir.listFiles().orEmpty().map { child ->
         var bytes = 0L
         var count = 0
@@ -705,4 +829,217 @@ suspend fun UnifiedFileRepository.analyzeDiskUsage(scope: FileScope, path: Strin
         val vPath = if (norm == "/") "/${child.name}" else "$norm/${child.name}"
         DiskUsageEntry(child.name, vPath, !childLink && child.isDirectory, bytes, count)
     }.sortedByDescending { it.bytes }
+}
+
+private data class SafWalkItem(
+    val relPath: String,
+    val docId: String,
+    val size: Long,
+    val lastModifiedMs: Long,
+)
+
+/**
+ * 将已挂载的外部 SAF 目录增量拉取同步到 Linux 工作区（`~/workspace/mounts/<目录名>`），
+ * 使 AI Agent（Codex / Claude / Antigravity）与 Linux 终端可直接读写、运行脚本与执行 Git；
+ * 未改动文件按大小+整秒修改时间自动跳过，永不删除外部源目录文件。
+ */
+suspend fun UnifiedFileRepository.syncSafTreeToWorkspace(treeId: String): SafSyncSummary = withContext(Dispatchers.IO) {
+    val (tree, treeUri, rootDocId) = parseSafRef("saf://$treeId")
+    val mirrorPath = resolveSafMirrorPath(tree, mountedSafTrees.value, settings.state.value.defaultCwd)
+    mkdir(FileScope.LINUX_WORKSPACE, mirrorPath)
+
+    val safFiles = mutableListOf<SafWalkItem>()
+    val safDirs = mutableListOf<String>()
+    val visited = HashSet<String>()
+    fun walkSaf(parentDocId: String, relPrefix: String, depth: Int) {
+        if (depth > 48 || !visited.add(parentDocId)) return
+        val children = LocalFsHelper.listSafChildren(app, treeUri, parentDocId, "saf://${tree.id}")
+        for (node in children) {
+            val safe = ExternalStorageBridge.sanitizeFilename(node.name)
+            val rel = if (relPrefix.isEmpty()) safe else "$relPrefix/$safe"
+            val childDocId = Uri.decode(node.path.removePrefix("saf://${tree.id}/"))
+            if (node.isDirectory) {
+                safDirs += rel
+                walkSaf(childDocId, rel, depth + 1)
+            } else {
+                safFiles += SafWalkItem(rel, childDocId, node.size, node.lastModifiedMs)
+            }
+        }
+    }
+    walkSaf(rootDocId, "", 0)
+
+    var copied = 0
+    var skipped = 0
+    var totalBytes = 0L
+    runTrackedTransfer(
+        title = "同步「${tree.displayName}」到工作区",
+        totalItems = safFiles.size.coerceAtLeast(1),
+    ) { cancelled, report ->
+        for (relDir in safDirs) {
+            if (cancelled.get()) throw InterruptedException("已取消同步")
+            mkdir(FileScope.LINUX_WORKSPACE, normalizeVfsPath("$mirrorPath/$relDir"))
+        }
+        for ((idx, item) in safFiles.withIndex()) {
+            if (cancelled.get()) throw InterruptedException("已取消同步")
+            val dstVPath = normalizeVfsPath("$mirrorPath/${item.relPath}")
+            val dstPhys = File(physicalPathFor(FileScope.LINUX_WORKSPACE, dstVPath))
+            if (dstPhys.isFile && shouldSkipSyncFile(item.size, item.lastModifiedMs, dstPhys.length(), dstPhys.lastModified())) {
+                skipped++
+                report(item.relPath, idx + 1, totalBytes)
+                continue
+            }
+            val parentVPath = dstVPath.substringBeforeLast('/').ifEmpty { mirrorPath }
+            mkdir(FileScope.LINUX_WORKSPACE, parentVPath)
+            val tmp = rootDaemon.newStageFile("saf-pull-")
+            try {
+                val baseBytes = totalBytes
+                LocalFsHelper.openSafInput(app, treeUri, item.docId).use { input ->
+                    tmp.outputStream().use { out ->
+                        ExternalStorageBridge.copyStream(input, out, cancelled) { b ->
+                            report(item.relPath, idx, baseBytes + b)
+                        }
+                    }
+                }
+                val fileLen = tmp.length()
+                writeLocalFileTo(FileRef(FileScope.LINUX_WORKSPACE, dstVPath), tmp)
+                if (item.lastModifiedMs > 0L) {
+                    runCatching { dstPhys.setLastModified(item.lastModifiedMs) }
+                }
+                totalBytes += fileLen
+                copied++
+            } finally {
+                tmp.delete()
+            }
+            report(item.relPath, idx + 1, totalBytes)
+        }
+    }
+    val updated = updateSafTreeMetadata(tree.id, mirrorPath, System.currentTimeMillis())
+        ?: tree.copy(workspaceMirrorPath = mirrorPath, lastSyncedAtMs = System.currentTimeMillis())
+    SafSyncSummary(updated, mirrorPath, copied, skipped, totalBytes)
+}
+
+/**
+ * 将 Linux 工作区镜像目录中的新增/修改文件增量写回已挂载的外部 SAF 目录（非破坏性，不删除外部原有其他文件）。
+ * 配合 [syncSafTreeToWorkspace] 形成「手机目录 ↔ Linux/AI 工作区」完整读写闭环。
+ */
+suspend fun UnifiedFileRepository.pushWorkspaceToSafTree(treeId: String): SafSyncSummary = withContext(Dispatchers.IO) {
+    val (tree, treeUri, rootDocId) = parseSafRef("saf://$treeId")
+    val mirrorPath = tree.workspaceMirrorPath?.takeIf { it.isNotBlank() }
+        ?: resolveSafMirrorPath(tree, mountedSafTrees.value, settings.state.value.defaultCwd)
+    val mirrorPhys = File(physicalPathFor(FileScope.LINUX_WORKSPACE, mirrorPath))
+    check(mirrorPhys.isDirectory) { "工作区尚未存在镜像目录，请先执行「同步到工作区」" }
+
+    val localFiles = mutableListOf<Pair<String, File>>()
+    val visitedInodes = HashSet<Pair<Long, Long>>()
+    val visitedPaths = HashSet<String>()
+    fun walkLocal(dir: File, relPrefix: String, depth: Int) {
+        if (depth > 48) return
+        val (dirLink, dirInode) = LocalFsHelper.lstatIdentity(dir)
+        if (dirLink) return
+        if (dirInode != null && !visitedInodes.add(dirInode)) return
+        if (dirInode == null) {
+            val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+            if (!visitedPaths.add(canon)) return
+        }
+        for (child in dir.listFiles().orEmpty()) {
+            if (child.name.contains(".solbraid.")) continue
+            val (childLink, _) = LocalFsHelper.lstatIdentity(child)
+            if (childLink) continue
+            val rel = if (relPrefix.isEmpty()) child.name else "$relPrefix/${child.name}"
+            if (child.isDirectory) {
+                walkLocal(child, rel, depth + 1)
+            } else if (child.isFile) {
+                localFiles += rel to child
+            }
+        }
+    }
+    walkLocal(mirrorPhys, "", 0)
+
+    val dirChildrenCache = HashMap<String, MutableMap<String, FileNode>>()
+    fun childrenOf(parentDocId: String): MutableMap<String, FileNode> {
+        return dirChildrenCache.getOrPut(parentDocId) {
+            LocalFsHelper.listSafChildren(app, treeUri, parentDocId, "saf://${tree.id}")
+                .associateByTo(LinkedHashMap()) { it.name }
+        }
+    }
+
+    var copied = 0
+    var skipped = 0
+    var totalBytes = 0L
+    runTrackedTransfer(
+        title = "写回改动到「${tree.displayName}」",
+        totalItems = localFiles.size.coerceAtLeast(1),
+    ) { cancelled, report ->
+        for ((idx, pair) in localFiles.withIndex()) {
+            if (cancelled.get()) throw InterruptedException("已取消写回")
+            val (relPath, srcFile) = pair
+            val segments = splitValidatedRelativePath(relPath)
+            var curDocId = rootDocId
+            for (seg in segments.dropLast(1)) {
+                val map = childrenOf(curDocId)
+                val existingDir = map[seg]
+                curDocId = when {
+                    existingDir != null && existingDir.isDirectory ->
+                        Uri.decode(existingDir.path.removePrefix("saf://${tree.id}/"))
+                    existingDir != null ->
+                        throw IllegalStateException("路径冲突：「$seg」在外部目录中已是普通文件")
+                    else -> {
+                        val createdId = LocalFsHelper.createSafDocument(
+                            app, treeUri, curDocId, DocumentsContract.Document.MIME_TYPE_DIR, seg,
+                        )
+                        map[seg] = FileNode(
+                            scope = FileScope.ANDROID_STORAGE,
+                            path = "saf://${tree.id}/${Uri.encode(createdId)}",
+                            name = seg,
+                            isDirectory = true,
+                        )
+                        createdId
+                    }
+                }
+            }
+            val leafName = segments.last()
+            val leafMap = childrenOf(curDocId)
+            val existingLeaf = leafMap[leafName]
+            if (existingLeaf != null && existingLeaf.isDirectory) {
+                throw IllegalStateException("路径冲突：「$relPath」在外部目录中已是文件夹")
+            }
+            val localSize = srcFile.length()
+            val localMtime = srcFile.lastModified()
+            if (existingLeaf != null && shouldSkipSyncFile(localSize, localMtime, existingLeaf.size, existingLeaf.lastModifiedMs)) {
+                skipped++
+                report(relPath, idx + 1, totalBytes)
+                continue
+            }
+            val targetDocId = if (existingLeaf != null) {
+                Uri.decode(existingLeaf.path.removePrefix("saf://${tree.id}/"))
+            } else {
+                LocalFsHelper.createSafDocument(
+                    app, treeUri, curDocId, TextCodec.guessMimeType(leafName), leafName,
+                )
+            }
+            val baseBytes = totalBytes
+            LocalFsHelper.openSafOutput(app, treeUri, targetDocId).use { out ->
+                srcFile.inputStream().use { input ->
+                    ExternalStorageBridge.copyStream(input, out, cancelled) { b ->
+                        report(relPath, idx, baseBytes + b)
+                    }
+                }
+            }
+            val nowMs = System.currentTimeMillis()
+            leafMap[leafName] = FileNode(
+                scope = FileScope.ANDROID_STORAGE,
+                path = "saf://${tree.id}/${Uri.encode(targetDocId)}",
+                name = leafName,
+                isDirectory = false,
+                size = localSize,
+                lastModifiedMs = nowMs,
+            )
+            totalBytes += localSize
+            copied++
+            report(relPath, idx + 1, totalBytes)
+        }
+    }
+    val updated = updateSafTreeMetadata(tree.id, mirrorPath, System.currentTimeMillis())
+        ?: tree.copy(workspaceMirrorPath = mirrorPath, lastSyncedAtMs = System.currentTimeMillis())
+    SafSyncSummary(updated, mirrorPath, copied, skipped, totalBytes)
 }

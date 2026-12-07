@@ -34,7 +34,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -258,7 +257,7 @@ fun LivePreviewSheet(
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
+                                    GaliaisTextField(
                                         value = portInput,
                                         onValueChange = { portInput = it.filter(Char::isDigit).take(5); error = null },
                                         label = { Text("端口") },
@@ -268,7 +267,7 @@ fun LivePreviewSheet(
                                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                                         modifier = Modifier.weight(0.85f),
                                     )
-                                    OutlinedTextField(
+                                    GaliaisTextField(
                                         value = pathInput,
                                         onValueChange = { pathInput = it },
                                         label = { Text("路径") },
@@ -420,13 +419,13 @@ fun LivePreviewSheet(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(enabled = canGoBack, onClick = { webViewRef?.goBack() }, modifier = Modifier.size(34.dp)) {
+                            IconButton(enabled = canGoBack, onClick = { webViewRef?.goBack() }, modifier = Modifier.size(38.dp)) {
                                 Icon(GaliaisIcons.ArrowBack, contentDescription = "后退", tint = if (canGoBack) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(enabled = canGoForward, onClick = { webViewRef?.goForward() }, modifier = Modifier.size(34.dp)) {
+                            IconButton(enabled = canGoForward, onClick = { webViewRef?.goForward() }, modifier = Modifier.size(38.dp)) {
                                 Icon(GaliaisIcons.ArrowForward, contentDescription = "前进", tint = if (canGoForward) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
                             }
-                            IconButton(onClick = { pageError = null; webViewRef?.reload() }, modifier = Modifier.size(34.dp)) {
+                            IconButton(onClick = { pageError = null; webViewRef?.reload() }, modifier = Modifier.size(38.dp)) {
                                 Icon(GaliaisIcons.Refresh, contentDescription = "刷新", tint = G.ink, modifier = Modifier.size(18.dp))
                             }
                             TagPill(
@@ -453,12 +452,7 @@ fun LivePreviewSheet(
                                 border = if (errLogs > 0 || showConsole) null else G.border,
                                 onClick = { showConsole = !showConsole },
                             )
-                            TagPill(
-                                text = "外部打开",
-                                fg = G.ink,
-                                bg = G.surfaceSubtle,
-                                border = G.border,
-                                onClick = {
+                            CompactActionButton(text = "外部打开", onClick = {
                                     activeLocalUrl?.let { u ->
                                         keepTunnelForExternalBrowser = true
                                         runCatching {
@@ -469,8 +463,7 @@ fun LivePreviewSheet(
                                             error = "无法调起系统浏览器：${it.message}"
                                         }
                                     }
-                                },
-                            )
+                                })
                         }
                     }
                 }

@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -46,7 +47,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.AnnotatedString
@@ -66,6 +70,10 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 private const val INLINE_ARTIFACT_HOST = "artifact.solbraid.local"
+
+/** 转义 U+2028 / U+2029，确保 JSON 字符串安全嵌入 WebView `evaluateJavascript` 表达式。 */
+internal fun escapeJsPayloadLiteral(json: String): String =
+    json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 /** 离线轻量行内 LaTeX 数学排版器：将 `$...$` / `\(...\)` 转换为高可读性 Unicode 数学排版，零 WebView 开销。 */
 internal object InlineMathFormatter {
@@ -90,6 +98,12 @@ internal object InlineMathFormatter {
         "dots" to "…", "ldots" to "…", "cdots" to "⋯", "sum" to "∑", "prod" to "∏", "int" to "∫",
         "iint" to "∬", "oint" to "∮", "langle" to "⟨", "rangle" to "⟩", "lceil" to "⌈", "rceil" to "⌉",
         "lfloor" to "⌊", "rfloor" to "⌋", "quad" to " ", "qquad" to "  ", "," to " ", ";" to " ", "!" to "",
+        ":" to " ", ">" to " ", "enspace" to " ", "thinspace" to " ", "space" to " ",
+        "\\" to "\n", "{" to "{", "}" to "}", "%" to "%", "&" to "&", "$" to "$", "_" to "_", "|" to "‖",
+        "cong" to "≅", "therefore" to "∴", "because" to "∵", "degree" to "°", "star" to "★",
+        "dagger" to "†", "prime" to "′", "Re" to "ℜ", "Im" to "ℑ", "aleph" to "ℵ", "gets" to "←",
+        "uparrow" to "↑", "downarrow" to "↓", "Uparrow" to "⇑", "Downarrow" to "⇓",
+        "rightleftharpoons" to "⇌", "bmod" to " mod ",
     )
     private val bb = mapOf(
         'R' to "ℝ", 'N' to "ℕ", 'Z' to "ℤ", 'Q' to "ℚ", 'C' to "ℂ", 'E' to "𝔼", 'P' to "ℙ", 'F' to "𝔽", 'H' to "ℍ",
@@ -103,8 +117,8 @@ internal object InlineMathFormatter {
         '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎', 'a' to 'ₐ', 'e' to 'ₑ', 'i' to 'ᵢ', 'j' to 'ⱼ',
         'k' to 'ₖ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ', 'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ', 'v' to 'ᵥ', 'x' to 'ₓ',
     )
-    // 匹配行内公式：$...$（避开货币金额如 $100）或 \(...\)
-    private val inlineMathRe = Regex("""\\\(([^)\n][^\\\n]*?(?:\\[^)][^\\\n]*?)*?)\\\)|(?<![\\$])\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s|$|[.,;?!]))([^$\n]+?)(?<!\s)\$(?!\d)""")
+    // 匹配行内公式：$...$（避开货币金额如 $100、$10/月、$5元）或 \(...\)
+    private val inlineMathRe = Regex("""\\\(([^)\n][^\\\n]*?(?:\\[^)][^\\\n]*?)*?)\\\)|(?<![\\$])\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s|$|[.,;?!%kKmMbB元万亿/]))([^$\n]+?)(?<!\s)\$(?!\d)""")
 
     private fun readGroup(s: String, start: Int): Pair<String, Int> {
         var i = start
@@ -167,9 +181,38 @@ internal object InlineMathFormatter {
                             i = n2
                         }
                         "sqrt" -> {
+                            var deg: String? = null
+                            var p = i
+                            while (p < s.length && s[p].isWhitespace()) p++
+                            if (p < s.length && s[p] == '[') {
+                                val close = s.indexOf(']', p + 1)
+                                if (close > p + 1) {
+                                    deg = toPrettyUnicode(s.substring(p + 1, close))
+                                    i = close + 1
+                                }
+                            }
                             val (body, n1) = readGroup(s, i)
                             val pb = toPrettyUnicode(body)
-                            sb.append("√").append(if (pb.length > 1) "($pb)" else pb)
+                            val radical = when (deg) {
+                                null, "2" -> "√"
+                                "3" -> "∛"
+                                "4" -> "∜"
+                                else -> deg.map { supMap[it] ?: it }.joinToString("") + "√"
+                            }
+                            sb.append(radical).append(if (pb.length > 1) "($pb)" else pb)
+                            i = n1
+                        }
+                        "begin", "end" -> {
+                            val (env, n1) = readGroup(s, i)
+                            val isMatrix = env.endsWith("matrix")
+                            if (cmd == "begin" && isMatrix) sb.append("[ ")
+                            else if (cmd == "end" && isMatrix) sb.append(" ]")
+                            else if (cmd == "begin" && env == "cases") sb.append("{ ")
+                            i = n1
+                        }
+                        "pmod" -> {
+                            val (body, n1) = readGroup(s, i)
+                            sb.append(" (mod ").append(toPrettyUnicode(body)).append(')')
                             i = n1
                         }
                         "mathbb" -> {
@@ -242,6 +285,7 @@ fun InlineVisualArtifactCard(
     val maxH = when (artifact.kind) {
         ArtifactKind.MATH -> 220
         ArtifactKind.LATEX -> 280
+        ArtifactKind.HTML, ArtifactKind.REACT -> 420
         else -> 320
     }
     var contentHeightDp by remember(artifact.id) { mutableIntStateOf(minH) }
@@ -258,7 +302,7 @@ fun InlineVisualArtifactCard(
         modifier = modifier.fillMaxWidth(),
         shape = D.shape(12.dp),
         color = G.surface,
-        border = BorderStroke(0.75.dp, if (showSource) G.border else accent.copy(alpha = 0.28f)),
+        border = BorderStroke(D.borderWidth, if (showSource) G.border else accent.copy(alpha = 0.28f)),
     ) {
         Column {
             Row(
@@ -290,13 +334,7 @@ fun InlineVisualArtifactCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (!artifact.streaming) {
-                    TagPill(
-                        text = if (showSource) "预览" else "源码",
-                        fg = G.inkMuted,
-                        bg = G.surface,
-                        border = G.border,
-                        onClick = { showSource = !showSource },
-                    )
+                    CompactActionButton(text = if (showSource) "预览" else "源码", onClick = { showSource = !showSource })
                 }
                 TagPill(
                     text = if (copied) "已复制" else "复制",
@@ -333,42 +371,50 @@ fun InlineVisualArtifactCard(
             } else if (showSource) {
                 CodeBlock(artifact.content, artifact.language.ifBlank { artifact.kind.extension }, modifier = Modifier.padding(8.dp))
             } else {
-                val payloadJson = remember(artifact.kind, artifact.content, dark) {
-                    JSONObject()
-                        .put("kind", artifact.kind.wire)
-                        .put("content", artifact.content)
-                        .put("dark", dark)
-                        .put("inline", true)
-                        .toString()
+                val nativeSvg = remember(artifact.kind, artifact.content) {
+                    if (artifact.kind == ArtifactKind.SVG) NativeSvgSupport.parseSvg(artifact.content) else null
                 }
-                // 防快速滑屏风暴：停留 180ms 后再实例化内联 WebView，避免高速滚动大会话时反复创建/销毁 Chromium 造成掉帧
+                if (nativeSvg != null) {
+                    NativeSvgCanvasCard(parsed = nativeSvg)
+                } else {
+                val payloadJson = remember(artifact.kind, artifact.content, dark) {
+                    escapeJsPayloadLiteral(
+                        JSONObject()
+                            .put("kind", artifact.kind.wire)
+                            .put("content", artifact.content)
+                            .put("dark", dark)
+                            .put("inline", true)
+                            .toString(),
+                    )
+                }
+                val latestPayloadJson by rememberUpdatedState(payloadJson)
+                // 防快速滑屏风暴：停留 120ms 后从复用池租借预热 WebView，并配合就绪淡入消除白闪
                 var mountWebView by remember(artifact.id, showSource) { mutableStateOf(false) }
                 LaunchedEffect(artifact.id, showSource) {
-                    delay(180L)
+                    delay(120L)
                     mountWebView = true
                 }
-                val webViewHolder = remember(artifact.id, showSource) { object { var view: WebView? = null } }
+                val contentAlpha by animateFloatAsState(
+                    targetValue = if (pageLoaded) 1f else 0f,
+                    animationSpec = tween(160, easing = GaliaisMotion.SnappyEaseOut),
+                    label = "inlineArtifactAlpha",
+                )
+                val webViewHolder = remember(artifact.id, showSource) { object { var view: ArtifactWebViewPool.PooledArtifactWebView? = null } }
                 val interactiveKind = artifact.kind in setOf(ArtifactKind.HTML, ArtifactKind.REACT, ArtifactKind.CHART)
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(artifact.id, showSource, lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         val wv = webViewHolder.view ?: return@LifecycleEventObserver
                         when (event) {
-                            Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
-                            Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+                            Lifecycle.Event.ON_PAUSE -> ArtifactWebViewPool.onWebViewHidden(wv)
+                            Lifecycle.Event.ON_RESUME -> ArtifactWebViewPool.onWebViewVisible(wv)
                             else -> Unit
                         }
                     }
                     lifecycleOwner.lifecycle.addObserver(observer)
                     onDispose {
                         lifecycleOwner.lifecycle.removeObserver(observer)
-                        webViewHolder.view?.let { wv ->
-                            runCatching { wv.onPause() }
-                            runCatching { wv.removeJavascriptInterface("SolbraidInlineBridge") }
-                            runCatching { wv.stopLoading() }
-                            runCatching { wv.loadUrl("about:blank") }
-                            runCatching { wv.destroy() }
-                        }
+                        webViewHolder.view?.let { wv -> ArtifactWebViewPool.recycle(wv) }
                         webViewHolder.view = null
                         pageLoaded = false
                     }
@@ -379,32 +425,13 @@ fun InlineVisualArtifactCard(
                     } else {
                         androidx.compose.runtime.key(artifact.id, showSource) {
                             AndroidView(
-                                modifier = Modifier.fillMaxWidth().height(contentHeightDp.coerceIn(minH, maxH).dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(contentHeightDp.coerceIn(minH, maxH).dp)
+                                    .graphicsLayer { alpha = contentAlpha },
                                 factory = { ctx ->
                                     pageLoaded = false
-                                    object : WebView(ctx) {
-                                        override fun onTouchEvent(event: MotionEvent?): Boolean {
-                                            when (event?.actionMasked) {
-                                                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                                                    if (interactiveKind || canScrollHorizontally(-1) || canScrollHorizontally(1)) {
-                                                        parent?.requestDisallowInterceptTouchEvent(true)
-                                                    }
-                                                }
-                                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                                    parent?.requestDisallowInterceptTouchEvent(false)
-                                                }
-                                            }
-                                            return super.onTouchEvent(event)
-                                        }
-                                    }.apply {
-                                        setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                                        isVerticalScrollBarEnabled = false
-                                        isHorizontalScrollBarEnabled = true
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = false
-                                        settings.allowFileAccess = false
-                                        settings.allowContentAccess = false
-                                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                                    ArtifactWebViewPool.acquire(ctx, interactiveScrollLock = interactiveKind).apply {
                                         addJavascriptInterface(
                                             object {
                                                 @JavascriptInterface
@@ -420,6 +447,8 @@ fun InlineVisualArtifactCard(
                                         webViewClient = object : WebViewClient() {
                                             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                                 val uri = request?.url ?: return null
+                                                val scheme = uri.scheme?.lowercase()
+                                                if (scheme in setOf("about", "data", "blob")) return null
                                                 if (uri.host != INLINE_ARTIFACT_HOST) return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), "".byteInputStream())
                                                 val name = uri.lastPathSegment?.takeIf { it in setOf("artifact-viewer.html", "artifact-latex.js", "artifact-mermaid.js", "artifact-renderer.js") }
                                                     ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
@@ -428,15 +457,21 @@ fun InlineVisualArtifactCard(
                                                     .getOrElse { WebResourceResponse("text/plain", "utf-8", 404, "Missing Asset", emptyMap(), "".byteInputStream()) }
                                             }
 
-                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                                                request?.url?.toString()?.equals("about:srcdoc", ignoreCase = true) != true
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
-                                                pageLoaded = true
-                                                view?.tag = payloadJson
-                                                view?.evaluateJavascript("window.SolbraidStudio && window.SolbraidStudio.render($payloadJson);", null)
+                                                val currentPayload = latestPayloadJson
+                                                view?.tag = currentPayload
+                                                view?.evaluateJavascript("window.SolbraidStudio && window.SolbraidStudio.render($currentPayload);") {
+                                                    pageLoaded = true
+                                                }
                                             }
                                         }
                                         webViewHolder.view = this
+                                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                            ArtifactWebViewPool.onWebViewVisible(this)
+                                        }
                                         loadUrl("https://$INLINE_ARTIFACT_HOST/artifact-viewer.html?dark=${if (dark) 1 else 0}")
                                     }
                                 },
@@ -450,7 +485,11 @@ fun InlineVisualArtifactCard(
                                 },
                             )
                         }
+                        if (!pageLoaded) {
+                            Text("正在离线渲染${artifact.kind.label}…", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        }
                     }
+                }
                 }
             }
         }
@@ -530,7 +569,7 @@ fun InlineCsvTableCard(
             ) {
                 Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
                 Text("数据表 · ${rawRows.size} 行 × ${headers.size} 列（点击表头可排序）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                TagPill(if (showRaw) "表格" else "源码", fg = G.inkMuted, bg = G.surface, border = G.border, onClick = { showRaw = !showRaw })
+                CompactActionButton(text = if (showRaw) "表格" else "源码", onClick = { showRaw = !showRaw })
                 if (onOpenStudio != null) {
                     TagPill("图表视图", fg = G.accent, bg = G.accentContainer, onClick = onOpenStudio)
                 }
@@ -559,7 +598,7 @@ fun InlineCsvTableCard(
                             )
                         }
                     }
-                    HorizontalDivider(thickness = 0.75.dp, color = G.border)
+                    Hairline()
                     sortedRows.take(30).forEachIndexed { rIdx, row ->
                         Row(Modifier.background(if (rIdx % 2 == 1) G.surfaceSubtle.copy(alpha = 0.45f) else Color.Transparent)) {
                             headers.indices.forEach { cIdx ->
@@ -573,7 +612,7 @@ fun InlineCsvTableCard(
                                 )
                             }
                         }
-                        if (rIdx < minOf(29, sortedRows.lastIndex)) HorizontalDivider(thickness = 0.5.dp, color = G.border)
+                        if (rIdx < minOf(29, sortedRows.lastIndex)) Hairline()
                     }
                     if (sortedRows.size > 30) {
                         Text("仅展示前 30 行（共 ${sortedRows.size} 行），点右上角「图表视图」查看全部。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, modifier = Modifier.padding(10.dp))

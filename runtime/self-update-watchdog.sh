@@ -186,6 +186,11 @@ do_apply() {
         if [ -n "$app_pid" ] && [ "$hb_sec" -ge "$marker_sec" ]; then
             log_line "Healthy heartbeat verified! pid=$app_pid hb_ts=$hb_ts marker_ts=$marker_ts elapsed=${elapsed}s"
             write_status "healthy" "true" "false" "新版本启动健康检查通过（pid=$app_pid，耗时 ${elapsed}s）"
+            # 异步触发 ART speed-profile 预编译（对内置 baseline.prof 的非 debuggable 包立竿见影，零阻塞首帧）
+            (
+                sleep 2
+                cmd package compile -m speed-profile "$PKG" >>"$LOG_FILE" 2>&1 || true
+            ) </dev/null >/dev/null 2>&1 &
             exit 0
         fi
         sleep 1

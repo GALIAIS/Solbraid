@@ -83,7 +83,7 @@ internal fun ChatEmptyConversationWelcome(
                 modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "当前工作目录：$cwd" },
                 shape = D.chipShape,
                 color = G.surfaceSubtle,
-                border = BorderStroke(0.75.dp, G.border),
+                border = BorderStroke(D.borderWidth, G.border),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -94,7 +94,7 @@ internal fun ChatEmptyConversationWelcome(
                     Text(
                         projectDisplayName(cwd),
                         fontFamily = Mono,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -117,7 +117,7 @@ internal fun ChatEmptyConversationWelcome(
                         .clickable(role = Role.Button) { onPickStarter(hint) },
                     shape = shape,
                     color = G.surface,
-                    border = BorderStroke(0.75.dp, G.border),
+                    border = BorderStroke(D.borderWidth, G.border),
                 ) {
                     Text(
                         hint,
@@ -148,7 +148,7 @@ internal fun ChatMessageSearchBar(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
         shape = D.shape(if (D.material) 20.dp else 12.dp),
         color = if (D.material) MaterialTheme.colorScheme.surfaceContainerHigh else G.surface,
-        border = if (D.material) null else BorderStroke(0.75.dp, G.border),
+        border = if (D.material) null else BorderStroke(D.borderWidth, G.border),
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 11.dp, end = 4.dp)) {
             Row(
@@ -190,13 +190,13 @@ internal fun ChatMessageSearchBar(
                         }
                     }
                 }
-                IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(38.dp)) {
                     Icon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
                 }
-                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(38.dp)) {
                     Icon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
                 }
-                IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
                     Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(15.dp))
                 }
             }

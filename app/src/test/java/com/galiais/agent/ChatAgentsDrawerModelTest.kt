@@ -2,6 +2,7 @@ package com.galiais.agent
 
 import com.galiais.agent.engine.ActiveDelegationInfo
 import com.galiais.agent.engine.ConversationKey
+import com.galiais.agent.engine.ConversationParentKind
 import com.galiais.agent.engine.ConversationState
 import com.galiais.agent.engine.ConversationSummary
 import com.galiais.agent.engine.EngineKind
@@ -214,5 +215,23 @@ class ChatAgentsDrawerModelTest {
         // 低速松手按 28% 阈值吸附
         assertTrue(shouldOpenDrawerOnRelease(openFraction = 0.30f, velocityPxPerSec = 0f))
         assertFalse(shouldOpenDrawerOnRelease(openFraction = 0.25f, velocityPxPerSec = 0f))
+    }
+
+    @Test
+    fun agentsDrawerExcludesForkedBranchesWhileKeepingDelegatedChildren() {
+        val parentKey = ConversationKey(EngineKind.CODEX, "parent-root")
+        val subagentKey = ConversationKey(EngineKind.CODEX, "subagent-1")
+        val forkKey = ConversationKey(EngineKind.CODEX, "fork-1")
+        val all = mapOf(
+            parentKey to convState(parentKey, "主会话"),
+            subagentKey to convState(subagentKey, "子代理：复审", parent = parentKey).let {
+                it.copy(summary = it.summary.copy(parentKind = ConversationParentKind.DELEGATION))
+            },
+            forkKey to convState(forkKey, "主会话（分支）", parent = parentKey).let {
+                it.copy(summary = it.summary.copy(parentKind = ConversationParentKind.FORK))
+            },
+        )
+        val snap = buildSessionAgentsDrawerSnapshot(parentKey, all, emptyList(), emptyList())
+        assertEquals(listOf(subagentKey), snap.finishedChildren.map { it.summary.key })
     }
 }

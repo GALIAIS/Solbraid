@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -190,7 +189,7 @@ fun UniversalAgentDetailScreen(
                 Text(manifest.description, style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
                 status?.version?.let {
                     Spacer(Modifier.height(6.dp))
-                    Text("版本：$it", fontFamily = Mono, fontSize = 11.5.sp, color = G.ink)
+                    Text("版本：$it", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
                 }
                 status?.binaryPath?.let {
                     Text("路径：$it", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -261,7 +260,7 @@ fun UniversalAgentDetailScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             if (runtime.ready) {
-                                TagPill("刷新", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { refreshTick++ })
+                                CompactActionButton(text = "刷新", onClick = { refreshTick++ })
                             } else if (!runtime.busy && runtime.bound) {
                                 TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = app.runtime::start)
                             }
@@ -349,7 +348,7 @@ fun UniversalAgentDetailScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.hasAntigravityKey) G.success else G.inkMuted,
                             )
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = agyKeyDraft,
                                 onValueChange = { agyKeyDraft = it.trim() },
                                 label = { Text("GEMINI_API_KEY") },
@@ -418,7 +417,7 @@ fun UniversalAgentDetailScreen(
                                 onClick = { app.settings.setAntigravityPermissionMode(modeId) },
                                 shape = D.shape(10.dp),
                                 color = if (active) (if (modeId == "bypass") G.warningTint else tint) else G.surfaceSubtle,
-                                border = BorderStroke(0.75.dp, if (active) (if (modeId == "bypass") G.warning else accent).copy(alpha = 0.45f) else G.border),
+                                border = BorderStroke(D.borderWidth, if (active) (if (modeId == "bypass") G.warning else accent).copy(alpha = 0.45f) else G.border),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -480,7 +479,7 @@ fun UniversalAgentDetailScreen(
                                     pluginBusy = false
                                 }
                             }) else null)
-                            TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
+                            CompactActionButton(text = "刷新", tonal = true, onClick = { refreshTick++ })
                         }
                         if (agyPlugins.isEmpty()) {
                             Text("暂无已安装插件，资源库的 MCP 与技能会自动同步。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
@@ -488,7 +487,7 @@ fun UniversalAgentDetailScreen(
                             ScrollableItems(agyPlugins) { plugin ->
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(plugin.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, fontWeight = FontWeight.Medium)
+                                        Text(plugin.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, fontWeight = FontWeight.Medium)
                                         if (plugin.description.isNotBlank()) {
                                             Text(plugin.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
@@ -599,7 +598,7 @@ fun UniversalAgentDetailScreen(
                     if (selectedProvider == null && agentId == "antigravity" && agyModels.isNotEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("可用模型（${agyModels.size}）", style = MaterialTheme.typography.labelMedium, color = G.success, modifier = Modifier.weight(1f))
-                            TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
+                            CompactActionButton(text = "刷新", tonal = true, onClick = { refreshTick++ })
                         }
                         Spacer(Modifier.height(6.dp))
                         Box {
@@ -633,7 +632,7 @@ fun UniversalAgentDetailScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                     }
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = modelDraft,
                         onValueChange = { modelDraft = it.trim() },
                         label = { Text("默认模型 ID（留空为默认）") },
@@ -686,7 +685,7 @@ fun UniversalAgentDetailScreen(
                 Collapsible("查看 JSON 清单", initiallyOpen = false) {
                     val pretty = remember(manifest) { manifest.toJson().toString(2) }
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(shape = D.shape(8.dp), color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
+                        Surface(shape = D.shape(8.dp), color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
                             Text(
                                 pretty,
                                 fontFamily = Mono,

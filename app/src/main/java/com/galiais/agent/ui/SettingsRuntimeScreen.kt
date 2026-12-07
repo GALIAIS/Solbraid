@@ -23,7 +23,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,6 +106,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
             onRestart = {
                 if (hasRunningTasks) dialog = "restart" else app.runtime.restart()
             },
+            onExitStandby = app.runtime::exitStandby,
         )
         if (runtime.ready && (runtime.reattached || settings.keepRuntimeOnExit)) {
             CrispCard(background = G.successTint, borderColor = G.success.copy(alpha = 0.35f)) {
@@ -259,6 +259,21 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     },
                     icon = GaliaisIcons.Layers,
                 )
+                Hairline()
+                SettingsToggleRow(
+                    title = "停止环境后保持常驻待命",
+                    subtitle = if (settings.residentStandby) {
+                        "停止运行环境仅关闭 Agent 与耗电模块；宿主保留通知栏与控制中心磁贴入口，随时可重新启动"
+                    } else {
+                        "停止运行环境时同时退出后台待命服务"
+                    },
+                    checked = settings.residentStandby,
+                    onCheckedChange = { value ->
+                        app.settings.setResidentStandby(value)
+                        app.runtime.applyResidentStandby(value)
+                    },
+                    icon = GaliaisIcons.PowerOff,
+                )
             }
         }
 
@@ -276,8 +291,8 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         SectionLabel("存储占用")
         StorageCard(
             env = env,
-            canClean = env.cacheBytes > 0 && runtime.state in setOf("stopped", "error", "ready"),
-            canCleanAppCache = env.appCacheBytes > 0 && runtime.state in setOf("stopped", "error", "ready"),
+            canClean = env.cacheBytes > 0 && runtime.state in setOf("stopped", "standby", "error", "ready"),
+            canCleanAppCache = env.appCacheBytes > 0 && runtime.state in setOf("stopped", "standby", "error", "ready"),
             onRefresh = { app.runtime.refreshEnvironment(activeMode) },
             onClean = { dialog = "cache" },
             onCleanAppCache = { dialog = "app-cache" },
@@ -385,7 +400,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
         SectionLabel("诊断与快捷维护")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("检测服务连通性与存储，或一键同步全量配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("检测服务连通性与存储，或同步全部配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
                         text = if (diagnosing) "自检中…" else "运行环境自检",
@@ -538,7 +553,7 @@ fun RuntimeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                     color = if (passCount == diagnosticItems.size) G.success else G.warning,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TagPill("收起", fg = G.inkMuted, bg = G.surface, onClick = { diagnosticItems = emptyList() })
+                                CompactActionButton(text = "收起", onClick = { diagnosticItems = emptyList() })
                             }
                             diagnosticItems.forEach { (title, ok, msg) ->
                                 Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -950,7 +965,7 @@ private fun ChannelStatusRow(title: String, ok: Boolean, detail: String, warning
             Text(
                 detail,
                 fontFamily = Mono,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 lineHeight = 16.sp,
                 color = if (warning) G.warning else G.inkMuted,
             )
@@ -1092,7 +1107,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         color = if (systemProxy != null) G.success else G.inkMuted,
                     )
                     "manual" -> {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = manualProxy,
                             onValueChange = { manualProxy = it },
                             label = { Text("代理地址（HTTP / SOCKS5）") },
@@ -1139,7 +1154,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
 
             Collapsible("高级镜像配置（可选）", initiallyOpen = customNpm.isNotBlank() || ghMirror.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = customNpm,
                         onValueChange = { customNpm = it },
                         label = { Text("自定义 npm Registry") },
@@ -1150,7 +1165,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = ghMirror,
                         onValueChange = { ghMirror = it },
                         label = { Text("GitHub 镜像前缀（用于仓库导入）") },

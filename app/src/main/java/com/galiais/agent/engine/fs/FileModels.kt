@@ -35,20 +35,40 @@ data class FileRef(
         get() = normalizeVfsPath(path)
 
     val name: String
-        get() = normalizedPath.substringAfterLast('/').ifEmpty { "/" }
+        get() {
+            val norm = normalizedPath
+            if (norm.startsWith("saf://")) {
+                val withoutScheme = norm.removePrefix("saf://")
+                val docSegment = withoutScheme.substringAfter('/', "")
+                if (docSegment.isEmpty()) return withoutScheme.ifEmpty { "外部目录" }
+                return ExternalStorageBridge.extractFallbackDisplayName(
+                    rawUriString = null,
+                    lastPathSegment = null,
+                    treeDocId = docSegment,
+                    defaultName = docSegment,
+                )
+            }
+            return norm.substringAfterLast('/').ifEmpty { "/" }
+        }
 
     val parentPath: String
         get() {
             val norm = normalizedPath
             if (norm == "/") return "/"
+            if (norm.startsWith("saf://")) {
+                val withoutScheme = norm.removePrefix("saf://")
+                val slash = withoutScheme.indexOf('/')
+                return if (slash < 0) norm else "saf://${withoutScheme.substring(0, slash)}"
+            }
             return norm.substringBeforeLast('/').ifEmpty { "/" }
         }
 }
 
 /** 规范化 POSIX 虚拟路径（允许 SAF URI 透传）。 */
 fun normalizeVfsPath(raw: String): String {
-    if (raw.startsWith("saf://")) return raw.trimEnd('/').ifEmpty { raw }
-    val clean = raw.replace('\\', '/').trim()
+    val trimmed = raw.trim()
+    if (trimmed.startsWith("saf://")) return trimmed.trimEnd('/').ifEmpty { trimmed }
+    val clean = trimmed.replace('\\', '/')
     if (clean.isEmpty() || clean == "/") return "/"
     val parts = ArrayList<String>()
     for (seg in clean.split('/')) {
@@ -193,12 +213,23 @@ data class FileTab(
     val forwardStack: List<String> = emptyList(),
 ) {
     val title: String
-        get() = when {
-            path == "/" -> scope.shortLabel
-            path == DEFAULT_WORKSPACE && scope == FileScope.LINUX_WORKSPACE -> "workspace"
-            path == "/storage/emulated/0" -> "内部存储"
-            else -> path.substringAfterLast('/').ifBlank { scope.shortLabel }
+        get() = displayTitle()
+
+    fun displayTitle(safTrees: List<MountedSafTree> = emptyList()): String = when {
+        path.startsWith("saf://") -> {
+            val withoutScheme = path.removePrefix("saf://")
+            val treeId = withoutScheme.substringBefore('/')
+            val docSegment = withoutScheme.substringAfter('/', "")
+            val treeName = safTrees.firstOrNull { it.id == treeId }?.displayName?.ifBlank { null }
+                ?: treeId.ifBlank { "外部目录" }
+            if (docSegment.isEmpty()) "SAF·$treeName"
+            else ExternalStorageBridge.extractFallbackDisplayName(null, null, docSegment, treeName)
         }
+        path == "/" -> scope.shortLabel
+        path == DEFAULT_WORKSPACE && scope == FileScope.LINUX_WORKSPACE -> "workspace"
+        path == "/storage/emulated/0" -> "内部存储"
+        else -> path.substringAfterLast('/').ifBlank { scope.shortLabel }
+    }
 }
 
 enum class ClipboardMode { COPY, CUT }
@@ -294,25 +325,95 @@ data class FileBookmark(
     }
 }
 
-/** SAF 持久化挂载的外部目录。 */
+/** SAF 持久化挂载的外部目录（支持关联 Linux 工作区镜像实现增量同步与改动写回）。 */
 @Immutable
 data class MountedSafTree(
     val id: String,
     val uriString: String,
     val displayName: String,
+    val workspaceMirrorPath: String? = null,
+    val lastSyncedAtMs: Long = 0L,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id)
         .put("uri", uriString)
         .put("name", displayName)
+        .apply {
+            if (!workspaceMirrorPath.isNullOrBlank()) put("mirrorPath", workspaceMirrorPath)
+            if (lastSyncedAtMs > 0L) put("lastSyncedAtMs", lastSyncedAtMs)
+        }
 
     companion object {
         fun fromJson(obj: JSONObject): MountedSafTree? {
             val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return null
             val uri = obj.optString("uri").takeIf { it.isNotBlank() } ?: return null
-            return MountedSafTree(id, uri, obj.optString("name", "外部目录"))
+            return MountedSafTree(
+                id = id,
+                uriString = uri,
+                displayName = obj.optString("name", "外部目录"),
+                workspaceMirrorPath = obj.optString("mirrorPath", "").ifBlank { null },
+                lastSyncedAtMs = obj.optLong("lastSyncedAtMs", 0L),
+            )
         }
     }
+}
+
+/** 外部 SAF 目录与 Linux 工作区双向增量同步结果。 */
+@Immutable
+data class SafSyncSummary(
+    val tree: MountedSafTree,
+    val mirrorPath: String,
+    val copiedFiles: Int,
+    val skippedFiles: Int,
+    val totalBytes: Long,
+)
+
+/** 解析切换存储域时的目标路径：优先恢复该域上次停留目录（含已挂载 SAF 目录），并在无整机存储权限时自动落入已挂载 SAF 目录。 */
+internal fun resolveScopeSwitchTarget(
+    targetScope: FileScope,
+    rememberedPath: String?,
+    defaultPath: String,
+    mountedSafTrees: List<MountedSafTree>,
+    hasDirectAndroidStorageAccess: Boolean,
+): String {
+    val cleanRemembered = rememberedPath?.trim()?.takeIf { it.isNotEmpty() }?.let(::normalizeVfsPath)
+    if (targetScope == FileScope.ANDROID_STORAGE) {
+        if (cleanRemembered != null) {
+            if (cleanRemembered.startsWith("saf://")) {
+                val treeId = cleanRemembered.removePrefix("saf://").substringBefore('/')
+                if (mountedSafTrees.any { it.id == treeId }) return cleanRemembered
+            } else if (hasDirectAndroidStorageAccess || mountedSafTrees.isEmpty()) {
+                return cleanRemembered
+            }
+        }
+        if (!hasDirectAndroidStorageAccess && mountedSafTrees.isNotEmpty()) {
+            return "saf://${mountedSafTrees.last().id}"
+        }
+        return defaultPath
+    }
+    return cleanRemembered ?: defaultPath
+}
+
+/** 计算外部 SAF 目录在 Linux 工作区中的确定性镜像路径（重名目录自动追加短 ID 区分）。 */
+internal fun resolveSafMirrorPath(
+    tree: MountedSafTree,
+    existingTrees: List<MountedSafTree>,
+    workspaceRoot: String = DEFAULT_WORKSPACE,
+): String {
+    tree.workspaceMirrorPath?.trim()?.takeIf { it.startsWith("/") }?.let { return normalizeVfsPath(it) }
+    val safeName = ExternalStorageBridge.sanitizeFilename(tree.displayName)
+        .replace(Regex("\\s+"), "_")
+        .ifBlank { "mount_${tree.id.take(4)}" }
+    val base = normalizeVfsPath("${workspaceRoot.trimEnd('/')}/mounts/$safeName")
+    val claimed = existingTrees.any { it.id != tree.id && it.workspaceMirrorPath == base }
+    return if (!claimed) base else normalizeVfsPath("${workspaceRoot.trimEnd('/')}/mounts/${safeName}_${tree.id.take(4)}")
+}
+
+/** 按文件大小与整秒修改时间判断增量同步是否可跳过未变动文件。 */
+internal fun shouldSkipSyncFile(srcSize: Long, srcMtimeMs: Long, dstSize: Long, dstMtimeMs: Long): Boolean {
+    if (srcSize < 0L || dstSize < 0L || srcSize != dstSize) return false
+    if (srcMtimeMs <= 0L || dstMtimeMs <= 0L) return false
+    return (dstMtimeMs / 1000L) >= (srcMtimeMs / 1000L)
 }
 
 /** 搜索结果（兼容文件名搜索与全文内容 Grep 搜索）。 */

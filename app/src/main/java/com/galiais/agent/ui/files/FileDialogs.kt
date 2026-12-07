@@ -1,5 +1,9 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.CompactActionButton
+
+import com.galiais.agent.ui.GaliaisTextField
+
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.text.SpanStyle
@@ -35,10 +39,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -179,7 +181,7 @@ fun FilePropertiesSheet(
                     node.symlinkTarget?.let { tgt ->
                         PropRow("链接目标", tgt + if (node.isBrokenSymlink) "（断链）" else "")
                         if (!node.isBrokenSymlink) {
-                            TagPill("跳转到目标", fg = G.accent, bg = G.accentContainer, onClick = {
+                            CompactActionButton(text = "跳转到目标", tonal = true, onClick = {
                                 val resolved = if (tgt.startsWith("/")) tgt else "${node.ref.parentPath.trimEnd('/')}/$tgt"
                                 onDismiss()
                                 onJumpToPath(node.scope, if (node.isDirectory) resolved else resolved.substringBeforeLast('/').ifEmpty { "/" })
@@ -187,7 +189,7 @@ fun FilePropertiesSheet(
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TagPill("复制路径", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                        CompactActionButton(text = "复制路径", onClick = {
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText("path", node.path).toClipEntry())
                                 app.conversations.notify("已复制路径")
@@ -223,7 +225,7 @@ fun FilePropertiesSheet(
                             Text("递归应用到所有子目录与文件", style = MaterialTheme.typography.bodySmall, color = G.ink)
                         }
                     }
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = ownerDraft,
                         onValueChange = { ownerDraft = it },
                         label = { Text("属主:属组 (chown，例如 root:root)") },
@@ -234,7 +236,7 @@ fun FilePropertiesSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (node.scope.isRootElevated || node.selinuxContext != null) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = selinuxDraft,
                             onValueChange = { selinuxDraft = it },
                             label = { Text("SELinux 上下文 (chcon)") },
@@ -312,13 +314,13 @@ fun FilePropertiesSheet(
                         hashes?.let { h ->
                             SelectionContainer {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("MD5:    ${h.md5}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted)
-                                    Text("SHA1:   ${h.sha1}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted)
-                                    Text("SHA256: ${h.sha256}", fontFamily = Mono, fontSize = 10.5.sp, color = G.ink)
+                                    Text("MD5:    ${h.md5}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                                    Text("SHA1:   ${h.sha1}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                                    Text("SHA256: ${h.sha256}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
                                     Text("SHA512: ${h.sha512.take(64)}…", fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
                                 }
                             }
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = expectedHash,
                                 onValueChange = { expectedHash = it.trim() },
                                 label = { Text("粘贴预期哈希自动比对") },
@@ -350,7 +352,7 @@ private fun PropRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(0.32f))
         SelectionContainer(Modifier.weight(0.68f)) {
-            Text(value, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink)
+            Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink)
         }
     }
 }
@@ -367,11 +369,10 @@ private fun PermBitRow(label: String, bits: Int, rMask: Int, wMask: Int, xMask: 
 
 @Composable
 private fun PermToggle(label: String, checked: Boolean, onToggle: () -> Unit) {
-    TagPill(
+    SelectableChip(
         text = label,
-        fg = if (checked) G.onAccent else G.inkMuted,
-        bg = if (checked) G.accent else G.surfaceSubtle,
-        border = if (checked) null else G.border,
+        selected = checked,
+        role = androidx.compose.ui.semantics.Role.Checkbox,
         onClick = onToggle,
     )
 }
@@ -431,7 +432,7 @@ fun FileBookmarksAndTrashSheet(
                                     Text("${bm.scope.shortLabel} · ${bm.path}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (!bm.builtIn) {
-                                    TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = { fm.removeBookmark(bm.id) })
+                                    CompactActionButton(text = "移除", danger = true, onClick = { fm.removeBookmark(bm.id) })
                                 }
                             }
                         }
@@ -445,8 +446,19 @@ fun FileBookmarksAndTrashSheet(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(tree.displayName, style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
-                                TagPill("卸载", fg = G.danger, bg = G.dangerTint, onClick = { fm.unmountSafTree(tree.id) })
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(tree.displayName, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val subtitle = tree.workspaceMirrorPath?.replaceFirst("/home/agent", "~")?.let { "工作区镜像：$it" }
+                                        ?: "SAF 持久化直读挂载"
+                                    Text(subtitle, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                if (!tree.workspaceMirrorPath.isNullOrBlank()) {
+                                    CompactActionButton(text = "工作区", tonal = true, onClick = {
+                                        onDismiss()
+                                        onNavigate(FileScope.LINUX_WORKSPACE, tree.workspaceMirrorPath)
+                                    })
+                                }
+                                CompactActionButton(text = "卸载", danger = true, onClick = { fm.unmountSafTree(tree.id) })
                             }
                         }
                     }
@@ -483,9 +495,9 @@ fun FileBookmarksAndTrashSheet(
                                 Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f)) {
                                         Text(item.name, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${item.originalPath} · ${formatFileSize(item.size)}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${item.originalPath} · ${formatFileSize(item.size)}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    TagPill("还原", fg = G.accent, bg = G.accentContainer, onClick = {
+                                    CompactActionButton(text = "还原", tonal = true, onClick = {
                                         scope.launch {
                                             runCatching { fm.restoreTrash(item) }
                                                 .onSuccess { app.conversations.notify("已还原 ${item.name}"); onRestored() }
@@ -619,11 +631,11 @@ fun BatchRenameDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("前缀") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("后缀") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
+                    GaliaisTextField(value = prefix, onValueChange = { prefix = it }, label = { Text("前缀") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
+                    GaliaisTextField(value = suffix, onValueChange = { suffix = it }, label = { Text("后缀") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = findText, onValueChange = { findText = it }, label = { Text("查找文本") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = replaceText, onValueChange = { replaceText = it }, label = { Text("替换为") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = findText, onValueChange = { findText = it }, label = { Text("查找文本") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = replaceText, onValueChange = { replaceText = it }, label = { Text("替换为") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SelectableChip("正则", selected = useRegex, onClick = { useRegex = !useRegex })
                     SelectableChip("末尾递增序号 _001", selected = addNumbering, onClick = { addNumbering = !addNumbering })
@@ -640,7 +652,7 @@ fun BatchRenameDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = {
+            CompactActionButton(text = if (busy) "执行中…" else "应用", primary = true, enabled = !busy, onClick = {
                 scope.launch {
                     busy = true; error = null
                     runCatching { app.fileManager.batchRename(refs, findText, replaceText, prefix, suffix, useRegex, addNumbering) }
@@ -648,9 +660,9 @@ fun BatchRenameDialog(
                         .onFailure { error = it.message }
                     busy = false
                 }
-            }) { Text(if (busy) "执行中…" else "应用", color = G.accent, fontWeight = FontWeight.SemiBold) }
+            })
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消", color = G.inkMuted) } },
+        dismissButton = { CompactActionButton(text = "取消", ghost = true, enabled = !busy, onClick = onDismiss) },
     )
 }
 
@@ -674,10 +686,10 @@ fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, o
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("文件差异对比", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-            Text("- ${first.name}   /   + ${second.name}", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted)
+            Text("- ${first.name}   /   + ${second.name}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
-            Surface(Modifier.fillMaxWidth().heightIn(max = 440.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
+            Surface(Modifier.fillMaxWidth().heightIn(max = 440.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), contentPadding = PaddingValues(10.dp)) {
                     items(diffLines.size, key = { it }, contentType = { "diff-line" }) { idx ->
                         val (prefix, line) = diffLines[idx]

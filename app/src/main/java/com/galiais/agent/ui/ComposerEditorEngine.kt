@@ -386,7 +386,7 @@ internal fun ComposerLivePreviewStrip(
         modifier = modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp),
         shape = D.shape(14.dp),
         color = G.surface,
-        border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.28f)),
+        border = BorderStroke(D.borderWidth, G.accent.copy(alpha = 0.28f)),
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -496,10 +496,10 @@ internal fun ExpandedComposerDialog(
                         val lines = if (value.text.isEmpty()) 0 else value.text.count { it == '\n' } + 1
                         val statusMeta = buildString {
                             append("${value.text.length} 字 · $lines 行 · ≈${estimatePromptTokens(value.text)} tok")
-                            if (isPlain) append(" · 零渲染")
+                            if (isPlain) append(" · 纯文本")
                             else if (overLimit) append(" · 超长纯文本保护")
                         }
-                        Text(statusMeta, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(statusMeta, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!isPlain) {
                         SegmentedPillBar(

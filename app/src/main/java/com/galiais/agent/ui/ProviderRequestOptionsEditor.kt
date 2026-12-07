@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -72,7 +71,7 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
                 val error = remember(value) {
                     if (value.isBlank()) null else runCatching { ProviderRequestOptions.fromFields("auto", mapOf(field.key to value), emptyMap()) }.exceptionOrNull()?.message
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = value,
                     onValueChange = { draft.fields[field.key] = it },
                     enabled = enabled,
@@ -102,7 +101,7 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
                     val error = remember(value) {
                         if (value.isBlank()) null else runCatching { ProviderRequestOptions.fromFields("auto", emptyMap(), mapOf(protocol.id to value)) }.exceptionOrNull()?.message
                     }
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = value,
                         onValueChange = { draft.overrides[protocol.id] = it },
                         enabled = enabled,

@@ -39,10 +39,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /** 开放 Agent 标识：内置 Codex/Claude 为常量，第三方 ACP / CLI Bridge Agent 动态扩展。 */
@@ -76,9 +74,10 @@ data class RuntimeSnapshot(
     val firstTimeSetup: Boolean = false,
 ) {
     val ready get() = state == "ready"
+    val standby get() = state == "standby"
     val busy get() = state in setOf("preparing", "downloading", "starting-vm", "starting-engine", "backing-up", "stopping", "maintenance")
     val maintenance get() = state in setOf("maintenance", "backing-up")
-    val idle get() = state == "stopped" || state == "error"
+    val idle get() = state == "stopped" || state == "standby" || state == "error"
 }
 
 /** 引擎发来的通知（无 id）或服务端请求（有 id，需要 respond/reject）。 */
@@ -98,17 +97,74 @@ class EngineException(val code: Int, message: String) : Exception(message)
 class RuntimeClient(val app: Application) {
     private val snapshotFlow = MutableStateFlow(RuntimeSnapshot("connecting", "正在连接本地运行服务"))
     val snapshot: StateFlow<RuntimeSnapshot> = snapshotFlow.asStateFlow()
+    /**
+     * 有界单消费者溢出缓冲：彻底取代“每溢出一条事件 launch 一个新协程”的无界协程积累模式；
+     * 既保持严格 FIFO 有序且零主线程阻塞，又在慢消费者场景下通过硬上限保证内存严格有界。
+     */
+    private class BoundedOverflowBridge<T : Any>(
+        private val name: String,
+        private val target: Channel<T>,
+        private val maxOverflow: Int,
+        scope: CoroutineScope,
+    ) {
+        private val lock = Any()
+        private val queue = ArrayDeque<T>()
+        private val pendingCount = AtomicInteger(0)
+        private val wakeSignal = Channel<Unit>(Channel.CONFLATED)
+        private val droppedCount = AtomicInteger(0)
+
+        init {
+            scope.launch {
+                for (ignored in wakeSignal) {
+                    while (true) {
+                        val next = synchronized(lock) { queue.firstOrNull() } ?: break
+                        target.send(next)
+                        synchronized(lock) {
+                            if (queue.isNotEmpty() && queue.first() === next) {
+                                queue.removeFirst()
+                                pendingCount.decrementAndGet()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun offer(item: T) {
+            if (pendingCount.get() == 0 && target.trySend(item).isSuccess) return
+            var droppedNow = false
+            synchronized(lock) {
+                if (queue.isEmpty() && target.trySend(item).isSuccess) return
+                if (queue.size >= maxOverflow) {
+                    // 保留队头（可能正处于 drainer send 中），丢弃次旧项维持严格内存上界
+                    if (queue.size > 1) {
+                        queue.removeAt(1)
+                        pendingCount.decrementAndGet()
+                        droppedNow = true
+                    } else {
+                        droppedNow = true
+                        return
+                    }
+                }
+                queue.addLast(item)
+                pendingCount.incrementAndGet()
+            }
+            if (droppedNow) {
+                val total = droppedCount.incrementAndGet()
+                if (total == 1 || total % 64 == 0) {
+                    Log.w("GALIAIS", "$name 溢出缓冲达到上限($maxOverflow)，已丢弃过载旧事件(累计 $total)")
+                }
+            }
+            wakeSignal.trySend(Unit)
+        }
+    }
+
     private val eventFlow = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 4096, onBufferOverflow = BufferOverflow.SUSPEND)
     val events: SharedFlow<EngineEvent> = eventFlow.asSharedFlow()
     private val engineEventQueue = Channel<EngineEvent>(4096)
-    private val engineOverflowPending = AtomicInteger(0)
     private val hubEventFlow = MutableSharedFlow<JSONObject>(extraBufferCapacity = 4096, onBufferOverflow = BufferOverflow.SUSPEND)
     val hubEvents: SharedFlow<JSONObject> = hubEventFlow.asSharedFlow()
     private val hubEventQueue = Channel<JSONObject>(4096)
-    private val hubOverflowPending = AtomicInteger(0)
-    private val fifoOverflowDispatcher = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "solbraid-event-fifo").apply { isDaemon = true }
-    }.asCoroutineDispatcher()
     /** 高吞吐流式数据通道（pty/output、tcp/data），采用有界通道防止长时间背压引发 OOM，同时与审批/控制事件严格隔离。 */
     private val hubStreamChannel = Channel<JSONObject>(2048)
     private val pendingPtyFrames = AtomicInteger(0)
@@ -127,10 +183,17 @@ class RuntimeClient(val app: Application) {
     val keepAlive: StateFlow<KeepAliveDiagnostics> = keepAliveFlow.asStateFlow()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tcpStreamOverflow = BoundedOverflowBridge("TCP流通道", hubStreamChannel, maxOverflow = 512, scope = scope)
+    private val hubEventOverflow = BoundedOverflowBridge("Agent Hub事件通道", hubEventQueue, maxOverflow = 2048, scope = scope)
+    private val engineEventOverflow = BoundedOverflowBridge("引擎事件通道", engineEventQueue, maxOverflow = 2048, scope = scope)
+    @Volatile private var lastAppForeground: Boolean = true
     private var inspectJob: Job? = null
     private var keepAliveInspectJob: Job? = null
     private var probeJob: Job? = null
     private val rootCheckMutex = Mutex()
+    private val hubControlConsumerClaimed = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 保证同一 RuntimeClient 上仅有一个主控制器消费反向 RPC（agent/delegate、审批、手机操控等），防止重复执行。 */
+    internal fun claimPrimaryHubControlConsumer(): Boolean = hubControlConsumerClaimed.compareAndSet(false, true)
     @Volatile private var service: VmRuntimeService? = null
     private var observer: AutoCloseable? = null
     @Volatile private var autoStartRequested = false
@@ -144,6 +207,7 @@ class RuntimeClient(val app: Application) {
             service = runtime
             observer?.close()
             observer = runtime.observe(::receive)
+            runtime.setAppForeground(lastAppForeground)
             maybeAutoStart()
         }
         override fun onServiceDisconnected(name: ComponentName) {
@@ -216,25 +280,14 @@ class RuntimeClient(val app: Application) {
                                 pendingPtyFrames.decrementAndGet()
                                 Log.w("GALIAIS", "流通道已满，已丢弃过载 PTY 帧防止 OOM")
                             }
-                        } else if (!hubStreamChannel.trySend(data).isSuccess) {
-                            scope.launch(fifoOverflowDispatcher) { hubStreamChannel.send(data) }
+                        } else {
+                            tcpStreamOverflow.offer(data)
                         }
                         return
                     }
-                    if (hubOverflowPending.get() == 0 && hubEventQueue.trySend(data).isSuccess) return
-                    hubOverflowPending.incrementAndGet()
-                    Log.w("GALIAIS", "Agent Hub 事件队列短暂拥塞，已切入有序 FIFO 排空通道")
-                    scope.launch(fifoOverflowDispatcher) {
-                        try { hubEventQueue.send(data) } finally { hubOverflowPending.decrementAndGet() }
-                    }
+                    hubEventOverflow.offer(data)
                 } else {
-                    val event = EngineEvent(EngineKind.of(engId), data)
-                    if (engineOverflowPending.get() == 0 && engineEventQueue.trySend(event).isSuccess) return
-                    engineOverflowPending.incrementAndGet()
-                    Log.w("GALIAIS", "界面事件队列短暂拥塞，已切入有序 FIFO 排空通道")
-                    scope.launch(fifoOverflowDispatcher) {
-                        try { engineEventQueue.send(event) } finally { engineOverflowPending.decrementAndGet() }
-                    }
+                    engineEventOverflow.offer(EngineEvent(EngineKind.of(engId), data))
                 }
             }
         }
@@ -297,9 +350,13 @@ class RuntimeClient(val app: Application) {
             val installed = linux.ready && linux.vmProvisioned
             val detachedVm = installed && linux.hasAnyMuxArtifacts()
             val autoStart = settingsState.autoStartRuntime
-            if (installed && (autoStart || detachedVm) && runtime.state == "stopped") {
+            if (installed && (autoStart || detachedVm) && runtime.state in setOf("stopped", "standby")) {
                 withContext(Dispatchers.Main) {
                     try { start(restartUpdatedRuntime = true) } catch (error: Exception) { Log.w("GALIAIS", "自动启动运行环境失败", error) }
+                }
+            } else if (settingsState.residentStandby && runtime.state == "stopped") {
+                withContext(Dispatchers.Main) {
+                    try { enterStandby() } catch (error: Exception) { Log.w("GALIAIS", "进入待命常驻失败", error) }
                 }
             }
         }
@@ -360,7 +417,7 @@ class RuntimeClient(val app: Application) {
 
     suspend fun clearDownloadCache(): Long {
         val state = snapshotFlow.value.state
-        check(state in setOf("stopped", "error", "ready")) { "正在准备或维护运行环境，请稍后再清理缓存" }
+        check(state in setOf("stopped", "standby", "error", "ready")) { "正在准备或维护运行环境，请稍后再清理缓存" }
         val freed = withContext(Dispatchers.IO) { LinuxRuntime(app, settingsState.effectiveRuntimeMode).clearDownloadCache() }
         refreshEnvironment()
         return freed
@@ -368,7 +425,7 @@ class RuntimeClient(val app: Application) {
 
     suspend fun clearAppCache(): Long {
         val state = snapshotFlow.value.state
-        check(state in setOf("stopped", "error", "ready")) { "正在准备或维护运行环境，请稍后再清理缓存" }
+        check(state in setOf("stopped", "standby", "error", "ready")) { "正在准备或维护运行环境，请稍后再清理缓存" }
         val freed = withContext(Dispatchers.IO) { LinuxRuntime(app, settingsState.effectiveRuntimeMode).clearAppCache() }
         refreshEnvironment()
         return freed
@@ -386,6 +443,11 @@ class RuntimeClient(val app: Application) {
     fun applyKeepAlive(keep: Boolean) { service?.applyKeepAlive(keep) }
 
     fun setActiveTurnRunning(active: Boolean) { service?.setActiveTurnRunning(active) }
+
+    fun setAppForeground(foreground: Boolean) {
+        lastAppForeground = foreground
+        service?.setAppForeground(foreground)
+    }
 
     /** 刷新双轨系统级保活实时遥测（Cgroup 逃逸、OOM 防护、内核守卫、电池豁免、Shizuku/幻影进程状态）。 */
     fun refreshKeepAliveDiagnostics(modeOverride: String? = null) {
@@ -444,6 +506,20 @@ class RuntimeClient(val app: Application) {
     suspend fun setRootBootScript(install: Boolean): String =
         withContext(Dispatchers.IO) {
             val msg = RuntimeKeepAliveManager.setRootBootScriptSync(app, install)
+            refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+            msg
+        }
+
+    suspend fun installSystemModule(mode: String, customApkPath: String? = null): String =
+        withContext(Dispatchers.IO) {
+            val msg = RuntimeKeepAliveManager.installSystemModuleSync(app, mode, customApkPath)
+            refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
+            msg
+        }
+
+    suspend fun removeSystemModule(): String =
+        withContext(Dispatchers.IO) {
+            val msg = RuntimeKeepAliveManager.removeSystemModuleSync(app)
             refreshKeepAliveDiagnostics(RUNTIME_MODE_ROOT)
             msg
         }
@@ -556,9 +632,41 @@ class RuntimeClient(val app: Application) {
     fun start() = start(restartUpdatedRuntime = true)
 
     private fun start(restartUpdatedRuntime: Boolean) {
+        val mode = settingsState.effectiveRuntimeMode
+        if (VmRuntimeService.requestStartIfRunning(mode)) return
         app.startForegroundService(Intent(app, VmRuntimeService::class.java).setAction(VmRuntimeService.START)
-            .putExtra(VmRuntimeService.EXTRA_MODE, settingsState.effectiveRuntimeMode)
+            .putExtra(VmRuntimeService.EXTRA_MODE, mode)
             .putExtra(VmRuntimeService.EXTRA_RESTART_UPDATED_RUNTIME, restartUpdatedRuntime))
+    }
+
+    fun enterStandby() {
+        runCatching {
+            app.startForegroundService(
+                Intent(app, VmRuntimeService::class.java)
+                    .setAction(VmRuntimeService.STANDBY)
+                    .putExtra(VmRuntimeService.EXTRA_MODE, settingsState.effectiveRuntimeMode),
+            )
+        }.onFailure {
+            Log.w("GALIAIS", "无法进入待命常驻模式", it)
+        }
+    }
+
+    fun exitStandby() {
+        if (VmRuntimeService.requestExitStandbyIfRunning()) return
+        runCatching {
+            app.startService(Intent(app, VmRuntimeService::class.java).setAction(VmRuntimeService.EXIT_STANDBY))
+        }.onFailure {
+            Log.w("GALIAIS", "无法退出待命常驻模式", it)
+        }
+    }
+
+    fun applyResidentStandby(enabled: Boolean) {
+        val currentState = snapshotFlow.value.state
+        if (enabled && currentState == "stopped") {
+            enterStandby()
+        } else if (!enabled && currentState == "standby") {
+            exitStandby()
+        }
     }
     fun stop() {
         if (VmRuntimeService.requestStopIfRunning()) return

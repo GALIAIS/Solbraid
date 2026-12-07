@@ -40,7 +40,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,7 +62,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
@@ -134,7 +135,7 @@ fun TimelineItemView(
             Modifier,
             shape = D.shape(10.dp),
             color = if (item.error) G.dangerTint else G.surfaceSubtle,
-            border = BorderStroke(0.75.dp, if (item.error) G.danger.copy(alpha = 0.35f) else G.border),
+            border = BorderStroke(D.borderWidth, if (item.error) G.danger.copy(alpha = 0.35f) else G.border),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -168,10 +169,12 @@ internal fun UserMessageBubble(
     isEditing: Boolean = false,
 ) {
     val clipboard = LocalClipboard.current
+    val haptics = rememberSolbraidHaptics()
     val scope = rememberCoroutineScope()
     var showActions by remember(item.id) { mutableStateOf(false) }
     var copied by remember(item.id) { mutableStateOf(false) }
     val copyMessage: () -> Unit = {
+        haptics.confirm()
         scope.launch {
             clipboard.setClipEntry(ClipData.newPlainText("user", item.text).toClipEntry())
             copied = true
@@ -192,9 +195,9 @@ internal fun UserMessageBubble(
         }
         val big = D.radius(18.dp)
         val bubbleBorder = when {
-            isEditing -> BorderStroke(1.5.dp, G.accent)
+            isEditing -> BorderStroke(D.borderFocused, G.accent)
             G.userBubbleBorder == Color.Transparent -> null
-            else -> BorderStroke(0.75.dp, G.userBubbleBorder)
+            else -> BorderStroke(D.borderWidth, G.userBubbleBorder)
         }
         Surface(
             modifier = Modifier
@@ -273,42 +276,44 @@ internal fun UserMessageBubble(
                 if (onEditResend != null) {
                     Row(
                         modifier = Modifier
-                            .clip(D.shape(6.dp))
+                            .clip(D.shape(7.dp))
                             .background(G.accentContainer.copy(alpha = 0.65f))
                             .clickable {
+                                haptics.clockTick()
                                 showActions = false
                                 onEditResend()
                             }
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.dp))
+                        Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.5.dp))
                         Text("编辑重发", style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
                     }
                 }
                 if (item.text.isNotBlank()) {
                     Row(
-                        modifier = Modifier.clip(D.shape(6.dp)).clickable(role = Role.Button, onClick = copyMessage)
-                            .padding(horizontal = 5.dp, vertical = 3.dp),
+                        modifier = Modifier.clip(D.shape(7.dp)).clickable(role = Role.Button, onClick = copyMessage)
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(12.dp))
+                        Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(12.5.dp))
                         Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelSmall, color = if (copied) G.success else G.inkSubtle)
                     }
                 }
                 if (onQuote != null && item.text.isNotBlank()) {
                     Row(
-                        modifier = Modifier.clip(D.shape(6.dp)).clickable {
+                        modifier = Modifier.clip(D.shape(7.dp)).clickable {
+                            haptics.clockTick()
                             val snippet = item.text.lineSequence().firstOrNull { it.isNotBlank() }?.take(120) ?: item.text.take(120)
                             onQuote("> $snippet\n\n")
                             showActions = false
-                        }.padding(horizontal = 5.dp, vertical = 3.dp),
+                        }.padding(horizontal = 7.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(12.dp))
+                        Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(12.5.dp))
                         Text("引用", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
                     }
                 }
@@ -389,7 +394,7 @@ private fun SmartToolCallCard(
                 )
                 AnimatedChevron(expanded = open)
                 if (widgetArtifact != null && onOpenArtifact != null) {
-                    TagPill("预览组件", fg = G.accent, bg = G.accentContainer, onClick = { onOpenArtifact(widgetArtifact) })
+                    CompactActionButton(text = "预览组件", tonal = true, onClick = { onOpenArtifact(widgetArtifact) })
                 }
                 if (parsed.kind == ToolCallKind.SUBAGENT && onInspectSubagent != null) {
                     val hintId = remember(item.result, item.id) {
@@ -1026,7 +1031,7 @@ fun PlanArtifactCard(
                                 modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                OutlinedTextField(
+                                GaliaisTextField(
                                     value = reviseText,
                                     onValueChange = { reviseText = it.take(1000) },
                                     label = { Text("输入希望调整的细节或修改建议") },
@@ -1057,15 +1062,10 @@ fun PlanArtifactCard(
                             verticalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
                             if (onApprovePlan != null && !item.streaming && item.text.isNotBlank()) {
-                                TagPill(
-                                    "批准并执行",
-                                    fg = G.onAccent,
-                                    bg = G.accent,
-                                    onClick = {
+                                CompactActionButton(text = "批准并执行", primary = true, onClick = {
                                         revising = false
                                         onApprovePlan()
-                                    },
-                                )
+                                    })
                             }
                             if (onRevisePlan != null && !item.streaming && item.text.isNotBlank() && !revising) {
                                 TagPill(
@@ -1077,12 +1077,7 @@ fun PlanArtifactCard(
                                 )
                             }
                             if (onOpenArtifact != null && item.text.isNotBlank()) {
-                                TagPill(
-                                    "全屏查看",
-                                    fg = G.accent,
-                                    bg = G.accentContainer,
-                                    onClick = { onOpenArtifact(planArtifact) },
-                                )
+                                CompactActionButton(text = "全屏查看", tonal = true, onClick = { onOpenArtifact(planArtifact) })
                             }
                             if (item.text.isNotBlank()) {
                                 TagPill(
@@ -1175,7 +1170,8 @@ fun PlanChecklistCard(
         shape = if (isFloatingDock) D.shape(16.dp) else D.cardShape,
         color = dockContainerColor,
         border = dockBorder,
-        shadowElevation = if (isFloatingDock && !G.dark && !D.material) 2.dp else 0.dp,
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -1406,7 +1402,7 @@ fun InteractionReceiptCard(item: TimelineItem.InteractionReceipt) {
         modifier = Modifier,
         shape = D.shape(11.dp),
         color = G.surfaceSubtle.copy(alpha = 0.65f),
-        border = BorderStroke(0.75.dp, if (declined) G.warning.copy(alpha = 0.35f) else G.border),
+        border = BorderStroke(D.borderWidth, if (declined) G.warning.copy(alpha = 0.35f) else G.border),
     ) {
         Column {
             Row(
@@ -1618,7 +1614,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(11.dp))
-                        Text(if (copied) "已复制" else "复制摘要", fontSize = 10.5.sp, color = if (copied) G.success else G.inkSubtle)
+                        Text(if (copied) "已复制" else "复制摘要", fontSize = 11.sp, color = if (copied) G.success else G.inkSubtle)
                     }
                 }
             }
@@ -1657,7 +1653,7 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
                 Text(
                     oneLineTitle,
                     fontFamily = Mono,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     color = G.codeInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1672,14 +1668,14 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
             AnimatedExpandable(expanded = open) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (item.command.isNotBlank()) {
-                        Surface(shape = D.shape(7.dp), color = G.codeHeader, border = BorderStroke(0.5.dp, G.codeBorder)) {
+                        Surface(shape = D.shape(7.dp), color = G.codeHeader, border = BorderStroke(D.hairline, G.codeBorder)) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("$", fontFamily = Mono, fontSize = 11.sp, color = G.codex, fontWeight = FontWeight.Bold)
                                 Box(Modifier.weight(1f).let { m -> if (expandFullCommand) m.heightIn(max = 124.dp).verticalScroll(rememberScrollState()) else m }) {
                                     Text(
                                         item.command,
                                         fontFamily = Mono,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         lineHeight = 16.sp,
                                         color = G.codeInk,
                                         maxLines = if (expandFullCommand) Int.MAX_VALUE else 2,
@@ -1689,7 +1685,7 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
                                 if (isLongCommand) {
                                     Text(
                                         if (expandFullCommand) "收起" else "展开(${cmdLines.size}行)",
-                                        fontSize = 10.5.sp,
+                                        fontSize = 11.sp,
                                         color = G.accent,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.clip(D.shape(4.dp)).clickable { expandFullCommand = !expandFullCommand }.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1739,7 +1735,7 @@ private fun CommandCard(item: TimelineItem.CommandRun) {
                             )
                         }
                     } else if (item.status == ItemStatus.RUNNING) {
-                        Text("等待输出…", fontFamily = Mono, fontSize = 11.5.sp, color = G.codeMuted)
+                        Text("等待输出…", fontFamily = Mono, fontSize = 12.sp, color = G.codeMuted)
                     }
                 }
             }
@@ -1866,7 +1862,7 @@ private fun DelegationCard(
                 Surface(
                     shape = D.shape(8.dp),
                     color = G.warningTint,
-                    border = BorderStroke(0.75.dp, G.warning.copy(alpha = 0.45f)),
+                    border = BorderStroke(D.borderWidth, G.warning.copy(alpha = 0.45f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(item.child?.let { child -> Modifier.clickable(role = Role.Button) { onOpenConversation(child) } } ?: Modifier),
@@ -1994,14 +1990,14 @@ private fun ActivityCard(
                 Text(
                     title,
                     fontFamily = Mono,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 AnimatedChevron(expanded = open)
-                trailing?.let { Text(it, fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted) }
+                trailing?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
             }
             AnimatedExpandable(expanded = open) {
                 Hairline()

@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -193,7 +192,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                     if (first.verified && first.matchedHostId.isNotBlank()) {
                         app.conversations.notify("已通过 USB 自动识别并连接：${first.displayName} (${first.latencyMs}ms)")
                     } else {
-                        app.conversations.notify("发现 USB 电脑：${first.displayName}，点击卡片即可一键配对")
+                        app.conversations.notify("发现 USB 电脑：${first.displayName}，可点击卡片配对")
                     }
                 }
             } catch (e: Exception) {
@@ -332,7 +331,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                                 refreshFrameOnce(u.matchedHostId)
                                             })
                                         } else {
-                                            CompactActionButton("一键预填配对", primary = true, onClick = {
+                                            CompactActionButton("预填配对", primary = true, onClick = {
                                                 prefillDraft = u.toDraft()
                                                 creatingHost = true
                                             })
@@ -495,7 +494,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(activeHost.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (zoom > 1.05f) {
-                                    TagPill("${String.format("%.1f", zoom)}× 重置", fg = G.accent, bg = G.accentContainer, onClick = { zoom = 1f; pan = Offset.Zero })
+                                    CompactActionButton(text = "${String.format("%.1f", zoom)}× 重置", tonal = true, onClick = { zoom = 1f; pan = Offset.Zero })
                                 } else if (frameForHost != null) {
                                     TagPill("${frameForHost.screenWidth}×${frameForHost.screenHeight}", fg = G.inkMuted, bg = G.surfaceSubtle)
                                 }
@@ -507,7 +506,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         refreshMode = when (refreshMode) { "manual" -> "auto2s"; "auto2s" -> "stream"; else -> "manual" }
                                     },
                                 )
-                                TagPill(if (capturing) "截屏中…" else "刷新画面", fg = G.accent, bg = G.accentContainer, onClick = { refreshFrameOnce(activeHost.id) })
+                                CompactActionButton(text = if (capturing) "截屏中…" else "刷新画面", tonal = true, onClick = { refreshFrameOnce(activeHost.id) })
                             }
                             if ((frameForHost?.monitors?.size ?: 0) > 1) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -537,7 +536,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                     .fillMaxWidth()
                                     .aspectRatio(ratio)
                                     .clip(D.shape(10.dp))
-                                    .background(Color(0xFF121418))
+                                    .background(DarkOverlayTokens.chrome)
                                     .pointerInput(activeHost.id) {
                                         detectTransformGestures { _, panChange, zoomChange, _ ->
                                             val nextZoom = (zoom * zoomChange).coerceIn(1f, 4f)
@@ -616,11 +615,11 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         lastTapMarker?.let { (nx, ny) ->
                                             Canvas(Modifier.fillMaxSize()) {
                                                 val c = Offset(nx * size.width, ny * size.height)
-                                                drawCircle(Color(0xFFE05A47), radius = 14f / zoom, center = c, style = Stroke(width = 3f / zoom))
-                                                drawCircle(Color(0x66E05A47), radius = 5f / zoom, center = c)
+                                                drawCircle(DarkOverlayTokens.pointerPrimary, radius = 14f / zoom, center = c, style = Stroke(width = 3f / zoom))
+                                                drawCircle(DarkOverlayTokens.pointerPrimary.copy(alpha = 0.4f), radius = 5f / zoom, center = c)
                                                 dragOrigin?.let { (dx, dy) ->
                                                     val s = Offset(dx * size.width, dy * size.height)
-                                                    drawCircle(Color(0xFF3B82F6), radius = 14f / zoom, center = s, style = Stroke(width = 3f / zoom))
+                                                    drawCircle(DarkOverlayTokens.pointerSecondary, radius = 14f / zoom, center = s, style = Stroke(width = 3f / zoom))
                                                 }
                                             }
                                         }
@@ -634,10 +633,10 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         Text(
                                             "点「刷新画面」查看远程桌面，可用双指缩放或平移。",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFFB8C0CC),
+                                            color = DarkOverlayTokens.inkMuted,
                                             textAlign = TextAlign.Center,
                                         )
-                                        TagPill("立即截屏", fg = G.onAccent, bg = G.accent, onClick = { refreshFrameOnce(activeHost.id) })
+                                        CompactActionButton(text = "立即截屏", primary = true, onClick = { refreshFrameOnce(activeHost.id) })
                                     }
                                 }
                             }
@@ -664,20 +663,20 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                     "Esc" to listOf("Escape"),
                                     "Enter" to listOf("Enter"),
                                 ).forEach { (label, keys) ->
-                                    TagPill(label, fg = G.ink, bg = G.surfaceSubtle, onClick = {
+                                    CompactActionButton(text = label, onClick = {
                                         scope.launch {
                                             runCatching { app.computerUse.sendHotkey(activeHost.id, keys) }
                                                 .onFailure { app.conversations.notify("按键失败：${it.message}") }
                                         }
                                     })
                                 }
-                                TagPill("向上滚动", fg = G.ink, bg = G.surfaceSubtle, onClick = {
+                                CompactActionButton(text = "向上滚动", onClick = {
                                     scope.launch { runCatching { app.computerUse.scrollDesktop(activeHost.id, 360) } }
                                 })
-                                TagPill("向下滚动", fg = G.ink, bg = G.surfaceSubtle, onClick = {
+                                CompactActionButton(text = "向下滚动", onClick = {
                                     scope.launch { runCatching { app.computerUse.scrollDesktop(activeHost.id, -360) } }
                                 })
-                                TagPill("窗口列表", fg = G.accent, bg = G.accentContainer, onClick = {
+                                CompactActionButton(text = "窗口列表", tonal = true, onClick = {
                                     windowsSheetOpen = true
                                     windowsLoading = true
                                     scope.launch {
@@ -686,11 +685,11 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         finally { windowsLoading = false }
                                     }
                                 })
-                                TagPill("远程文件", fg = G.accent, bg = G.accentContainer, onClick = { filesSheetHost = activeHost })
-                                TagPill("进程与系统", fg = G.accent, bg = G.accentContainer, onClick = { sysSheetHost = activeHost })
+                                CompactActionButton(text = "远程文件", tonal = true, onClick = { filesSheetHost = activeHost })
+                                CompactActionButton(text = "进程与系统", tonal = true, onClick = { sysSheetHost = activeHost })
                             }
                             Hairline()
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
                                 label = { Text("直接输入文本（忽略远程输入法状态）") },

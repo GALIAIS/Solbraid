@@ -1,5 +1,9 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.CompactActionButton
+
+import com.galiais.agent.ui.GaliaisTextField
+
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import com.galiais.agent.ui.rememberBackgroundValue
@@ -33,10 +37,8 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -190,7 +192,7 @@ internal fun CsvTableViewer(file: File, isTsv: Boolean) {
         if (headers.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().background(G.surfaceSubtle).horizontalScroll(hScroll).padding(vertical = 8.dp, horizontal = 6.dp)) {
                 headers.forEach { col ->
-                    Text(col, fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(128.dp).padding(horizontal = 6.dp))
+                    Text(col, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(128.dp).padding(horizontal = 6.dp))
                 }
             }
         }
@@ -205,7 +207,7 @@ internal fun CsvTableViewer(file: File, isTsv: Boolean) {
                         .padding(vertical = 7.dp, horizontal = 6.dp),
                 ) {
                     for (c in 0 until maxOf(headers.size, row.size)) {
-                        Text(row.getOrElse(c) { "" }, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(128.dp).padding(horizontal = 6.dp))
+                        Text(row.getOrElse(c) { "" }, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(128.dp).padding(horizontal = 6.dp))
                     }
                 }
             }
@@ -306,7 +308,7 @@ internal fun SqliteBrowserViewer(file: File) {
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = sqlInput,
                 onValueChange = { sqlInput = it },
                 label = { Text("只读 SQL (SELECT)") },
@@ -364,9 +366,8 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
                     busy = true
                     runCatching {
                         val folderName = fileRef.name.substringBeforeLast('.').ifBlank { "extracted" }
-                        val dst = joinVfsPath(fileRef.parentPath, folderName)
-                        app.fileManager.mkdir(fileRef.scope, dst)
-                        val count = app.fileManager.extractArchive(fileRef, fileRef.scope, dst)
+                        val dstRef = app.fileManager.createDirectoryIn(fileRef.scope, fileRef.parentPath, folderName)
+                        val count = app.fileManager.extractArchive(fileRef, dstRef.scope, dstRef.path)
                         app.conversations.notify("已解压 $count 个文件到 $folderName/")
                         onExtracted()
                     }.onFailure { error = "解压失败：${it.message}" }
@@ -391,7 +392,7 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
                     },
                     shape = D.shape(8.dp),
                     color = G.surface,
-                    border = BorderStroke(0.5.dp, G.border),
+                    border = BorderStroke(D.hairline, G.border),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -415,10 +416,10 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
             title = path.substringAfterLast('/'),
             text = {
                 Box(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                    SelectionContainer { Text(body.take(40_000), fontFamily = Mono, fontSize = 11.5.sp, color = G.ink) }
+                    SelectionContainer { Text(body.take(40_000), fontFamily = Mono, fontSize = 12.sp, color = G.ink) }
                 }
             },
-            confirmButton = { TextButton(onClick = { previewEntry = null }) { Text("关闭", color = G.accent, fontWeight = FontWeight.SemiBold) } },
+            confirmButton = { CompactActionButton(text = "关闭", primary = true, onClick = { previewEntry = null }) },
         )
     }
 }
@@ -441,14 +442,14 @@ internal fun ApkInspectorViewer(app: GaliaisApplication, file: File) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(apk.appLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
                     Text("${apk.packageName} · v${apk.versionName} (${apk.versionCode})", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
-                    Text("minSdk ${apk.minSdk} · targetSdk ${apk.targetSdk} · ${formatFileSize(file.length())}", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted)
+                    Text("minSdk ${apk.minSdk} · targetSdk ${apk.targetSdk} · ${formatFileSize(file.length())}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                     if (apk.abis.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             apk.abis.forEach { TagPill(it, fg = G.accent, bg = G.accentContainer) }
                         }
                     }
                     apk.signingSha256?.let {
-                        SelectionContainer { Text("签名 SHA-256：\n$it", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted) }
+                        SelectionContainer { Text("签名 SHA-256：\n$it", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted) }
                     }
                     PrimaryPillButton("调起系统安装此 APK", onClick = {
                         runCatching { ExternalStorageBridge.openWithExternalApp(context, file, file.name, "application/vnd.android.package-archive") }
@@ -481,13 +482,13 @@ internal fun FontSpecimenViewer(file: File) {
     if (!fontState.first) return
     val fontFamily = fontState.second
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OutlinedTextField(value = sample, onValueChange = { sample = it }, label = { Text("自定义预览文本") }, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+        GaliaisTextField(value = sample, onValueChange = { sample = it }, label = { Text("自定义预览文本") }, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
         if (fontFamily == null) {
             CrispCard { Text("无法加载该字体格式进行渲染预览。", color = G.danger) }
         } else {
             listOf(14, 20, 28, 40).forEach { spSize ->
                 CrispCard {
-                    Text("${spSize}sp", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted)
+                    Text("${spSize}sp", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
                     Text(sample, fontFamily = fontFamily, fontSize = spSize.sp, lineHeight = (spSize * 1.35f).sp, color = G.ink)
                 }
             }
@@ -555,9 +556,9 @@ internal fun HexBinaryInspector(app: GaliaisApplication, fileRef: FileRef, file:
             hashes?.let { h ->
                 SelectionContainer {
                     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("MD5:    ${h.md5}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted)
-                        Text("SHA1:   ${h.sha1}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted)
-                        Text("SHA256: ${h.sha256}", fontFamily = Mono, fontSize = 10.5.sp, color = G.ink)
+                        Text("MD5:    ${h.md5}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                        Text("SHA1:   ${h.sha1}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                        Text("SHA256: ${h.sha256}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
                     }
                 }
             }
@@ -567,7 +568,7 @@ internal fun HexBinaryInspector(app: GaliaisApplication, fileRef: FileRef, file:
             TagPill("上一页", fg = G.ink, bg = G.surfaceSubtle, onClick = if (pageOffset > 0L) ({ pageOffset = (pageOffset - 2048L).coerceAtLeast(0L) }) else null)
             TagPill("下一页", fg = G.ink, bg = G.surfaceSubtle, onClick = if (pageOffset + 2048L < totalBytes) ({ pageOffset += 2048L }) else null)
         }
-        Surface(Modifier.weight(1f).fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
+        Surface(Modifier.weight(1f).fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
             SelectionContainer {
                 LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(10.dp)) {
                     items(hexLines.size, key = { it }, contentType = { "hex-row" }) { idx ->

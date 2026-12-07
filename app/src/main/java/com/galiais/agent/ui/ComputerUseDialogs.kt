@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -126,13 +125,13 @@ internal fun PcHostEditorSheet(
                 })
             }
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = name, onValueChange = { name = it },
             label = { Text("电脑名称") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
         if (initial == null) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = idDraft, onValueChange = { idDraft = it.trim() },
                 label = { Text("主机 ID，留空自动生成") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -157,7 +156,7 @@ internal fun PcHostEditorSheet(
                         }
                     }
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = sshAlias, onValueChange = { sshAlias = it.trim() },
                     label = { Text("SSH 别名或 user@host") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -165,19 +164,19 @@ internal fun PcHostEditorSheet(
                 )
             }
             "relay" -> {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = relayUrl, onValueChange = { relayUrl = it.trim() },
                     label = { Text("公网中继地址（如 https://relay.example.com）") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = pairId, onValueChange = { pairId = it.trim() },
                     label = { Text("中继配对 ID（需与电脑端 --pair-id 一致）") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = relaySecret, onValueChange = { relaySecret = it.trim() },
                     label = { Text(if (initial?.hasRelaySecret == true) "中继密钥，留空保留原值" else "中继密钥") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
@@ -185,7 +184,7 @@ internal fun PcHostEditorSheet(
                 )
             }
             "public" -> {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = url, onValueChange = { url = it.trim() },
                     label = { Text("完整公网代理地址（https://pc.example.com）") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -193,7 +192,7 @@ internal fun PcHostEditorSheet(
                 )
             }
             else -> {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = address, onValueChange = { address = it.trim() },
                     label = { Text("局域网 IP 或主机名（如 192.168.1.100）") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -202,14 +201,14 @@ internal fun PcHostEditorSheet(
             }
         }
         if (transport != "relay" && transport != "public") {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = portText, onValueChange = { portText = it.filter { ch -> ch.isDigit() }.take(5) },
                 label = { Text("电脑代理端口（默认 29840）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = token, onValueChange = { token = it.trim() },
             label = { Text(if (initial != null) "配对令牌（已保存，留空不变）" else "配对令牌 token（电脑启动时打印）") },
             singleLine = true, visualTransformation = PasswordVisualTransformation(),
@@ -228,7 +227,7 @@ internal fun PcHostEditorSheet(
                 SelectableChip(label, selected = osVal == id, onClick = { osVal = id })
             }
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = mac, onValueChange = { mac = it.trim() },
             label = { Text("远程唤醒用 MAC 地址（可选）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -242,7 +241,7 @@ internal fun PcHostEditorSheet(
                 onCheckedChange = { tls = it },
             )
             if (tls) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = tlsFingerprint, onValueChange = { tlsFingerprint = it.trim() },
                     label = { Text("自签证书 SHA-256 指纹（可选）") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -287,18 +286,18 @@ internal fun PcAgentSetupGuideDialog(app: GaliaisApplication, onDismiss: () -> U
     }
     val blocks = listOf(
         Triple(
-            "一键安装开机自启 + 后台托盘（原生版推荐）",
-            "安装后自动开机自启、最小化驻留到系统托盘，插上运行 Solbraid 的手机即自动识别直连（双击 exe 也可直接最小化托盘）",
+            "安装开机自启与系统托盘（原生版）",
+            "安装后随系统登录自动后台运行并最小化到托盘，插线自动识别运行 Solbraid 的手机",
             "solbraid-desktop.exe --host 0.0.0.0 --port 29840 --auto-tls --permission operate --install",
         ),
         Triple(
-            "Windows 一键安装脚本（支持原生版 / Node 托盘版）",
-            "自动配置登录自启、隐藏黑框后台驻留、托盘右键复制配对 JSON 与 USB 手机自动识别",
+            "Windows 安装脚本（原生版 / Node 版）",
+            "配置登录自启、无窗口后台驻留、托盘复制配对 JSON 与 USB 自动识别",
             "powershell -ExecutionPolicy Bypass -File pc-agent/install-windows.ps1 -BindHost 0.0.0.0 -Port 29840",
         ),
         Triple(
             "macOS / Linux 安装后台自启守护",
-            "自动注册 LaunchAgent 或 systemd/XDG 登录自启，内置零轮询 USB 手机识别（卸载用 --uninstall-service）",
+            "注册 LaunchAgent 或 systemd/XDG 登录自启，支持 USB 自动识别（卸载使用 --uninstall-service）",
             "./solbraid-desktop --host 0.0.0.0 --port 29840 --auto-tls --install",
         ),
         Triple(
@@ -321,7 +320,7 @@ internal fun PcAgentSetupGuideDialog(app: GaliaisApplication, onDismiss: () -> U
                             Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                             Text(desc, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                         }
-                        TagPill("复制", fg = G.accent, bg = G.accentContainer, onClick = { copyCmd(title, cmd) })
+                        CompactActionButton(text = "复制", tonal = true, onClick = { copyCmd(title, cmd) })
                     }
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                         SelectionContainer {
@@ -369,10 +368,10 @@ internal fun PcWindowsListSheet(
                         }
                         Text("${w.process} (PID ${w.pid}) · ${w.width}×${w.height}", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TagPill("聚焦", fg = G.accent, bg = G.accentContainer, onClick = { scope.launch { onAction("focus", w) } })
-                            TagPill("最大化", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { scope.launch { onAction("maximize", w) } })
-                            TagPill("最小化", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { scope.launch { onAction("minimize", w) } })
-                            TagPill("关闭", fg = G.danger, bg = G.dangerTint, onClick = { scope.launch { onAction("close", w) } })
+                            CompactActionButton(text = "聚焦", tonal = true, onClick = { scope.launch { onAction("focus", w) } })
+                            CompactActionButton(text = "最大化", onClick = { scope.launch { onAction("maximize", w) } })
+                            CompactActionButton(text = "最小化", onClick = { scope.launch { onAction("minimize", w) } })
+                            CompactActionButton(text = "关闭", danger = true, onClick = { scope.launch { onAction("close", w) } })
                         }
                     }
                     if (idx < windows.lastIndex) Hairline()

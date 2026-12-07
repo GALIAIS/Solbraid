@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -78,20 +77,19 @@ internal fun AddRemoteEndpointDialog(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 RemoteEndpointKind.entries.filter { it !in setOf(RemoteEndpointKind.ANTIGRAVITY_REMOTE_CONTROL, RemoteEndpointKind.ANTIGRAVITY_DESKTOP_HOST) }.forEach { k ->
-                    TagPill(
+                    SelectableChip(
                         text = k.label,
-                        fg = if (k == selectedKind) G.onAccent else G.inkMuted,
-                        bg = if (k == selectedKind) G.accent else G.surfaceSubtle,
+                        selected = k == selectedKind,
                         onClick = { selectedKind = k },
                     )
                 }
             }
             Text(selectedKind.subtitle, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-            OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("显示名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = name, onValueChange = { name = it }, label = { Text("显示名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             when (selectedKind) {
                 RemoteEndpointKind.CODEX_WS -> {
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("WebSocket 地址 (ws://host:4500)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
+                    GaliaisTextField(value = url, onValueChange = { url = it }, label = { Text("WebSocket 地址 (ws://host:4500)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(
                         value = bearerToken,
                         onValueChange = { bearerToken = it },
                         label = { Text("认证令牌（选填，配合 --ws-auth 使用）") },
@@ -101,12 +99,12 @@ internal fun AddRemoteEndpointDialog(
                     )
                 }
                 RemoteEndpointKind.CODEX_DAEMON -> {
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Daemon Socket 路径（留空用默认）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = url, onValueChange = { url = it }, label = { Text("Daemon Socket 路径（留空用默认）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
                 RemoteEndpointKind.CLAUDE_CCR -> {
-                    OutlinedTextField(value = sessionId, onValueChange = { sessionId = it }, label = { Text("桌面 CCR Session ID (cse_* / session_*)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("API 基址（默认 https://api.anthropic.com）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(
+                    GaliaisTextField(value = sessionId, onValueChange = { sessionId = it }, label = { Text("桌面 CCR Session ID (cse_* / session_*)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = url, onValueChange = { url = it }, label = { Text("API 基址（默认 https://api.anthropic.com）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(
                         value = bearerToken,
                         onValueChange = { bearerToken = it },
                         label = { Text("OAuth / Session Token（留空自动复用已登录 Claude 账号）") },
@@ -116,15 +114,15 @@ internal fun AddRemoteEndpointDialog(
                     )
                 }
                 RemoteEndpointKind.ANTIGRAVITY_DESKTOP_HOST -> {
-                    OutlinedTextField(value = pubKey, onValueChange = { pubKey = it }, label = { Text("DesktopHost ECDSA P-256 公钥") }, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = pubKey, onValueChange = { pubKey = it }, label = { Text("DesktopHost ECDSA P-256 公钥") }, modifier = Modifier.fillMaxWidth())
                 }
                 else -> {
-                    OutlinedTextField(value = sshHost, onValueChange = { sshHost = it }, label = { Text("SSH 主机或 ~/.ssh/config 别名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = sshHost, onValueChange = { sshHost = it }, label = { Text("SSH 主机或 ~/.ssh/config 别名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = sshUser, onValueChange = { sshUser = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = sshPort, onValueChange = { sshPort = it.filter(Char::isDigit) }, label = { Text("端口") }, singleLine = true, modifier = Modifier.weight(0.6f))
+                        GaliaisTextField(value = sshUser, onValueChange = { sshUser = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.weight(1f))
+                        GaliaisTextField(value = sshPort, onValueChange = { sshPort = it.filter(Char::isDigit) }, label = { Text("端口") }, singleLine = true, modifier = Modifier.weight(0.6f))
                     }
-                    OutlinedTextField(value = remoteCwd, onValueChange = { remoteCwd = it }, label = { Text("电脑端项目目录（选填）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = remoteCwd, onValueChange = { remoteCwd = it }, label = { Text("电脑端项目目录（选填）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -184,10 +182,9 @@ internal fun QuickSshDesktopDialog(
             Text("选择电脑端 Agent 引擎", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium, color = G.ink)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("codex" to "Codex", "claude" to "Claude Code", "antigravity" to "Antigravity").forEach { (id, label) ->
-                    TagPill(
+                    SelectableChip(
                         text = label,
-                        fg = if (selectedEngine == id) G.onAccent else G.inkMuted,
-                        bg = if (selectedEngine == id) G.accent else G.surfaceSubtle,
+                        selected = selectedEngine == id,
                         onClick = { selectedEngine = id },
                     )
                 }
@@ -196,10 +193,9 @@ internal fun QuickSshDesktopDialog(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 hosts.forEach { h ->
                     val label = h.name.ifBlank { "${h.user}@${h.host}" }
-                    TagPill(
+                    SelectableChip(
                         text = label,
-                        fg = if (selectedHostId == h.id) G.onAccent else G.inkMuted,
-                        bg = if (selectedHostId == h.id) G.accent else G.surfaceSubtle,
+                        selected = selectedHostId == h.id,
                         onClick = { selectedHostId = h.id },
                     )
                 }
@@ -212,7 +208,7 @@ internal fun QuickSshDesktopDialog(
                     color = G.inkMuted,
                 )
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = remoteCwd,
                 onValueChange = { remoteCwd = it },
                 label = { Text("电脑端工作目录（选填）") },

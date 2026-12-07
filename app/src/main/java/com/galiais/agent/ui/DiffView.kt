@@ -113,7 +113,7 @@ fun DiffView(
         modifier.fillMaxWidth(),
         shape = D.shape(11.dp),
         color = G.surface,
-        border = BorderStroke(0.75.dp, if (largeOverwrite) G.warning.copy(alpha = 0.55f) else G.border),
+        border = BorderStroke(D.borderWidth, if (largeOverwrite) G.warning.copy(alpha = 0.55f) else G.border),
     ) {
         Column {
             Row(
@@ -160,7 +160,7 @@ fun DiffView(
                         fontWeight = FontWeight.SemiBold,
                         color = addedInk,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(D.shape(5.dp))
                             .background(addedBg)
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     )
@@ -173,7 +173,7 @@ fun DiffView(
                         fontWeight = FontWeight.SemiBold,
                         color = removedInk,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(D.shape(5.dp))
                             .background(removedBg)
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     )

@@ -27,9 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -150,7 +148,7 @@ fun SftpEntryActionDialog(app: GaliaisApplication, host: SshHostConfig, entry: S
                         style = MaterialTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
-                } else OutlinedTextField(
+                } else GaliaisTextField(
                     value = value,
                     onValueChange = { value = it },
                     enabled = !busy,
@@ -165,7 +163,7 @@ fun SftpEntryActionDialog(app: GaliaisApplication, host: SshHostConfig, entry: S
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = {
+            CompactActionButton(text = if (busy) "处理中" else title, danger = action == "delete", primary = !(action == "delete"), enabled = !busy, onClick = {
                 busy = true
                 scope.launch {
                     try {
@@ -179,9 +177,9 @@ fun SftpEntryActionDialog(app: GaliaisApplication, host: SshHostConfig, entry: S
                     catch (e: Exception) { error = e.message ?: "操作失败" }
                     finally { busy = false }
                 }
-            }) { Text(if (busy) "处理中" else title, color = if (action == "delete") G.danger else G.accent, fontWeight = FontWeight.SemiBold) }
+            })
         },
-        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消", color = G.inkMuted) } },
+        dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = onDismiss, enabled = !busy) },
     )
 }
 
@@ -271,7 +269,7 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
                     Text(
                         "${host.alias}:$path · ${text.count { it == '\n' } + 1} 行",
                         fontFamily = Mono,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -332,7 +330,7 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 if (busy && revision == null) {
-                    Text("正在通过 SFTP 读取远端文本…", fontFamily = Mono, fontSize = 12.5.sp, color = G.inkMuted)
+                    Text("正在通过 SFTP 读取远端文本…", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                 } else {
                     BasicTextField(
                         value = text,

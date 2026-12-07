@@ -49,6 +49,33 @@ function testShellAndManifestContracts() {
   assert.ok(keepaliveSrc.includes("harden_android_app_process") && keepaliveSrc.includes("-700"), "chroot-keepalive.sh must elevate Android host process to SYSTEM_SERVICE (-700)");
   assert.ok(keepaliveSrc.includes("--disable-system-hardening") && keepaliveSrc.includes("disable_system_hardening"), "chroot-keepalive.sh must support toggling off and reverting system-service hardening");
   assert.ok(keepaliveSrc.includes("persist.sys.safemode") && keepaliveSrc.includes("boot_circuit_file"), "chroot-keepalive.sh boot script must check Safe Mode and 2-strike bootloop circuit breaker");
+  assert.ok(keepaliveSrc.includes('com.galiais.agent.START_RUNTIME'), "chroot-keepalive.sh must revive VmRuntimeService with exact START_RUNTIME action");
+  assert.ok(!keepaliveSrc.includes('com.galiais.agent.action.START'), "chroot-keepalive.sh must not use invalid action.START");
+  assert.ok(keepaliveSrc.includes('-f 0x00000020'), "chroot-keepalive.sh must include FLAG_INCLUDE_STOPPED_PACKAGES when reviving service");
+  assert.ok(keepaliveSrc.includes('CLIENT_DETACHED') && keepaliveSrc.includes('tempwhitelist'), "chroot-keepalive.sh must handle idle CLIENT_DETACHED revive with tempwhitelist");
+  assert.ok(keepaliveSrc.includes('guard_ver_file') && keepaliveSrc.includes('script_fingerprint'), "chroot-keepalive.sh must auto-restart stale guard-loop after APK update");
+  assert.ok(keepaliveSrc.includes('stop_guard_process_only'), "chroot-keepalive.sh must separate internal guard restart from explicit stop_power_guard");
+  assert.ok(keepaliveSrc.includes('modules_update_dir') && keepaliveSrc.includes('chmod 755 "$stage/system/priv-app/Solbraid/lib/"*/*.so') && keepaliveSrc.includes('u:object_r:system_file:s0'), "chroot-keepalive.sh must stage live updates into modules_update, preserve 0755 on native .so, and restore SELinux labels");
+  assert.ok(keepaliveSrc.includes('runtime-target.state'), "chroot-keepalive.sh must respect explicit runtime-target.state before reviving VmRuntimeService");
+  assert.ok(!keepaliveSrc.includes('/dev/cpuctl/top-app/cgroup.procs'), "chroot-keepalive.sh must never force background daemons into top-app cpuctl boost group");
+  assert.ok(keepaliveSrc.includes('/dev/cpuset/system-background/cgroup.procs') && keepaliveSrc.includes('demote_build_daemons'), "chroot-keepalive.sh must pin background daemons to efficiency cpuset and demote build daemons");
+  assert.ok(keepaliveSrc.includes('wl_ns=$((wl_sec * 1000000000))') && keepaliveSrc.includes('v2_has_cpu_controllers'), "chroot-keepalive.sh must use bounded kernel wakelock timeouts and cgroup v2 controller detection");
+  assert.ok(!keepaliveSrc.includes('IFS= read -r _kids < "$ch_f" 2>/dev/null || continue'), "chroot-keepalive.sh must not skip no-LF /proc/*/children files via `read || continue`");
+
+  // 3b. Behavioral POSIX sh test: reading a /proc/<pid>/task/<tid>/children file with NO trailing newline must not drop PIDs
+  const noLfOut = execFileSync("sh", ["-c", `
+    tmpf=$(mktemp)
+    trap 'rm -f "$tmpf"' EXIT
+    printf '101 202 303' > "$tmpf"
+    _kids=""
+    IFS= read -r _kids < "$tmpf" 2>/dev/null || true
+    printf '%s' "$_kids"
+  `], {encoding: "utf8"});
+  assert.equal(noLfOut, "101 202 303", "POSIX sh read pattern must retain PIDs from no-trailing-LF children files");
+
+  // 3c. guest-mux.mjs must enforce bounded backpressure and propagate appForeground
+  const muxSrc = fs.readFileSync(path.join(ROOT, "runtime", "guest-mux.mjs"), "utf8");
+  assert.ok(muxSrc.includes("MAX_CLIENT_WRITE_BYTES") && muxSrc.includes("resumeChildStdout") && muxSrc.includes("appForeground"), "guest-mux.mjs must enforce socket/stdin backpressure and propagate appForeground");
 
   // 4. acp-driver.mjs and claude-host.mjs must notify guard.ctl with HARDEN when spawning Level-2 worker processes
   const acpDriverSrc = fs.readFileSync(path.join(ROOT, "runtime", "acp-driver.mjs"), "utf8");
@@ -59,7 +86,7 @@ function testShellAndManifestContracts() {
   // 4. agent-hub.mjs 0Hz idle invariants: no unconditional 1Hz disk polling; handles galiais/clientState & on-demand idle timer
   const hubSrc = fs.readFileSync(path.join(ROOT, "runtime", "agent-hub.mjs"), "utf8");
   assert.ok(!/setInterval\(\s*syncUsageNow\s*,\s*1000\s*\)/.test(hubSrc), "agent-hub.mjs must not poll disk at 1Hz unconditionally");
-  assert.ok(hubSrc.includes("galiais/clientState"), "agent-hub.mjs must handle galiais/clientState");
+  assert.ok(hubSrc.includes("galiais/clientState") && hubSrc.includes("clientAppForeground"), "agent-hub.mjs must handle galiais/clientState including appForeground");
   assert.ok(hubSrc.includes("stopUsageWatchers"), "agent-hub.mjs must stop usage watchers when detached/screenOff");
   assert.ok(hubSrc.includes("ensureDriverIdleTimer"), "agent-hub.mjs must arm ACP idle hibernation timer only while drivers exist");
 

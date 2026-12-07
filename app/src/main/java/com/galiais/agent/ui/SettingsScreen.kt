@@ -50,6 +50,9 @@ private val settingsSearchCatalog = listOf(
     SettingsSearchEntry("settings/theme", "主题与外观", "常规与个性化", listOf(
         "theme", "appearance", "dark", "light", "深色", "暗黑", "浅色", "字体", "字号", "圆角", "Material", "对比度", "配色", "颜色",
     )),
+    SettingsSearchEntry("settings/island", "灵动岛与实况通知", "常规与个性化", listOf(
+        "island", "dynamic", "live", "update", "capsule", "灵动岛", "超级岛", "流体云", "原子岛", "实况通知", "焦点通知", "胶囊", "悬浮", "Now Bar", "Flyme", "HyperOS", "ColorOS", "OriginOS",
+    )),
     SettingsSearchEntry("settings/agents", "Agent 管理", "模型与 Agent", listOf(
         "agent", "智能体", "安装", "更新", "Codex", "Claude Code", "Gemini", "Antigravity", "模型", "默认",
     )),
@@ -126,6 +129,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
     val pcEmergencyStop by app.computerUse.emergencyStop.collectAsState()
     val remoteConnState by app.remoteConnections.state.collectAsState()
     val tcSnap by app.toolchains.snapshot.collectAsState()
+    val islandCaps by app.dynamicIsland.capabilities.collectAsState()
     androidx.compose.runtime.LaunchedEffect(runtime.ready, runtime.mode) {
         app.mobileUse.refreshStatus()
         if (runtime.ready) {
@@ -179,6 +183,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
         when {
             hubDegraded -> "$modeTag · 服务异常（点此重启）"
             runtime.ready -> if (settings.keepRuntimeOnExit) "$modeTag · 运行中 · 后台保活" else "$modeTag · 运行中"
+            runtime.standby -> "$modeTag · 常驻待命"
             runtime.busy -> "$modeTag · ${runtime.message}"
             runtime.state == "error" -> "$modeTag · 运行异常"
             else -> if (settings.autoStartRuntime) "$modeTag · 模式、后台与存储" else "$modeTag · 未启动"
@@ -192,6 +197,11 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
             if (!settings.assistantRichRender) append(" · 助手纯文本")
             else if (!settings.inlineVisualArtifacts) append(" · 轻量卡片")
         }
+    }
+    val islandSummary = remember(settings.dynamicIsland, islandCaps) {
+        val cfg = settings.dynamicIsland
+        if (!cfg.enabled) "已关闭 · 支持 Android 16 实时更新与厂商灵动岛"
+        else "${islandCaps.resolveBackend(cfg).label} · ${islandCaps.rom.displayName}"
     }
 
     val readyToolchains = remember(tcSnap.toolchains) { tcSnap.toolchains.filter { it.installed } }
@@ -322,6 +332,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/runtime" -> runtimeSummary
                                 "settings/general" -> generalSummary
                                 "settings/theme" -> themeSummary(settings.theme)
+                                "settings/island" -> islandSummary
                                 "settings/agents" -> agentsSummary
                                 "settings/remote" -> desktopConnectSummary
                                 "settings/providers" -> providersSummary
@@ -340,6 +351,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                             val icon = when (entry.route) {
                                 "settings/runtime", "settings/toolchains", "settings/selfbuild" -> GaliaisIcons.Cpu
                                 "settings/theme" -> GaliaisIcons.Palette
+                                "settings/island" -> GaliaisIcons.Sparkles
                                 "settings/agents" -> GaliaisIcons.Sparkles
                                 "settings/remote" -> GaliaisIcons.QrCode
                                 "settings/providers" -> GaliaisIcons.Server
@@ -356,6 +368,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                             }
                             val (iconTint, iconBg) = when (entry.route) {
                                 "settings/general", "settings/agents", "settings/env" -> G.accent to G.accentContainer
+                                "settings/island" -> if (settings.dynamicIsland.enabled) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
                                 "settings/remote" -> if (activeDesktopCount > 0) G.success to G.successTint else G.accent to G.accentContainer
                                 "settings/theme", "settings/extensions", "settings/toolchains" -> G.artifact to G.artifactTint
                                 "settings/providers", "tab/ssh" -> G.codex to G.codexTint
@@ -444,6 +457,16 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                         iconTint = G.artifact,
                         iconBg = G.artifactTint,
                         onClick = { onNavigate("settings/theme") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
+                        icon = GaliaisIcons.Sparkles,
+                        title = "灵动岛与实况通知",
+                        subtitle = islandSummary,
+                        badge = if (settings.dynamicIsland.enabled) islandCaps.resolveBackend(settings.dynamicIsland).label else null,
+                        iconTint = if (settings.dynamicIsland.enabled) G.accent else G.inkMuted,
+                        iconBg = if (settings.dynamicIsland.enabled) G.accentContainer else G.surfaceSubtle,
+                        onClick = { onNavigate("settings/island") },
                     )
                 }
 

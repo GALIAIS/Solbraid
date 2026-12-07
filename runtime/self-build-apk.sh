@@ -349,8 +349,8 @@ cmd_build() {
     if [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" = "1" ]; then
         gradle_args=("--no-daemon" "${gradle_args[@]}")
     else
-        # 复用热 Gradle 守护进程以将连续增量构建从 ~55s 缩短至 ~15s，并在 5 分钟空闲后自动退出释放内存
-        gradle_args+=("--daemon" "-Dorg.gradle.daemon.idletimeout=300000")
+        # 构建期复用并行热构建并在 2 分钟空闲后自动退出；完整 APK 产物产出后默认主动停止守护以释放 2~3GB 内存与后台功耗
+        gradle_args+=("--daemon" "-Dorg.gradle.daemon.idletimeout=120000")
     fi
     if [ -n "$aapt2_bin" ]; then
         gradle_args+=("-Pandroid.aapt2FromMavenOverride=$aapt2_bin")
@@ -377,6 +377,9 @@ cmd_build() {
 
     echo "[self-build] repo=$repo_dir arch=$arch abis=$abis heap=${heap_mb}m tasks=${tasks[*]}"
     (cd "$repo_dir" && chmod +x ./gradlew && ./gradlew "${tasks[@]}" "${gradle_args[@]}")
+    if [ "${SOLBRAID_KEEP_GRADLE_DAEMON:-0}" != "1" ] && [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" != "1" ]; then
+        (cd "$repo_dir" && ./gradlew --stop >/dev/null 2>&1 || true)
+    fi
 
     local apk_dir="$repo_dir/app/build/outputs/apk/$variant"
     local out_apk="$apk_dir/app-arm64-v8a-$variant.apk"

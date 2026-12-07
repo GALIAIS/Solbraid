@@ -1,5 +1,9 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.CompactActionButton
+
+import com.galiais.agent.ui.GaliaisTextField
+
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
@@ -22,7 +26,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -196,7 +199,7 @@ fun CreateFileDialog(
                 TagPill(fileScope.shortLabel, fg = if (fileScope.isRootElevated) G.warning else G.accent, bg = if (fileScope.isRootElevated) G.warningTint else G.accentContainer)
             }
 
-            OutlinedTextField(
+            GaliaisTextField(
                 value = relativePath,
                 onValueChange = { relativePath = it; error = null },
                 label = { Text("文件名或相对路径（如 notes.md、src/utils/cache.kt）") },
@@ -239,8 +242,8 @@ fun CreateFileDialog(
                             color = G.ink,
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TagPill("打开已有文件", fg = G.onAccent, bg = G.accent, onClick = { onOpenExisting(conflict) })
-                            TagPill("自动编号新建", fg = G.accent, bg = G.surface, border = G.accent.copy(alpha = 0.4f), onClick = { executeCreate(CreateConflictPolicy.AUTO_RENAME) })
+                            CompactActionButton(text = "打开已有文件", primary = true, onClick = { onOpenExisting(conflict) })
+                            CompactActionButton(text = "自动编号新建", tonal = true, onClick = { executeCreate(CreateConflictPolicy.AUTO_RENAME) })
                             TagPill("备份后覆盖", fg = G.danger, bg = G.surface, border = G.danger.copy(alpha = 0.4f), onClick = { executeCreate(CreateConflictPolicy.OVERWRITE_WITH_BACKUP) })
                         }
                     }
@@ -279,7 +282,7 @@ fun CreateFileDialog(
                 Surface(shape = D.shape(8.dp), color = G.surfaceSubtle, border = BorderStroke(0.5.dp, G.border), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("已载入剪贴板内容（$lines 行 · ${clip.length} 字符）", style = MaterialTheme.typography.labelSmall, color = G.accent)
-                        Text(clip.take(180), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text(clip.take(180), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

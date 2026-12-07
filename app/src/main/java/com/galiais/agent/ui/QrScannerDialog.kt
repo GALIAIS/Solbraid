@@ -42,7 +42,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -497,7 +496,7 @@ fun QrScannerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0A0D12)),
+                .background(DarkOverlayTokens.backdrop),
         ) {
             if (hasCameraPermission && cameraError == null && !showManual) {
                 AndroidView(
@@ -527,7 +526,7 @@ fun QrScannerDialog(
                         .size(250.dp),
                 ) {
                     Canvas(Modifier.fillMaxSize()) {
-                        val c = Color(0xFF60A5FA)
+                        val c = DarkOverlayTokens.accent
                         val stroke = 4.dp.toPx()
                         val corner = 28.dp.toPx()
                         val w = size.width
@@ -549,7 +548,7 @@ fun QrScannerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .background(Color(0xAA0A0D12))
+                    .background(DarkOverlayTokens.scrimSoft)
                     .statusBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -560,7 +559,7 @@ fun QrScannerDialog(
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Color(0xFFB8C2D1))
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = DarkOverlayTokens.inkMuted)
                 }
             }
 
@@ -592,7 +591,7 @@ fun QrScannerDialog(
                             }
                         } else {
                             Text("粘贴桌面端链接 / Session ID / 配对 JSON", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = manualInput,
                                 onValueChange = { manualInput = it; statusError = null },
                                 placeholder = { Text("https://claude.ai/code/cse_... 或 ws://192.168.1.5:4500") },
@@ -624,13 +623,13 @@ fun QrScannerDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
-                    .background(Color(0xCC0A0D12))
+                    .background(DarkOverlayTokens.scrim)
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 statusError?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFFFCA5A5))
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = DarkOverlayTokens.dangerSoft)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -690,7 +689,7 @@ fun QrCodeImageCard(
                 .aspectRatio(1f),
         )
         if (caption.isNotBlank()) {
-            Text(caption, style = MaterialTheme.typography.labelSmall, color = Color(0xFF334155))
+            Text(caption, style = MaterialTheme.typography.labelSmall, color = DarkOverlayTokens.qrCaptionOnWhite)
         }
     }
 }

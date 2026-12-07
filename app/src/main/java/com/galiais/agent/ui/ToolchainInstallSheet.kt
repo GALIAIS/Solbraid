@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -148,9 +147,9 @@ internal fun ToolchainInstallSheet(
                         if (isActive) {
                             TagPill("当前默认", fg = G.success, bg = G.successTint)
                         } else {
-                            TagPill("设为默认", fg = G.accent, bg = G.accentContainer, onClick = { if (!busy) onUseVersion(ver) })
+                            CompactActionButton(text = "设为默认", tonal = true, onClick = { if (!busy) onUseVersion(ver) })
                         }
-                        TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = { if (!busy) pendingRemoveVer = ver })
+                        CompactActionButton(text = "移除", danger = true, onClick = { if (!busy) pendingRemoveVer = ver })
                     }
                     if (idx < tc.installedVersions.lastIndex) Hairline()
                 }
@@ -172,12 +171,11 @@ internal fun ToolchainInstallSheet(
             }
         } else {
             // 历史版本筛选与官方清单
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SearchBar(
                     value = filterText,
                     onValueChange = { filterText = it },
-                    label = { Text("筛选版本号或渠道（如 1.22 / LTS / 3.11）") },
-                    singleLine = true,
+                    placeholder = "筛选版本号或渠道（如 1.22 / LTS / 3.11）",
                     modifier = Modifier.weight(1f),
                 )
                 CompactActionButton(if (loading) "刷新中" else "刷新源", enabled = !loading, onClick = { loadVersions(true) })
@@ -213,7 +211,7 @@ internal fun ToolchainInstallSheet(
                 }
             }
 
-            OutlinedTextField(
+            GaliaisTextField(
                 value = customVersion,
                 onValueChange = { customVersion = it.trim() },
                 label = { Text("手动输入版本号") },
@@ -253,10 +251,12 @@ internal fun ToolchainInstallSheet(
             if (tc.id == "android-sdk" && tcSnap.arch == "arm64") {
                 Text("Google 的 NDK、CMake 和 Platform-Tools Linux 包仅支持 x86_64，未提供可在本机执行的 ARM64 版本。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (tc.id == "android-sdk") "标记为常用 API（不修改项目 compileSdk）" else "安装后设为默认版本", style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
-                Switch(checked = setDefault, onCheckedChange = { setDefault = it }, colors = SwitchDefaults.colors(checkedTrackColor = G.accent))
-            }
+            SettingsToggleRow(
+                title = if (tc.id == "android-sdk") "标记为常用 API（不修改项目 compileSdk）" else "安装后设为默认版本",
+                subtitle = "",
+                checked = setDefault,
+                onCheckedChange = { setDefault = it },
+            )
 
             // 透明安装摘要（落盘路径 / 架构 / 完整性校验）
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {

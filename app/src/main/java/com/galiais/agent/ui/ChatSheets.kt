@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.shape.CircleShape
+
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -638,7 +639,7 @@ private fun TokenUsageCard(usage: TokenUsage) {
             if (win != null && ratio != null) {
                 LinearProgressIndicator(
                     progress = { ratio },
-                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                     color = if (ratio >= 0.85f) G.danger else if (ratio >= 0.65f) G.warning else G.accent,
                     trackColor = G.surfaceSubtle,
                 )
@@ -684,7 +685,7 @@ private fun StatCell(label: String, value: Long) {
 private fun MetaRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(0.32f))
-        Text(value, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.68f))
+        Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.68f))
     }
 }
 
@@ -787,7 +788,7 @@ fun FileMentionSheet(files: WorkspaceFiles, cwd: String, onSelect: (String) -> U
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(m.fileName.ifBlank { rel.substringAfterLast('/') }, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("@$rel", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("@$rel", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1020,7 +1021,7 @@ fun ModelPickerSheet(
                             }
                         }
                     } else if (canSwitchProvider) {
-                        Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
+                        Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(D.borderWidth, G.border)) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1103,7 +1104,7 @@ fun ModelPickerSheet(
                         SectionLabel("选择模型")
                         Spacer(Modifier.weight(1f))
                         if (activeProvider != null) {
-                            TagPill("手动输入 ID", fg = G.accent, bg = G.accentContainer, onClick = { onDismiss(); onManualModel() })
+                            CompactActionButton(text = "手动输入 ID", tonal = true, onClick = { onDismiss(); onManualModel() })
                         }
                     }
                     if (uniqueModels.size > 5 || filter.isNotBlank()) {
@@ -1190,7 +1191,7 @@ fun ModelPickerSheet(
                 onSelectProvider(target.id, targetModel.trim())
                 targetProvider = null
             }) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = targetModel,
                 onValueChange = { targetModel = it },
                 label = { Text("模型 ID") },

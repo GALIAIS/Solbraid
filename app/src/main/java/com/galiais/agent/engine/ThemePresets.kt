@@ -24,6 +24,16 @@ object ThemePresetCatalog {
     val PRESETS: List<ThemePresetSpec> = listOf(
         // ── 微光极客 (5) ──
         ThemePresetSpec(
+            "chatgpt_graphite", "微光极客", "中性石墨 · 极简", "纯中灰 · 磨砂胶囊",
+            0xFF212121, 0xFF303030, 0xFF3A83F7,
+            ThemeConfig(
+                mode = "system", accent = 0L, paper = "neutral", darkTone = "graphite",
+                navBarStyle = "floating_glass", cardStyle = "glass_hairline", canvasTexture = "clean",
+                buttonStyle = "pill", approvalStyle = "badge_ring", listLayout = "cards", typographyStyle = "editorial",
+                corner = 1.05f, density = "standard", codeTheme = "auto",
+            ),
+        ),
+        ThemePresetSpec(
             "linear_dark", "微光极客", "Linear 暗夜微光", "悬浮胶囊 · 微光边",
             0xFF0B0C10, 0xFF14161D, 0xFF6E7BF2,
             ThemeConfig(
@@ -169,20 +179,20 @@ object ThemePresetCatalog {
         ),
         // ── 纸感书房 (4) ──
         ThemePresetSpec(
-            "claude_paper", "纸感书房", "Claude 暖纸陶土", "暖宣纸 · 纵线树",
-            0xFFF8F6F1, 0xFFFFFFFF, 0xFFC96442,
+            "claude_paper", "纸感书房", "Claude 暖纸陶土", "羊皮纸 · 陶土红",
+            0xFFFAF9F5, 0xFFF2EBDF, 0xFFC6613F,
             ThemeConfig(
-                mode = "light", accent = 0xFFC96442, paper = "warm", darkTone = "espresso",
+                mode = "system", accent = 0xFFC6613F, paper = "parchment", darkTone = "charcoal",
                 navBarStyle = "editorial_bar", cardStyle = "outlined", canvasTexture = "paper_grain",
                 buttonStyle = "pill", approvalStyle = "badge_ring", listLayout = "tree_guide", typographyStyle = "editorial",
-                corner = 1f, density = "standard", codeTheme = "solarized-light",
+                corner = 1f, density = "standard", codeTheme = "auto",
             ),
         ),
         ThemePresetSpec(
-            "claude_night", "纸感书房", "炭黑陶土书房", "暖咖炭 · 陶土",
-            0xFF141210, 0xFF1E1B18, 0xFFE07D5A,
+            "claude_night", "纸感书房", "炭黑陶土书房", "暖炭黑 · 柔陶土",
+            0xFF1B1A19, 0xFF242321, 0xFFD9855C,
             ThemeConfig(
-                mode = "dark", accent = 0xFFE07D5A, paper = "warm", darkTone = "espresso",
+                mode = "dark", accent = 0xFFC6613F, paper = "parchment", darkTone = "charcoal",
                 navBarStyle = "editorial_bar", cardStyle = "outlined", canvasTexture = "clean",
                 buttonStyle = "pill", approvalStyle = "accent_rail", listLayout = "tree_guide", typographyStyle = "editorial",
                 corner = 1f, density = "standard", codeTheme = "one-dark",

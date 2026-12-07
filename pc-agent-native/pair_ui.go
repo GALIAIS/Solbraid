@@ -204,7 +204,7 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
     </div>
   </div>
   <div class="card">
-    <h2>手机端一键配对 JSON</h2>
+    <h2>手机端配对 JSON</h2>
     <pre id="pair">%s</pre>
     <div class="actions">
       <button onclick="copyPair()">复制配对 JSON</button>

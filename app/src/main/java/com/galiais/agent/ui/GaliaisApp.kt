@@ -160,6 +160,13 @@ fun GaliaisApp(app: GaliaisApplication) {
             }
         }
     }
+    val pendingOpenConv by app.conversations.pendingOpenConversation.collectAsState()
+    LaunchedEffect(pendingOpenConv) {
+        val target = pendingOpenConv ?: return@LaunchedEffect
+        app.conversations.consumePendingOpenConversation(target)
+        tab = 0
+        openConversation(target)
+    }
     val hostPlugins by app.extensions.hostPlugins.collectAsState()
     val navTabSlots = remember(hostPlugins) { app.extensions.activePluginUiSlots("nav.tab").take(2) }
     val extraNavLabels = remember(navTabSlots) { navTabSlots.map { it.label.take(4) } }
@@ -493,6 +500,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                 )
             }
             composable("settings/general") { GeneralSettingsScreen(app, snackbar, onBack = ::safePopBack) }
+            composable("settings/island") { DynamicIslandSettingsScreen(app, snackbar, onBack = ::safePopBack) }
             composable("settings/env") { EnvironmentHubScreen(app, snackbar, onBack = ::safePopBack) }
             composable("settings/theme") { ThemeSettingsScreen(app, snackbar, onBack = ::safePopBack) }
             composable("settings/providers") { ProvidersSettingsScreen(app, snackbar, onBack = ::safePopBack) }
@@ -648,9 +656,10 @@ fun GaliaisApp(app: GaliaisApplication) {
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .fillMaxWidth(),
                 shape = D.shape(14.dp),
-                color = G.surface,
-                border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.42f)),
-                shadowElevation = if (G.dark) 0.dp else 4.dp,
+                color = G.surfaceElevated,
+                border = BorderStroke(0.85.dp, G.accent.copy(alpha = 0.45f)),
+                shadowElevation = 0.dp,
+                tonalElevation = 0.dp,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -677,19 +686,9 @@ fun GaliaisApp(app: GaliaisApplication) {
                         modifier = Modifier.weight(1f),
                     )
                     if (!settling) {
-                        TagPill(
-                            text = "立即安装",
-                            fg = G.accent,
-                            bg = G.accentContainer,
-                            onClick = { app.mobileUse.triggerPendingSelfBuildInstallNow(pending.id) },
-                        )
+                        CompactActionButton(text = "立即安装", tonal = true, onClick = { app.mobileUse.triggerPendingSelfBuildInstallNow(pending.id) })
                     }
-                    TagPill(
-                        text = "取消",
-                        fg = G.inkMuted,
-                        bg = G.surfaceSubtle,
-                        onClick = { app.mobileUse.cancelPendingSelfBuildInstall("已取消待执行的自动安装", pending.id) },
-                    )
+                    CompactActionButton(text = "取消", onClick = { app.mobileUse.cancelPendingSelfBuildInstall("已取消待执行的自动安装", pending.id) })
                 }
             }
         }
@@ -835,8 +834,9 @@ fun GaliaisBottomBar(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(6.dp),
                     color = g.surface,
-                    border = BorderStroke(1.25.dp, g.borderStrong),
-                    shadowElevation = if (g.dark) 2.dp else 3.dp,
+                    border = BorderStroke(1.dp, g.borderStrong),
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
                 ) {
                     BoxWithConstraints(Modifier.fillMaxWidth().height(58.dp)) {
                         val dividerTotal = 1.dp * (allTabs.size - 1).coerceAtLeast(0)
@@ -880,7 +880,7 @@ fun GaliaisBottomBar(
                                     Text(
                                         item.label,
                                         fontFamily = Mono,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                         color = if (active) g.ink else g.inkMuted,
                                         maxLines = 1,
@@ -922,8 +922,8 @@ fun GaliaisBottomBar(
                     shape = fabShape,
                     color = g.accent,
                     contentColor = g.onAccent,
-                    border = BorderStroke(1.dp, if (g.dark) Color.White.copy(alpha = 0.16f) else g.ink.copy(alpha = 0.10f)),
-                    shadowElevation = if (g.dark) 4.dp else 7.dp,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(GaliaisIcons.Add, contentDescription = null, modifier = Modifier.size(22.dp))
@@ -1035,17 +1035,12 @@ private fun FloatingDockTrack(
     val dockShape = d.floatingNavShape
     val innerShape = if (d.buttonStyle == "chamfer_tactile" || d.cardStyle == "hardware_tactile") RoundedCornerShape(5.dp) else dockShape
     Surface(
-        modifier = modifier.shadow(
-            elevation = if (g.dark) 4.dp else 6.dp,
-            shape = dockShape,
-            clip = false,
-            ambientColor = softShadowAmbient(g),
-            spotColor = softShadowSpot(g),
-        ),
+        modifier = modifier,
         shape = dockShape,
-        color = g.surfaceElevated.copy(alpha = if (g.dark) 0.92f else 0.95f),
-        border = BorderStroke(0.75.dp, g.borderStrong.copy(alpha = if (g.dark) 0.65f else 0.56f)),
+        color = g.surfaceElevated.copy(alpha = if (g.dark) 0.96f else 0.98f),
+        border = BorderStroke(D.borderWidth, g.borderStrong.copy(alpha = if (g.dark) 0.72f else 0.60f)),
         shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(4.dp).height(48.dp)) {
             val slotW = maxWidth / tabItems.size

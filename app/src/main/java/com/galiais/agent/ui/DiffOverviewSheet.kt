@@ -122,14 +122,10 @@ fun DiffOverviewSheet(
                     } else itemsIndexed(selected!!.changes, key = { idx, edit -> "${edit.path}:$idx" }, contentType = { _, _ -> "diff" }) { _, edit -> DiffView(edit) }
                 }
             } else {
-                OutlinedTextField(
+                SearchBar(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("搜索文件路径") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
+                    placeholder = "搜索文件路径",
                 )
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = fileListState, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (!turnDiff.isNullOrBlank() && query.isBlank()) item(key = "summary", contentType = "summary-row") {

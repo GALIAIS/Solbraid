@@ -817,7 +817,7 @@ class ComputerUseRepository(
                 if (first.verified && first.matchedHostId.isNotBlank()) {
                     onNotify("已通过 USB 自动识别并连接电脑：${first.displayName} (${first.latencyMs}ms)")
                 } else {
-                    onNotify("检测到 USB 已连接电脑：${first.displayName}，打开「电脑操控」即可一键配对")
+                    onNotify("发现 USB 电脑：${first.displayName}，可在「电脑操控」中配对")
                 }
             }
         }

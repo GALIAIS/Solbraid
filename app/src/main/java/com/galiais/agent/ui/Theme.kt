@@ -22,21 +22,31 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.galiais.agent.R
 import com.galiais.agent.engine.ThemeConfig
 
-val Mono = FontFamily.Monospace
+/** 内置开源 JetBrains Mono 等宽字体（Regular + Medium），确保代码块、Diff 行号与终端在各机型拥有一致的高级排版观感。 */
+val Mono: FontFamily = FontFamily(
+    Font(R.font.jetbrains_mono_regular, FontWeight.Normal),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Medium),
+    Font(R.font.jetbrains_mono_medium, FontWeight.SemiBold),
+    Font(R.font.jetbrains_mono_medium, FontWeight.Bold),
+)
 
 /** 语义色彩令牌。两种设计语言都解析到同一套令牌，组件只依赖令牌。 */
 @Immutable
@@ -89,6 +99,50 @@ data class GaliaisColors(
     val onCodex: Color = Color.White,
     val artifact: Color = Color(0xFF4F46E5),
     val artifactTint: Color = Color(0xFFEEF2FF),
+    val chartSeries: List<Color> = LightChartSeries,
+)
+
+/** 暗底多媒体/相机/终端浮层专用语义令牌，避免业务文件散落硬编码色值。 */
+object DarkOverlayTokens {
+    val backdrop = Color(0xFF0A0D14)
+    val chrome = Color(0xFF121722)
+    val scrim = Color(0xCC12161E)
+    val scrimSoft = Color(0xAA0A0D12)
+    val ink = Color(0xFFE6EDF3)
+    val inkMuted = Color(0xFF9EA8B8)
+    val inkSubtle = Color(0xFF8B949E)
+    val trackInactive = Color(0xFF2B3445)
+    val accent = Color(0xFF60A5FA)
+    val success = Color(0xFF4ADE80)
+    val successOnLightCode = Color(0xFF116329)
+    val warning = Color(0xFFFBBF24)
+    val danger = Color(0xFFF87171)
+    val dangerSoft = Color(0xFFFCA5A5)
+    val pointerPrimary = Color(0xFFE05A47)
+    val pointerSecondary = Color(0xFF3B82F6)
+    val qrCaptionOnWhite = Color(0xFF334155)
+}
+
+private val LightChartSeries = listOf(
+    Color(0xFF4F46E5), // indigo
+    Color(0xFF7C3AED), // violet
+    Color(0xFF0284C7), // sky
+    Color(0xFF059669), // emerald
+    Color(0xFF0D9488), // teal
+    Color(0xFFDB2777), // pink
+    Color(0xFF2563EB), // blue
+    Color(0xFFEA580C), // orange
+)
+
+private val DarkChartSeries = listOf(
+    Color(0xFF818CF8), // indigo
+    Color(0xFFA78BFA), // violet
+    Color(0xFF38BDF8), // sky
+    Color(0xFF34D399), // emerald
+    Color(0xFF2DD4BF), // teal
+    Color(0xFFF472B6), // pink
+    Color(0xFF60A5FA), // blue
+    Color(0xFFFB923C), // orange
 )
 
 /** 分组列表卡片位置（用于首尾大圆角 + 中间小圆角的拼接效果）。 */
@@ -197,6 +251,7 @@ data class GaliaisDesign(
         }
     val borderWidth: Dp get() = if (cardStyle == "hardware_tactile") 1.25.dp else 0.75.dp
     val hairline: Dp get() = if (cardStyle == "hardware_tactile") 1.dp else if (material) 0.85.dp else 0.65.dp
+    val borderFocused: Dp get() = if (cardStyle == "hardware_tactile") 1.5.dp else 1.25.dp
 }
 
 val LocalGaliaisColors = staticCompositionLocalOf { galiaisColors(ThemeConfig(), false) }
@@ -219,14 +274,14 @@ val RPrefs: com.galiais.agent.engine.SettingsState
 private val GaliaisTypography = Typography(
     headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
     titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
-    titleMedium = TextStyle(fontSize = 15.5.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
     titleSmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 23.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 13.5.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
     labelLarge = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.05).sp),
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.05.sp),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp),
+    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp),
 )
 
 /** Material 3 官方字阶（Roboto / 系统字体），只把正文行高稍放宽以适合长文阅读。 */
@@ -243,6 +298,17 @@ private val MonoTechTypography = GaliaisTypography.copy(
     labelLarge = GaliaisTypography.labelLarge.copy(fontFamily = Mono, letterSpacing = 0.15.sp, fontFeatureSettings = "tnum"),
     labelMedium = GaliaisTypography.labelMedium.copy(fontFamily = Mono, letterSpacing = 0.15.sp, fontFeatureSettings = "tnum"),
     labelSmall = GaliaisTypography.labelSmall.copy(fontFamily = Mono, letterSpacing = 0.2.sp, fontFeatureSettings = "tnum"),
+)
+
+/** 出版衬线排印（对标 Claude 书刊质感）：标题与正文采用衬线体与宽松行高，代码仍保持 JetBrains Mono。 */
+private val SerifEditorialTypography = GaliaisTypography.copy(
+    headlineSmall = GaliaisTypography.headlineSmall.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.25).sp),
+    titleLarge = GaliaisTypography.titleLarge.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.15).sp),
+    titleMedium = GaliaisTypography.titleMedium.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
+    titleSmall = GaliaisTypography.titleSmall.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+    bodyLarge = GaliaisTypography.bodyLarge.copy(fontFamily = FontFamily.Serif, fontSize = 16.sp, lineHeight = 25.sp, letterSpacing = 0.05.sp),
+    bodyMedium = GaliaisTypography.bodyMedium.copy(fontFamily = FontFamily.Serif, fontSize = 14.5.sp, lineHeight = 22.sp),
+    bodySmall = GaliaisTypography.bodySmall.copy(fontFamily = FontFamily.Serif, fontSize = 12.5.sp, lineHeight = 19.sp),
 )
 
 /** 现代圆润排印：柔和的字距与稍舒展的行高。 */
@@ -303,19 +369,25 @@ private data class Neutrals(
 
 private fun neutrals(config: ThemeConfig, dark: Boolean): Neutrals {
     val palette = if (!dark) when (config.paper) {
-        "neutral" -> Neutrals(Color(0xFFF7F8FA), Color.White, Color(0xFFEFF1F5), Color(0xFFE2E5EC), Color(0xFFCCD1DC),
-            Color(0xFF111318), Color(0xFF5D6475), Color(0xFF8E95A6), Color.White)
+        "parchment" -> Neutrals(Color(0xFFFAF9F5), Color.White, Color(0xFFF2EBDF), Color(0xFFE5DED1), Color(0xFFCEC6B8),
+            Color(0xFF141413), Color(0xFF5E5D59), Color(0xFF87867F), Color.White)
+        "neutral" -> Neutrals(Color(0xFFF7F8FA), Color.White, Color(0xFFF3F3F3), Color(0xFFE5E5E5), Color(0xFFCDCDCD),
+            Color(0xFF0D0D0D), Color(0xFF5D5D5D), Color(0xFF8A8A8A), Color.White)
         "cool" -> Neutrals(Color(0xFFF2F6FC), Color.White, Color(0xFFE7EFFA), Color(0xFFD8E2F0), Color(0xFFBECDE0),
             Color(0xFF101928), Color(0xFF596980), Color(0xFF8A9AB0), Color.White)
         "sand" -> Neutrals(Color(0xFFEAE8E0), Color(0xFFF7F6F0), Color(0xFFDFDDD4), Color(0xFFC5C2B6), Color(0xFF9E9B8F),
             Color(0xFF141412), Color(0xFF595850), Color(0xFF848279), Color.White)
-        "lavender" -> Neutrals(Color(0xFFFEF7FF), Color(0xFFF4EEF8), Color(0xFFE9DFF6), Color(0xFFD9CEE8), Color(0xFFC1B3D6),
+        "lavender" -> Neutrals(Color(0xFFF4EFFA), Color.White, Color(0xFFEBE2F6), Color(0xFFDAD0EA), Color(0xFFC1B3D6),
             Color(0xFF1D1B20), Color(0xFF49454F), Color(0xFF7A757F), Color.White)
         "mint" -> Neutrals(Color(0xFFF2F8F5), Color.White, Color(0xFFE4F1EC), Color(0xFFD0E4DC), Color(0xFFB3CFC4),
             Color(0xFF10211B), Color(0xFF506B61), Color(0xFF819A90), Color.White)
         else -> Neutrals(Color(0xFFF8F6F1), Color.White, Color(0xFFEFECE4), Color(0xFFE3DFD6), Color(0xFFCEC9BE),
             Color(0xFF181715), Color(0xFF69655C), Color(0xFF9A9489), Color.White)
     } else when (config.darkTone) {
+        "graphite" -> Neutrals(Color(0xFF212121), Color(0xFF303030), Color(0xFF414141), Color(0xFF3E3E3E), Color(0xFF565656),
+            Color(0xFFFFFFFF), Color(0xFFAFAFAF), Color(0xFF8A8A8A), Color(0xFF0D0D0D))
+        "charcoal" -> Neutrals(Color(0xFF1B1A19), Color(0xFF242321), Color(0xFF30302E), Color(0xFF353431), Color(0xFF4B4A46),
+            Color(0xFFFAF9F5), Color(0xFF9C9A92), Color(0xFF87867F), Color(0xFF141413))
         "dim" -> Neutrals(Color(0xFF181A20), Color(0xFF22252E), Color(0xFF2C303C), Color(0xFF393E4D), Color(0xFF4C5264),
             Color(0xFFECEEF5), Color(0xFF9EA5B8), Color(0xFF6E7588), Color(0xFF16171A))
         "amoled" -> Neutrals(Color.Black, Color(0xFF0B0B0E), Color(0xFF16161C), Color(0xFF24242D), Color(0xFF373744),
@@ -405,6 +477,7 @@ fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
         onCodex = readableOn(f.codex),
         artifact = if (dark) Color(0xFF818CF8) else Color(0xFF4F46E5),
         artifactTint = if (dark) Color(0xFF1E2242) else Color(0xFFEEF2FF),
+        chartSeries = if (dark) DarkChartSeries else LightChartSeries,
     )
 }
 
@@ -452,6 +525,7 @@ fun materialColors(scheme: ColorScheme, config: ThemeConfig, dark: Boolean): Gal
         onCodex = readableOn(f.codex),
         artifact = scheme.tertiary,
         artifactTint = scheme.tertiaryContainer,
+        chartSeries = if (dark) DarkChartSeries else LightChartSeries,
     )
 }
 
@@ -461,8 +535,8 @@ private fun schemeFromGaliais(p: GaliaisColors): ColorScheme {
     return base.copy(
         primary = p.accent, onPrimary = p.onAccent,
         primaryContainer = p.accentContainer, onPrimaryContainer = p.onAccentContainer,
-        secondary = p.codex, onSecondary = p.onCodex, secondaryContainer = p.accentContainer, onSecondaryContainer = p.onAccentContainer,
-        tertiary = p.claude, onTertiary = readableOn(p.claude), tertiaryContainer = p.claudeTint, onTertiaryContainer = p.claude,
+        secondary = p.accent, onSecondary = p.onAccent, secondaryContainer = p.accentContainer, onSecondaryContainer = p.onAccentContainer,
+        tertiary = p.artifact, onTertiary = readableOn(p.artifact), tertiaryContainer = p.artifactTint, onTertiaryContainer = p.artifact,
         background = p.canvas, onBackground = p.ink,
         surface = p.surface, onSurface = p.ink, surfaceVariant = p.surfaceSubtle, onSurfaceVariant = p.inkMuted,
         surfaceTint = Color.Transparent,
@@ -503,6 +577,7 @@ fun GaliaisTheme(config: ThemeConfig = ThemeConfig(), dark: Boolean, content: @C
     val baseDensity = LocalDensity.current
     val scaledDensity = remember(baseDensity, config.fontScale) { Density(baseDensity.density, baseDensity.fontScale * config.fontScale) }
     val resolvedTypography = when (design.typographyStyle) {
+        "serif_editorial" -> SerifEditorialTypography
         "mono_tech" -> MonoTechTypography
         "rounded" -> RoundedTypography
         else -> if (config.isMaterial) MaterialTypography else GaliaisTypography
@@ -534,22 +609,31 @@ fun Modifier.galiaisCanvasBackground(): Modifier = composed {
     drawWithCache {
         val dotColor = if (g.dark) Color.White.copy(alpha = 0.068f) else g.ink.copy(alpha = 0.072f)
         val dotSizePx = 1.65.dp.toPx()
-        val dotPoints = if (texture == "dot_grid") {
+        val dotCoords: FloatArray? = if (texture == "dot_grid") {
             val canvasW = size.width
             val canvasH = size.height
             val step = 16.dp.toPx()
             val cols = ((canvasW / step).toInt() + 1).coerceAtMost(120)
             val rows = ((canvasH / step).toInt() + 1).coerceAtMost(240)
-            ArrayList<Offset>(cols * rows).apply {
-                var y = step * 0.5f
-                while (y < canvasH) {
-                    var x = step * 0.5f
-                    while (x < canvasW) {
-                        add(Offset(x, y))
-                        x += step
-                    }
-                    y += step
+            val buf = FloatArray(cols * rows * 2)
+            var idx = 0
+            var y = step * 0.5f
+            while (y < canvasH && idx + 1 < buf.size) {
+                var x = step * 0.5f
+                while (x < canvasW && idx + 1 < buf.size) {
+                    buf[idx++] = x
+                    buf[idx++] = y
+                    x += step
                 }
+                y += step
+            }
+            if (idx == buf.size) buf else buf.copyOf(idx)
+        } else null
+        val dotPaint = if (dotCoords != null) {
+            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = dotColor.toArgb()
+                strokeWidth = dotSizePx
+                strokeCap = android.graphics.Paint.Cap.ROUND
             }
         } else null
         val meshPrimary = if (texture == "mesh_glow") {
@@ -586,14 +670,10 @@ fun Modifier.galiaisCanvasBackground(): Modifier = composed {
         } else null
         onDrawBehind {
             drawRect(g.canvas)
-            if (dotPoints != null) {
-                drawPoints(
-                    points = dotPoints,
-                    pointMode = PointMode.Points,
-                    color = dotColor,
-                    strokeWidth = dotSizePx,
-                    cap = StrokeCap.Round,
-                )
+            if (dotCoords != null && dotPaint != null && dotCoords.isNotEmpty()) {
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawPoints(dotCoords, dotPaint)
+                }
             } else if (meshPrimary != null) {
                 drawRect(brush = meshPrimary)
                 if (meshSecondary != null) drawRect(brush = meshSecondary)

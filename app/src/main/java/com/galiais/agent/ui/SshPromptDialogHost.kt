@@ -30,9 +30,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,34 +77,26 @@ fun SshPromptDialogHost(sshEngine: NativeSshEngine) {
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(D.shape(8.dp))
                                 .background(G.surfaceSubtle)
-                                .border(0.75.dp, if (p.isChangedMismatch) G.danger else G.border, RoundedCornerShape(8.dp))
+                                .border(0.75.dp, if (p.isChangedMismatch) G.danger else G.border, D.shape(8.dp))
                                 .padding(10.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("算法：${p.keyType}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                                Text(p.fingerprintSha256, fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                Text(p.fingerprintSha256, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
                                 if (!p.existingFingerprint.isNullOrBlank()) {
-                                    Text("原记录：${p.existingFingerprint}", fontFamily = Mono, fontSize = 10.5.sp, color = G.danger)
+                                    Text("原记录：${p.existingFingerprint}", fontFamily = Mono, fontSize = 11.sp, color = G.danger)
                                 }
                             }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { sshEngine.respondHostKey(p.id, true) }) {
-                        Text(
-                            if (p.isChangedMismatch) "覆盖并信任" else "信任并连接",
-                            color = if (p.isChangedMismatch) G.danger else G.accent,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    CompactActionButton(text = if (p.isChangedMismatch) "覆盖并信任" else "信任并连接", danger = p.isChangedMismatch, primary = !(p.isChangedMismatch), onClick = { sshEngine.respondHostKey(p.id, true) })
                 },
                 dismissButton = {
-                    TextButton(onClick = { sshEngine.respondHostKey(p.id, false) }) {
-                        Text("拒绝连接", color = G.inkMuted)
-                    }
+                    CompactActionButton(text = "拒绝连接", ghost = true, onClick = { sshEngine.respondHostKey(p.id, false) })
                 },
             )
         }
@@ -119,7 +109,7 @@ fun SshPromptDialogHost(sshEngine: NativeSshEngine) {
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(p.prompt, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = answer,
                             onValueChange = { answer = it },
                             label = { Text(if (p.secret) "输入密码 / 验证码" else "输入响应") },
@@ -132,14 +122,10 @@ fun SshPromptDialogHost(sshEngine: NativeSshEngine) {
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { sshEngine.respondAuth(p.id, answer) }) {
-                        Text("提交", color = G.accent, fontWeight = FontWeight.SemiBold)
-                    }
+                    CompactActionButton(text = "提交", primary = true, onClick = { sshEngine.respondAuth(p.id, answer) })
                 },
                 dismissButton = {
-                    TextButton(onClick = { sshEngine.respondAuth(p.id, null) }) {
-                        Text("取消", color = G.inkMuted)
-                    }
+                    CompactActionButton(text = "取消", ghost = true, onClick = { sshEngine.respondAuth(p.id, null) })
                 },
             )
         }
@@ -168,7 +154,7 @@ fun QuickConnectSshDialog(
         title = "快捷连接 SSH",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = spec,
                     onValueChange = { spec = it; error = null },
                     label = { Text("连接地址") },
@@ -191,7 +177,7 @@ fun QuickConnectSshDialog(
                         }
                     }
                 } else if (authType == "password") {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text("密码（可留空，连接时交互输入）") },
@@ -206,14 +192,14 @@ fun QuickConnectSshDialog(
                     modifier = Modifier.fillMaxWidth().clickable { saveToBook = !saveToBook },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = saveToBook, onCheckedChange = { saveToBook = it })
+                    GaliaisCheckbox(checked = saveToBook, onCheckedChange = { saveToBook = it })
                     Text("同时保存到 SSH 主机簿", style = MaterialTheme.typography.bodySmall, color = G.ink)
                 }
                 error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            CompactActionButton(text = "连接", primary = true, onClick = {
                 try {
                     val base = parseQuickConnectSpec(spec, fallbackKeyName = keyName)
                     val host = base.copy(
@@ -225,10 +211,10 @@ fun QuickConnectSshDialog(
                 } catch (e: Exception) {
                     error = e.message ?: "连接格式无效"
                 }
-            }) { Text("连接", color = G.accent, fontWeight = FontWeight.SemiBold) }
+            })
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) }
+            CompactActionButton(text = "取消", ghost = true, onClick = onDismiss)
         },
     )
 }
@@ -258,10 +244,10 @@ fun TerminalSnippetsSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("命令片段", style = MaterialTheme.typography.titleMedium, color = G.ink, modifier = Modifier.weight(1f))
-                TagPill(if (adding) "返回列表" else "+ 新建片段", fg = G.accent, bg = G.accentContainer, onClick = { adding = !adding })
+                CompactActionButton(if (adding) "返回列表" else "新建片段", icon = if (adding) null else GaliaisIcons.Add, tonal = true, onClick = { adding = !adding })
             }
             if (adding) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("名称（如 查看日志）") },
@@ -270,7 +256,7 @@ fun TerminalSnippetsSheet(
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = cmd,
                     onValueChange = { cmd = it },
                     label = { Text("Shell 命令") },
@@ -282,7 +268,7 @@ fun TerminalSnippetsSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = autoEnter, onCheckedChange = { autoEnter = it })
+                    GaliaisCheckbox(checked = autoEnter, onCheckedChange = { autoEnter = it })
                     Text("发送后自动回车执行", style = MaterialTheme.typography.bodySmall, color = G.ink)
                     Spacer(Modifier.weight(1f))
                     PrimaryPillButton("保存", enabled = title.isNotBlank() && cmd.isNotBlank(), onClick = {
@@ -302,7 +288,7 @@ fun TerminalSnippetsSheet(
                                     Text(item.title, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(item.command, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                IconButton(onClick = { onDelete(item.id) }, modifier = Modifier.size(32.dp)) {
+                                IconButton(onClick = { onDelete(item.id) }, modifier = Modifier.size(40.dp)) {
                                     Icon(GaliaisIcons.Trash, contentDescription = "删除片段", tint = G.inkMuted, modifier = Modifier.size(15.dp))
                                 }
                             }

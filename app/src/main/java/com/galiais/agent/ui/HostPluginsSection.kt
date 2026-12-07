@@ -15,7 +15,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -228,7 +227,7 @@ fun HostPluginsSection(
                             },
                         )
                         Box {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
                                 Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多插件操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                             }
                             GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -791,7 +790,7 @@ private fun LocalHostPluginCreateSheet(
                 SelectableChip(label, selected = template == key, onClick = { template = key })
             }
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = id,
             onValueChange = { id = it.lowercase(); error = null },
             label = { Text("插件 ID（小写字母/数字/点/短横线）") },
@@ -801,7 +800,7 @@ private fun LocalHostPluginCreateSheet(
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = name,
             onValueChange = { name = it; error = null },
             label = { Text("插件显示名称") },
@@ -810,7 +809,7 @@ private fun LocalHostPluginCreateSheet(
             colors = galiaisTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = description,
             onValueChange = { description = it },
             label = { Text("功能简介") },

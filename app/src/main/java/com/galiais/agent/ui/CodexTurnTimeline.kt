@@ -2,6 +2,8 @@ package com.galiais.agent.ui
 
 import android.content.ClipData
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,7 +54,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
@@ -125,7 +132,12 @@ data class TurnBlock(
     val inProgress: Boolean,
     val questionMessages: List<TimelineItem.AgentMessage> = emptyList(),
     val finalMessageChunks: List<Pair<Int, String>> = finalMessage?.let { msg ->
-        if (msg.text.length > 1800) splitMarkdownVirtualChunksIndexed(msg.text) else listOf(0 to msg.text)
+        if (msg.text.length > 1800) {
+            val maxFreeze = if (msg.streaming) StreamRevealProgressRegistry.maxRevealed(msg.id) else Int.MAX_VALUE
+            splitMarkdownVirtualChunksIndexed(msg.text, maxFreezeOffset = maxFreeze)
+        } else {
+            listOf(0 to msg.text)
+        }
     }.orEmpty(),
 )
 
@@ -329,57 +341,21 @@ fun formatTurnDuration(ms: Long): String {
 }
 
 /**
- * 将长篇 Markdown 文本按安全块边界（不截断围栏代码块、数学块、表格与 `<antArtifact>`）切分为 ~1.2KB 虚拟化块，
- * 并附带每块在原文中的精确字符起始偏移，供流式与已定稿共享稳定的 LazyColumn 键值且绝不重播。
+ * 将长篇 Markdown 文本按安全块边界（共用统一 CommonMark 分块器，完整保护围栏长度、缩进续行、有序列表、数学块、表格与 `<antArtifact>`）
+ * 切分为 ~1.2KB 虚拟化块，并附带每块在原文中的精确字符起始偏移。
+ * 流式模式下通过 [maxFreezeOffset] 确保仅冻结已被揭示偏移越过的前置块，杜绝未揭示字符提前静态化突现。
  */
-internal fun splitMarkdownVirtualChunksIndexed(text: String, targetChunkChars: Int = 1200): List<Pair<Int, String>> {
-    if (text.length <= targetChunkChars + 600) return listOf(0 to text)
-    val chunks = ArrayList<Pair<Int, String>>()
-    var chunkStart = 0
-    var pos = 0
-    var inFence = false
-    var inMath = false
-    var inArtifact = false
-    val len = text.length
-    while (pos < len) {
-        val nl = text.indexOf('\n', pos)
-        val end = if (nl < 0) len else nl
-        val line = text.substring(pos, end)
-        val trimmed = line.trim()
-        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-            inFence = !inFence
-        } else if (!inFence) {
-            if (trimmed == "$$" || (trimmed.startsWith("$$") && !trimmed.drop(2).contains("$$"))) {
-                inMath = !inMath
-            } else if (trimmed.startsWith("\\[") && !trimmed.contains("\\]")) {
-                inMath = true
-            } else if (inMath && trimmed.contains("\\]")) {
-                inMath = false
-            }
-            if (line.contains("<antArtifact", ignoreCase = true) && !line.contains("</antArtifact>", ignoreCase = true)) {
-                inArtifact = true
-            } else if (inArtifact && line.contains("</antArtifact>", ignoreCase = true)) {
-                inArtifact = false
-            }
-        }
-        val nextPos = if (nl < 0) len else nl + 1
-        if (trimmed.isEmpty() && !inFence && !inMath && !inArtifact && (nextPos - chunkStart) >= targetChunkChars && nextPos < len) {
-            val peekEnd = text.indexOf('\n', nextPos).let { if (it < 0) len else it }
-            val nextTrim = text.substring(nextPos, peekEnd).trim()
-            if (nextTrim.isNotEmpty() && !nextTrim.startsWith("|")) {
-                val slice = text.substring(chunkStart, nextPos).trimEnd()
-                if (slice.isNotEmpty()) chunks += (chunkStart to slice)
-                chunkStart = nextPos
-            }
-        }
-        pos = nextPos
-    }
-    if (chunkStart < len) {
-        val tail = text.substring(chunkStart).trimEnd()
-        if (tail.isNotEmpty()) chunks += (chunkStart to tail)
-    }
-    return if (chunks.isEmpty()) listOf(0 to text) else chunks
-}
+internal fun splitMarkdownVirtualChunksIndexed(
+    text: String,
+    targetChunkChars: Int = 1200,
+    maxFreezeOffset: Int = Int.MAX_VALUE,
+): List<Pair<Int, String>> = splitMarkdownSafeChunksIndexed(
+    text = text,
+    targetChunkChars = targetChunkChars,
+    minTextLengthToSplit = targetChunkChars + 601,
+    maxFreezeOffset = maxFreezeOffset,
+    includeTrailingTail = true,
+)
 
 internal fun splitMarkdownVirtualChunks(text: String, targetChunkChars: Int = 1200): List<String> =
     splitMarkdownVirtualChunksIndexed(text, targetChunkChars).map { it.second }
@@ -513,7 +489,7 @@ fun LazyListScope.turnBlockItems(
                         if (RPrefs.assistantRichRender) {
                             Markdown(
                                 text = chunk,
-                                sourceItemId = "${msg.id}:c$cIdx",
+                                sourceItemId = "${msg.id}:$chunkOffset",
                                 streaming = false,
                                 onOpenArtifact = actions.onOpenArtifact,
                             )
@@ -542,12 +518,7 @@ fun LazyListScope.turnBlockItems(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     pluginFooter.first.forEach { slot ->
-                                        TagPill(
-                                            text = slot.badge.ifBlank { slot.label.ifBlank { slot.id } },
-                                            fg = G.accent,
-                                            bg = G.accentContainer,
-                                            onClick = { pluginFooter.second(slot, msg) },
-                                        )
+                                        CompactActionButton(text = slot.badge.ifBlank { slot.label.ifBlank { slot.id } }, tonal = true, onClick = { pluginFooter.second(slot, msg) })
                                     }
                                 }
                             }
@@ -928,7 +899,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             Text(
                 text = oneLinePreview,
                 fontFamily = Mono,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 color = if (showOutput) G.ink else G.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -936,7 +907,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             )
             AnimatedChevron(expanded = showOutput, tint = G.inkSubtle, size = 12.5.dp)
             item.durationMs?.takeIf { it >= 200L }?.let { ms ->
-                Text(formatCompactDuration(ms), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
+                Text(formatCompactDuration(ms), fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
             }
             if (failed) TagPill(item.exitCode?.let { "退出码 $it" } ?: "失败", fg = G.danger, bg = G.dangerTint)
         }
@@ -945,7 +916,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                 modifier = Modifier.testTag("activity-details-${item.id}").fillMaxWidth().padding(top = 3.dp, bottom = 1.dp),
                 shape = D.codeShape,
                 color = G.codeBg,
-                border = BorderStroke(0.75.dp, G.codeBorder),
+                border = BorderStroke(D.borderWidth, G.codeBorder),
             ) {
                 Column {
                     // 命令预览区：默认有界最多 2 行省略，长命令仅在用户主动点「展开命令」后在有界滚动框内查看，彻底防止刷屏。
@@ -976,7 +947,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                         if (isLongCommand) {
                             Text(
                                 if (expandFullCommand) "收起" else "展开(${cmdLines.size}行)",
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 color = G.accent,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
@@ -996,7 +967,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(if (copiedKind == "cmd") GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copiedKind == "cmd") G.success else G.codeMuted, modifier = Modifier.size(11.dp))
-                            Text(if (copiedKind == "cmd") "已复制" else "复制", fontSize = 10.5.sp, color = if (copiedKind == "cmd") G.success else G.codeMuted)
+                            Text(if (copiedKind == "cmd") "已复制" else "复制", fontSize = 11.sp, color = if (copiedKind == "cmd") G.success else G.codeMuted)
                         }
                     }
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1029,7 +1000,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     ) {
                                         Icon(if (copiedKind == "out") GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copiedKind == "out") G.success else G.codeMuted, modifier = Modifier.size(11.dp))
-                                        Text(if (copiedKind == "out") "已复制" else "复制输出", fontSize = 10.5.sp, color = if (copiedKind == "out") G.success else G.codeMuted)
+                                        Text(if (copiedKind == "out") "已复制" else "复制输出", fontSize = 11.sp, color = if (copiedKind == "out") G.success else G.codeMuted)
                                     }
                                 }
                             }
@@ -1049,7 +1020,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                         } else if (item.status == ItemStatus.RUNNING) {
                             Text("等待输出…", fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted)
                         } else {
-                            Text("（无标准输出）", fontFamily = Mono, fontSize = 10.5.sp, color = G.codeMuted.copy(alpha = 0.7f))
+                            Text("（无标准输出）", fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted.copy(alpha = 0.7f))
                         }
                     }
                 }
@@ -1095,14 +1066,14 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
                 tint = if (item.status == ItemStatus.FAILED) G.danger else if (item.status == ItemStatus.RUNNING) G.warning else G.accent,
                 modifier = Modifier.size(13.5.dp),
             )
-            Text(names, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(names, fontFamily = Mono, fontSize = 12.sp, color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
             if (item.isFailedExecution()) TagPill("失败", fg = G.danger, bg = G.dangerTint)
             if (stats.first > 0) {
-                Text("+${stats.first}", fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = G.diffAddedInk, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(G.diffAddedBg).padding(horizontal = 4.dp, vertical = 1.dp))
+                Text("+${stats.first}", fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.diffAddedInk, modifier = Modifier.clip(D.shape(4.dp)).background(G.diffAddedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
             if (stats.second > 0) {
-                Text("-${stats.second}", fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = G.diffRemovedInk, modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(G.diffRemovedBg).padding(horizontal = 4.dp, vertical = 1.dp))
+                Text("-${stats.second}", fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.diffRemovedInk, modifier = Modifier.clip(D.shape(4.dp)).background(G.diffRemovedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
         }
         AnimatedExpandable(expanded = open) {
@@ -1146,10 +1117,10 @@ private fun CompactToolRow(
                 modifier = Modifier.size(13.5.dp),
             )
             Text(meta.badge, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium)
-            Text(summary, fontFamily = Mono, fontSize = 11.5.sp, color = if (open) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(summary, fontFamily = Mono, fontSize = 12.sp, color = if (open) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
             if (widgetArtifact != null && onOpenArtifact != null) {
-                TagPill("预览", fg = G.accent, bg = G.accentContainer, onClick = { onOpenArtifact(widgetArtifact) })
+                CompactActionButton(text = "预览", tonal = true, onClick = { onOpenArtifact(widgetArtifact) })
             }
             if (meta.kind == ToolCallKind.SUBAGENT && onInspectSubagent != null) {
                 val hintId = remember(item.result, item.id) {
@@ -1195,9 +1166,9 @@ fun EditedFilesSummaryCard(
             Box(
                 modifier = Modifier
                     .size(34.dp)
-                    .clip(RoundedCornerShape(9.dp))
+                    .clip(D.shape(9.dp))
                     .background(G.surfaceSubtle)
-                    .border(0.75.dp, G.border, RoundedCornerShape(9.dp)),
+                    .border(0.75.dp, G.border, D.shape(9.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(17.dp))
@@ -1212,8 +1183,8 @@ fun EditedFilesSummaryCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("+$totalAdded", fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.success)
-                    Text("-$totalRemoved", fontFamily = Mono, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = G.danger)
+                    Text("+$totalAdded", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.success)
+                    Text("-$totalRemoved", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.danger)
                 }
             }
             if (onUndo != null) {
@@ -1341,12 +1312,12 @@ private fun EditedFileSummaryRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text("+${file.added}", fontFamily = Mono, fontSize = 11.5.sp, color = G.success)
-        Text("-${file.removed}", fontFamily = Mono, fontSize = 11.5.sp, color = G.danger)
+        Text("+${file.added}", fontFamily = Mono, fontSize = 12.sp, color = G.success)
+        Text("-${file.removed}", fontFamily = Mono, fontSize = 12.sp, color = G.danger)
     }
 }
 
-/** 极简轻量单轮操作栏（仅保留高频直达动作：复制 / 引用 / 编辑重发 / 重新生成，移除与行内及用户气泡重复的 `⋯` 菜单）。 */
+/** 极简轻量单轮操作栏（34dp 舒适触控热区 + 弹簧微缩放与轻触震感反馈：复制 / 引用 / 编辑重发 / 重新生成）。 */
 @Composable
 private fun TurnFooterActionBar(
     copyText: String?,
@@ -1355,6 +1326,7 @@ private fun TurnFooterActionBar(
     onRegenerate: (() -> Unit)?,
 ) {
     val clipboard = LocalClipboard.current
+    val haptics = rememberSolbraidHaptics()
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
@@ -1362,22 +1334,32 @@ private fun TurnFooterActionBar(
     Row(
         modifier = Modifier.fillMaxWidth().padding(top = 0.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         if (copyText != null) {
+            val copyInteraction = remember { MutableInteractionSource() }
+            val copyPressed by copyInteraction.collectIsPressedAsState()
+            val copyScale by animateFloatAsState(
+                targetValue = if (copyPressed) 0.90f else 1f,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 920f),
+                label = "footerCopyScale",
+            )
             Box(
                 modifier = Modifier
-                    .height(30.dp)
-                    .widthIn(min = 30.dp)
-                    .clip(D.shape(8.dp))
+                    .height(34.dp)
+                    .widthIn(min = 34.dp)
+                    .graphicsLayer { scaleX = copyScale; scaleY = copyScale }
+                    .clip(D.shape(9.dp))
+                    .background(if (copyPressed) G.surfaceSubtle.copy(alpha = 0.72f) else androidx.compose.ui.graphics.Color.Transparent)
                     .semantics { contentDescription = if (copied) "已复制" else "复制回复" }
-                    .clickable(role = Role.Button) {
+                    .clickable(interactionSource = copyInteraction, indication = null, role = Role.Button) {
+                        haptics.confirm()
                         scope.launch {
                             clipboard.setClipEntry(ClipData.newPlainText("reply", copyText).toClipEntry())
                             copied = true
                         }
                     }
-                    .padding(horizontal = 7.dp),
+                    .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 AnimatedContent(
@@ -1390,7 +1372,7 @@ private fun TurnFooterActionBar(
                             if (isCopied) GaliaisIcons.Check else GaliaisIcons.Copy,
                             contentDescription = null,
                             tint = if (isCopied) G.success else G.inkSubtle,
-                            modifier = Modifier.size(14.5.dp),
+                            modifier = Modifier.size(15.dp),
                         )
                         if (isCopied) {
                             Text("已复制", style = MaterialTheme.typography.labelSmall, color = G.success)
@@ -1401,42 +1383,36 @@ private fun TurnFooterActionBar(
         }
 
         if (onQuote != null) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(D.shape(8.dp))
-                    .semantics { contentDescription = "引用到输入框" }
-                    .clickable(role = Role.Button, onClick = onQuote),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.5.dp))
-            }
+            TurnFooterIconButton(
+                icon = GaliaisIcons.Quote,
+                contentDescription = "引用到输入框",
+                onClick = {
+                    haptics.clockTick()
+                    onQuote()
+                },
+            )
         }
 
         if (onEditResend != null) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(D.shape(8.dp))
-                    .semantics { contentDescription = "编辑并重发" }
-                    .clickable(role = Role.Button, onClick = onEditResend),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.5.dp))
-            }
+            TurnFooterIconButton(
+                icon = GaliaisIcons.Edit,
+                contentDescription = "编辑并重发",
+                onClick = {
+                    haptics.clockTick()
+                    onEditResend()
+                },
+            )
         }
 
         if (onRegenerate != null) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(D.shape(8.dp))
-                    .semantics { contentDescription = "重新生成回复" }
-                    .clickable(role = Role.Button, onClick = onRegenerate),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(GaliaisIcons.Refresh, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.5.dp))
-            }
+            TurnFooterIconButton(
+                icon = GaliaisIcons.Refresh,
+                contentDescription = "重新生成回复",
+                onClick = {
+                    haptics.clockTick()
+                    onRegenerate()
+                },
+            )
         }
 
         val pluginFooter = LocalPluginMessageFooter.current
@@ -1444,11 +1420,12 @@ private fun TurnFooterActionBar(
             pluginFooter.first.take(2).forEach { slot ->
                 Row(
                     modifier = Modifier
+                        .height(32.dp)
                         .clip(D.shape(8.dp))
                         .clickable(role = Role.Button) {
                             pluginFooter.second(slot, TimelineItem.AgentMessage("turn-footer", copyText))
                         }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .padding(horizontal = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -1457,6 +1434,33 @@ private fun TurnFooterActionBar(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TurnFooterIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.88f else 1f,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 920f),
+        label = "footerBtnScale",
+    )
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(D.shape(9.dp))
+            .background(if (pressed) G.surfaceSubtle.copy(alpha = 0.72f) else androidx.compose.ui.graphics.Color.Transparent)
+            .semantics { this.contentDescription = contentDescription }
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
     }
 }
 

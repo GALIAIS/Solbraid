@@ -19,6 +19,8 @@ const GUARD_FIFO = path.join(MUX_DIR, "guard.ctl");
 const RUNTIME_GENERATION = process.env.GALIAIS_RUNTIME_GENERATION || "";
 const MAX_RING_ITEMS = 2048;
 const MAX_RING_BYTES = 8 * 1024 * 1024;
+const MAX_CLIENT_WRITE_BYTES = 16 * 1024 * 1024;
+const MAX_CHILD_STDIN_BYTES = 8 * 1024 * 1024;
 const AUTO_HEAL_WINDOW_MS = 10 * 60_000;
 const AUTO_HEAL_MAX_RESTARTS = 5;
 const AUTO_HEAL_BACKOFFS_MS = [1000, 2000, 5000, 10_000, 15_000];
@@ -263,7 +265,10 @@ async function runDaemon(channel) {
   const gatewaySyncRequests = new Map();
   let keepAlive = true;
   let screenOff = false;
+  let appForeground = true;
   let activeTurn = false;
+  let stdoutPausedForClient = false;
+  let clientPausedForStdin = false;
   const activeSessions = new Map();
   const workRequests = new Map();
   let guardLockActive = false;
@@ -335,10 +340,32 @@ async function runDaemon(channel) {
     } catch (error) { if (error.code !== "ESRCH") process.stderr.write(`停止 ${channel} 子进程失败：${error.message}\n`); }
   }
 
+  function resumeChildStdout() {
+    if (!stdoutPausedForClient) return;
+    stdoutPausedForClient = false;
+    try { childRl?.resume?.(); } catch {}
+    try { child?.stdout?.resume?.(); } catch {}
+  }
+
   function sendToChild(rawLine) {
     if (child?.stdin?.writable) {
+      if (child.stdin.writableLength > MAX_CHILD_STDIN_BYTES) {
+        process.stderr.write(`${channel} 子进程 stdin 写缓冲超过上限(${MAX_CHILD_STDIN_BYTES}B)，已拒绝过载帧\n`);
+        return false;
+      }
       try {
-        child.stdin.write(rawLine + "\n");
+        const ok = child.stdin.write(rawLine + "\n");
+        if (!ok && !clientPausedForStdin && activeClient && !activeClient.destroyed) {
+          clientPausedForStdin = true;
+          const sock = activeClient;
+          try { sock.pause(); } catch {}
+          child.stdin.once("drain", () => {
+            clientPausedForStdin = false;
+            if (!sock.destroyed) {
+              try { sock.resume(); } catch {}
+            }
+          });
+        }
         return true;
       } catch {}
     }
@@ -349,7 +376,7 @@ async function runDaemon(channel) {
     if (!supportsClientState || cachedInitResult === null) return;
     sendToChild(JSON.stringify({
       method: "galiais/clientState",
-      params: {attached: Boolean(activeClient), screenOff: Boolean(screenOff)},
+      params: {attached: Boolean(activeClient), screenOff: Boolean(screenOff), appForeground: Boolean(appForeground)},
     }));
   }
 
@@ -395,8 +422,21 @@ async function runDaemon(channel) {
 
   function sendClient(socket, line) {
     if (!socket || socket.destroyed || !socket.writable) return false;
+    if (socket.writableLength > MAX_CLIENT_WRITE_BYTES) {
+      process.stderr.write(`${channel} 客户端 socket 写缓冲超过上限(${MAX_CLIENT_WRITE_BYTES}B)，已断开慢连接保护内存\n`);
+      try { socket.destroy(); } catch {}
+      resumeChildStdout();
+      return false;
+    }
     try {
-      socket.write(line + "\n");
+      const ok = socket.write(line + "\n");
+      // write(false) 表示数据已进入写队列（严禁重复写入 ring），此时暂停子进程 stdout 施加背压直至 drain。
+      if (!ok && socket === activeClient && !stdoutPausedForClient && child?.stdout) {
+        stdoutPausedForClient = true;
+        try { childRl?.pause?.(); } catch {}
+        try { child.stdout.pause(); } catch {}
+        socket.once("drain", resumeChildStdout);
+      }
       return true;
     } catch {
       return false;
@@ -638,13 +678,21 @@ async function runDaemon(channel) {
       if (msg.method === "galiais/powerState") {
         // App 汇总的是所有通道状态，不能用它覆盖本通道的任务集合。
         activeTurn = activeSessions.size > 0 || workRequests.size > 0;
-        if (typeof msg.params?.screenOff === "boolean") {
+        let stateChanged = false;
+        if (typeof msg.params?.screenOff === "boolean" && screenOff !== msg.params.screenOff) {
           screenOff = msg.params.screenOff;
+          stateChanged = true;
+        }
+        if (typeof msg.params?.appForeground === "boolean" && appForeground !== msg.params.appForeground) {
+          appForeground = msg.params.appForeground;
+          stateChanged = true;
+        }
+        if (stateChanged) {
           pushClientStateToBackend();
         }
         syncGuardWakeLock();
         if (Object.hasOwn(msg, "id")) {
-          sendClient(socket, JSON.stringify({id: msg.id, result: {activeTurn, screenOff, guardLockActive}}));
+          sendClient(socket, JSON.stringify({id: msg.id, result: {activeTurn, screenOff, appForeground, guardLockActive}}));
         }
         return;
       }
@@ -698,9 +746,14 @@ async function runDaemon(channel) {
     const detach = () => {
       if (activeClient === socket) {
         activeClient = null;
+        resumeChildStdout();
+        clientPausedForStdin = false;
         scheduleOrphanStop();
         pushClientStateToBackend();
         syncGuardWakeLock(true);
+        if (keepAlive && !terminating && !activeTurn) {
+          notifyPowerGuard(`CLIENT_DETACHED ${channel}`);
+        }
       }
     };
     socket.once("close", detach);

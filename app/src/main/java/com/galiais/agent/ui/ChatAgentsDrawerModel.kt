@@ -3,6 +3,7 @@ package com.galiais.agent.ui
 import androidx.compose.runtime.Immutable
 import com.galiais.agent.engine.ActiveDelegationInfo
 import com.galiais.agent.engine.ConversationKey
+import com.galiais.agent.engine.ConversationParentKind
 import com.galiais.agent.engine.ConversationState
 import com.galiais.agent.engine.ItemStatus
 import com.galiais.agent.engine.PendingRequest
@@ -159,7 +160,11 @@ internal fun buildSessionAgentsDrawerSnapshot(
 
     val trackedChildren = runningDelegations.mapNotNull { it.child }.toSet()
     val untrackChildren = allConversations.values
-        .filter { it.summary.parent == rootKey && it.summary.key !in trackedChildren }
+        .filter {
+            it.summary.parent == rootKey &&
+                it.summary.parentKind != ConversationParentKind.FORK &&
+                it.summary.key !in trackedChildren
+        }
 
     val runningOrphanChildren = untrackChildren
         .filter { it.running }

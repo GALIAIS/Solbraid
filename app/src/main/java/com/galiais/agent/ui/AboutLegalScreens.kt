@@ -233,7 +233,7 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
                 Text(
                     "Copyright (C) 2026 GALIAIS / Solbraid Contributors",
                     fontFamily = Mono,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = G.inkMuted,
                 )
                 SecondaryPillButton("查看许可证全文", onClick = { openExternalBrowserUrl(context, SOLBRAID_LICENSE_URL) })

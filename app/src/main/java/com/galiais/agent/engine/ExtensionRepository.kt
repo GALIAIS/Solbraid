@@ -110,7 +110,7 @@ class ExtensionRepository(
             onReloadCodexMcp()
         }
         onNotify(
-            if (effective == "native") "已切换为原生零子进程直连（下次新会话起无内置 stdio MCP 开销）"
+            if (effective == "native") "已切换为原生直连（下次新会话生效）"
             else "已开启旧版内置 MCP 兼容模式（已同步投影至三大引擎）",
         )
         effective

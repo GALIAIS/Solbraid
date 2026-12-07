@@ -1,5 +1,7 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.CompactActionButton
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.fs.FileNode
 import com.galiais.agent.engine.fs.FileScope
 import com.galiais.agent.engine.fs.FileTab
+import com.galiais.agent.engine.fs.MountedSafTree
 import com.galiais.agent.engine.fs.formatFileSize
 import com.galiais.agent.ui.CrispCard
 import com.galiais.agent.ui.D
@@ -159,6 +163,7 @@ internal fun FileActionSheet(
 internal fun CreateAndImportSheet(
     scope: FileScope,
     path: String,
+    displayPath: String = path,
     runtimeReady: Boolean,
     onUploadMultiFiles: () -> Unit,
     onUploadFolderTree: () -> Unit,
@@ -166,9 +171,13 @@ internal fun CreateAndImportSheet(
     onMountSafTree: () -> Unit,
     onCreateFile: () -> Unit,
     onCreateDir: () -> Unit,
-    onCreateSymlink: () -> Unit,
+    onCreateSymlink: (() -> Unit)?,
     onBookmarkDir: () -> Unit,
     onExportDirZip: () -> Unit,
+    onSyncSafToWorkspace: (() -> Unit)? = null,
+    onOpenSafMirror: (() -> Unit)? = null,
+    onPushWorkspaceToSaf: (() -> Unit)? = null,
+    onUnmountSaf: (() -> Unit)? = null,
     onUseAsProject: (() -> Unit)?,
     onOpenTerminal: (() -> Unit)?,
     onOpenGit: (() -> Unit)?,
@@ -187,7 +196,7 @@ internal fun CreateAndImportSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("新建与导入", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-                Text("${scope.shortLabel} · $path", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${scope.shortLabel} · $displayPath", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
 
             // 第一排 3 格核心高频动作
@@ -203,13 +212,42 @@ internal fun CreateAndImportSheet(
                 Hairline(Modifier.padding(start = 46.dp))
                 SheetActionRow("选择 ZIP 并自动解压导入", GaliaisIcons.Archive) { onDismiss(); onUploadZipExtract() }
                 Hairline(Modifier.padding(start = 46.dp))
-                SheetActionRow("挂载外部手机目录 (SAF 免拷贝直读)", GaliaisIcons.FolderSearch) { onDismiss(); onMountSafTree() }
+                SheetActionRow("挂载外部手机目录 (SAF 持久直读)", GaliaisIcons.FolderSearch) { onDismiss(); onMountSafTree() }
+            }
+
+            if (onSyncSafToWorkspace != null || onOpenSafMirror != null || onPushWorkspaceToSaf != null || onUnmountSaf != null) {
+                SectionLabel("已挂载外部目录桥接")
+                CrispCard(padding = PaddingValues(0.dp)) {
+                    var needSep = false
+                    onSyncSafToWorkspace?.let { sync ->
+                        SheetActionRow("同步到 Linux 工作区（供 AI / 终端读写）", GaliaisIcons.Folders, tint = G.accent) { onDismiss(); sync() }
+                        needSep = true
+                    }
+                    onOpenSafMirror?.let { openMirror ->
+                        if (needSep) Hairline(Modifier.padding(start = 46.dp))
+                        SheetActionRow("打开工作区镜像目录", GaliaisIcons.FolderSearch) { onDismiss(); openMirror() }
+                        needSep = true
+                    }
+                    onPushWorkspaceToSaf?.let { push ->
+                        if (needSep) Hairline(Modifier.padding(start = 46.dp))
+                        SheetActionRow("将工作区改动写回此外部目录", GaliaisIcons.Upload) { onDismiss(); push() }
+                        needSep = true
+                    }
+                    onUnmountSaf?.let { unmount ->
+                        if (needSep) Hairline(Modifier.padding(start = 46.dp))
+                        SheetActionRow("卸载此外部挂载目录", GaliaisIcons.Trash, tint = G.danger) { onDismiss(); unmount() }
+                    }
+                }
             }
 
             SectionLabel("当前目录工具")
             CrispCard(padding = PaddingValues(0.dp)) {
-                SheetActionRow("创建符号链接 (ln -s)", GaliaisIcons.Link) { onDismiss(); onCreateSymlink() }
-                Hairline(Modifier.padding(start = 46.dp))
+                var needSep = false
+                onCreateSymlink?.let { symlink ->
+                    SheetActionRow("创建符号链接 (ln -s)", GaliaisIcons.Link) { onDismiss(); symlink() }
+                    needSep = true
+                }
+                if (needSep) Hairline(Modifier.padding(start = 46.dp))
                 SheetActionRow("收藏当前目录到书签", GaliaisIcons.BookOpen) { onDismiss(); onBookmarkDir() }
                 Hairline(Modifier.padding(start = 46.dp))
                 SheetActionRow("打包导出当前目录为 ZIP", GaliaisIcons.Compress) { onDismiss(); onExportDirZip() }
@@ -243,6 +281,7 @@ internal fun CreateAndImportSheet(
 internal fun TabManagerSheet(
     tabs: List<FileTab>,
     activeTabId: String,
+    safTrees: List<MountedSafTree> = emptyList(),
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
     onOpenNewTab: () -> Unit,
@@ -260,7 +299,7 @@ internal fun TabManagerSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("多标签页 (${tabs.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
-                TagPill("+ 新建标签", fg = G.onAccent, bg = G.accent, onClick = { onOpenNewTab(); onDismiss() })
+                CompactActionButton(text = "+ 新建标签", primary = true, onClick = { onOpenNewTab(); onDismiss() })
             }
             CrispCard(padding = PaddingValues(0.dp)) {
                 tabs.forEachIndexed { idx, tab ->
@@ -278,7 +317,7 @@ internal fun TabManagerSheet(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    tab.title,
+                                    tab.displayTitle(safTrees),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     color = G.ink,
@@ -288,10 +327,13 @@ internal fun TabManagerSheet(
                                 )
                                 TagPill(tab.scope.shortLabel, fg = if (active) G.accent else G.inkMuted, bg = if (active) G.accentContainer else G.surfaceSubtle)
                             }
-                            Text(tab.path, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val readablePath = remember(tab.path, safTrees) {
+                                buildPathBreadcrumbs(tab.path, safTrees).joinToString(" / ") { it.first }
+                            }
+                            Text(if (tab.path.startsWith("saf://")) readablePath else tab.path, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         if (tabs.size > 1) {
-                            TagPill("关闭", fg = G.danger, bg = G.dangerTint, onClick = { onCloseTab(tab.id) })
+                            CompactActionButton(text = "关闭", danger = true, onClick = { onCloseTab(tab.id) })
                         }
                     }
                 }
@@ -316,7 +358,7 @@ private fun QuickTile(
         modifier = modifier,
         shape = D.shape(12.dp),
         color = bg,
-        border = if (bg == G.surfaceSubtle) BorderStroke(0.5.dp, G.border) else null,
+        border = if (bg == G.surfaceSubtle) BorderStroke(D.hairline, G.border) else null,
     ) {
         Column(
             modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp),

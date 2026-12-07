@@ -507,7 +507,7 @@ async function listStoredSessions(agentId, reportUnreadable) {
       catch (error) {
         if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) console.error("读取会话摘要索引失败", error.code);
       }
-      if (cached?.stamp === stamp && cached.record?.id === id && cached.record.agentId === agentId) {
+      if (cached?.stamp === stamp && cached.record?.id === id && cached.record.agentId === agentId && typeof cached.record.allowDelegation === "boolean") {
         result.push(cached.record);
         continue;
       }
@@ -515,7 +515,8 @@ async function listStoredSessions(agentId, reportUnreadable) {
       if (data?.id !== id || data.agentId !== agentId || !Array.isArray(data.messages)) throw new Error("会话记录无效");
       const summary = {id, agentId, title: sessionTitle(data), preview: data.preview,
         remoteSessionId: data.remoteSessionId, archived: data.archived, cwd: data.cwd,
-        updatedAt: data.updatedAt, driverName: data.driverName, model: data.model, mode: data.mode, providerId: data.providerId};
+        updatedAt: data.updatedAt, driverName: data.driverName, model: data.model, mode: data.mode, providerId: data.providerId,
+        allowDelegation: data.allowDelegation !== false};
       result.push(summary);
       const tmp = indexFile + "." + randomUUID() + ".part";
       try {
@@ -1556,6 +1557,7 @@ async function getDriver(manifest, cwd, providerInfo, sessionId, extraApiKey = n
 let driverIdleTimer = null;
 let clientAttached = true;
 let clientScreenOff = false;
+let clientAppForeground = true;
 function ensureDriverIdleTimer() {
   if (driverIdleTimer || drivers.size === 0) return;
   driverIdleTimer = setInterval(() => {
@@ -1565,8 +1567,8 @@ function ensureDriverIdleTimer() {
       return;
     }
     const now = Date.now();
-    // 熄屏或离线后台时更积极释放空闲 ACP 子进程（缩短至 3 分钟），兼顾低耗能与 PRoot 进程数控制
-    const effectiveIdleMs = (!clientAttached || clientScreenOff) ? Math.min(IDLE_HIBERNATE_MS, 180_000) : IDLE_HIBERNATE_MS;
+    // 熄屏、切后台或离线时更积极释放空闲 ACP 子进程（缩短至 3 分钟），兼顾低耗能与 PRoot 进程数控制
+    const effectiveIdleMs = (!clientAttached || clientScreenOff || !clientAppForeground) ? Math.min(IDLE_HIBERNATE_MS, 180_000) : IDLE_HIBERNATE_MS;
     for (const [key, drv] of drivers.entries()) {
       const busy = drv.activeProcs ? drv.activeProcs.size > 0 : (drv.pending && drv.pending.size > 0);
       const resumable = !drv.agentCapabilities || drv.agentCapabilities.loadSession === true;
@@ -4056,6 +4058,7 @@ async function dispatchRequest(method, params = {}) {
             model: s.model || null,
             mode: s.mode || null,
             providerId: s.providerId || null,
+            allowDelegation: s.allowDelegation !== false,
             running: activeTurns.has(`${s.agentId}:${s.id}`),
           };
         }),
@@ -6586,7 +6589,7 @@ function stopUsageWatchers() {
   if (usageFsWatcher) { try { usageFsWatcher.close(); } catch {} usageFsWatcher = null; }
 }
 function syncUsageWatchers() {
-  if (closing || !clientAttached || clientScreenOff) {
+  if (closing || !clientAttached || clientScreenOff || !clientAppForeground) {
     stopUsageWatchers();
     return;
   }
@@ -6634,11 +6637,13 @@ rl.on("line", line => {
   }
   if (typeof msg.method !== "string") return;
   if (msg.method === "galiais/clientState") {
-    const prevAttached = clientAttached;
+    const prevActive = clientAttached && !clientScreenOff && clientAppForeground;
     if (typeof msg.params?.attached === "boolean") clientAttached = msg.params.attached;
     if (typeof msg.params?.screenOff === "boolean") clientScreenOff = msg.params.screenOff;
+    if (typeof msg.params?.appForeground === "boolean") clientAppForeground = msg.params.appForeground;
     syncUsageWatchers();
-    if (!prevAttached && clientAttached && !clientScreenOff) {
+    const nowActive = clientAttached && !clientScreenOff && clientAppForeground;
+    if (!prevActive && nowActive) {
       checkUsageLedgerVersionNow();
     }
     return;

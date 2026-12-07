@@ -175,161 +175,181 @@ internal object LocalFsHelper {
         return nodes
     }
 
+    private inline fun <T> runSafIo(actionName: String, block: () -> T): T = try {
+        block()
+    } catch (e: SecurityException) {
+        throw IllegalStateException("外部目录权限已失效或无权$actionName，请重新挂载", e)
+    } catch (e: UnsupportedOperationException) {
+        throw IllegalStateException("当前文件提供程序不支持$actionName", e)
+    } catch (e: IllegalArgumentException) {
+        throw IllegalStateException("外部目录地址无效（$actionName），请重新挂载", e)
+    }
+
     /** 列出已挂载 SAF 目录下的子项（使用 DocumentsContract 零依赖高效查询）。 */
-    fun listSafChildren(context: Context, treeUri: Uri, parentDocId: String, virtualPrefix: String): List<FileNode> {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
-        val out = mutableListOf<FileNode>()
-        (context.contentResolver.query(childrenUri, projection, null, null, null)
-            ?: error("无法读取授权目录，请检查存储设备或重新授权")).use { c ->
-            val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            val idxSize = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-            val idxMod = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-            while (c.moveToNext()) {
-                val docId = if (idxId >= 0) c.getString(idxId).orEmpty() else continue
-                val name = if (idxName >= 0) c.getString(idxName).orEmpty().ifBlank { docId } else docId
-                val mime = if (idxMime >= 0) c.getString(idxMime).orEmpty() else ""
-                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                val size = if (idxSize >= 0 && !c.isNull(idxSize)) c.getLong(idxSize) else 0L
-                val mod = if (idxMod >= 0 && !c.isNull(idxMod)) c.getLong(idxMod) else 0L
-                val childPath = "${virtualPrefix.trimEnd('/')}/${Uri.encode(docId)}"
-                out += FileNode(
-                    scope = FileScope.ANDROID_STORAGE,
-                    path = childPath,
-                    name = name,
-                    isDirectory = isDir,
-                    size = size,
-                    lastModifiedMs = mod,
-                    permissions = if (isDir) "drwxrwx---" else "-rw-rw----",
-                    octalMode = if (isDir) "770" else "660",
-                    owner = "SAF",
-                    group = "SAF",
-                    mimeType = if (isDir) "inode/directory" else mime.ifBlank { TextCodec.guessMimeType(name) },
-                )
-            }
-        }
-        return out
-    }
-
-    fun openSafInput(context: Context, treeUri: Uri, docId: String): InputStream {
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        return context.contentResolver.openInputStream(docUri) ?: error("无法读取外部 SAF 文件")
-    }
-
-    fun openSafOutput(context: Context, treeUri: Uri, docId: String): OutputStream {
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        return context.contentResolver.openOutputStream(docUri, "wt") ?: error("无法写入外部 SAF 文件")
-    }
-
-    /** 查询单个 SAF 文档精确元数据（含可写标志位检测）。 */
-    fun statSafDocument(context: Context, treeUri: Uri, docId: String, virtualPath: String): FileNode {
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_SIZE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-            DocumentsContract.Document.COLUMN_FLAGS,
-        )
-        context.contentResolver.query(docUri, projection, null, null, null)?.use { c ->
-            if (c.moveToFirst()) {
+    fun listSafChildren(context: Context, treeUri: Uri, parentDocId: String, virtualPrefix: String): List<FileNode> =
+        runSafIo("读取目录列表") {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            )
+            val out = mutableListOf<FileNode>()
+            (context.contentResolver.query(childrenUri, projection, null, null, null)
+                ?: error("无法读取授权目录，请检查存储设备或重新授权")).use { c ->
+                val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                 val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 val idxSize = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 val idxMod = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                val idxFlags = c.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
-                val name = if (idxName >= 0) c.getString(idxName).orEmpty().ifBlank { docId } else docId
-                val mime = if (idxMime >= 0) c.getString(idxMime).orEmpty() else ""
-                val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                val size = if (idxSize >= 0 && !c.isNull(idxSize)) c.getLong(idxSize) else 0L
-                val mod = if (idxMod >= 0 && !c.isNull(idxMod)) c.getLong(idxMod) else 0L
-                val flags = if (idxFlags >= 0 && !c.isNull(idxFlags)) c.getInt(idxFlags) else 0
-                val writable = if (isDir) {
-                    (flags and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
-                } else {
-                    (flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+                while (c.moveToNext()) {
+                    val docId = if (idxId >= 0 && !c.isNull(idxId)) c.getString(idxId).orEmpty() else continue
+                    if (docId.isEmpty()) continue
+                    val name = (if (idxName >= 0 && !c.isNull(idxName)) c.getString(idxName).orEmpty() else "")
+                        .ifBlank { ExternalStorageBridge.extractFallbackDisplayName(null, null, docId, docId) }
+                    val mime = if (idxMime >= 0 && !c.isNull(idxMime)) c.getString(idxMime).orEmpty() else ""
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val size = if (idxSize >= 0 && !c.isNull(idxSize)) runCatching { c.getLong(idxSize) }.getOrDefault(0L) else 0L
+                    val mod = if (idxMod >= 0 && !c.isNull(idxMod)) runCatching { c.getLong(idxMod) }.getOrDefault(0L) else 0L
+                    val childPath = "${virtualPrefix.trimEnd('/')}/${Uri.encode(docId)}"
+                    out += FileNode(
+                        scope = FileScope.ANDROID_STORAGE,
+                        path = childPath,
+                        name = name,
+                        isDirectory = isDir,
+                        size = size,
+                        lastModifiedMs = mod,
+                        permissions = if (isDir) "drwxrwx---" else "-rw-rw----",
+                        octalMode = if (isDir) "770" else "660",
+                        owner = "SAF",
+                        group = "SAF",
+                        mimeType = if (isDir) "inode/directory" else mime.ifBlank { TextCodec.guessMimeType(name) },
+                    )
                 }
-                return FileNode(
-                    scope = FileScope.ANDROID_STORAGE,
-                    path = normalizeVfsPath(virtualPath),
-                    name = name,
-                    isDirectory = isDir,
-                    size = size,
-                    lastModifiedMs = mod,
-                    permissions = when {
-                        isDir && writable -> "drwxrwx---"
-                        isDir -> "dr-xr-x---"
-                        writable -> "-rw-rw----"
-                        else -> "-r--r-----"
-                    },
-                    octalMode = when {
-                        isDir && writable -> "770"
-                        isDir -> "550"
-                        writable -> "660"
-                        else -> "440"
-                    },
-                    owner = "SAF",
-                    group = "SAF",
-                    mimeType = if (isDir) "inode/directory" else mime.ifBlank { TextCodec.guessMimeType(name) },
-                )
             }
+            out
         }
-        throw IllegalStateException("外部 SAF 文件不存在或授权已失效：$virtualPath")
+
+    fun openSafInput(context: Context, treeUri: Uri, docId: String): InputStream = runSafIo("读取外部文件") {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        context.contentResolver.openInputStream(docUri) ?: error("无法读取外部 SAF 文件")
     }
+
+    fun openSafOutput(context: Context, treeUri: Uri, docId: String): OutputStream = runSafIo("写入外部文件") {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        context.contentResolver.openOutputStream(docUri, "wt") ?: error("无法写入外部 SAF 文件")
+    }
+
+    /** 查询单个 SAF 文档精确元数据（含可写标志位检测）。 */
+    fun statSafDocument(context: Context, treeUri: Uri, docId: String, virtualPath: String): FileNode =
+        runSafIo("读取文件属性") {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+                DocumentsContract.Document.COLUMN_FLAGS,
+            )
+            context.contentResolver.query(docUri, projection, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val idxSize = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val idxMod = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val idxFlags = c.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS)
+                    val name = (if (idxName >= 0 && !c.isNull(idxName)) c.getString(idxName).orEmpty() else "")
+                        .ifBlank { ExternalStorageBridge.extractFallbackDisplayName(null, null, docId, docId) }
+                    val mime = if (idxMime >= 0 && !c.isNull(idxMime)) c.getString(idxMime).orEmpty() else ""
+                    val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                    val size = if (idxSize >= 0 && !c.isNull(idxSize)) runCatching { c.getLong(idxSize) }.getOrDefault(0L) else 0L
+                    val mod = if (idxMod >= 0 && !c.isNull(idxMod)) runCatching { c.getLong(idxMod) }.getOrDefault(0L) else 0L
+                    val flags = if (idxFlags >= 0 && !c.isNull(idxFlags)) runCatching { c.getInt(idxFlags) }.getOrDefault(0) else 0
+                    val writable = if (isDir) {
+                        (flags and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE) != 0
+                    } else {
+                        (flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE) != 0
+                    }
+                    return@runSafIo FileNode(
+                        scope = FileScope.ANDROID_STORAGE,
+                        path = normalizeVfsPath(virtualPath),
+                        name = name,
+                        isDirectory = isDir,
+                        size = size,
+                        lastModifiedMs = mod,
+                        permissions = when {
+                            isDir && writable -> "drwxrwx---"
+                            isDir -> "dr-xr-x---"
+                            writable -> "-rw-rw----"
+                            else -> "-r--r-----"
+                        },
+                        octalMode = when {
+                            isDir && writable -> "770"
+                            isDir -> "550"
+                            writable -> "660"
+                            else -> "440"
+                        },
+                        owner = "SAF",
+                        group = "SAF",
+                        mimeType = if (isDir) "inode/directory" else mime.ifBlank { TextCodec.guessMimeType(name) },
+                    )
+                }
+            }
+            throw IllegalStateException("外部 SAF 文件不存在或授权已失效：$virtualPath")
+        }
 
     /** 在 SAF 父目录下按显示名精确查找直接子项，返回 Pair(docId, isDirectory)。 */
-    fun findSafChildByName(context: Context, treeUri: Uri, parentDocId: String, displayName: String): Pair<String, Boolean>? {
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-        val projection = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-        )
-        (context.contentResolver.query(childrenUri, projection, null, null, null)
-            ?: error("无法读取授权目录，请检查存储设备或重新授权")).use { c ->
-            val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-            val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-            val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-            while (c.moveToNext()) {
-                val name = if (idxName >= 0) c.getString(idxName).orEmpty() else continue
-                if (name == displayName) {
-                    val id = if (idxId >= 0) c.getString(idxId).orEmpty() else continue
-                    val mime = if (idxMime >= 0) c.getString(idxMime).orEmpty() else ""
-                    return id to (mime == DocumentsContract.Document.MIME_TYPE_DIR)
+    fun findSafChildByName(context: Context, treeUri: Uri, parentDocId: String, displayName: String): Pair<String, Boolean>? =
+        runSafIo("查找目录子项") {
+            val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+            val projection = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+            )
+            (context.contentResolver.query(childrenUri, projection, null, null, null)
+                ?: error("无法读取授权目录，请检查存储设备或重新授权")).use { c ->
+                val idxId = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val idxName = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val idxMime = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                while (c.moveToNext()) {
+                    val name = if (idxName >= 0 && !c.isNull(idxName)) c.getString(idxName).orEmpty() else continue
+                    if (name == displayName) {
+                        val id = if (idxId >= 0 && !c.isNull(idxId)) c.getString(idxId).orEmpty() else continue
+                        if (id.isEmpty()) continue
+                        val mime = if (idxMime >= 0 && !c.isNull(idxMime)) c.getString(idxMime).orEmpty() else ""
+                        return@runSafIo id to (mime == DocumentsContract.Document.MIME_TYPE_DIR)
+                    }
                 }
             }
+            null
         }
-        return null
-    }
 
     /** 在 SAF 目录内创建新文件或子文件夹，返回新建文档的 documentId。 */
-    fun createSafDocument(context: Context, treeUri: Uri, parentDocId: String, mimeType: String, displayName: String): String {
-        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-        val created = DocumentsContract.createDocument(context.contentResolver, parentUri, mimeType, displayName)
-            ?: error("无法在外部 SAF 目录中创建：$displayName（请确认目录具备写入权限）")
-        return DocumentsContract.getDocumentId(created)
-    }
+    fun createSafDocument(context: Context, treeUri: Uri, parentDocId: String, mimeType: String, displayName: String): String =
+        runSafIo("创建外部文档") {
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+            val created = DocumentsContract.createDocument(context.contentResolver, parentUri, mimeType, displayName)
+                ?: error("无法在外部 SAF 目录中创建：$displayName（请确认目录具备写入权限）")
+            DocumentsContract.getDocumentId(created)
+        }
 
-    fun renameSafDocument(context: Context, treeUri: Uri, docId: String, newName: String): String {
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        val renamed = DocumentsContract.renameDocument(context.contentResolver, docUri, newName)
-            ?: error("重命名外部 SAF 文档失败：$newName")
-        return DocumentsContract.getDocumentId(renamed)
-    }
+    fun renameSafDocument(context: Context, treeUri: Uri, docId: String, newName: String): String =
+        runSafIo("重命名外部文档") {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            val renamed = DocumentsContract.renameDocument(context.contentResolver, docUri, newName)
+                ?: error("重命名外部 SAF 文档失败：$newName")
+            DocumentsContract.getDocumentId(renamed)
+        }
 
-    fun deleteSafDocument(context: Context, treeUri: Uri, docId: String): Boolean {
-        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-        return DocumentsContract.deleteDocument(context.contentResolver, docUri)
-    }
+    fun deleteSafDocument(context: Context, treeUri: Uri, docId: String): Boolean =
+        runSafIo("删除外部文档") {
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+            DocumentsContract.deleteDocument(context.contentResolver, docUri)
+        }
 
     /**
      * 解析本地写入目标并透传软链接：

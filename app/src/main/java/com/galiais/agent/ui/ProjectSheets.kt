@@ -28,7 +28,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -264,7 +263,7 @@ fun AddProjectSheet(
             )
 
             if (mode == "git") {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = repoUrl,
                     onValueChange = { url ->
                         repoUrl = url
@@ -283,7 +282,7 @@ fun AddProjectSheet(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = cloneTarget,
                     onValueChange = { cloneTarget = it; cloneTargetEdited = true; error = null },
                     label = { Text("克隆目录") },
@@ -293,7 +292,7 @@ fun AddProjectSheet(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = cloneBranch,
                     onValueChange = { cloneBranch = it },
                     label = { Text("分支（可选，留空为默认分支）") },
@@ -304,7 +303,7 @@ fun AddProjectSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (repoUrl.trim().startsWith("https://")) {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = httpsToken,
                         onValueChange = { httpsToken = it },
                         label = { Text("HTTPS 访问令牌（可选，不保存）") },
@@ -316,7 +315,7 @@ fun AddProjectSheet(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TagPill("复制 SSH 公钥", fg = G.accent, bg = G.accentContainer, onClick = {
+                    CompactActionButton(text = "复制 SSH 公钥", tonal = true, onClick = {
                         scope.launch {
                             try {
                                 val key = app.conversations.hub.getGitSshKey()
@@ -347,7 +346,7 @@ fun AddProjectSheet(
                     }
                 }
             } else {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = pathInput,
                     onValueChange = { pathInput = it; error = null },
                     label = { Text("工作目录（Linux 路径）") },
@@ -363,7 +362,7 @@ fun AddProjectSheet(
                     modifier = Modifier.fillMaxWidth(),
                     shape = D.shape(12.dp),
                     color = G.surfaceSubtle,
-                    border = BorderStroke(0.75.dp, G.border),
+                    border = BorderStroke(D.borderWidth, G.border),
                 ) {
                     Column {
                         Row(
@@ -374,7 +373,7 @@ fun AddProjectSheet(
                             if (browseDir != "/") {
                                 IconButton(
                                     onClick = { browseDir = parentDir; pathInput = parentDir },
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(38.dp),
                                 ) {
                                     Icon(GaliaisIcons.ArrowBack, contentDescription = "上级目录", tint = G.inkMuted, modifier = Modifier.size(16.dp))
                                 }
@@ -382,13 +381,13 @@ fun AddProjectSheet(
                             Text(
                                 browseDir,
                                 fontFamily = Mono,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 color = G.inkMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f).padding(start = if (browseDir == "/") 6.dp else 0.dp),
                             )
-                            TagPill("选择当前目录", fg = G.accent, bg = G.accentContainer, onClick = { pathInput = browseDir })
+                            CompactActionButton(text = "选择当前目录", tonal = true, onClick = { pathInput = browseDir })
                         }
                         HeaderProgressSlot(loading)
                         LazyColumn(

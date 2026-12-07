@@ -17,6 +17,20 @@ data class ConversationKey(val engine: EngineKind, val id: String) {
 }
 
 @androidx.compose.runtime.Immutable
+enum class ConversationParentKind(val wire: String) {
+    DELEGATION("delegation"),
+    FORK("fork");
+
+    companion object {
+        fun fromWire(raw: String?): ConversationParentKind? = when (raw?.trim()?.lowercase()) {
+            "delegation" -> DELEGATION
+            "fork" -> FORK
+            else -> null
+        }
+    }
+}
+
+@androidx.compose.runtime.Immutable
 data class ConversationSummary(
     val key: ConversationKey,
     val title: String,
@@ -25,10 +39,25 @@ data class ConversationSummary(
     val updatedAt: Long,
     val running: Boolean = false,
     val parent: ConversationKey? = null,
+    val parentKind: ConversationParentKind? = null,
     val archived: Boolean = false,
     val tag: String? = null,
     val gitBranch: String? = null,
-)
+) {
+    /**
+     * 解析会话的父子关系语义（区分“子代理委派”与“用户分支”）：
+     * - 显式记录 `parentKind` 时以权威字段为准；
+     * - 旧数据未写 `parentKind` 时，跨引擎父会话或「子代理：」标题归类为委派子代理，其余同引擎默认视为会话分支。
+     */
+    fun resolvedParentKind(): ConversationParentKind? {
+        val p = parent ?: return null
+        parentKind?.let { return it }
+        if (p.engine != key.engine) return ConversationParentKind.DELEGATION
+        if (title.startsWith("子代理：")) return ConversationParentKind.DELEGATION
+        if (title.endsWith("（分支）") || title == "分支会话") return ConversationParentKind.FORK
+        return ConversationParentKind.FORK
+    }
+}
 
 enum class ItemStatus { RUNNING, COMPLETED, FAILED, DECLINED }
 
@@ -976,22 +1005,29 @@ internal data class ConversationOptions(
     val reasoningSummary: String?, val permissionMode: String, val serviceTier: String?,
     val collaborationMode: String?, val fastMode: Boolean?, val webSearch: String?,
     val parent: ConversationKey? = null,
+    val parentKind: ConversationParentKind? = null,
 ) {
-    fun applyTo(state: ConversationState) = state.copy(model = model, effort = effort, approvalPolicy = approvalPolicy,
-        approvalsReviewer = approvalsReviewer, reasoningSummary = reasoningSummary, permissionMode = permissionMode,
-        serviceTier = serviceTier, collaborationMode = collaborationMode, fastMode = fastMode, webSearch = webSearch,
+    fun applyTo(state: ConversationState): ConversationState {
         // 旧版本未保存父子关系，不能因此抹掉引擎返回的原生关系；也不恢复自引用。
-        summary = state.summary.copy(parent = parent?.takeUnless { it == state.summary.key } ?: state.summary.parent))
+        val resolvedParent = parent?.takeUnless { it == state.summary.key } ?: state.summary.parent
+        val resolvedParentKind = if (resolvedParent == null) null else parentKind ?: state.summary.parentKind
+        return state.copy(model = model, effort = effort, approvalPolicy = approvalPolicy,
+            approvalsReviewer = approvalsReviewer, reasoningSummary = reasoningSummary, permissionMode = permissionMode,
+            serviceTier = serviceTier, collaborationMode = collaborationMode, fastMode = fastMode, webSearch = webSearch,
+            summary = state.summary.copy(parent = resolvedParent, parentKind = resolvedParentKind))
+    }
 
     fun toJson() = jsonOf("version" to 2, "model" to model, "effort" to effort, "approvalPolicy" to approvalPolicy,
         "approvalsReviewer" to approvalsReviewer, "reasoningSummary" to reasoningSummary, "permissionMode" to permissionMode,
         "serviceTier" to serviceTier, "collaborationMode" to collaborationMode, "fastMode" to fastMode,
-        "webSearch" to webSearch, "parent" to parent?.let { jsonOf("engine" to it.engine.id, "id" to it.id) })
+        "webSearch" to webSearch, "parent" to parent?.let { jsonOf("engine" to it.engine.id, "id" to it.id) },
+        "parentKind" to parentKind?.wire)
 
     companion object {
         fun from(state: ConversationState) = ConversationOptions(state.model, state.effort, state.approvalPolicy,
             state.approvalsReviewer, state.reasoningSummary, state.permissionMode, state.serviceTier,
-            state.collaborationMode, state.fastMode, state.webSearch, state.summary.parent)
+            state.collaborationMode, state.fastMode, state.webSearch, state.summary.parent,
+            state.summary.parent?.let { state.summary.parentKind })
 
         fun fromJson(data: JSONObject): ConversationOptions {
             require(data.optInt("version") in 1..2) { "会话设置版本不受支持" }
@@ -1018,9 +1054,13 @@ internal data class ConversationOptions(
                 require(id is String && id.isNotBlank() && id.length <= 1024 && id.none { it.isISOControl() }) { "父会话 ID 无效" }
                 ConversationKey(EngineKind.of(engine), id)
             }
+            val rawParentKind = text("parentKind", 32)
+            val parentKind = rawParentKind?.let {
+                ConversationParentKind.fromWire(it) ?: throw IllegalArgumentException("父会话关系类型无效：$it")
+            }
             return ConversationOptions(text("model"), text("effort", 40), policy, reviewer, summary,
                 permission, text("serviceTier"), mode, fast,
-                search, parent)
+                search, parent, parentKind)
         }
     }
 }

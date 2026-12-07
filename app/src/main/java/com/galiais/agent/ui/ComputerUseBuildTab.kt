@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -151,14 +150,14 @@ fun ComputerUseBuildTab(
                     }
                 }
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = selectedSsh,
                 onValueChange = { selectedSsh = it },
                 label = { Text("目标 SSH 主机别名或 user@host") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = deployName,
                 onValueChange = { deployName = it },
                 label = { Text("显示名称（可选，留空自动使用主机名）") },
@@ -175,18 +174,18 @@ fun ComputerUseBuildTab(
                 selected = deployPerm,
                 onSelect = { deployPerm = it },
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("自动生成自签 TLS 证书并固定指纹", style = MaterialTheme.typography.bodySmall, color = G.ink)
-                }
-                Switch(checked = deployAutoTls, onCheckedChange = { deployAutoTls = it }, colors = SwitchDefaults.colors(checkedTrackColor = G.accent))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("在目标电脑注册开机自启服务", style = MaterialTheme.typography.bodySmall, color = G.ink)
-                }
-                Switch(checked = deployService, onCheckedChange = { deployService = it }, colors = SwitchDefaults.colors(checkedTrackColor = G.accent))
-            }
+            SettingsToggleRow(
+                title = "自动生成自签 TLS 证书并固定指纹",
+                subtitle = "",
+                checked = deployAutoTls,
+                onCheckedChange = { deployAutoTls = it },
+            )
+            SettingsToggleRow(
+                title = "在目标电脑注册开机自启服务",
+                subtitle = "",
+                checked = deployService,
+                onCheckedChange = { deployService = it },
+            )
             lastDeploySummary?.let { msg ->
                 Text(msg, style = MaterialTheme.typography.bodySmall, color = G.success, fontWeight = FontWeight.Medium)
             }

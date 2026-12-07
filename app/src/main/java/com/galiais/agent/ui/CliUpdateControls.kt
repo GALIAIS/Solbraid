@@ -158,7 +158,7 @@ fun CliUpdateControls(
             onConfirm = { changelogText = null },
             dismissText = null,
         ) {
-            Text(logBody.take(12_000), fontFamily = Mono, fontSize = 11.5.sp, lineHeight = 16.sp, color = G.inkMuted)
+            Text(logBody.take(12_000), fontFamily = Mono, fontSize = 12.sp, lineHeight = 16.sp, color = G.inkMuted)
         }
     }
     if (confirmInstall) {

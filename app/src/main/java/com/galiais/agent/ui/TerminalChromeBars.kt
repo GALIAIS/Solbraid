@@ -351,7 +351,7 @@ internal fun PsReadLineOverlayPill(
                 pop()
             },
             fontFamily = Mono,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -388,12 +388,12 @@ internal fun TerminalSplitPaneHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(24.dp)
+            .height(30.dp)
             .background(if (focused) scheme.keyColor else scheme.barColor)
             .clickable(onClick = onFocus)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Box(
             Modifier
@@ -404,7 +404,7 @@ internal fun TerminalSplitPaneHeader(
         Text(
             title,
             fontFamily = Mono,
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
             color = if (focused) scheme.fgColor else mutedFg,
             maxLines = 1,
@@ -412,36 +412,36 @@ internal fun TerminalSplitPaneHeader(
             modifier = Modifier.weight(1f),
         )
         if (broadcastActive) {
-            Text("广播", fontFamily = Mono, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = TermAmber)
+            Text("广播", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TermAmber)
         }
-        Text("${dims.first}×${dims.second}", fontFamily = Mono, fontSize = 9.5.sp, color = mutedFg)
+        Text("${dims.first}×${dims.second}", fontFamily = Mono, fontSize = 10.sp, color = mutedFg)
         Box(
-            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).clickable(onClick = onToggleAxis),
+            modifier = Modifier.size(28.dp).clip(D.shape(4.dp)).clickable(onClick = onToggleAxis),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 if (isHorizontalSplit) GaliaisIcons.SplitVertical else GaliaisIcons.SplitHorizontal,
                 contentDescription = if (isHorizontalSplit) "切为上下分屏" else "切为左右分屏",
                 tint = mutedFg,
-                modifier = Modifier.size(13.dp),
+                modifier = Modifier.size(14.dp),
             )
         }
         Box(
-            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).clickable(onClick = onToggleZoom),
+            modifier = Modifier.size(28.dp).clip(D.shape(4.dp)).clickable(onClick = onToggleZoom),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 if (isZoomed) GaliaisIcons.Minimize else GaliaisIcons.Maximize,
                 contentDescription = if (isZoomed) "还原分屏" else "放大窗格",
                 tint = if (isZoomed) scheme.accentColor else mutedFg,
-                modifier = Modifier.size(13.dp),
+                modifier = Modifier.size(14.dp),
             )
         }
         Box(
-            modifier = Modifier.size(20.dp).clip(RoundedCornerShape(4.dp)).clickable(onClick = onClosePane),
+            modifier = Modifier.size(28.dp).clip(D.shape(4.dp)).clickable(onClick = onClosePane),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GaliaisIcons.Close, contentDescription = "关闭此窗格", tint = mutedFg, modifier = Modifier.size(11.dp))
+            Icon(GaliaisIcons.Close, contentDescription = "关闭此窗格", tint = mutedFg, modifier = Modifier.size(13.dp))
         }
     }
 }
@@ -533,13 +533,13 @@ internal fun TerminalAppearanceSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("字体大小 ${fontSize}sp", style = MaterialTheme.typography.bodyMedium, color = G.ink, modifier = Modifier.weight(1f))
-                TagPill("A−", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { onFontDelta(-1) })
-                TagPill("A+", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { onFontDelta(1) })
+                CompactActionButton(text = "A−", onClick = { onFontDelta(-1) })
+                CompactActionButton(text = "A+", onClick = { onFontDelta(1) })
             }
 
             SettingsToggleRow(
                 title = "绘制终端线框字符",
-                subtitle = "零重叠几何绘制制表符、圆角、块元素、Powerline 胶囊与斜三角，消除表格断缝",
+                subtitle = "使用几何绘制制表符、块元素与 Powerline 符号，避免对齐断缝",
                 checked = boxDrawingEnabled,
                 onCheckedChange = onToggleBoxDrawing,
             )
@@ -615,7 +615,7 @@ internal fun TerminalHistorySearchSheet(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = G.ink, fontFamily = Mono, fontSize = 12.5.sp),
+                    textStyle = TextStyle(color = G.ink, fontFamily = Mono, fontSize = 12.sp),
                     cursorBrush = SolidColor(scheme.accentColor),
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
@@ -653,7 +653,7 @@ internal fun TerminalHistorySearchSheet(
                                     }
                                 },
                                 fontFamily = Mono,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 color = G.ink,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

@@ -236,25 +236,29 @@ class AgentHubController(val repo: ConversationRepository) {
                 notifyNetworkRecovered()
             }
         }, IntentFilter(Proxy.PROXY_CHANGE_ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
-        repo.scope.launch {
-            runtime.hubEvents.collect { packet ->
-                try { handleHubPacket(packet) }
-                catch (e: Exception) { Log.w("GALIAIS", "处理 Agent Hub 事件失败", e) }
-            }
-        }
-        repo.scope.launch(Dispatchers.IO) {
-            runtime.hubStreamEvents.collect { packet ->
-                try {
-                    val method = packet.optString("method")
-                    val params = packet.optJSONObject("params") ?: JSONObject()
-                    when (method) {
-                        "pty/output" -> terminals.onPacket(method, params)
-                        "tcp/data" -> portForwarder.onRemoteData(params.optString("connId"), params.optString("dataBase64"))
-                    }
-                } catch (e: Exception) {
-                    Log.w("GALIAIS", "处理 Agent Hub 流式数据事件失败", e)
+        if (runtime.claimPrimaryHubControlConsumer()) {
+            repo.scope.launch {
+                runtime.hubEvents.collect { packet ->
+                    try { handleHubPacket(packet) }
+                    catch (e: Exception) { Log.w("GALIAIS", "处理 Agent Hub 事件失败", e) }
                 }
             }
+            repo.scope.launch(Dispatchers.IO) {
+                runtime.hubStreamEvents.collect { packet ->
+                    try {
+                        val method = packet.optString("method")
+                        val params = packet.optJSONObject("params") ?: JSONObject()
+                        when (method) {
+                            "pty/output" -> terminals.onPacket(method, params)
+                            "tcp/data" -> portForwarder.onRemoteData(params.optString("connId"), params.optString("dataBase64"))
+                        }
+                    } catch (e: Exception) {
+                        Log.w("GALIAIS", "处理 Agent Hub 流式数据事件失败", e)
+                    }
+                }
+            }
+        } else {
+            Log.e("GALIAIS", "检测到重复的 AgentHubController 订阅，已拦截主事件通道注册以防止重复委派")
         }
     }
 
@@ -296,6 +300,7 @@ class AgentHubController(val repo: ConversationRepository) {
             val id = s.str("id")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val known = AgentCatalog.find(agentId)
             val label = known?.name ?: s.str("driverName")?.takeIf { it.isNotBlank() } ?: activeDriverNames[agentId] ?: agentId
+            val delegatedHint = s.has("allowDelegation") && !s.optBoolean("allowDelegation", true)
             ConversationSummary(
                 key = ConversationKey(EngineKind(agentId, label), id),
                 title = s.str("title") ?: "新会话",
@@ -303,6 +308,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 cwd = s.str("cwd") ?: DEFAULT_WORKSPACE,
                 updatedAt = normalizeTime(s.optLong("updatedAt", System.currentTimeMillis())),
                 running = s.optBoolean("running"),
+                parentKind = if (delegatedHint) ConversationParentKind.DELEGATION else null,
             )
         }
         return SessionList(sessions, res.optInt("unreadableCount"))
@@ -2286,6 +2292,7 @@ class AgentHubController(val repo: ConversationRepository) {
                     cwd = session.str("cwd") ?: current?.summary?.cwd,
                     updatedAt = System.currentTimeMillis(),
                     parent = key,
+                    parentKind = ConversationParentKind.FORK,
                 ),
                 loaded = false,
                 providerId = current?.providerId,
@@ -2295,6 +2302,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 additionalDirectories = session.arr("additionalDirectories").strings(),
             )
         }
+        repo.persistOptions(newKey)
         return newKey
     }
 
@@ -2579,7 +2587,7 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
         val initialEffort = session.str("effort") ?: hub.configOptionsOf(key).firstOrNull { it.id == "thought_level" }?.currentValue ?: defaultEffort
         repo.update(key) {
             ConversationState(
-                summary = ConversationSummary(key, session.str("title") ?: "新会话", "", normCwd, System.currentTimeMillis(), parent = options.parent),
+                summary = ConversationSummary(key, session.str("title") ?: "新会话", "", normCwd, System.currentTimeMillis(), parent = options.parent, parentKind = options.parentKind),
                 loaded = true,
                 providerId = resolvedProviderId,
                 model = session.str("model") ?: resolvedModel,

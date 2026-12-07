@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -72,7 +71,7 @@ private fun GaliaisTextField(
     placeholder: String,
     modifier: Modifier = Modifier,
 ) {
-    OutlinedTextField(
+    GaliaisTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
@@ -183,10 +182,10 @@ fun EngineUsageSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("当前会话统计", style = MaterialTheme.typography.titleSmall, color = G.ink)
                             r.sessionCostUsd?.let { cost ->
-                                Text("估算会话费用：$${String.format(Locale.ROOT, "%.4f", cost)}", fontFamily = Mono, fontSize = 12.5.sp, color = G.ink)
+                                Text("估算会话费用：$${String.format(Locale.ROOT, "%.4f", cost)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
                             }
                             r.sessionTokens?.let { tok ->
-                                Text("当前/累计 Token：${formatTokenCount(tok)}", fontFamily = Mono, fontSize = 12.5.sp, color = G.ink)
+                                Text("当前/累计 Token：${formatTokenCount(tok)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
                             }
                             if (r.linesAdded > 0 || r.linesRemoved > 0) {
                                 Text("代码变更行数：+${r.linesAdded} / -${r.linesRemoved}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
@@ -204,9 +203,9 @@ fun EngineUsageSheet(
                                 Text("分模型明细", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
                                 r.modelBreakdown.forEach { (m, detail) ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(m, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text(m, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(detail, fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted)
+                                        Text(detail, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                                     }
                                 }
                             }
@@ -233,25 +232,27 @@ fun EngineUsageSheet(
     }
 }
 
+@Composable
 private fun resolveCategoryColor(id: String, kind: String, colorHex: String?): Color {
     colorHex?.trim()?.takeIf { it.startsWith("#") && (it.length == 7 || it.length == 9) }?.let { hex ->
         runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrNull()?.let { return it }
     }
+    val s = G.chartSeries
     return when {
-        kind == "free" -> Color(0xFF94A3B8).copy(alpha = 0.25f)
-        kind == "buffer" -> Color(0xFFF59E0B)
-        kind == "deferred" -> Color(0xFF64748B)
-        id.contains("system_prompt") -> Color(0xFF6366F1)
-        id.contains("system_tools") -> Color(0xFF8B5CF6)
-        id.contains("mcp") -> Color(0xFF0EA5E9)
-        id.contains("memory") -> Color(0xFF10B981)
-        id.contains("skill") -> Color(0xFF14B8A6)
-        id.contains("agent") -> Color(0xFFEC4899)
-        id.contains("uncached") -> Color(0xFF3B82F6)
-        id.contains("cached") -> Color(0xFF10B981)
-        id.contains("reasoning") -> Color(0xFF8B5CF6)
-        id.contains("output") -> Color(0xFFF97316)
-        else -> Color(0xFFD97757)
+        kind == "free" -> G.inkSubtle.copy(alpha = 0.25f)
+        kind == "buffer" -> G.warning
+        kind == "deferred" -> G.inkSubtle
+        id.contains("system_prompt") -> s[0]
+        id.contains("system_tools") -> s[1]
+        id.contains("mcp") -> s[2]
+        id.contains("memory") -> s[3]
+        id.contains("skill") -> s[4]
+        id.contains("agent") -> s[5]
+        id.contains("uncached") -> s[6]
+        id.contains("cached") -> s[3]
+        id.contains("reasoning") -> s[1]
+        id.contains("output") -> s[7]
+        else -> G.claude
     }
 }
 
@@ -315,7 +316,7 @@ fun ContextBreakdownSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("上下文窗口拆解 (/context)", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                    data?.model?.let { Text(it, fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted) }
+                    data?.model?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
                 }
                 SecondaryPillButton("压缩上下文", onClick = { onDismiss(); onCompact() })
             }
@@ -385,7 +386,7 @@ fun ContextBreakdownSheet(
                                         Text(
                                             "${formatTokenCount(row.tokens)} (${String.format(Locale.ROOT, "%.1f%%", frac)})",
                                             fontFamily = Mono,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 12.sp,
                                             color = G.inkMuted,
                                         )
                                     }
@@ -482,7 +483,7 @@ fun DiagnosticsSheet(
                                 TagPill(if (r.ok) "正常" else "需关注", fg = if (r.ok) G.success else G.danger, bg = if (r.ok) G.successTint else G.dangerTint)
                                 Text(r.summary, style = MaterialTheme.typography.titleSmall, color = G.ink)
                             }
-                            r.version?.let { Text("版本：$it", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted) }
+                            r.version?.let { Text("版本：$it", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
                             r.metrics.forEach { (k, v) ->
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(k, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
@@ -527,7 +528,7 @@ fun AddDirectoryDialog(
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("已附加目录 (${currentDirs.size})", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
-                        currentDirs.forEach { d -> Text(d, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink) }
+                        currentDirs.forEach { d -> Text(d, fontFamily = Mono, fontSize = 12.sp, color = G.ink) }
                     }
                 }
             }
@@ -619,7 +620,7 @@ fun QueueAndTasksSheet(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("原生消息队列 (${queued.size})", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
                             if (queued.isNotEmpty() && !running) {
-                                TagPill("立即执行队首", fg = G.onAccent, bg = G.accent, onClick = {
+                                CompactActionButton(text = "立即执行队首", primary = true, onClick = {
                                     scope.launch {
                                         runCatching { app.conversations.codex.startQueuedNow(key, queued.first().id) }
                                             .onFailure { app.conversations.notify("启动队列失败：${it.message}") }
@@ -639,7 +640,7 @@ fun QueueAndTasksSheet(
                                     }
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         if (idx > 0) {
-                                            TagPill("上移", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = {
+                                            CompactActionButton(text = "上移", onClick = {
                                                 val ids = queued.map { it.id }.toMutableList()
                                                 ids[idx] = ids[idx - 1].also { ids[idx - 1] = ids[idx] }
                                                 scope.launch {
@@ -649,7 +650,7 @@ fun QueueAndTasksSheet(
                                             })
                                         }
                                         if (idx < queued.lastIndex) {
-                                            TagPill("下移", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = {
+                                            CompactActionButton(text = "下移", onClick = {
                                                 val ids = queued.map { it.id }.toMutableList()
                                                 ids[idx] = ids[idx + 1].also { ids[idx + 1] = ids[idx] }
                                                 scope.launch {
@@ -658,11 +659,11 @@ fun QueueAndTasksSheet(
                                                 }
                                             })
                                         }
-                                        if (item.editable) TagPill("编辑", fg = G.accent, bg = G.accentContainer, onClick = {
+                                        if (item.editable) CompactActionButton(text = "编辑", tonal = true, onClick = {
                                             editingQueued = item
                                             editingQueuedText = item.text
                                         })
-                                        TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                        CompactActionButton(text = "移除", danger = true, onClick = {
                                             scope.launch {
                                                 runCatching { app.conversations.codex.deleteQueuedMessage(key, item.id) }
                                                     .onFailure { app.conversations.notify("移除失败：${it.message}") }
@@ -717,7 +718,7 @@ fun QueueAndTasksSheet(
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("后台终端进程 (${bgTasks.size})", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
                             if (bgTasks.isNotEmpty()) {
-                                TagPill("清理已退出", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = {
+                                CompactActionButton(text = "清理已退出", onClick = {
                                     scope.launch {
                                         runCatching { app.conversations.codex.cleanBackgroundTerminals(key) }
                                         refreshAll()
@@ -734,7 +735,7 @@ fun QueueAndTasksSheet(
                                         Text(task.label, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text("${task.status} · ${task.cwd ?: ""}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    TagPill("终止", fg = G.danger, bg = G.dangerTint, onClick = {
+                                    CompactActionButton(text = "终止", danger = true, onClick = {
                                         scope.launch {
                                             runCatching { app.conversations.codex.terminateBackgroundTerminal(key, task.id) }
                                             refreshAll()
@@ -786,7 +787,7 @@ fun QueueAndTasksSheet(
                                         )
                                     }
                                     if (active) {
-                                        TagPill("停止", fg = G.danger, bg = G.dangerTint, onClick = {
+                                        CompactActionButton(text = "停止", danger = true, onClick = {
                                             scope.launch {
                                                 runCatching { app.conversations.claude.stopTask(key, task.id) }
                                                     .onSuccess { app.conversations.notify("已请求停止后台任务 ${task.id}") }
@@ -901,9 +902,9 @@ fun MemoryAndGoalSheet(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )
-                                m.mode?.let { Text("当前线程记忆模式：$it", fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted) }
+                                m.mode?.let { Text("当前线程记忆模式：$it", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
                                 if (m.content.isNotBlank()) {
-                                    Text(m.content.take(2500), fontFamily = Mono, fontSize = 11.5.sp, color = G.ink)
+                                    Text(m.content.take(2500), fontFamily = Mono, fontSize = 12.sp, color = G.ink)
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     SecondaryPillButton("启用记忆", onClick = {
@@ -1031,7 +1032,7 @@ fun SubagentsInspectorSheet(
                             border = BorderStroke(1.dp, G.border),
                         ) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(aid, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, modifier = Modifier.weight(1f))
+                                Text(aid, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(1f))
                                 TagPill("查看详情", fg = G.accent, bg = G.accentContainer)
                             }
                         }

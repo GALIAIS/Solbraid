@@ -63,9 +63,9 @@ private val navBarOptions = listOf(
 )
 
 private val cardOptions = listOf(
-    "glass_hairline" to "顶部微光边",
-    "hardware_tactile" to "工业硬影切角",
-    "elevated" to "柔影浮卡",
+    "glass_hairline" to "纯净细边",
+    "hardware_tactile" to "硬朗线框",
+    "elevated" to "高对比表面",
     "grouped_expressive" to "M3 拼接分组",
     "outlined" to "极细描边",
     "filled" to "柔和填充",
@@ -86,10 +86,10 @@ private val buttonOptions = listOf(
 )
 
 private val approvalOptions = listOf(
-    "top_glow" to "顶部微光灯带",
+    "top_glow" to "顶部细线",
     "badge_ring" to "图标徽章细框",
-    "accent_rail" to "内嵌胶囊光柱",
-    "soft_halo" to "柔色光晕浮卡",
+    "accent_rail" to "左侧强调条",
+    "soft_halo" to "柔和着色卡片",
     "hazard_header" to "分舱警戒顶栏",
     "tonal_banner" to "M3 柔和容器",
 )
@@ -102,6 +102,7 @@ private val listLayoutOptions = listOf(
 
 private val typoOptions = listOf(
     "editorial" to "编辑精装",
+    "serif_editorial" to "出版衬线",
     "mono_tech" to "极客等宽",
     "rounded" to "现代圆润",
 )
@@ -136,14 +137,17 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
         scrollable = false,
         contentPadding = PaddingValues(0.dp),
         actions = {
-            TextButton(onClick = {
-                set { ThemePresetCatalog.randomHarmoniousMix(it) }
-            }) {
-                Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("混搭", color = G.accent, fontWeight = FontWeight.SemiBold)
-            }
-            TextButton(onClick = { confirmReset = true }) { Text("重置", color = G.inkMuted, fontWeight = FontWeight.Medium) }
+            CompactActionButton(
+                text = "混搭",
+                icon = GaliaisIcons.Sparkles,
+                ghost = true,
+                onClick = { set { ThemePresetCatalog.randomHarmoniousMix(it) } },
+            )
+            CompactActionButton(
+                text = "重置",
+                ghost = true,
+                onClick = { confirmReset = true },
+            )
         },
     ) {
         val nextMode = when (t.mode) {
@@ -178,19 +182,9 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            TagPill(
-                text = modePillLabel,
-                fg = G.ink,
-                bg = G.surfaceSubtle,
-                onClick = { set { it.copy(mode = nextMode) } },
-            )
-            TagPill(
-                text = if (showPreview) "收起" else "预览",
-                fg = G.inkMuted,
-                bg = G.surfaceSubtle,
-                onClick = { showPreview = !showPreview },
-            )
-            TagPill("收藏", fg = G.accent, bg = G.accentContainer, onClick = { savingCustom = true })
+            CompactActionButton(text = modePillLabel, onClick = { set { it.copy(mode = nextMode) } })
+            CompactActionButton(text = if (showPreview) "收起" else "预览", onClick = { showPreview = !showPreview })
+            CompactActionButton(text = "收藏", tonal = true, onClick = { savingCustom = true })
         }
         AnimatedExpandable(expanded = showPreview) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -304,7 +298,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             CrispCard {
                                 AxisChipBlock("底部导航", "5 种底栏形态", navBarOptions, D.navBarStyle) { v -> set { it.copy(navBarStyle = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("卡片材质", "边框、阴影与填充", cardOptions, D.cardStyle) { v -> set { it.copy(cardStyle = v) } }
+                                AxisChipBlock("卡片材质", "边框与表面层次", cardOptions, D.cardStyle) { v -> set { it.copy(cardStyle = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
                                 AxisChipBlock("画布纹理", "点阵、纸感与光晕", textureOptions, t.canvasTexture) { v -> set { it.copy(canvasTexture = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
@@ -314,7 +308,7 @@ fun ThemeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                 Hairline(Modifier.padding(vertical = 13.dp))
                                 AxisChipBlock("会话列表", "卡片、树形或拼接", listLayoutOptions, t.listLayout) { v -> set { it.copy(listLayout = v) } }
                                 Hairline(Modifier.padding(vertical = 13.dp))
-                                AxisChipBlock("字体风格", "标题与标签字形", typoOptions, t.typographyStyle) { v -> set { it.copy(typographyStyle = v) } }
+                                AxisChipBlock("字体风格", "标题、正文与标签字形", typoOptions, t.typographyStyle) { v -> set { it.copy(typographyStyle = v) } }
                             }
                             SectionLabel("圆角与密度")
                             CrispCard {
@@ -535,20 +529,24 @@ private fun GaliaisColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeConf
                 if (!G.dark) {
                     TagPill("当前生效", fg = G.accent, bg = G.accentContainer)
                 } else {
-                    TagPill("切至浅色", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { set { it.copy(mode = "light") } })
+                    CompactActionButton(text = "切至浅色", onClick = { set { it.copy(mode = "light") } })
                 }
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToneOptionCard("暖宣纸", Color(0xFFF8F6F1), Color.White, Color(0xFFE3DFD6), t.paper == "warm", { set { it.copy(paper = "warm") } }, Modifier.weight(1f))
-                    ToneOptionCard("极简白", Color(0xFFF7F8FA), Color.White, Color(0xFFE2E5EC), t.paper == "neutral", { set { it.copy(paper = "neutral") } }, Modifier.weight(1f))
-                    ToneOptionCard("冷雾蓝", Color(0xFFF2F6FC), Color.White, Color(0xFFD8E2F0), t.paper == "cool", { set { it.copy(paper = "cool") } }, Modifier.weight(1f))
+                    ToneOptionCard("羊皮纸", Color(0xFFFAF9F5), Color.White, Color(0xFFE5DED1), t.paper == "parchment", { set { it.copy(paper = "parchment") } }, Modifier.weight(1f))
+                    ToneOptionCard("极简白", Color(0xFFF7F8FA), Color.White, Color(0xFFE5E5E5), t.paper == "neutral", { set { it.copy(paper = "neutral") } }, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToneOptionCard("冷雾蓝", Color(0xFFF2F6FC), Color.White, Color(0xFFD8E2F0), t.paper == "cool", { set { it.copy(paper = "cool") } }, Modifier.weight(1f))
                     ToneOptionCard("硬件灰沙", Color(0xFFEAE8E0), Color(0xFFF7F6F0), Color(0xFFC5C2B6), t.paper == "sand", { set { it.copy(paper = "sand") } }, Modifier.weight(1f))
                     ToneOptionCard("M3 浅薰", Color(0xFFFEF7FF), Color(0xFFF4EEF8), Color(0xFFD9CEE8), t.paper == "lavender", { set { it.copy(paper = "lavender") } }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToneOptionCard("薄荷霜", Color(0xFFF2F8F5), Color.White, Color(0xFFD0E4DC), t.paper == "mint", { set { it.copy(paper = "mint") } }, Modifier.weight(1f))
+                    Spacer(Modifier.weight(2f))
                 }
             }
         }
@@ -560,20 +558,25 @@ private fun GaliaisColorSection(t: ThemeConfig, set: ((ThemeConfig) -> ThemeConf
                 if (G.dark) {
                     TagPill("当前生效", fg = G.accent, bg = G.accentContainer)
                 } else {
-                    TagPill("切至深色", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { set { it.copy(mode = "dark") } })
+                    CompactActionButton(text = "切至深色", onClick = { set { it.copy(mode = "dark") } })
                 }
             },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToneOptionCard("石墨灰", Color(0xFF212121), Color(0xFF303030), Color(0xFF3E3E3E), t.darkTone == "graphite", { set { it.copy(darkTone = "graphite") } }, Modifier.weight(1f))
+                    ToneOptionCard("暖炭黑", Color(0xFF1B1A19), Color(0xFF242321), Color(0xFF353431), t.darkTone == "charcoal", { set { it.copy(darkTone = "charcoal") } }, Modifier.weight(1f))
                     ToneOptionCard("曜石黑", Color(0xFF0B0C10), Color(0xFF14161D), Color(0xFF292D3B), t.darkTone == "obsidian", { set { it.copy(darkTone = "obsidian") } }, Modifier.weight(1f))
-                    ToneOptionCard("柔炭灰", Color(0xFF181A20), Color(0xFF22252E), Color(0xFF393E4D), t.darkTone == "dim", { set { it.copy(darkTone = "dim") } }, Modifier.weight(1f))
-                    ToneOptionCard("纯黑", Color.Black, Color(0xFF0B0B0E), Color(0xFF24242D), t.darkTone == "amoled", { set { it.copy(darkTone = "amoled") } }, Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ToneOptionCard("柔炭灰", Color(0xFF181A20), Color(0xFF22252E), Color(0xFF393E4D), t.darkTone == "dim", { set { it.copy(darkTone = "dim") } }, Modifier.weight(1f))
+                    ToneOptionCard("纯黑", Color.Black, Color(0xFF0B0B0E), Color(0xFF24242D), t.darkTone == "amoled", { set { it.copy(darkTone = "amoled") } }, Modifier.weight(1f))
                     ToneOptionCard("深海蓝", Color(0xFF0B1120), Color(0xFF131C31), Color(0xFF273759), t.darkTone == "midnight", { set { it.copy(darkTone = "midnight") } }, Modifier.weight(1f))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ToneOptionCard("墨绿松", Color(0xFF0B120F), Color(0xFF121C18), Color(0xFF263A33), t.darkTone == "forest", { set { it.copy(darkTone = "forest") } }, Modifier.weight(1f))
                     ToneOptionCard("暖咖炭", Color(0xFF141210), Color(0xFF1E1B18), Color(0xFF3B342E), t.darkTone == "espresso", { set { it.copy(darkTone = "espresso") } }, Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }

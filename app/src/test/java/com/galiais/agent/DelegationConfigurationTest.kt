@@ -221,4 +221,95 @@ class DelegationConfigurationTest {
         assertTrue(shouldShowDelegationNavigationBar(parent = null, activeRunsCount = 1))
         assertTrue(shouldShowDelegationNavigationBar(parent = key, activeRunsCount = 2))
     }
+
+    @Test fun nonReentrantLazyRejectsCyclicReentryAndRunsOnceAcrossThreads() {
+        var cyclicCount = 0
+        lateinit var a: Lazy<String>
+        lateinit var b: Lazy<String>
+        a = nonReentrantLazy("conversations") {
+            cyclicCount++
+            "a:${b.value}"
+        }
+        b = nonReentrantLazy("dynamicIsland") {
+            "b:${a.value}"
+        }
+        val err = assertThrows(IllegalStateException::class.java) { a.value }
+        assertTrue(err.message.orEmpty().contains("循环依赖重入初始化"))
+        assertEquals(1, cyclicCount)
+
+        // 并发多线程首次读取也仅执行一次构造且返回同一引用
+        val initCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val shared = nonReentrantLazy("shared") {
+            Thread.sleep(20)
+            "instance-${initCalls.incrementAndGet()}"
+        }
+        val results = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val threads = (1..12).map {
+            Thread { results += shared.value }.apply { start() }
+        }
+        threads.forEach { it.join() }
+        assertEquals(1, initCalls.get())
+        assertEquals(12, results.size)
+        assertTrue(results.all { it == "instance-1" })
+    }
+
+    @Test fun parentKindDistinguishesDelegationFromForkAndRoundTrips() {
+        val crossChild = parent.copy(
+            summary = parent.summary.copy(
+                key = ConversationKey(EngineKind.CODEX, "child-codex"),
+                title = "代码深度审查",
+                parent = ConversationKey(EngineKind.of("antigravity"), "parent-agy"),
+                parentKind = ConversationParentKind.DELEGATION,
+            ),
+        )
+        val restored = ConversationOptions.fromJson(JSONObject(ConversationOptions.from(crossChild).toJson().toString()))
+        assertEquals(ConversationParentKind.DELEGATION, restored.parentKind)
+        val applied = restored.applyTo(crossChild.copy(summary = crossChild.summary.copy(parent = null, parentKind = null)))
+        assertEquals(ConversationParentKind.DELEGATION, applied.summary.parentKind)
+        assertEquals(ConversationParentKind.DELEGATION, applied.summary.resolvedParentKind())
+
+        // 兼容旧版未落盘 parentKind 的跨引擎委派会话：仍识别为子代理而非分支
+        val legacyCross = ConversationSummary(
+            key = ConversationKey(EngineKind.CODEX, "legacy-child"),
+            title = "Solbraid 未提交改动深度审查",
+            preview = "",
+            cwd = cwd,
+            updatedAt = 1L,
+            parent = ConversationKey(EngineKind.of("antigravity"), "parent-agy"),
+            parentKind = null,
+        )
+        assertEquals(ConversationParentKind.DELEGATION, legacyCross.resolvedParentKind())
+
+        // 同引擎显式标记 FORK 识别为分支，显式标记 DELEGATION（如 allowDelegation=false 反推）识别为子代理
+        val sameEngineFork = ConversationSummary(
+            key = ConversationKey(EngineKind.CODEX, "fork-1"),
+            title = "原会话（分支）",
+            preview = "",
+            cwd = cwd,
+            updatedAt = 1L,
+            parent = ConversationKey(EngineKind.CODEX, "root-1"),
+            parentKind = ConversationParentKind.FORK,
+        )
+        assertEquals(ConversationParentKind.FORK, sameEngineFork.resolvedParentKind())
+
+        val sameEngineSubagent = ConversationSummary(
+            key = ConversationKey(EngineKind.of("antigravity"), "sub-1"),
+            title = "Colab G4 GPU Deployment",
+            preview = "",
+            cwd = cwd,
+            updatedAt = 1L,
+            parent = ConversationKey(EngineKind.of("antigravity"), "root-agy"),
+            parentKind = ConversationParentKind.DELEGATION,
+        )
+        assertEquals(ConversationParentKind.DELEGATION, sameEngineSubagent.resolvedParentKind())
+
+        // 无父会话时即使存在 parentKind 提示也不应显示任何父子标签
+        val topLevel = sameEngineSubagent.copy(parent = null)
+        assertNull(topLevel.resolvedParentKind())
+
+        // 非法 parentKind 在反序列化时必须被拒绝
+        assertThrows(IllegalArgumentException::class.java) {
+            ConversationOptions.fromJson(JSONObject().put("version", 2).put("parentKind", "unknown"))
+        }
+    }
 }

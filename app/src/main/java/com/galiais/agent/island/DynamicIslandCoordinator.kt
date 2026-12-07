@@ -1,0 +1,526 @@
+package com.galiais.agent.island
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import com.galiais.agent.engine.AppSettings
+import com.galiais.agent.engine.ConversationKey
+import com.galiais.agent.engine.ConversationRepository
+import com.galiais.agent.engine.ConversationState
+import com.galiais.agent.engine.PendingRequest
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+
+/**
+ * Solbraid 灵动岛统一协调器：
+ * - 订阅会话运行态、待审批/提问队列、设置变更与前后台切换；
+ * - 智能节流系统通知频率（状态切换零延迟，流式内容 ~750ms 合并防系统限流）；
+ * - 按设备能力自动路由 Android 16 Live Updates / 小米超级岛 / Flyme 实况胶囊 / 悬浮灵动岛。
+ */
+class DynamicIslandCoordinator(
+    private val app: Application,
+    private val settings: AppSettings,
+    private val conversations: ConversationRepository,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val capabilitiesFlow = MutableStateFlow(DynamicIslandRomSupport.probe(app))
+    val capabilities: StateFlow<DynamicIslandCapabilities> = capabilitiesFlow.asStateFlow()
+
+    private val stateFlow = MutableStateFlow(DynamicIslandState())
+    val state: StateFlow<DynamicIslandState> = stateFlow.asStateFlow()
+
+    private val foregroundFlow = MutableStateFlow(false)
+    val isAppForeground: StateFlow<Boolean> = foregroundFlow.asStateFlow()
+    private val previewFlow = MutableStateFlow<DynamicIslandState?>(null)
+    private val completionFlow = MutableStateFlow<IslandCompletionBanner?>(null)
+    private val activeConvFlow = MutableStateFlow<ConversationKey?>(null)
+
+    private var startedActivityCount = 0
+    private val previouslyRunning = LinkedHashMap<ConversationKey, Long>()
+    private val sessionObservedKeys = LinkedHashSet<ConversationKey>()
+    private var suppressedOverlayTurnTag: String? = null
+
+    private var previewTimeoutJob: Job? = null
+    private var completionTimeoutJob: Job? = null
+    private var throttledNotifyJob: Job? = null
+    private var throttledBubbleJob: Job? = null
+    private var throttledOverlayJob: Job? = null
+    private var lastNotifiedAtMs: Long = 0L
+    private var lastNotifiedSignature: String? = null
+    private var lastNotifiedPhase: IslandPhase = IslandPhase.IDLE
+    private var lastUrgentAlertKey: String? = null
+    private var nativeNotifActive: Boolean = false
+    private var bubbleActive: Boolean = false
+    private var lastBubbleSignature: String? = null
+    private var lastBubbleAtMs: Long = 0L
+    private var overlayShown: Boolean = false
+    private var lastOverlaySignature: String? = null
+    private var lastOverlayAtMs: Long = 0L
+    private var lastCueRequestKey: String? = null
+    private val cuePlayer = ApprovalCuePlayer(app)
+
+    private val overlay = DynamicIslandOverlayController(
+        app = app,
+        onOpenConversation = { st -> openConversationFromIsland(st) },
+        onApprove = { act -> conversations.resolveFromNotification(act.engineId, act.requestId, allow = true) },
+        onDeny = { act -> conversations.resolveFromNotification(act.engineId, act.requestId, allow = false) },
+        onInterrupt = { st ->
+            st.conversationKey?.let { key -> conversations.interrupt(key) }
+        },
+        onDismiss = { dismissCurrentIsland() },
+    )
+
+    init {
+        registerActivityLifecycle()
+        observeStateSources()
+        conversations.attachDynamicIslandHooks(
+            handlesApprovalNotifications = ::handlesApprovalNotifications,
+            onActiveConversationChanged = ::setActiveConversation,
+        )
+    }
+
+    /** 当灵动岛开启且接管审批/提问提醒时，由本协调器统一发出（避免与旧审批通知重复弹窗）。 */
+    fun handlesApprovalNotifications(): Boolean {
+        val cfg = settings.state.value.dynamicIsland
+        val caps = capabilitiesFlow.value
+        return cfg.enabled && cfg.showApprovalsAndQuestions && (caps.notificationsEnabled || caps.canDrawOverlays)
+    }
+
+    fun setActiveConversation(key: ConversationKey?) {
+        activeConvFlow.value = key
+        if (key != null) sessionObservedKeys.add(key)
+    }
+
+    fun refreshCapabilities() {
+        capabilitiesFlow.value = DynamicIslandRomSupport.probe(app)
+        renderCurrent(forceImmediateNotification = true)
+    }
+
+    fun startPreview(approvalPreview: Boolean) {
+        previewTimeoutJob?.cancel()
+        val now = System.currentTimeMillis()
+        val previewState = if (approvalPreview) {
+            DynamicIslandState(
+                phase = IslandPhase.APPROVAL,
+                engineLabel = "Codex",
+                conversationTitle = "灵动岛审批预览",
+                chipText = "待审批",
+                title = "Codex · 执行命令（预览）",
+                subtitle = "./gradlew :app:testDebugUnitTest",
+                startedAtMs = now,
+                pendingRequestCount = 1,
+                updatedAtMs = now,
+                isPreview = true,
+            )
+        } else {
+            DynamicIslandState(
+                phase = IslandPhase.TOOL_RUNNING,
+                engineLabel = "Claude Code",
+                conversationTitle = "灵动岛实况预览",
+                chipText = "3/5步",
+                title = "Claude Code · 正在重构灵动岛适配",
+                subtitle = "[3/5 步] 正在运行单元测试与构建校验…",
+                startedAtMs = now - 18_000L,
+                progressPercent = 60,
+                stepSummary = "3/5 步",
+                activeTaskCount = 1,
+                updatedAtMs = now,
+                isPreview = true,
+            )
+        }
+        suppressedOverlayTurnTag = null
+        previewFlow.value = previewState
+        previewTimeoutJob = scope.launch {
+            delay(10_000L)
+            if (previewFlow.value == previewState) {
+                previewFlow.value = null
+            }
+        }
+    }
+
+    fun stopPreview() {
+        previewTimeoutJob?.cancel()
+        previewTimeoutJob = null
+        previewFlow.value = null
+    }
+
+    fun launchBubblePreview(): Boolean =
+        AgentBubbleManager.launchPreviewBubble(app, activeConvFlow.value)
+
+    fun canDisplayBubbles(): Boolean = AgentBubbleManager.canPostBubbles(app)
+
+    fun dismissCurrentIsland() {
+        val cur = stateFlow.value
+        if (cur.isPreview) {
+            stopPreview()
+            return
+        }
+        if (!cur.isOngoing) {
+            completionTimeoutJob?.cancel()
+            completionFlow.value = null
+            if (nativeNotifActive) {
+                DynamicIslandNotificationAdapter.cancel(app)
+                nativeNotifActive = false
+            }
+            if (overlayShown) {
+                overlay.hide()
+                overlayShown = false
+                lastOverlaySignature = null
+            }
+            return
+        }
+        suppressedOverlayTurnTag = "${cur.conversationKey?.route}:${cur.startedAtMs}"
+        if (overlayShown) {
+            overlay.hide()
+            overlayShown = false
+            lastOverlaySignature = null
+        }
+    }
+
+    private fun openConversationFromIsland(st: DynamicIslandState) {
+        if (st.isPreview) {
+            stopPreview()
+            return
+        }
+        st.conversationKey?.let { key -> conversations.requestOpenConversation(key) }
+        runCatching {
+            app.startActivity(DynamicIslandNotificationAdapter.buildOpenConversationIntent(app, st))
+        }
+    }
+
+    private fun registerActivityLifecycle() {
+        app.registerActivityLifecycleCallbacks(
+            object : Application.ActivityLifecycleCallbacks {
+                override fun onActivityStarted(activity: Activity) {
+                    startedActivityCount++
+                    foregroundFlow.value = startedActivityCount > 0
+                }
+
+                override fun onActivityResumed(activity: Activity) {
+                    capabilitiesFlow.value = DynamicIslandRomSupport.probe(app)
+                }
+
+                override fun onActivityStopped(activity: Activity) {
+                    startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+                    foregroundFlow.value = startedActivityCount > 0
+                }
+
+                override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+                override fun onActivityPaused(activity: Activity) = Unit
+                override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+                override fun onActivityDestroyed(activity: Activity) = Unit
+            },
+        )
+    }
+
+    private fun observeStateSources() {
+        scope.launch {
+            conversations.conversations.collect { convMap ->
+                trackRunningTransitions(convMap)
+            }
+        }
+        scope.launch {
+            conversations.requests.collect { reqs ->
+                val head = reqs.firstOrNull()
+                if (head == null) {
+                    lastCueRequestKey = null
+                } else {
+                    val cueKey = "${head.conversation?.route ?: head.engine.id}:${head.requestId}"
+                    if (cueKey != lastCueRequestKey) {
+                        lastCueRequestKey = cueKey
+                        if (settings.state.value.approvalSoundEnabled) {
+                            val kind = if (head is PendingRequest.UserInput || head is PendingRequest.Elicitation) {
+                                ApprovalCuePlayer.CueKind.QUESTION
+                            } else {
+                                ApprovalCuePlayer.CueKind.APPROVAL
+                            }
+                            cuePlayer.play(kind)
+                        }
+                    }
+                }
+            }
+        }
+        scope.launch {
+            combine(
+                conversations.conversations,
+                conversations.requests,
+                settings.state,
+                capabilitiesFlow,
+                foregroundFlow,
+                previewFlow,
+                completionFlow,
+                activeConvFlow,
+            ) { values ->
+                @Suppress("UNCHECKED_CAST")
+                val convs = values[0] as Map<ConversationKey, ConversationState>
+                @Suppress("UNCHECKED_CAST")
+                val reqs = values[1] as List<PendingRequest>
+                val stSettings = values[2] as com.galiais.agent.engine.SettingsState
+                val caps = values[3] as DynamicIslandCapabilities
+                val fg = values[4] as Boolean
+                val preview = values[5] as DynamicIslandState?
+                val completion = values[6] as IslandCompletionBanner?
+                val activeKey = values[7] as ConversationKey?
+                SnapshotInputs(convs, reqs, stSettings.dynamicIsland, caps, fg, preview, completion, activeKey)
+            }.collect { input ->
+                val nextState = input.preview ?: DynamicIslandStateProjector.project(
+                    conversations = input.conversations,
+                    requests = input.requests,
+                    config = input.config,
+                    activeConversationKey = input.activeKey,
+                    sessionObservedKeys = sessionObservedKeys.toSet(),
+                    completionBanner = input.completion,
+                )
+                stateFlow.value = nextState
+                applyDelivery(nextState, input.config, input.capabilities, input.inForeground, forceImmediate = false)
+            }
+        }
+    }
+
+    private fun trackRunningTransitions(convMap: Map<ConversationKey, ConversationState>) {
+        val now = System.currentTimeMillis()
+        val currentlyRunning = convMap.values.filter { it.running }
+        for (c in currentlyRunning) {
+            sessionObservedKeys.add(c.summary.key)
+            if (c.summary.key !in previouslyRunning) {
+                previouslyRunning[c.summary.key] = c.turnStartedAt ?: now
+                // 新任务开始时清掉上一轮完成横幅
+                if (completionFlow.value != null) {
+                    completionTimeoutJob?.cancel()
+                    completionFlow.value = null
+                }
+            }
+        }
+        val finishedKeys = previouslyRunning.keys.filter { k -> convMap[k]?.running != true }
+        if (finishedKeys.isNotEmpty()) {
+            var latestFinished: IslandCompletionBanner? = null
+            for (k in finishedKeys) {
+                val startedAt = previouslyRunning.remove(k) ?: now
+                val conv = convMap[k] ?: continue
+                val (failed, summary) = DynamicIslandStateProjector.buildCompletionSummary(conv)
+                val ttlMs = if (failed) 6500L else 5500L
+                latestFinished = IslandCompletionBanner(
+                    conversationKey = k,
+                    engineLabel = conv.summary.key.engine.label,
+                    conversationTitle = conv.summary.title.ifBlank { "会话" },
+                    failed = failed,
+                    summary = summary,
+                    elapsedMs = (now - startedAt).coerceAtLeast(0L),
+                    expiresAtMs = now + ttlMs,
+                )
+            }
+            if (latestFinished != null && currentlyRunning.isEmpty() && settings.state.value.dynamicIsland.showCompletionToast) {
+                completionTimeoutJob?.cancel()
+                completionFlow.value = latestFinished
+                val delayMs = (latestFinished.expiresAtMs - System.currentTimeMillis()).coerceAtLeast(1000L)
+                completionTimeoutJob = scope.launch {
+                    delay(delayMs)
+                    if (completionFlow.value == latestFinished) {
+                        completionFlow.value = null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderCurrent(forceImmediateNotification: Boolean) {
+        val cfg = settings.state.value.dynamicIsland
+        val caps = capabilitiesFlow.value
+        val cur = stateFlow.value
+        applyDelivery(cur, cfg, caps, foregroundFlow.value, forceImmediate = forceImmediateNotification)
+    }
+
+    private fun buildDeliverySignature(state: DynamicIslandState): String =
+        "${state.phase}|${state.chipText}|${state.title}|${state.subtitle}|${state.progressPercent}|${state.pendingRequestCount}|${state.approvalAction?.requestId}"
+
+    private fun cancelNativeNotificationIfShown() {
+        throttledNotifyJob?.cancel()
+        throttledNotifyJob = null
+        if (nativeNotifActive) {
+            DynamicIslandNotificationAdapter.cancel(app)
+            nativeNotifActive = false
+        }
+        lastNotifiedSignature = null
+        lastNotifiedPhase = IslandPhase.IDLE
+    }
+
+    private fun cancelBubbleIfShown() {
+        throttledBubbleJob?.cancel()
+        throttledBubbleJob = null
+        if (bubbleActive) {
+            AgentBubbleManager.cancel(app)
+            bubbleActive = false
+        }
+        lastBubbleSignature = null
+    }
+
+    private fun hideOverlayIfShown() {
+        throttledOverlayJob?.cancel()
+        throttledOverlayJob = null
+        if (overlayShown) {
+            overlay.hide()
+            overlayShown = false
+        }
+        lastOverlaySignature = null
+    }
+
+    private fun applyDelivery(
+        state: DynamicIslandState,
+        config: DynamicIslandConfig,
+        caps: DynamicIslandCapabilities,
+        appInForeground: Boolean,
+        forceImmediate: Boolean,
+    ) {
+        if (!config.enabled || !state.isActive) {
+            lastUrgentAlertKey = null
+            suppressedOverlayTurnTag = null
+            cancelNativeNotificationIfShown()
+            if (!config.bubblesEnabled || !state.isActive) {
+                cancelBubbleIfShown()
+            }
+            hideOverlayIfShown()
+            return
+        }
+
+        val sig = buildDeliverySignature(state)
+        val urgentKey = if (state.isUrgent) "${state.phase}:${state.approvalAction?.requestId ?: state.title}:${state.pendingRequestCount}" else null
+        val alertNow = urgentKey != null && urgentKey != lastUrgentAlertKey
+        val phaseChanged = state.phase != lastNotifiedPhase
+        val now = System.currentTimeMillis()
+
+        // 0. Android 11+ 系统悬浮气泡：先校验已显示状态与内容签名，再 750ms 节流，禁用态零 Binder cancel 抖动
+        val shouldShowBubble = config.bubblesEnabled && !appInForeground && (state.isOngoing || state.isUrgent)
+        if (shouldShowBubble) {
+            val bubbleSig = "$sig|${state.conversationKey?.route}|${state.conversationTitle}"
+            if (forceImmediate || !bubbleActive || alertNow || bubbleSig != lastBubbleSignature) {
+                val elapsed = now - lastBubbleAtMs
+                val immediateBubble = forceImmediate || !bubbleActive || phaseChanged || alertNow || state.isPreview || elapsed >= 750L
+                if (immediateBubble) {
+                    throttledBubbleJob?.cancel()
+                    throttledBubbleJob = null
+                    if (AgentBubbleManager.postOrUpdate(app, state, autoExpand = false)) {
+                        bubbleActive = true
+                        lastBubbleSignature = bubbleSig
+                        lastBubbleAtMs = now
+                    }
+                } else {
+                    throttledBubbleJob?.cancel()
+                    val waitMs = (750L - elapsed).coerceIn(80L, 750L)
+                    throttledBubbleJob = scope.launch {
+                        delay(waitMs)
+                        val latest = stateFlow.value
+                        val latestCfg = settings.state.value.dynamicIsland
+                        if (latest.isActive && latestCfg.enabled && latestCfg.bubblesEnabled && !foregroundFlow.value && (latest.isOngoing || latest.isUrgent)) {
+                            val latestSig = "${buildDeliverySignature(latest)}|${latest.conversationKey?.route}|${latest.conversationTitle}"
+                            if (AgentBubbleManager.postOrUpdate(app, latest, autoExpand = false)) {
+                                bubbleActive = true
+                                lastBubbleSignature = latestSig
+                                lastBubbleAtMs = System.currentTimeMillis()
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            cancelBubbleIfShown()
+        }
+
+        // 1. 悬浮灵动岛：同样先签名去重 + 750ms 节流，避免每个流式事件在主线程重绑视图与重建背景 Drawable
+        val turnTag = "${state.conversationKey?.route}:${state.startedAtMs}"
+        val suppressed = !state.isUrgent && !state.isPreview && suppressedOverlayTurnTag == turnTag
+        val shouldShowOverlay = !suppressed && caps.shouldShowOverlay(config, appInForeground, state.isPreview)
+        if (shouldShowOverlay) {
+            val overlaySig = "$sig|${config.overlayOffsetYDp}|${state.stepSummary}|${state.activeTaskCount}"
+            if (forceImmediate || !overlayShown || alertNow || overlaySig != lastOverlaySignature) {
+                val elapsed = now - lastOverlayAtMs
+                val immediateOverlay = forceImmediate || !overlayShown || phaseChanged || alertNow || state.isPreview || elapsed >= 750L
+                if (immediateOverlay) {
+                    throttledOverlayJob?.cancel()
+                    throttledOverlayJob = null
+                    overlay.update(state, config.overlayOffsetYDp)
+                    overlayShown = true
+                    lastOverlaySignature = overlaySig
+                    lastOverlayAtMs = now
+                } else {
+                    throttledOverlayJob?.cancel()
+                    val waitMs = (750L - elapsed).coerceIn(80L, 750L)
+                    throttledOverlayJob = scope.launch {
+                        delay(waitMs)
+                        val latest = stateFlow.value
+                        val latestCfg = settings.state.value.dynamicIsland
+                        val latestCaps = capabilitiesFlow.value
+                        val latestTurnTag = "${latest.conversationKey?.route}:${latest.startedAtMs}"
+                        val latestSuppressed = !latest.isUrgent && !latest.isPreview && suppressedOverlayTurnTag == latestTurnTag
+                        if (latest.isActive && latestCfg.enabled && !latestSuppressed && latestCaps.shouldShowOverlay(latestCfg, foregroundFlow.value, latest.isPreview)) {
+                            overlay.update(latest, latestCfg.overlayOffsetYDp)
+                            overlayShown = true
+                            lastOverlaySignature = "${buildDeliverySignature(latest)}|${latestCfg.overlayOffsetYDp}|${latest.stepSummary}|${latest.activeTaskCount}"
+                            lastOverlayAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }
+        } else {
+            hideOverlayIfShown()
+        }
+
+        // 2. 系统原生灵动岛 / 实时更新通知
+        if (!caps.shouldPostNativeNotification(config)) {
+            cancelNativeNotificationIfShown()
+            return
+        }
+
+        if (urgentKey == null) lastUrgentAlertKey = null
+        if (!forceImmediate && nativeNotifActive && sig == lastNotifiedSignature && !alertNow) return
+
+        val elapsedSinceLast = now - lastNotifiedAtMs
+        val immediate = forceImmediate || !nativeNotifActive || phaseChanged || alertNow || state.isPreview || elapsedSinceLast >= 750L
+
+        if (immediate) {
+            throttledNotifyJob?.cancel()
+            throttledNotifyJob = null
+            if (alertNow) lastUrgentAlertKey = urgentKey
+            lastNotifiedAtMs = now
+            lastNotifiedSignature = sig
+            lastNotifiedPhase = state.phase
+            nativeNotifActive = true
+            DynamicIslandNotificationAdapter.post(app, state, caps, alertNow = alertNow)
+        } else {
+            throttledNotifyJob?.cancel()
+            val waitMs = (750L - elapsedSinceLast).coerceIn(80L, 750L)
+            throttledNotifyJob = scope.launch {
+                delay(waitMs)
+                val latest = stateFlow.value
+                val latestCfg = settings.state.value.dynamicIsland
+                val latestCaps = capabilitiesFlow.value
+                if (latest.isActive && latestCfg.enabled && latestCaps.shouldPostNativeNotification(latestCfg)) {
+                    lastNotifiedAtMs = System.currentTimeMillis()
+                    lastNotifiedSignature = buildDeliverySignature(latest)
+                    lastNotifiedPhase = latest.phase
+                    nativeNotifActive = true
+                    DynamicIslandNotificationAdapter.post(app, latest, latestCaps, alertNow = false)
+                }
+            }
+        }
+    }
+
+    private data class SnapshotInputs(
+        val conversations: Map<ConversationKey, ConversationState>,
+        val requests: List<PendingRequest>,
+        val config: DynamicIslandConfig,
+        val capabilities: DynamicIslandCapabilities,
+        val inForeground: Boolean,
+        val preview: DynamicIslandState?,
+        val completion: IslandCompletionBanner?,
+        val activeKey: ConversationKey?,
+    )
+}

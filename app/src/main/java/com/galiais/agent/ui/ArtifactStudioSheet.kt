@@ -46,7 +46,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -124,7 +123,7 @@ fun InlineArtifactCard(
             .clickable { onOpen(artifact) },
         shape = D.shape(12.dp),
         color = G.surface,
-        border = BorderStroke(0.75.dp, accent.copy(alpha = 0.32f)),
+        border = BorderStroke(D.borderWidth, accent.copy(alpha = 0.32f)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -291,7 +290,8 @@ fun ArtifactStudioSheet(
         val nextSeq = ++webViewHolder.seq
         webViewHolder.lastViewport = vp
         basePayload.put("renderSeq", nextSeq)
-        wv.evaluateJavascript("window.SolbraidStudio && window.SolbraidStudio.render($basePayload);", null)
+        val safePayload = escapeJsPayloadLiteral(basePayload.toString())
+        wv.evaluateJavascript("window.SolbraidStudio && window.SolbraidStudio.render($safePayload);", null)
     }
 
     LaunchedEffect(pageLoaded, externalLoading, current.id, current.kind, current.title, editableContent, dark, renderNonce) {
@@ -320,8 +320,8 @@ fun ArtifactStudioSheet(
         val observer = LifecycleEventObserver { _, event ->
             val wv = webViewHolder.view ?: return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> runCatching { wv.onPause() }
-                Lifecycle.Event.ON_RESUME -> runCatching { wv.onResume() }
+                Lifecycle.Event.ON_PAUSE -> ArtifactWebViewPool.onWebViewHidden(wv)
+                Lifecycle.Event.ON_RESUME -> ArtifactWebViewPool.onWebViewVisible(wv)
                 else -> Unit
             }
         }
@@ -329,7 +329,7 @@ fun ArtifactStudioSheet(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             webViewHolder.view?.let { wv ->
-                runCatching { wv.onPause() }
+                ArtifactWebViewPool.onWebViewHidden(wv)
                 runCatching { wv.removeJavascriptInterface("SolbraidStudioBridge") }
                 runCatching { wv.stopLoading() }
                 runCatching { wv.loadUrl("about:blank") }
@@ -511,6 +511,8 @@ fun ArtifactStudioSheet(
                                         webViewClient = object : WebViewClient() {
                                             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                                 val uri = request?.url ?: return null
+                                                val scheme = uri.scheme?.lowercase()
+                                                if (scheme in setOf("about", "data", "blob")) return null
                                                 if (uri.host != ARTIFACT_HOST) return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), "".byteInputStream())
                                                 val name = uri.lastPathSegment?.takeIf { it in setOf("artifact-viewer.html", "artifact-latex.js", "artifact-mermaid.js", "artifact-renderer.js") }
                                                     ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
@@ -538,7 +540,8 @@ fun ArtifactStudioSheet(
                                                 }
                                             }
 
-                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean =
+                                                request?.url?.toString()?.equals("about:srcdoc", ignoreCase = true) != true
 
                                             override fun onPageFinished(view: WebView?, url: String?) {
                                                 pageLoaded = true
@@ -546,6 +549,9 @@ fun ArtifactStudioSheet(
                                             }
                                         }
                                         webViewHolder.view = this
+                                        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                            ArtifactWebViewPool.onWebViewVisible(this)
+                                        }
                                         val initBg = URLEncoder.encode(cCanvas.toCssHex(), "UTF-8")
                                         loadUrl("https://$ARTIFACT_HOST/artifact-viewer.html?dark=${if (dark) 1 else 0}&bg=$initBg")
                                     }
@@ -570,7 +576,7 @@ fun ArtifactStudioSheet(
                             color = G.canvas,
                         ) {
                             Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
+                                GaliaisTextField(
                                     value = editableContent,
                                     onValueChange = { setEditableContent(it) },
                                     label = { Text("${current.kind.label} 源码（可实时修改并切回预览）") },

@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.shape.CircleShape
+
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 import androidx.compose.runtime.DisposableEffect
@@ -542,7 +544,7 @@ internal fun PowerShellTerminalCanvas(
                                     val eng = latestEngine
                                     val lh = latestLineHeight
                                     if (!latestSnapshot.useAltScreen) {
-                                        // 120fps 亚像素丝滑回滚 + 惯性速度追踪
+                                        // 120fps 亚像素平滑回滚 + 惯性速度追踪
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
                                         val maxSb = eng.scrollbackSize.toFloat()
                                         if (maxSb > 0f && deltaY != 0f) {
@@ -580,7 +582,7 @@ internal fun PowerShellTerminalCanvas(
                             return@awaitEachGesture
                         }
 
-                        // 松手后触发原生指数衰减物理惯性回滚（120fps 丝滑滑行，落地微对齐整行）
+                        // 松手后触发原生指数衰减物理惯性回滚（120fps 平滑惯性滚动，落地微对齐整行）
                         if (didSmoothScroll && !latestSnapshot.useAltScreen && !multiTouch && !longPressed && dragHandleMode == 0) {
                             val velLinesPerSec = velocityTracker.calculateVelocity().y / latestLineHeight
                             val anim = latestScrollAnim
@@ -1125,7 +1127,7 @@ internal fun PowerShellTerminalCanvas(
                 Text(
                     "取消",
                     fontSize = 12.sp,
-                    color = Color(0xFF8B949E),
+                    color = DarkOverlayTokens.inkSubtle,
                     modifier = Modifier.clickable { selection = null },
                 )
             }
@@ -1137,13 +1139,13 @@ internal fun PowerShellTerminalCanvas(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 18.dp, bottom = 10.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(CircleShape)
                     .background(scheme.chromeColor.copy(alpha = 0.92f))
-                    .border(0.75.dp, scheme.accentColor.copy(alpha = 0.75f), RoundedCornerShape(999.dp))
+                    .border(0.75.dp, scheme.accentColor.copy(alpha = 0.75f), CircleShape)
                     .clickable { onScrollOffsetChange(0) }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text("↓ 回到底部 (+${scrollOffsetLines}行)", fontFamily = Mono, fontSize = 10.5.sp, color = scheme.accentColor)
+                Text("↓ 回到底部 (+${scrollOffsetLines}行)", fontFamily = Mono, fontSize = 11.sp, color = scheme.accentColor)
             }
         }
     }

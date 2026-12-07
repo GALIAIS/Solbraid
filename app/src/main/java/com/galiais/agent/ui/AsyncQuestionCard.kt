@@ -28,7 +28,7 @@ internal fun AsyncQuestionCard(item: TimelineItem.AgentMessage) {
         PendingRequest.UserInput(EngineKind.CODEX, item.id, null, item.questions, protocol = "codex_async")
     }
     Surface(Modifier.fillMaxWidth().testTag("async-question-${item.id}"), shape = D.shape(14.dp),
-        color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
+        color = G.surfaceSubtle, border = BorderStroke(D.borderWidth, G.border)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(when {
                 item.questionAnswers == null -> "需要你的选择"

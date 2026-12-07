@@ -245,9 +245,10 @@ internal fun ChatAgentsDrawerOverlay(
                 .fillMaxHeight()
                 .offset { IntOffset(((1f - p) * drawerWidthPx).roundToInt(), 0) }
                 .testTag("chat-agents-drawer"),
-            color = G.canvas,
-            shadowElevation = 16.dp,
-            border = BorderStroke(0.75.dp, G.border),
+            color = G.surface,
+            shadowElevation = 0.dp,
+            tonalElevation = 0.dp,
+            border = BorderStroke(D.borderWidth, G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.58f)),
         ) {
             Column(
                 modifier = Modifier
@@ -273,7 +274,7 @@ internal fun ChatAgentsDrawerOverlay(
                             color = if (snapshot.awaitingApprovalCount > 0) G.warning else G.inkMuted,
                         )
                     }
-                    TagPill("配置", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = {
+                    CompactActionButton(text = "配置", onClick = {
                         drawerState.close()
                         onOpenDelegationConfig()
                     })
@@ -302,7 +303,7 @@ internal fun ChatAgentsDrawerOverlay(
                                     },
                                 shape = D.shape(11.dp),
                                 color = G.accentContainer.copy(alpha = if (G.dark) 0.35f else 0.7f),
-                                border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.35f)),
+                                border = BorderStroke(D.borderWidth, G.accent.copy(alpha = 0.35f)),
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),

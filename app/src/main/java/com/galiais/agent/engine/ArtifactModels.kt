@@ -19,18 +19,37 @@ enum class ArtifactKind(val wire: String, val label: String, val extension: Stri
 
     companion object {
         fun fromMimeOrLang(type: String?, language: String?): ArtifactKind {
-            val t = (type ?: "").lowercase().trim()
+            val rawType = (type ?: "").lowercase().substringBefore(';').trim()
+            val subtype = rawType.substringAfter('/', rawType).trim()
             val l = (language ?: "").lowercase().trim()
             return when {
-                t.contains("mermaid") || l in setOf("mermaid", "mmd") -> MERMAID
-                t.contains("chart") || t.contains("echarts") || t.contains("vega") || l in setOf("chart", "echarts", "chartjs", "plot", "vega", "vega-lite") -> CHART
-                t.contains("svg") || l == "svg" -> SVG
-                l in setOf("math", "katex") -> MATH
-                t.contains("latex") || t.contains("tex") || l in setOf("latex", "tex") -> LATEX
-                t.contains("react") || l in setOf("jsx", "tsx", "react") -> REACT
-                t.contains("html") || l in setOf("html", "htm") -> HTML
-                t.contains("csv") || l in setOf("csv", "tsv") -> CSV
-                t.contains("markdown") || l in setOf("markdown", "md") -> MARKDOWN
+                subtype == "vnd.ant.code" || subtype == "code" -> CODE
+                subtype == "mermaid" || subtype == "x-mermaid" || subtype.endsWith(".mermaid") || l in setOf("mermaid", "mmd") -> MERMAID
+                subtype in setOf("chart", "echarts", "chartjs", "plot", "vega", "vega-lite") ||
+                    subtype.endsWith(".chart") ||
+                    subtype.contains("echarts") ||
+                    subtype.contains("vega") ||
+                    l in setOf("chart", "echarts", "chartjs", "plot", "vega", "vega-lite") -> CHART
+                subtype in setOf("svg", "svg+xml", "x-svg") || subtype.endsWith(".svg") || l == "svg" -> SVG
+                subtype in setOf("math", "katex", "mathml+xml", "x-math", "x-katex") ||
+                    subtype.endsWith(".math") ||
+                    l in setOf("math", "katex") -> MATH
+                subtype in setOf("latex", "x-latex", "tex", "x-tex") ||
+                    subtype.endsWith(".latex") ||
+                    subtype.endsWith(".tex") ||
+                    l in setOf("latex", "tex") -> LATEX
+                subtype in setOf("react", "jsx", "tsx", "x-jsx", "x-tsx") ||
+                    subtype.endsWith(".react") ||
+                    l in setOf("jsx", "tsx", "react") -> REACT
+                subtype in setOf("html", "htm", "xhtml", "xhtml+xml") ||
+                    subtype.endsWith(".html") ||
+                    l in setOf("html", "htm", "xhtml") -> HTML
+                subtype in setOf("csv", "tsv", "tab-separated-values") ||
+                    subtype.endsWith(".csv") ||
+                    l in setOf("csv", "tsv") -> CSV
+                subtype in setOf("markdown", "x-markdown", "md") ||
+                    subtype.endsWith(".markdown") ||
+                    l in setOf("markdown", "md") -> MARKDOWN
                 else -> CODE
             }
         }
@@ -113,6 +132,82 @@ private fun splitRawSvgSegments(sourceItemId: String, markdown: String, startIdx
     return out
 }
 
+private fun inferArtifactKindFromBody(body: String): ArtifactKind {
+    val head = body.trimStart().take(256).lowercase()
+    return when {
+        head.startsWith("<!doctype html") || head.startsWith("<html") -> ArtifactKind.HTML
+        head.startsWith("<svg") -> ArtifactKind.SVG
+        head.startsWith("\\documentclass") || head.contains("\\begin{document}") -> ArtifactKind.LATEX
+        else -> ArtifactKind.CODE
+    }
+}
+
+/** 扫描下一个不在围栏代码块或单行行内反引号内的 `<antArtifact ...>` 起始标签。 */
+private fun findNextAntArtifactOpen(text: String, start: Int): MatchResult? {
+    val n = text.length
+    var i = start
+    while (i < n) {
+        if (i == 0 || text[i - 1] == '\n') {
+            var j = i
+            var spaces = 0
+            while (j < n && spaces < 3 && text[j] == ' ') { j++; spaces++ }
+            if (j < n && (text[j] == '`' || text[j] == '~')) {
+                val fenceChar = text[j]
+                var fenceLen = 0
+                while (j + fenceLen < n && text[j + fenceLen] == fenceChar) fenceLen++
+                if (fenceLen >= 3) {
+                    val afterLine = text.indexOf('\n', j + fenceLen)
+                    if (afterLine < 0) return null
+                    var lineStart = afterLine + 1
+                    while (lineStart < n) {
+                        val lineEnd = text.indexOf('\n', lineStart).let { if (it < 0) n else it }
+                        var k = lineStart
+                        var lead = 0
+                        while (k < lineEnd && lead < 3 && text[k] == ' ') { k++; lead++ }
+                        var closeLen = 0
+                        while (k + closeLen < lineEnd && text[k + closeLen] == fenceChar) closeLen++
+                        var rest = k + closeLen
+                        while (rest < lineEnd && (text[rest] == ' ' || text[rest] == '\t' || text[rest] == '\r')) rest++
+                        lineStart = if (lineEnd < n) lineEnd + 1 else n
+                        if (closeLen >= fenceLen && rest == lineEnd) break
+                    }
+                    i = lineStart
+                    continue
+                }
+            }
+        }
+        val ch = text[i]
+        if (ch == '`') {
+            var tickLen = 0
+            while (i + tickLen < n && text[i + tickLen] == '`') tickLen++
+            val lineEnd = text.indexOf('\n', i + tickLen).let { if (it < 0) n else it }
+            var k = i + tickLen
+            var closedAt = -1
+            while (k < lineEnd) {
+                if (text[k] == '`') {
+                    var run = 0
+                    while (k + run < lineEnd && text[k + run] == '`') run++
+                    if (run == tickLen) {
+                        closedAt = k + run
+                        break
+                    }
+                    k += run
+                } else {
+                    k++
+                }
+            }
+            i = if (closedAt >= 0) closedAt else i + tickLen
+            continue
+        }
+        if (ch == '<' && text.regionMatches(i, "<antArtifact", 0, 12, ignoreCase = true)) {
+            val m = ANT_OPEN_RE.matchAt(text, i)
+            if (m != null) return m
+        }
+        i++
+    }
+    return null
+}
+
 fun splitMessageSegments(sourceItemId: String, text: String, streaming: Boolean = false): List<MessageSegment> {
     if (!text.contains("<antArtifact", ignoreCase = true)) {
         return splitRawSvgSegments(sourceItemId, text, 0)
@@ -121,7 +216,7 @@ fun splitMessageSegments(sourceItemId: String, text: String, streaming: Boolean 
     var cursor = 0
     var idx = 0
     while (cursor < text.length) {
-        val open = ANT_OPEN_RE.find(text, cursor) ?: break
+        val open = findNextAntArtifactOpen(text, cursor) ?: break
         if (open.range.first > cursor) {
             val before = text.substring(cursor, open.range.first)
             if (before.isNotBlank()) segments += splitRawSvgSegments(sourceItemId, before, idx)
@@ -131,7 +226,13 @@ fun splitMessageSegments(sourceItemId: String, text: String, streaming: Boolean 
         val closeIdx = text.indexOf("</antArtifact>", bodyStart, ignoreCase = true)
         val closed = closeIdx >= 0
         val body = if (closed) text.substring(bodyStart, closeIdx) else text.substring(bodyStart)
-        val kind = ArtifactKind.fromMimeOrLang(attrs["type"], attrs["language"])
+        val rawType = attrs["type"]?.takeIf { it.isNotBlank() }
+        val rawLang = attrs["language"]?.takeIf { it.isNotBlank() }
+        val kind = if (rawType == null && rawLang == null) {
+            inferArtifactKindFromBody(body)
+        } else {
+            ArtifactKind.fromMimeOrLang(rawType, rawLang)
+        }
         val ident = attrs["identifier"]?.takeIf { it.isNotBlank() } ?: "artifact-$sourceItemId-$idx"
         val title = attrs["title"]?.takeIf { it.isNotBlank() } ?: "${kind.label} #${idx + 1}"
         segments += MessageSegment.Artifact(
@@ -140,7 +241,7 @@ fun splitMessageSegments(sourceItemId: String, text: String, streaming: Boolean 
                 identifier = ident,
                 title = title,
                 kind = kind,
-                language = attrs["language"] ?: kind.extension,
+                language = rawLang ?: kind.extension,
                 content = body.trim(),
                 version = 1,
                 sourceItemId = sourceItemId,

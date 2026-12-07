@@ -116,7 +116,7 @@ internal fun CustomProviderListCard(
                     Text(
                         hostLabel,
                         fontFamily = Mono,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -124,7 +124,7 @@ internal fun CustomProviderListCard(
                 }
                 GaliaisSwitch(checked = provider.enabled, onCheckedChange = onToggleEnabled)
                 Box {
-                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
                         Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                     }
                     GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -219,7 +219,7 @@ internal fun CustomProviderListCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = D.shape(8.dp),
                     color = G.surfaceSubtle,
-                    border = BorderStroke(0.5.dp, G.border),
+                    border = BorderStroke(D.hairline, G.border),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 5.dp),
@@ -350,7 +350,7 @@ internal fun RoutingGroupListCard(
                 }
                 TagPill(group.strategyLabel(), fg = G.accent, bg = G.accentContainer)
                 Box {
-                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
                         Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                     }
                     GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -366,7 +366,7 @@ internal fun RoutingGroupListCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = D.shape(10.dp),
                 color = G.surfaceSubtle,
-                border = BorderStroke(0.5.dp, G.border),
+                border = BorderStroke(D.hairline, G.border),
             ) {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     group.targets.forEachIndexed { idx, t ->
@@ -385,7 +385,7 @@ internal fun RoutingGroupListCard(
                             Text(
                                 "$pName / ${t.model}",
                                 fontFamily = Mono,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 color = if (p == null || !p.enabled) G.inkSubtle else G.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

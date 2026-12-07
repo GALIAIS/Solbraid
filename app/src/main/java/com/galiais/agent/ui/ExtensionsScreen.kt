@@ -154,7 +154,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                 IconButton(onClick = { topMenuOpen = true }, modifier = Modifier.size(36.dp)) {
                     Icon(GaliaisIcons.MoreHoriz, contentDescription = "资源库更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
-                DropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
+                GaliaisDropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text("查看同步路径") },
                         onClick = { topMenuOpen = false; showSyncTargets = true },
@@ -203,23 +203,10 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
             onSelect = { section = it },
         )
 
-        OutlinedTextField(
+        SearchBar(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("搜索当前分类", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle) },
-            leadingIcon = { Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp)) },
-            trailingIcon = if (searchQuery.isNotEmpty()) {
-                {
-                    IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
-                        Icon(GaliaisIcons.Close, contentDescription = "清除筛选", tint = G.inkSubtle, modifier = Modifier.size(15.dp))
-                    }
-                }
-            } else null,
-            singleLine = true,
-            shape = D.fieldShape,
-            colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.fillMaxWidth(),
+            placeholder = "搜索当前分类",
         )
 
         if (busyMessage != null) {
@@ -288,13 +275,13 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             }
                                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 TagPill("${linkedMcps.size} MCP · ${linkedSkills.size} 技能 · ${p.commands.size} 指令", fg = G.inkMuted, bg = G.surfaceSubtle)
-                                                TagPill(if (expanded) "收起详情" else "查看内容", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { expandedPluginIds[p.id] = !expanded })
-                                                TagPill("编辑", fg = G.accent, bg = G.accentContainer, onClick = { editingPluginPack = p })
+                                                CompactActionButton(text = if (expanded) "收起详情" else "查看内容", onClick = { expandedPluginIds[p.id] = !expanded })
+                                                CompactActionButton(text = "编辑", tonal = true, onClick = { editingPluginPack = p })
                                                 if (p.requiredSecrets.isNotEmpty()) {
                                                     val configured = p.requiredSecrets.count { app.settings.hasExtensionSecret("plugin:${p.id}", it.key) }
-                                                    TagPill("密钥 ($configured/${p.requiredSecrets.size})", fg = G.accent, bg = G.accentContainer, onClick = { secretPluginTarget = p })
+                                                    CompactActionButton(text = "密钥 ($configured/${p.requiredSecrets.size})", tonal = true, onClick = { secretPluginTarget = p })
                                                 }
-                                                TagPill("卸载", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                CompactActionButton(text = "卸载", danger = true, onClick = {
                                                     pendingConfirm = Triple("卸载插件包？", "确定卸载「${p.name}」及其关联的 MCP、技能与加密密钥吗？") {
                                                         scope.launch { app.extensions.uninstallPlugin(p.id) }
                                                     }
@@ -380,13 +367,13 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 TagPill("~${item.estimatedTokens} tok", fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 TagPill(if ("all" in item.targets) "全部 Agent" else item.targets.joinToString(" · "), fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 if (q.isEmpty() && idx > 0) {
-                                                    TagPill("上移", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { app.extensions.reorderInstruction(item.id, moveUp = true) })
+                                                    CompactActionButton(text = "上移", onClick = { app.extensions.reorderInstruction(item.id, moveUp = true) })
                                                 }
                                                 if (q.isEmpty() && idx < filtered.lastIndex) {
-                                                    TagPill("下移", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { app.extensions.reorderInstruction(item.id, moveUp = false) })
+                                                    CompactActionButton(text = "下移", onClick = { app.extensions.reorderInstruction(item.id, moveUp = false) })
                                                 }
-                                                TagPill("复制", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { app.extensions.duplicateInstruction(item.id) })
-                                                TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                CompactActionButton(text = "复制", onClick = { app.extensions.duplicateInstruction(item.id) })
+                                                CompactActionButton(text = "删除", danger = true, onClick = {
                                                     pendingConfirm = Triple("删除指令块？", "确定删除「${item.title}」并从三端同步移除吗？") {
                                                         app.extensions.deleteInstruction(item.id)
                                                     }
@@ -421,14 +408,14 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                         ) {
                                             Text("内置工具通道", style = MaterialTheme.typography.titleSmall)
                                             TagPill(
-                                                if (isNativeMode) "原生零子进程" else "兼容 MCP",
+                                                if (isNativeMode) "原生直连" else "兼容 MCP",
                                                 fg = if (isNativeMode) G.accent else G.inkMuted,
                                                 bg = if (isNativeMode) G.accentContainer else G.surfaceSubtle,
                                             )
                                         }
                                         Text(
                                             if (isNativeMode) {
-                                                "推荐：Antigravity 走原生 solbraid CLI、Codex 走原生 dynamicTools、Claude 走进程内 SDK，零额外子进程且无 3m/60s 超时。"
+                                                "Antigravity 使用原生 CLI，Codex 使用 dynamicTools，Claude 使用进程内 SDK，避免额外子进程与 MCP 超时。"
                                             } else {
                                                 "兼容模式：额外向三大引擎注入重构后的异步内置 MCP（仅用于兼容旧提示词/外部工具）。"
                                             },
@@ -522,7 +509,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                     )
                                                 }
                                                 if (runtime.ready) {
-                                                    TagPill(if (probing) "测速中…" else "测速", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                    CompactActionButton(text = if (probing) "测速中…" else "测速", tonal = true, onClick = {
                                                         if (!probing) {
                                                             probingIds[srv.id] = true
                                                             scope.launch {
@@ -532,9 +519,9 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                         }
                                                     })
                                                 }
-                                                TagPill("复制", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { app.extensions.duplicateMcp(srv.id) })
+                                                CompactActionButton(text = "复制", onClick = { app.extensions.duplicateMcp(srv.id) })
                                                 if (srv.pluginId == null) {
-                                                    TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                    CompactActionButton(text = "删除", danger = true, onClick = {
                                                         pendingConfirm = Triple("删除 MCP 服务？", "确定删除「${srv.name}」及其加密密钥吗？") {
                                                             app.extensions.deleteMcp(srv.id)
                                                         }
@@ -594,7 +581,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 TagPill(scopeDisplayLabel(sk.scope), fg = if (sk.scope.startsWith("project:")) G.accent else G.inkMuted, bg = if (sk.scope.startsWith("project:")) G.accentContainer else G.surfaceSubtle)
                                                 TagPill(if ("all" in sk.targets) "全部 Agent" else sk.targets.joinToString(" · "), fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 if (runtime.ready && sk.dirPath.startsWith("/")) {
-                                                    TagPill("目录文件", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                    CompactActionButton(text = "目录文件", tonal = true, onClick = {
                                                         loadingSkillFiles = true
                                                         viewingSkillFiles = Triple(sk.name, sk.dirPath, emptyList())
                                                         scope.launch {
@@ -606,7 +593,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                     })
                                                 }
                                                 if (runtime.ready && sk.source == "github" && !sk.sourceUrl.isNullOrBlank()) {
-                                                    TagPill("拉取更新", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                    CompactActionButton(text = "拉取更新", tonal = true, onClick = {
                                                         scope.launch {
                                                             busyMessage = "正在更新技能 ${sk.name}…"
                                                             try { app.extensions.importSkillFromGitHub(sk.sourceUrl) }
@@ -616,7 +603,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                     })
                                                 }
                                                 if (sk.pluginId == null) {
-                                                    TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                    CompactActionButton(text = "删除", danger = true, onClick = {
                                                         pendingConfirm = Triple("删除技能？", "确定删除「${sk.name}」并同步移除磁盘上的 SKILL.md 吗？") {
                                                             scope.launch {
                                                                 try { app.extensions.deleteSkill(sk.id) }
@@ -650,10 +637,10 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Text(sk.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.Medium)
                                                     if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                    Text(sk.dirPath, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(sk.dirPath, fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 if (runtime.ready) {
-                                                    TagPill("纳入托管", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                    CompactActionButton(text = "纳入托管", tonal = true, onClick = {
                                                         scope.launch {
                                                             try {
                                                                 app.extensions.saveLocalSkill(
@@ -727,8 +714,8 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 if (ag.permissionMode.isNotBlank()) TagPill(ag.permissionMode, fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 if (ag.maxTurns > 0) TagPill("≤${ag.maxTurns}轮", fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 TagPill(if ("all" in ag.targets) "全部 Agent" else ag.targets.joinToString(" · "), fg = G.inkMuted, bg = G.surfaceSubtle)
-                                                TagPill("复制", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { app.extensions.duplicateSubagent(ag.id) })
-                                                TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                CompactActionButton(text = "复制", onClick = { app.extensions.duplicateSubagent(ag.id) })
+                                                CompactActionButton(text = "删除", danger = true, onClick = {
                                                     pendingConfirm = Triple("删除子代理？", "确定删除子代理「${ag.name}」并同步移除其 .md 文件吗？") {
                                                         app.extensions.deleteSubagent(ag.id)
                                                     }
@@ -794,7 +781,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     TagPill(label, fg = fg, bg = bg)
                                                     if (snippet.isNotBlank()) {
-                                                        Text(snippet, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                        Text(snippet, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                                     }
                                                 }
                                             }
@@ -803,7 +790,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 TagPill("${hk.timeoutSec}s", fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 TagPill(if ("all" in hk.targets) "全部 Agent" else hk.targets.joinToString(" · "), fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 if (runtime.ready) {
-                                                    TagPill(if (testing) "试运行中…" else "试运行", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                    CompactActionButton(text = if (testing) "试运行中…" else "试运行", tonal = true, onClick = {
                                                         if (!testing) {
                                                             testingHookIds[hk.id] = true
                                                             scope.launch {
@@ -813,8 +800,8 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                         }
                                                     })
                                                 }
-                                                TagPill("复制", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { app.extensions.duplicateHook(hk.id) })
-                                                TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                                CompactActionButton(text = "复制", onClick = { app.extensions.duplicateHook(hk.id) })
+                                                CompactActionButton(text = "删除", danger = true, onClick = {
                                                     pendingConfirm = Triple("删除钩子？", "确定删除「${hk.name}」并同步从各 CLI 移除吗？") {
                                                         app.extensions.deleteHook(hk.id)
                                                     }

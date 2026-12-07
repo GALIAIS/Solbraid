@@ -3,6 +3,9 @@ package com.galiais.agent.ui
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -11,8 +14,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -228,7 +234,7 @@ internal fun MessageImageCard(
             ),
         shape = D.shape(10.dp),
         color = G.surfaceSubtle,
-        border = BorderStroke(0.75.dp, G.border),
+        border = BorderStroke(D.borderWidth, G.border),
     ) {
         Column {
             Box(
@@ -303,16 +309,25 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
         SyncFullscreenDialogWindow(Color.Black)
         val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { images.size })
         val scope = rememberCoroutineScope()
+        val haptics = rememberSolbraidHaptics()
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val dismissThresholdPx = with(density) { 128.dp.toPx() }
         val currentIndex = pagerState.currentPage.coerceIn(images.indices)
         val current = images[currentIndex]
         var chromeVisible by remember { mutableStateOf(true) }
         var scale by remember(currentIndex, current.source) { mutableFloatStateOf(1f) }
         var offset by remember(currentIndex, current.source) { mutableStateOf(Offset.Zero) }
+        val flickOffsetY = remember(currentIndex, current.source) { Animatable(0f) }
+        var flickDragging by remember { mutableStateOf(false) }
+        var crossedDismissThreshold by remember { mutableStateOf(false) }
+        val dismissProgress = (kotlin.math.abs(flickOffsetY.value) / (dismissThresholdPx * 2.2f)).coerceIn(0f, 1f)
+        val backdropAlpha = (1f - dismissProgress * 0.78f).coerceIn(0.18f, 1f)
+        val flickScale = (1f - dismissProgress * 0.14f).coerceIn(0.84f, 1f)
 
-        Box(Modifier.testTag("image-preview").fillMaxSize().background(Color.Black)) {
+        Box(Modifier.testTag("image-preview").fillMaxSize().background(Color.Black.copy(alpha = backdropAlpha))) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = images.size > 1 && scale <= 1.01f,
+                userScrollEnabled = images.size > 1 && scale <= 1.01f && !flickDragging,
                 modifier = Modifier.fillMaxSize(),
             ) { page ->
                 val item = images[page]
@@ -343,16 +358,96 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                                     detectTapGestures(
                                         onTap = { chromeVisible = !chromeVisible },
                                         onDoubleTap = {
+                                            haptics.clockTick()
                                             scale = if (scale > 1f) 1f else 2.5f
                                             offset = Offset.Zero
                                         },
                                     )
                                 }
                                 .pointerInput(page, item.source, bitmap.width, bitmap.height) {
-                                    detectTransformGestures { _, pan, zoom, _ ->
-                                        if (!isCurrentPage) return@detectTransformGestures
-                                        scale = (scale * zoom).coerceIn(1f, 6f)
-                                        offset = clampImagePanOffset(offset + pan, containerSize, bitmap.width, bitmap.height, scale)
+                                    val touchSlop = viewConfiguration.touchSlop
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var lockMode = 0 // 0=undecided, 1=transform, 2=verticalFlick, 3=horizontalPassThrough
+                                        var accX = 0f
+                                        var accY = 0f
+                                        var dragY = flickOffsetY.value
+                                        var armedDismiss = false
+                                        try {
+                                            while (true) {
+                                                val event = awaitPointerEvent()
+                                                val pressedChanges = event.changes.filter { it.pressed }
+                                                if (pressedChanges.isEmpty()) break
+                                                if (!isCurrentPage) continue
+                                                if (pressedChanges.size >= 2) {
+                                                    if (lockMode == 2 && dragY != 0f) {
+                                                        flickDragging = false
+                                                        scope.launch { flickOffsetY.snapTo(0f) }
+                                                        dragY = 0f
+                                                    }
+                                                    lockMode = 1
+                                                    val zoom = event.calculateZoom()
+                                                    val pan = event.calculatePan()
+                                                    if (zoom != 1f || pan != Offset.Zero) {
+                                                        scale = (scale * zoom).coerceIn(1f, 6f)
+                                                        offset = clampImagePanOffset(offset + pan, containerSize, bitmap.width, bitmap.height, scale)
+                                                        event.changes.forEach { it.consume() }
+                                                    }
+                                                    continue
+                                                }
+                                                val change = pressedChanges.first()
+                                                val delta = change.position - change.previousPosition
+                                                if (scale > 1.02f) {
+                                                    lockMode = 1
+                                                    if (delta != Offset.Zero) {
+                                                        offset = clampImagePanOffset(offset + delta, containerSize, bitmap.width, bitmap.height, scale)
+                                                        change.consume()
+                                                    }
+                                                    continue
+                                                }
+                                                if (lockMode == 0) {
+                                                    accX += delta.x
+                                                    accY += delta.y
+                                                    if (kotlin.math.hypot(accX.toDouble(), accY.toDouble()) >= touchSlop) {
+                                                        if (kotlin.math.abs(accY) > kotlin.math.abs(accX) * 1.15f) {
+                                                            lockMode = 2
+                                                            flickDragging = true
+                                                            dragY += accY
+                                                            scope.launch { flickOffsetY.snapTo(dragY) }
+                                                            change.consume()
+                                                        } else {
+                                                            lockMode = 3 // 放行给 HorizontalPager 横滑翻页
+                                                        }
+                                                    }
+                                                } else if (lockMode == 2) {
+                                                    dragY += delta.y
+                                                    scope.launch { flickOffsetY.snapTo(dragY) }
+                                                    val nowArmed = kotlin.math.abs(dragY) >= dismissThresholdPx
+                                                    if (nowArmed != armedDismiss) {
+                                                        armedDismiss = nowArmed
+                                                        crossedDismissThreshold = nowArmed
+                                                        if (nowArmed) haptics.threshold()
+                                                    }
+                                                    change.consume()
+                                                }
+                                            }
+                                        } finally {
+                                            if (lockMode == 2) {
+                                                flickDragging = false
+                                                crossedDismissThreshold = false
+                                                val absY = kotlin.math.abs(flickOffsetY.value)
+                                                if (absY >= dismissThresholdPx) {
+                                                    val exitTarget = if (flickOffsetY.value >= 0f) containerSize.height.coerceAtLeast(800).toFloat()
+                                                    else -containerSize.height.coerceAtLeast(800).toFloat()
+                                                    scope.launch {
+                                                        flickOffsetY.animateTo(exitTarget, tween(150, easing = GaliaisMotion.SnappyEaseExit))
+                                                        onDismiss()
+                                                    }
+                                                } else {
+                                                    scope.launch { flickOffsetY.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 500f)) }
+                                                }
+                                            }
+                                        }
                                     }
                                 },
                         ) {
@@ -363,8 +458,10 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                                     .then(if (isCurrentPage) Modifier.testTag("image-preview-bitmap") else Modifier)
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        scaleX = pageScale; scaleY = pageScale
-                                        translationX = pageOffset.x; translationY = pageOffset.y
+                                        val s = pageScale * (if (isCurrentPage) flickScale else 1f)
+                                        scaleX = s; scaleY = s
+                                        translationX = pageOffset.x
+                                        translationY = pageOffset.y + (if (isCurrentPage) flickOffsetY.value else 0f)
                                     },
                                 contentScale = ContentScale.Fit,
                             )
@@ -380,11 +477,20 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                                 ),
                             )
                             if (result.error != null) {
-                                TextButton(
+                                Surface(
                                     onClick = { retry++ },
                                     modifier = Modifier.then(if (isCurrentPage) Modifier.testTag("image-preview-retry") else Modifier),
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shadowElevation = 0.dp,
+                                    tonalElevation = 0.dp,
                                 ) {
-                                    Text("重新加载", color = Color.White)
+                                    Text(
+                                        "重新加载",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    )
                                 }
                             }
                         }
@@ -393,9 +499,9 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
             }
 
             AnimatedVisibility(
-                visible = chromeVisible,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                visible = chromeVisible && !flickDragging,
+                enter = fadeIn(tween(130, easing = GaliaisMotion.SnappyEaseOut)),
+                exit = fadeOut(tween(100, easing = GaliaisMotion.SnappyEaseExit)),
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
             ) {
                 Row(
@@ -416,14 +522,21 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                         modifier = Modifier.weight(1f),
                     )
                     if (scale > 1.01f) {
-                        TextButton(
+                        Surface(
                             onClick = { scale = 1f; offset = Offset.Zero },
                             modifier = Modifier.semantics { contentDescription = "重置缩放" },
                             shape = CircleShape,
-                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White, containerColor = Color.White.copy(alpha = 0.16f)),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            color = Color.White.copy(alpha = 0.16f),
+                            contentColor = Color.White,
+                            shadowElevation = 0.dp,
+                            tonalElevation = 0.dp,
                         ) {
-                            Text("${String.format(Locale.US, "%.1f", scale)}× 复位", maxLines = 1, style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                "${String.format(Locale.US, "%.1f", scale)}× 复位",
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
                         }
                     }
                     Box(
@@ -442,15 +555,15 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
 
             if (images.size > 1) {
                 AnimatedVisibility(
-                    visible = chromeVisible,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    visible = chromeVisible && !flickDragging,
+                    enter = fadeIn(tween(130, easing = GaliaisMotion.SnappyEaseOut)),
+                    exit = fadeOut(tween(100, easing = GaliaisMotion.SnappyEaseExit)),
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 18.dp),
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = Color(0xCC16161B),
-                        border = BorderStroke(0.5.dp, Color.White.copy(alpha = 0.16f)),
+                        color = DarkOverlayTokens.scrim,
+                        border = BorderStroke(D.hairline, Color.White.copy(alpha = 0.16f)),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

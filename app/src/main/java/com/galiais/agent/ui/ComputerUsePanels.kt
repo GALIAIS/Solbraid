@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -146,7 +145,7 @@ fun PcRemoteFilesSheet(
         },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = currentPath,
                 onValueChange = { currentPath = it },
                 label = { Text("电脑目录路径") },
@@ -157,7 +156,7 @@ fun PcRemoteFilesSheet(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = uploadLocalPath,
                 onValueChange = { uploadLocalPath = it },
                 label = { Text("上传手机文件路径 → 当前电脑目录") },
@@ -203,7 +202,7 @@ fun PcRemoteFilesSheet(
                             }
                             if (!e.isDir) {
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TagPill("下载到手机", fg = G.accent, bg = G.accentContainer, onClick = {
+                                    CompactActionButton(text = "下载到手机", tonal = true, onClick = {
                                         val localTarget = defaultPhoneDir.trimEnd('/') + "/pc-downloads/" + e.name
                                         scope.launch {
                                             runCatching {
@@ -212,7 +211,7 @@ fun PcRemoteFilesSheet(
                                             }.onFailure { app.conversations.notify("下载失败：${it.message}") }
                                         }
                                     })
-                                    TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = { pendingDelete = e })
+                                    CompactActionButton(text = "删除", danger = true, onClick = { pendingDelete = e })
                                 }
                             }
                         }
@@ -301,7 +300,7 @@ fun PcSystemProcessesSheet(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("系统音量 ${volume.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = G.ink)
                     Spacer(Modifier.weight(1f))
-                    TagPill("静音切换", fg = G.ink, bg = G.surfaceSubtle, onClick = {
+                    CompactActionButton(text = "静音切换", onClick = {
                         scope.launch {
                             runCatching { app.computerUse.toggleSystemMute(host.id, true); app.conversations.notify("已切换电脑静音") }
                                 .onFailure { app.conversations.notify("操作失败：${it.message}") }
@@ -322,18 +321,17 @@ fun PcSystemProcessesSheet(
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("lock" to "锁屏", "sleep" to "休眠", "restart" to "重启", "shutdown" to "关机").forEach { (act, label) ->
-                        TagPill(label, fg = G.danger, bg = G.dangerTint, onClick = { pendingPower = act to label })
+                        CompactActionButton(text = label, danger = true, onClick = { pendingPower = act to label })
                     }
                 }
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SearchBar(
                 value = search,
                 onValueChange = { search = it },
-                label = { Text("筛选进程名") },
-                singleLine = true,
+                placeholder = "筛选进程名",
                 modifier = Modifier.weight(1f),
             )
             CompactActionButton("筛选", primary = true, enabled = !loading, onClick = ::refreshAll)
@@ -352,7 +350,7 @@ fun PcSystemProcessesSheet(
                         ) {
                             Text("${p.pid}", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                             Text(p.name, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            TagPill("结束", fg = G.danger, bg = G.dangerTint, onClick = { pendingKill = p })
+                            CompactActionButton(text = "结束", danger = true, onClick = { pendingKill = p })
                         }
                         if (idx < processes.take(50).lastIndex) Hairline()
                     }

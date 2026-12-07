@@ -16,7 +16,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -84,26 +83,26 @@ internal fun InstructionEditorSheet(
     ) {
         if (initial == null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("中文工程规范", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "中文工程规范", tonal = true, onClick = {
                     if (title.isBlank()) title = "中文沟通与最小侵入规范"
                     content = "- 全程使用简洁清晰的中文汇报，引用文件附上路径。\n- 修改前先读上下文，保持改动聚焦、最小侵入，不顺手重构无关模块。\n- 每次修改后运行对应单测或编译校验，如实汇报结果。"
                 })
-                TagPill("严谨代码审查", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "严谨代码审查", tonal = true, onClick = {
                     if (title.isBlank()) title = "严谨审查与防回归约束"
                     content = "- 优先检查空值边界、并发竞争、资源释放与安全注入风险。\n- 禁止编造命令输出或跳过失败用例。"
                 })
-                TagPill("Kotlin / Compose", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "Kotlin / Compose", tonal = true, onClick = {
                     if (title.isBlank()) title = "Android Kotlin / Compose 规范"
                     content = "- 编译目标保持零警告（0 warnings），优先复用项目既有 UI 原语。\n- 避免在 Composable 重组路径内执行阻塞 I/O 或高频分配。"
                 })
             }
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = title, onValueChange = { title = it },
             label = { Text("指令标题（如：中文回复与代码规范）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = content, onValueChange = { content = it },
             label = { Text("指令正文（Markdown · ${content.length} 字 · 约 $estTokens tokens）") },
             minLines = 6, maxLines = 12,
@@ -158,7 +157,7 @@ internal fun InstructionsMergedPreviewDialog(
         )
         CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
             SelectionContainer {
-                Text(merged, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, lineHeight = 17.sp)
+                Text(merged, fontFamily = Mono, fontSize = 12.sp, color = G.ink, lineHeight = 17.sp)
             }
         }
     }
@@ -221,17 +220,17 @@ internal fun SubagentEditorSheet(
     ) {
         if (initial == null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("只读代码审查", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "只读代码审查", tonal = true, onClick = {
                     name = "code-reviewer"; description = "只读审阅代码变更，按严重级别输出缺陷与改进建议"
                     toolsText = "Read, Grep, Glob"; disallowedText = "Write, Edit, Bash"; permissionMode = "plan"; maxTurnsText = "12"
                     prompt = "你是一名严谨的代码审查专家。只读分析代码与 Diff，重点检查安全漏洞、并发竞态、性能退化与边界错误，按 P0/P1/P2 输出精准定位与修改建议。"
                 })
-                TagPill("根因调试专家", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "根因调试专家", tonal = true, onClick = {
                     name = "root-debugger"; description = "定位崩溃、回归与性能瓶颈，制定最小修复方案"
                     toolsText = "Read, Grep, Glob, Bash"; disallowedText = ""; permissionMode = "default"; maxTurnsText = "20"
                     prompt = "你是一名系统级排障专家。通过日志、复现脚本与调用链追踪找到唯一根因，不猜测、不掩盖报错。"
                 })
-                TagPill("单测编写专家", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "单测编写专家", tonal = true, onClick = {
                     name = "test-engineer"; description = "补充边界单元测试与集成回归用例"
                     toolsText = "Read, Write, Edit, Grep, Glob, Bash"; disallowedText = ""; permissionMode = "acceptEdits"; maxTurnsText = "25"
                     prompt = "你是一名测试工程师。针对目标模块编写高覆盖、无随机抖动的单元测试，覆盖异常路径与边界输入并执行验证。"
@@ -244,17 +243,17 @@ internal fun SubagentEditorSheet(
             onSelect = { previewMd = it == "preview" },
         )
         if (!previewMd) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = name, onValueChange = { name = it },
                 label = { Text("子代理名称（建议英文短横线，如 code-reviewer）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = description, onValueChange = { description = it },
                 label = { Text("职责描述（告诉主代理何时委派）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = model, onValueChange = { model = it.trim() },
                 label = { Text("推荐模型（可选，留空继承主会话）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -269,17 +268,17 @@ internal fun SubagentEditorSheet(
             }
             Text("工具权限与模式", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("只读工具集", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { toolsText = "Read, Grep, Glob"; disallowedText = "Write, Edit, Bash" })
-                TagPill("读写+终端", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { toolsText = "Read, Write, Edit, Grep, Glob, Bash"; disallowedText = "" })
-                TagPill("不限工具", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { toolsText = ""; disallowedText = "" })
+                CompactActionButton(text = "只读工具集", onClick = { toolsText = "Read, Grep, Glob"; disallowedText = "Write, Edit, Bash" })
+                CompactActionButton(text = "读写+终端", onClick = { toolsText = "Read, Write, Edit, Grep, Glob, Bash"; disallowedText = "" })
+                CompactActionButton(text = "不限工具", onClick = { toolsText = ""; disallowedText = "" })
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = toolsText, onValueChange = { toolsText = it },
                 label = { Text("允许工具白名单（逗号分隔，留空不限）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = disallowedText, onValueChange = { disallowedText = it },
                 label = { Text("禁用工具黑名单（可选，如 Write, Edit）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -290,13 +289,13 @@ internal fun SubagentEditorSheet(
                 selected = permissionMode,
                 onSelect = { permissionMode = it },
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = maxTurnsText, onValueChange = { maxTurnsText = it.filter { ch -> ch.isDigit() }.take(3) },
                 label = { Text("最大执行轮次（可选，留空不限，如 15）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = prompt, onValueChange = { prompt = it },
                 label = { Text("系统提示词（System Prompt）") }, minLines = 5, maxLines = 10,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -307,7 +306,7 @@ internal fun SubagentEditorSheet(
         } else {
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                 SelectionContainer {
-                    Text(buildCandidate().toMarkdownPreview(), fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, lineHeight = 17.sp)
+                    Text(buildCandidate().toMarkdownPreview(), fontFamily = Mono, fontSize = 12.sp, color = G.ink, lineHeight = 17.sp)
                 }
             }
         }
@@ -414,26 +413,26 @@ internal fun HookEditorSheet(
         }
         if (initial == null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("阻断危险 rm -rf", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "阻断危险 rm -rf", tonal = true, onClick = {
                     name = "拦截高危删除命令"; event = "PreToolUse"; matcher = "Bash"; description = "检测 rm -rf / 等高危命令并以退出码 2 阻断"
                     command = "input=\$(cat); echo \"\$input\" | grep -qE 'rm\\s+-rf\\s+(/|~)' && { echo 'Blocked dangerous rm' >&2; exit 2; } || exit 0"
                 })
-                TagPill("编辑后记录变更", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "编辑后记录变更", tonal = true, onClick = {
                     name = "记录文件改动日志"; event = "PostToolUse"; matcher = "Edit|Write"; description = "在工作区追加修改时间戳"
                     command = "echo \"[hook \$(date +%H:%M:%S)] file edited\" >> /tmp/solbraid-hook.log"
                 })
-                TagPill("完成时检查 Git 状态", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "完成时检查 Git 状态", tonal = true, onClick = {
                     name = "会话结束汇总 Git"; event = "Stop"; matcher = "*"; description = "本轮结束后输出简洁 git status"
                     command = "git status -s 2>/dev/null || true"
                 })
             }
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = name, onValueChange = { name = it },
             label = { Text("钩子名称（如：编辑后自动格式化）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = description, onValueChange = { description = it },
             label = { Text("用途备注（可选）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
@@ -453,19 +452,19 @@ internal fun HookEditorSheet(
                 SelectableChip(preset, selected = matcher == preset, onClick = { matcher = preset })
             }
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = matcher, onValueChange = { matcher = it.trim() },
             label = { Text("自定义 Matcher（支持正则管道，如 Edit|Write）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = command, onValueChange = { command = it },
             label = { Text("执行 Shell 命令（/bin/sh -lc，Stdin 接收 JSON）") }, minLines = 3, maxLines = 6,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = timeoutText, onValueChange = { timeoutText = it.filter { ch -> ch.isDigit() }.take(3) },
             label = { Text("超时秒数（1~300，默认 30）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -523,18 +522,18 @@ internal fun PluginPackEditorSheet(
             })
         },
     ) {
-        OutlinedTextField(
+        GaliaisTextField(
             value = name, onValueChange = { name = it },
             label = { Text("插件包名称（如：团队工程快捷指令包）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = version, onValueChange = { version = it.trim() },
             label = { Text("版本号（如 1.0.0）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = description, onValueChange = { description = it },
             label = { Text("简介") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
@@ -547,24 +546,24 @@ internal fun PluginPackEditorSheet(
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = cmd.name,
                             onValueChange = { cmds[idx] = cmd.copy(name = it.trim().removePrefix("/")) },
                             label = { Text("指令名（无需 /）") }, singleLine = true,
                             shape = D.fieldShape, colors = galiaisTextFieldColors(),
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { cmds.removeAt(idx) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { cmds.removeAt(idx) }, modifier = Modifier.size(38.dp)) {
                             Icon(GaliaisIcons.Close, contentDescription = "删除指令", tint = G.danger, modifier = Modifier.size(16.dp))
                         }
                     }
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = cmd.description,
                         onValueChange = { cmds[idx] = cmd.copy(description = it) },
                         label = { Text("指令说明") }, singleLine = true,
                         shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = cmd.promptTemplate,
                         onValueChange = { cmds[idx] = cmd.copy(promptTemplate = it) },
                         label = { Text("触发后展开的提示词模板") }, minLines = 2, maxLines = 5,

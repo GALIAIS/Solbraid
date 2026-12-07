@@ -117,7 +117,7 @@ internal fun DelegationConfigSheet(
                 }
             }
             SectionLabel("模型")
-            OutlinedTextField(
+            GaliaisTextField(
                 value = model, onValueChange = { model = it; effort = null },
                 isError = modelError != null,
                 label = { Text("模型 ID（留空继承 / 目标默认）") }, singleLine = true,
@@ -194,6 +194,7 @@ fun DelegationNavigationBar(
     summary: String,
     onOpenParent: (ConversationKey) -> Unit,
     onManage: () -> Unit,
+    parentKind: ConversationParentKind? = null,
 ) {
     val awaiting = parent == null && runs.any { it.awaitingApproval }
     val stripBg = when {
@@ -218,7 +219,11 @@ fun DelegationNavigationBar(
                     }
                 }
                 Text(
-                    text = if (parent != null) "← 返回父会话" else "子代理${if (runs.isNotEmpty()) " · ${runs.size} 运行中" else ""}",
+                    text = when {
+                        parent != null && parentKind == ConversationParentKind.FORK -> "← 返回原会话"
+                        parent != null -> "← 返回父会话"
+                        else -> "子代理${if (runs.isNotEmpty()) " · ${runs.size} 运行中" else ""}"
+                    },
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -263,7 +268,11 @@ fun DelegationsSheet(
     val overrides by app.conversations.delegation.sessionOverrides.collectAsState()
     val parent = all[parentKey]
     val runs = active.filter { it.parent == parentKey }
-    val children = all.values.filter { it.summary.parent == parentKey && runs.none { run -> run.child == it.summary.key } }
+    val children = all.values.filter {
+        it.summary.parent == parentKey &&
+            it.summary.parentKind != ConversationParentKind.FORK &&
+            runs.none { run -> run.child == it.summary.key }
+    }
         .sortedByDescending { it.summary.updatedAt }
     var edit by remember(parentKey) { mutableStateOf(false) }
     val now by produceState(System.currentTimeMillis(), runs.isNotEmpty()) {

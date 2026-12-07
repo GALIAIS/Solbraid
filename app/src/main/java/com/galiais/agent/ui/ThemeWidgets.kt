@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -224,7 +223,7 @@ fun ThemePreview(activeTab: String = "presets") {
                             Text(
                                 "./gradlew :app:testDebugUnitTest",
                                 fontFamily = Mono,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 color = G.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -614,7 +613,7 @@ fun ThemePresetCard(
                 if (modeTag != null) {
                     Text(
                         modeTag,
-                        fontSize = 8.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = fgOnBg.copy(alpha = 0.78f),
                         modifier = Modifier.align(Alignment.BottomStart),
@@ -759,7 +758,7 @@ fun HexColorDialog(
                         .background(parsed?.let { Color(it.toInt()) } ?: G.surfaceSubtle)
                         .border(1.dp, G.borderStrong, D.shape(12.dp)),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = value,
                     onValueChange = { value = it.take(7) },
                     label = { Text("HEX，如 #0F8A68") },
@@ -850,7 +849,7 @@ fun HexColorDialog(
                             Text("→", style = MaterialTheme.typography.labelSmall, color = previewColors.inkSubtle)
                             Box(Modifier.size(10.dp).clip(CircleShape).background(effectiveAccent).border(0.5.dp, previewColors.borderStrong, CircleShape))
                             Text(
-                                "已按 OKLCH 自动校准亮度以保证可读",
+                                "已按 OKLCH 自动校准亮度以提高对比度",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = previewColors.inkMuted,
                                 maxLines = 1,

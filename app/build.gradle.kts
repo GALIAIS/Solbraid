@@ -113,8 +113,8 @@ android {
         applicationId = "com.galiais.agent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 11
-        versionName = "1.0.1"
+        versionCode = 12
+        versionName = "1.0.2"
         testInstrumentationRunner = "com.galiais.agent.acceptance.DeviceAcceptanceRunner"
         val engines = componentConfig["engines"] as Map<*, *>
         for (id in listOf("codex", "claude", "antigravity")) {
@@ -152,6 +152,20 @@ android {
         debug {
             if (providers.gradleProperty("solbraidDeviceAcceptance").orNull == "true") {
                 applicationIdSuffix = ".acceptance"
+            }
+            // 本机自构建默认开启 AOT profileable 模式（保留原 Debug 签名实现无缝覆盖安装，同时允许 AGP 打入 baseline.prof 并由 ART 编译为 speed-profile，消除 JIT 掉帧）；
+            // 传入 -PsolbraidR8=true 可进一步开启同签名 R8 全量内联与资源裁剪（与正式 Release 同级性能）。
+            val selfBuildAot = providers.gradleProperty("solbraidAot").orNull?.toBooleanStrictOrNull()
+                ?: (providers.gradleProperty("solbraidSigningProperties").orNull?.isNotBlank() == true &&
+                    providers.gradleProperty("solbraidDebuggable").orNull != "true")
+            val selfBuildR8 = providers.gradleProperty("solbraidR8").orNull == "true"
+            if (selfBuildAot || selfBuildR8) {
+                isDebuggable = false
+            }
+            if (selfBuildR8) {
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             }
         }
         release {
@@ -267,6 +281,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.navigation:navigation-compose:2.9.8")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("com.caverock:androidsvg-aar:1.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.commonmark:commonmark:0.33.0")
     implementation("org.commonmark:commonmark-ext-gfm-tables:0.33.0")

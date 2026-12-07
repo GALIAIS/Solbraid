@@ -57,6 +57,13 @@ data class KeepAliveDiagnostics(
     val phantomKillerExempt: Boolean? = null,
     val bootDirAvailable: Boolean = false,
     val bootScriptInstalled: Boolean = false,
+    val isSystemApp: Boolean = false,
+    val isPersistentApp: Boolean = false,
+    val modulesDirAvailable: Boolean = false,
+    val systemModuleInstalled: Boolean = false,
+    val systemModulePendingRemove: Boolean = false,
+    val systemModuleMode: String = "none",
+    val systemWhitelistMounted: Boolean = false,
     val liveCount: Int = 0,
     val cgroupEscaped: Boolean = false,
     val sampleCgroup: String = "",
@@ -127,6 +134,11 @@ internal fun parseChrootKeepAliveStatus(raw: String, base: KeepAliveDiagnostics)
         phantomKillerExempt = phantomExempt,
         bootDirAvailable = obj.optBoolean("bootDirAvailable", false),
         bootScriptInstalled = obj.optBoolean("bootScriptInstalled", false),
+        modulesDirAvailable = obj.optBoolean("modulesDirAvailable", false),
+        systemModuleInstalled = obj.optBoolean("systemModuleInstalled", false),
+        systemModulePendingRemove = obj.optBoolean("systemModulePendingRemove", false),
+        systemModuleMode = obj.optString("systemModuleMode", "none").ifBlank { "none" },
+        systemWhitelistMounted = obj.optBoolean("systemWhitelistMounted", false),
         liveCount = obj.optInt("liveCount", channels.size),
         cgroupEscaped = obj.optBoolean("cgroupEscaped", false),
         sampleCgroup = obj.optString("sampleCgroup", ""),
@@ -277,6 +289,9 @@ object RuntimeKeepAliveManager {
     ): KeepAliveDiagnostics = withContext(Dispatchers.IO) {
         val ignoringBattery = isIgnoringBatteryOptimizations(context)
         val bgRestricted = isBackgroundRestricted(context)
+        val appFlags = runCatching { context.applicationInfo.flags }.getOrDefault(0)
+        val isSysApp = (appFlags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+        val isPersistApp = (appFlags and android.content.pm.ApplicationInfo.FLAG_PERSISTENT) != 0
         val shizukuSt = shizuku?.refreshStatus()
         var base = KeepAliveDiagnostics(
             mode = mode,
@@ -284,6 +299,8 @@ object RuntimeKeepAliveManager {
             backgroundRestricted = bgRestricted,
             rootAvailable = rootAvailable,
             dozeWhitelisted = ignoringBattery,
+            isSystemApp = isSysApp,
+            isPersistentApp = isPersistApp,
             shizukuInstalled = shizukuSt?.installed == true,
             shizukuReady = shizukuSt?.ready == true,
             androidWakeLockHeld = androidWakeLockHeld,
@@ -317,7 +334,7 @@ object RuntimeKeepAliveManager {
         base
     }
 
-    /** Root chroot 完整系统级加固（应用 Doze/Netpolicy/AppOps + 按需启动零轮询守卫 + Cgroup/OOM 加固）。 */
+    /** Root chroot 完整系统级加固（应用 Doze/Netpolicy/AppOps + 按需启动守卫 + Cgroup/OOM 加固）。 */
     fun applyRootSystemHardeningSync(
         context: Context,
         disablePhantomKiller: Boolean,
@@ -326,25 +343,36 @@ object RuntimeKeepAliveManager {
         val phantomArg = if (disablePhantomKiller) "disable" else "restore"
         val pol = runRootScript(context, listOf("--apply-system-policy", phantomArg), timeoutSeconds = 18)
         check(pol.code == 0) { "应用系统保活策略失败：${pol.stderr.ifBlank { pol.stdout }}" }
+        val polJson = runCatching {
+            val line = pol.stdout.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: "{}"
+            JSONObject(line)
+        }.getOrNull()
         if (startPowerGuard) {
             val g = runRootScript(context, listOf("--start-power-guard"), timeoutSeconds = 15)
-            check(g.code == 0) { "启动低耗能内核守卫失败：${g.stderr.ifBlank { g.stdout }}" }
+            check(g.code == 0) { "启动唤醒锁守卫失败：${g.stderr.ifBlank { g.stdout }}" }
         }
         val h = runRootScript(context, listOf("--harden-daemons"), timeoutSeconds = 15)
+        check(h.code == 0) { "进程加固失败：${h.stderr.ifBlank { h.stdout }}" }
         val hardenedCount = runCatching {
             val line = h.stdout.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: "{}"
             JSONObject(line).optInt("hardenedCount", 0)
         }.getOrDefault(0)
-        return buildString {
-            append("无挂载系统服务级守护已生效（宿主 OOM -700 + 系统级 Doze 豁免")
-            if (startPowerGuard) append(" + 低耗能内核守卫")
-            if (disablePhantomKiller) append(" + 解除幻影进程上限")
-            if (hardenedCount > 0) append(" / 已加固 $hardenedCount 通道")
-            append("）")
+        val dozeOk = polJson?.optBoolean("dozeWhitelist", false) == true
+        val phantomDisabled = polJson?.optString("phantom") == "disabled"
+        val items = buildList {
+            if (dozeOk) add("Doze 白名单")
+            if (startPowerGuard) add("唤醒锁守卫")
+            if (phantomDisabled) add("解除幻影进程上限")
+            if (hardenedCount > 0) add("已处理 $hardenedCount 通道")
+        }
+        return if (items.isNotEmpty()) {
+            "已执行守护配置（${items.joinToString("、")}），请以诊断结果为准"
+        } else {
+            "已执行守护配置，请查看诊断结果"
         }
     }
 
-    /** 实时开启或关闭无挂载系统服务级守护（关闭时立即撤销 sys-whitelist / SYSTEM_EXEMPT_* 并将全部进程 OOM 恢复为 0）。 */
+    /** 开启或关闭运行时守护（关闭时撤销豁免并重置 OOM 优先级；已调整的 Cgroup 不会自动恢复）。 */
     fun setRootSystemHardeningSync(
         context: Context,
         enabled: Boolean,
@@ -359,8 +387,13 @@ object RuntimeKeepAliveManager {
             )
         }
         val res = runRootScript(context, listOf("--disable-system-hardening"), timeoutSeconds = 15)
-        check(res.code == 0) { "关闭系统服务级守护失败：${res.stderr.ifBlank { res.stdout }}" }
-        return "已关闭系统服务级守护，宿主与通道已恢复普通应用优先级（OOM 0）"
+        check(res.code == 0) { "关闭后台守护失败：${res.stderr.ifBlank { res.stdout }}" }
+        return "已停止加固并重置 OOM 优先级（已调整的 Cgroup 不会自动恢复）"
+    }
+
+    fun hardenHostOnlySync(context: Context): Boolean {
+        val res = runRootScript(context, listOf("--harden-host"), timeoutSeconds = 10)
+        return res.code == 0
     }
 
     fun hardenRunningDaemonsSync(context: Context): Int {
@@ -396,7 +429,38 @@ object RuntimeKeepAliveManager {
         val flag = if (install) "--install-boot-script" else "--remove-boot-script"
         val res = runRootScript(context, listOf(flag), timeoutSeconds = 15)
         check(res.code == 0) { res.stderr.ifBlank { res.stdout.ifBlank { "更新开机自启脚本失败" } } }
-        return if (install) "已安装 /data/adb/service.d 开机低耗能预热脚本" else "已卸载开机预热脚本"
+        return if (install) "已安装 /data/adb/service.d 开机脚本" else "已卸载开机脚本"
+    }
+
+    fun installSystemModuleSync(context: Context, mode: String, customApkPath: String? = null): String {
+        require(mode == "whitelist" || mode == "privapp") { "不支持的系统化模式：$mode" }
+        val args = if (!customApkPath.isNullOrBlank()) {
+            listOf("--install-system-module", mode, customApkPath)
+        } else {
+            listOf("--install-system-module", mode)
+        }
+        val res = runRootScript(context, args, timeoutSeconds = 35)
+        check(res.code == 0) { res.stderr.ifBlank { res.stdout.ifBlank { "安装系统化模块失败" } } }
+        val stagedUpdate = runCatching {
+            val line = res.stdout.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: "{}"
+            JSONObject(line).optBoolean("stagedUpdate", false)
+        }.getOrDefault(false)
+        return when {
+            mode == "privapp" && stagedUpdate -> "已暂存系统应用模块更新，重启设备后生效"
+            mode == "privapp" -> "已安装 Systemless 系统应用模块（白名单与 priv-app），重启设备后生效"
+            stagedUpdate -> "已暂存系统白名单模块更新，重启设备后生效"
+            else -> "已安装 Systemless 系统白名单模块，重启设备后生效"
+        }
+    }
+
+    fun removeSystemModuleSync(context: Context): String {
+        val res = runRootScript(context, listOf("--remove-system-module"), timeoutSeconds = 15)
+        check(res.code == 0) { res.stderr.ifBlank { res.stdout.ifBlank { "卸载系统化模块失败" } } }
+        val pendingRemove = runCatching {
+            val line = res.stdout.lineSequence().lastOrNull { it.trim().startsWith("{") } ?: "{}"
+            JSONObject(line).optBoolean("pendingRemove", false)
+        }.getOrDefault(false)
+        return if (pendingRemove) "已标记卸载模块，重启后生效" else "已移除未生效的模块"
     }
 
     /** 通过 Shizuku 调整本应用的 Doze 与后台权限。 */
@@ -410,7 +474,7 @@ object RuntimeKeepAliveManager {
             "am set-standby-bucket $pkg active",
         ).joinToString(" && ")
         val res = shizuku.exec(cmd, timeoutSec = 20)
-        check(res.exitCode == 0) { "Shizuku 进阶加固未完全生效：${res.stdout.take(180)}" }
+        check(res.exitCode == 0) { "Shizuku 权限配置失败：${res.stdout.take(180)}" }
         "已通过 Shizuku 调整本应用的电池与后台权限"
     }
 
@@ -427,8 +491,8 @@ object RuntimeKeepAliveManager {
         )
         val notif = Notification.Builder(context, BOOT_CHANNEL)
             .setSmallIcon(R.drawable.ic_notif_runtime)
-            .setContentTitle("Solbraid 运行环境待唤醒")
-            .setContentText("系统限制开机直接拉起后台服务，点此一键恢复本地 Linux 容器。")
+            .setContentTitle("Solbraid 运行环境待恢复")
+            .setContentText("系统限制开机自动启动，点此打开恢复运行环境。")
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
@@ -449,24 +513,36 @@ class RuntimeBootReceiver : BroadcastReceiver() {
         val app = context.applicationContext as? GaliaisApplication ?: return
         val settings = app.settings.state.value
         val mode = settings.runtimeMode ?: return
-        if (!settings.bootAutoStartRuntime && action == Intent.ACTION_BOOT_COMPLETED) return
-        if (!settings.keepRuntimeOnExit && action == Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val wantFullStart = when (action) {
+            Intent.ACTION_BOOT_COMPLETED -> settings.bootAutoStartRuntime
+            Intent.ACTION_MY_PACKAGE_REPLACED -> settings.keepRuntimeOnExit
+            else -> false
+        }
+        val wantStandby = !wantFullStart && settings.residentStandby
+        if (!wantFullStart && !wantStandby) return
 
         val linux = LinuxRuntime(context, mode)
-        if (!linux.ready || !linux.vmProvisioned) return
+        if (wantFullStart && (!linux.ready || !linux.vmProvisioned)) {
+            if (!settings.residentStandby) return
+        }
 
         val pending = goAsync()
         kotlin.concurrent.thread(isDaemon = true, name = "solbraid-boot-recover") {
             try {
                 // 不在 BroadcastReceiver（10s ANR 上限）内阻塞等待 Root shell；
                 // 系统级 Root 加固已由 VmRuntimeService.scheduleAsyncRootHardening() 或开机 service.d 脚本异步执行。
+                val targetAction = if (wantFullStart && linux.ready && linux.vmProvisioned) {
+                    VmRuntimeService.START
+                } else {
+                    VmRuntimeService.STANDBY
+                }
                 val startIntent = Intent(context, VmRuntimeService::class.java)
-                    .setAction(VmRuntimeService.START)
+                    .setAction(targetAction)
                     .putExtra(VmRuntimeService.EXTRA_MODE, mode)
                 runCatching {
                     context.startForegroundService(startIntent)
                 }.onFailure {
-                    // Android 15 对 BOOT_COMPLETED 启动 specialUse 前台服务有限制时优雅降级为一键唤醒通知
+                    // Android 15 对 BOOT_COMPLETED 启动 specialUse 前台服务有限制时优雅降级为唤醒通知
                     RuntimeKeepAliveManager.postBootWakeNotification(context)
                 }
             } finally {

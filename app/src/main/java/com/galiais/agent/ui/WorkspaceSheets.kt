@@ -23,7 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -130,7 +129,7 @@ fun GitOverviewSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text("Git 工作台", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                    Text(cwd, fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted)
+                    Text(cwd, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
                 }
                 SecondaryPillButton("刷新", onClick = { reload() }, enabled = !loading)
             }
@@ -184,21 +183,16 @@ fun GitOverviewSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            TagPill(
-                                text = "分支：${currentBranch.ifBlank { "HEAD" }} ▾",
-                                fg = G.accent,
-                                bg = G.accentContainer,
-                                onClick = { showBranchDialog = true },
-                            )
-                            TagPill("拉取", fg = G.ink, bg = G.surface, border = G.borderStrong, onClick = {
+                            CompactActionButton(text = "分支：${currentBranch.ifBlank { "HEAD" }} ▾", tonal = true, onClick = { showBranchDialog = true })
+                            CompactActionButton(text = "拉取", onClick = {
                                 runGitOp("Git Pull") { files.gitPull(cwd) }
                             })
-                            TagPill("推送", fg = G.ink, bg = G.surface, border = G.borderStrong, onClick = {
+                            CompactActionButton(text = "推送", onClick = {
                                 runGitOp("Git Push") { files.gitPush(cwd) }
                             })
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = commitMessage,
                                 onValueChange = { commitMessage = it },
                                 label = { Text("提交说明（包含全部改动）") },
@@ -269,7 +263,7 @@ fun GitOverviewSheet(
                     }
                 }
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = newBranchInput,
                 onValueChange = { newBranchInput = it },
                 label = { Text("新分支名称") },

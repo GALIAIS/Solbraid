@@ -285,7 +285,7 @@ fun RemoteConnectionsPanel(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("暂未保存桌面端点", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
                         Text(
-                            "点击上方「扫码连接」、同账号中点「一键连入」或「手动添加」导入。",
+                            "可通过扫码、同账号连接或手动添加导入。",
                             style = MaterialTheme.typography.labelSmall,
                             color = G.inkMuted,
                         )
@@ -546,12 +546,12 @@ private fun EngineDiscoveryRow(
                                 item.repo.takeIf { it.isNotBlank() },
                             ).joinToString(" · ")
                             if (meta.isNotBlank()) {
-                                Text(meta, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(meta, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (item.connectable) {
                             CompactActionButton(
-                                text = if (busyId == item.id) "连入中…" else "一键连入",
+                                text = if (busyId == item.id) "连接中…" else "连接",
                                 primary = true,
                                 enabled = runtimeReady && busyId == null,
                                 onClick = { onConnectItem(item) },
@@ -758,7 +758,7 @@ private fun RemoteControlRow(
                     if (daemon.sessionId.isNotBlank()) append(" · ${daemon.sessionId}")
                     if (daemon.bridgeUrl.isNotBlank()) append("\n${daemon.bridgeUrl}")
                 }
-                Text(sub, fontFamily = Mono, fontSize = 10.5.sp, color = if (daemon.running) G.success else G.inkMuted)
+                Text(sub, fontFamily = Mono, fontSize = 11.sp, color = if (daemon.running) G.success else G.inkMuted)
             }
             CompactActionButton(
                 text = if (daemon.running) "停止" else "启动",

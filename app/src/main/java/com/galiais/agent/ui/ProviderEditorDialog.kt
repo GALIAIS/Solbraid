@@ -33,7 +33,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -420,7 +419,7 @@ fun ProviderEditorDialog(
                 CrispCard(padding = PaddingValues(13.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                         Text("基础连接与鉴权", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
-                        OutlinedTextField(
+                        GaliaisTextField(
                     value = name,
                     onValueChange = { name = it.take(80); nameEdited = true },
                     label = { Text("服务商名称") },
@@ -516,7 +515,7 @@ fun ProviderEditorDialog(
                     }
                 }
 
-                OutlinedTextField(
+                GaliaisTextField(
                     value = baseUrl,
                     onValueChange = { raw ->
                         baseUrlEdited = true
@@ -619,7 +618,7 @@ fun ProviderEditorDialog(
                 }
 
                 if (authMode != ProviderAuthMode.NONE) {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it.trim(); if (it.isNotBlank()) clearKey = false },
                         label = { Text(if (initial?.hasApiKey == true && !clearKey) "API Key（留空保留原密钥）" else "API Key") },
@@ -670,19 +669,14 @@ fun ProviderEditorDialog(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("已启用模型（${models.size}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
                             if (models.isNotEmpty() || lastRemoteCatalog.isNotEmpty()) {
-                                TagPill(
-                                    text = if (lastRemoteCatalog.isNotEmpty()) "选择模型 (${models.size}/${lastRemoteCatalog.size})" else "管理已选 (${models.size})",
-                                    fg = G.accent,
-                                    bg = G.accentContainer,
-                                    onClick = { managingSelectedModels = true },
-                                )
+                                CompactActionButton(text = if (lastRemoteCatalog.isNotEmpty()) "选择模型 (${models.size}/${lastRemoteCatalog.size})" else "管理已选 (${models.size})", tonal = true, onClick = { managingSelectedModels = true })
                             }
                             if (models.size >= 2) {
-                                TagPill("清空", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = { models.clear() })
+                                CompactActionButton(text = "清空", onClick = { models.clear() })
                             }
                         }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = newModel,
                         onValueChange = { newModel = it; modelInputError = null },
                         label = { Text("手动添加模型 ID") },
@@ -760,7 +754,7 @@ fun ProviderEditorDialog(
                                         m,
                                         modifier = Modifier.weight(1f),
                                         fontFamily = Mono,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 12.sp,
                                         color = G.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -915,7 +909,7 @@ fun ProviderEditorDialog(
                                 })
                             }
                         }
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = modelMapText,
                             onValueChange = { modelMapText = it },
                             label = { Text("模型映射表（如 claude-sonnet-* -> deepseek-chat）") },
@@ -942,16 +936,16 @@ fun ProviderEditorDialog(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (protocol != ProviderProtocol.OPENAI_RESPONSES) {
-                            OutlinedTextField(value = responsesUrl, onValueChange = { responsesUrl = it.trim() }, label = { Text("OpenAI Responses 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = responsesUrl, onValueChange = { responsesUrl = it.trim() }, label = { Text("OpenAI Responses 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         if (protocol != ProviderProtocol.OPENAI_CHAT) {
-                            OutlinedTextField(value = chatUrl, onValueChange = { chatUrl = it.trim() }, label = { Text("OpenAI Chat 兼容地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = chatUrl, onValueChange = { chatUrl = it.trim() }, label = { Text("OpenAI Chat 兼容地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         if (protocol != ProviderProtocol.ANTHROPIC_MESSAGES) {
-                            OutlinedTextField(value = anthropicUrl, onValueChange = { anthropicUrl = it.trim() }, label = { Text("Anthropic Messages 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = anthropicUrl, onValueChange = { anthropicUrl = it.trim() }, label = { Text("Anthropic Messages 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         if (protocol != ProviderProtocol.GOOGLE_GEMINI) {
-                            OutlinedTextField(value = geminiUrl, onValueChange = { geminiUrl = it.trim() }, label = { Text("Google Gemini 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = geminiUrl, onValueChange = { geminiUrl = it.trim() }, label = { Text("Google Gemini 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -992,7 +986,7 @@ fun ProviderEditorDialog(
                                                         "#${idx + 2} ${maskApiKey(secret)}",
                                                         modifier = Modifier.weight(1f, fill = false),
                                                         fontFamily = Mono,
-                                                        fontSize = 11.5.sp,
+                                                        fontSize = 12.sp,
                                                         color = G.ink,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
@@ -1013,7 +1007,7 @@ fun ProviderEditorDialog(
                                     }
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(
+                                    GaliaisTextField(
                                         value = newBackupKey,
                                         onValueChange = { newBackupKey = it },
                                         label = { Text("新增备用 Key（支持多行粘贴）") },
@@ -1037,7 +1031,7 @@ fun ProviderEditorDialog(
                             onSelect = { syncBillingDefaults(it ?: ""); priceRateEdited = true },
                         )
                         if (billingKind !in setOf("plan", "free")) {
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = priceRateText,
                                 onValueChange = { priceRateText = it.trim(); priceRateEdited = true },
                                 label = { Text("费用倍率（默认 1.0，中转折扣可填 0.5）") },
@@ -1051,7 +1045,7 @@ fun ProviderEditorDialog(
                             )
                         }
                         Hairline()
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = extraBodyJson,
                             onValueChange = { extraBodyJson = it; extraBodyJsonEdited = true },
                             label = { Text("默认请求体 JSON（可选）") },
@@ -1067,7 +1061,7 @@ fun ProviderEditorDialog(
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = headersText,
                             onValueChange = { headersText = it },
                             label = { Text("自定义请求头（每行 Key: Value）") },
@@ -1076,7 +1070,7 @@ fun ProviderEditorDialog(
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = queryText,
                             onValueChange = { queryText = it },
                             label = { Text("查询参数（每行 key=value，如 api-version）") },
@@ -1215,14 +1209,14 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
                 )
             }
             item(key = "select-all", contentType = "action") {
-                TagPill("全选筛选结果", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "全选筛选结果", tonal = true, onClick = {
                     val existingSelection = selected.toHashSet()
                     selected.addAll(filtered.filterNot(existingSelection::contains))
                 })
             }
             if (selected.isNotEmpty()) {
                 item(key = "clear-all", contentType = "action") {
-                    TagPill("取消全选", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = { selected.clear() })
+                    CompactActionButton(text = "取消全选", onClick = { selected.clear() })
                 }
             }
         }

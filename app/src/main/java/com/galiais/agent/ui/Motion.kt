@@ -13,7 +13,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.composed
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -54,6 +58,9 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -66,8 +73,27 @@ object GaliaisMotion {
     const val FADE_DURATION = 140
     const val POPOVER_DURATION = 180
 
-    /** Material 3 标准流畅减速曲线：起步轻快、落位丝滑，消除生硬卡顿感。 */
+    /** Material 3 标准流畅减速曲线：标准减速曲线，避免突兀生硬。 */
     internal val NavEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+
+    /** 干脆指数减速曲线（对标 Claude `cds_ease_out`）：起手零滞后、收尾丝滑，专用于浮窗、按钮与微弹出。 */
+    val SnappyEaseOut = CubicBezierEasing(0.0f, 0.0f, 0.0f, 1.0f)
+
+    /** 利落退场加速曲线（对标 Claude `cds_ease_exit`）：收起不拖沓。 */
+    val SnappyEaseExit = CubicBezierEasing(0.3f, 0.0f, 1.0f, 1.0f)
+
+    /** 出版级四次方丝滑减速曲线（对标 Claude `Lj80/cj`：`CubicBezier(0.165, 0.84, 0.44, 1.0)`）。 */
+    val QuartOutEasing = CubicBezierEasing(0.165f, 0.84f, 0.44f, 1.0f)
+
+    /** 脆弹按压弹簧（对标 ChatGPT `BouncyIndicationScale`：`dampingRatio = 0.5f, stiffness = 10000f`）。 */
+    val BouncyPressSpring = spring<Float>(dampingRatio = 0.5f, stiffness = 10_000f)
+
+    /** 多级弹窗/菜单堆叠景深弹簧（对标 ChatGPT `PopupMenuStack`：`dampingRatio = 1.0f, stiffness = 1500f`）。 */
+    val PopupStackSpring = spring<Float>(dampingRatio = 1.0f, stiffness = 1_500f)
+
+    /** 多级弹窗按压栈深度缩放公式（对标 ChatGPT `Lyhx0`：每下沉一层微缩 3%，下限 0.80f）。 */
+    fun popupMenuStackScale(depth: Int): Float =
+        (1f - depth.coerceAtLeast(0) * 0.03f).coerceIn(0.80f, 1f)
 
     /**
      * 原生级不透明推入/推出转场：
@@ -87,15 +113,48 @@ object GaliaisMotion {
         slideOutHorizontally(tween(NAV_EXIT_DURATION, easing = NavEasing)) { fullWidth -> fullWidth }
 
     val popoverEnter: EnterTransition =
-        slideInVertically(tween(POPOVER_DURATION, easing = FastOutSlowInEasing)) { it / 3 } +
-            fadeIn(tween(160))
+        slideInVertically(tween(150, easing = SnappyEaseOut)) { it / 4 } +
+            fadeIn(tween(120, easing = SnappyEaseOut)) +
+            scaleIn(tween(150, easing = SnappyEaseOut), initialScale = 0.96f)
 
     val popoverExit: ExitTransition =
-        slideOutVertically(tween(170, easing = FastOutSlowInEasing)) { it / 3 } +
-            fadeOut(tween(140))
+        slideOutVertically(tween(120, easing = SnappyEaseExit)) { it / 5 } +
+            fadeOut(tween(100, easing = SnappyEaseExit)) +
+            scaleOut(tween(120, easing = SnappyEaseExit), targetScale = 0.96f)
 
-    val fabEnter: EnterTransition = scaleIn(tween(140), initialScale = 0.92f) + fadeIn(tween(140))
-    val fabExit: ExitTransition = scaleOut(tween(100), targetScale = 0.92f) + fadeOut(tween(100))
+    val fabEnter: EnterTransition = scaleIn(tween(140, easing = SnappyEaseOut), initialScale = 0.88f) + fadeIn(tween(120))
+    val fabExit: ExitTransition = scaleOut(tween(100, easing = SnappyEaseExit), targetScale = 0.88f) + fadeOut(tween(90))
+}
+
+/** 脆弹按压微缩放（对标 ChatGPT `BouncyIndicationScale`：`0.92f` + `spring(0.5f, 10000f)`）。 */
+fun Modifier.bouncyPressScale(
+    interactionSource: InteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.92f,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = GaliaisMotion.BouncyPressSpring,
+        label = "bouncyPressScale",
+    )
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/** 多级浮层堆叠景深微缩（对标 ChatGPT `PopupMenuStack`：`depth=0` 原尺寸，每退后一层平滑微缩 3%）。 */
+fun Modifier.popupMenuStackDepth(depth: Int): Modifier = composed {
+    val scale by animateFloatAsState(
+        targetValue = GaliaisMotion.popupMenuStackScale(depth),
+        animationSpec = GaliaisMotion.PopupStackSpring,
+        label = "popupMenuStackScale",
+    )
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
 }
 
 /** 折叠区域只在显隐切换时改变高度；使用统一减速曲线与同步淡入淡出，父容器不应叠加 spacedBy 或 animateItem 避免跳变。 */
@@ -147,7 +206,10 @@ fun AnimatedChevron(
     )
 }
 
-/** A text-only activity indicator. Animation invalidates drawing, never text layout or the timeline. */
+/**
+ * 思考/工具运行状态流光文字（对标 ChatGPT `ToolShimmerText` `1400ms` 匀速扫光 + 等宽数字 `tnum` 防计时横跳）：
+ * 仅在 `active == true` 时启用 GPU 扫光重绘，原地稳定更新文字绝不整行淡出跳动，空闲态零动画零离屏开销。
+ */
 @Composable
 internal fun ActivityStatusText(
     text: String,
@@ -162,7 +224,7 @@ internal fun ActivityStatusText(
         val sweep = transition.animateFloat(
             initialValue = -0.6f,
             targetValue = 1.6f,
-            animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing)),
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
             label = "activityTextSweep",
         )
         val colors = remember(base, highlight) { listOf(base, highlight, base) }
@@ -177,14 +239,15 @@ internal fun ActivityStatusText(
                 )
             }
     } else Modifier
+    val tabularStyle = remember(style) { style.copy(fontFeatureSettings = "tnum") }
     Text(
         text = text,
-        modifier = modifier.then(shimmer),
-        style = style,
+        style = tabularStyle,
         fontWeight = FontWeight.Medium,
         color = if (active) highlight else base,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        modifier = modifier.then(shimmer),
     )
 }
 
@@ -245,14 +308,17 @@ fun TypingWaveDots(color: Color = G.accent, dotSize: Dp = 5.5.dp, modifier: Modi
 /** 实时跳动耗时计（如 4.2s / 1m 08s），用于活动中的 Agent 轮次顶条或思考状态。 */
 @Composable
 fun ElapsedTimerText(startedAt: Long, color: Color = G.inkMuted, modifier: Modifier = Modifier) {
+    val lifecycleOwner = LocalLifecycleOwner.current
     var now by remember(startedAt) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAt) {
-        while (true) {
-            val current = System.currentTimeMillis()
-            now = current
-            val elapsed = (current - startedAt).coerceAtLeast(0L)
-            // 超过 60 秒后仅展示秒级精度，自动降频至 1000ms，减少长任务期间无意义的 10Hz 重组
-            delay(if (elapsed < 60_000L) 200L else 1000L)
+    LaunchedEffect(startedAt, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val current = System.currentTimeMillis()
+                now = current
+                val elapsed = (current - startedAt).coerceAtLeast(0L)
+                // 超过 60 秒后仅展示秒级精度，自动降频至 1000ms，切后台（STOPPED）自动挂起零唤醒
+                delay(if (elapsed < 60_000L) 200L else 1000L)
+            }
         }
     }
     val elapsedMs = (now - startedAt).coerceAtLeast(0L)
@@ -264,7 +330,7 @@ fun ElapsedTimerText(startedAt: Long, color: Color = G.inkMuted, modifier: Modif
     }
     Text(
         text = label,
-        style = TextStyle(fontFamily = Mono, fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
+        style = TextStyle(fontFamily = Mono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
         color = color,
         maxLines = 1,
         modifier = modifier,

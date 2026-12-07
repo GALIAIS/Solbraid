@@ -48,7 +48,26 @@ object SyntaxHighlight {
 
     private val hashCommentLangs = setOf(
         "py", "python", "sh", "bash", "zsh", "fish", "shell", "yaml", "yml", "toml",
-        "rb", "ruby", "dockerfile", "makefile", "cmake", "ini", "conf", "cfg", "properties", "env", "r", "pl",
+        "rb", "ruby", "dockerfile", "makefile", "cmake", "ini", "conf", "cfg", "properties", "env", "r", "pl", "perl", "ps1", "powershell",
+    )
+
+    private val nestedBlockCommentLangs = setOf("kt", "kotlin", "rs", "rust", "swift")
+    private val markupLangs = setOf("xml", "html", "htm", "svg", "vue", "svelte", "jsx", "tsx")
+    private val kvLineLangs = setOf("yaml", "yml", "toml", "ini", "conf", "cfg", "properties", "env")
+    private val preprocessorLangs = setOf("c", "cpp", "cc", "cxx", "h", "hpp", "objc", "cs", "csharp")
+    private val dollarTemplateLangs = setOf("kt", "kotlin", "dart", "groovy", "gradle")
+    private val sqlKeywords = setOf(
+        "select", "from", "where", "insert", "into", "values", "update", "set", "delete", "create",
+        "table", "index", "join", "left", "right", "inner", "outer", "on", "order", "group", "by",
+        "limit", "offset", "having", "distinct", "as", "and", "or", "not", "null", "is", "in",
+        "primary", "key", "foreign", "references", "cascade", "restrict", "alter", "drop", "union", "all",
+    )
+    private val extraLangKeywords = setOf(
+        "yield", "async", "await", "export", "import", "module", "namespace", "using", "virtual", "constexpr",
+        "template", "typename", "nullptr", "sizeof", "typedef", "union", "extern", "volatile", "register",
+        "guard", "protocol", "extension", "associatedtype", "fileprivate", "mutating", "throws", "rethrows",
+        "defer", "fallthrough", "typealias", "lateinit", "crossinline", "noinline", "reified", "vararg",
+        "infix", "operator", "tailrec", "expect", "actual", "value", "record", "permits", "synchronized",
     )
 
     fun languageFromPath(path: String): String? {
@@ -132,7 +151,12 @@ object SyntaxHighlight {
         }
     }
 
-    fun highlight(code: String, language: String?, palette: CodePalette = CodePalettes.githubDark): AnnotatedString {
+    fun highlight(
+        code: String,
+        language: String?,
+        palette: CodePalette = CodePalettes.githubDark,
+        cacheResult: Boolean = true,
+    ): AnnotatedString {
         val plainColor = palette.ink
         val commentColor = palette.comment
         val stringColor = palette.string
@@ -151,74 +175,325 @@ object SyntaxHighlight {
         }
         val isJson = lang == "json"
         val isHash = lang in hashCommentLangs
+        val isDiff = lang == "diff" || lang == "patch"
+        val isMarkup = lang in markupLangs
+        val isKvLine = lang in kvLineLangs
+        val isNestedBlock = lang in nestedBlockCommentLangs
+        val isPreprocessor = lang in preprocessorLangs
+        val isDollarTemplate = lang in dollarTemplateLangs
+        val isKotlinRaw = lang == "kt" || lang == "kotlin"
         val result = buildAnnotatedString {
             append(code)
             addStyle(SpanStyle(color = plainColor), 0, code.length)
-            var i = 0
             val n = code.length
-            while (i < n) {
-                val c = code[i]
-                // 单行注释 // 或 #
-                if ((c == '/' && i + 1 < n && code[i + 1] == '/') || (isHash && c == '#') || (lang == "sql" && c == '-' && i + 1 < n && code[i + 1] == '-')) {
-                    val end = code.indexOf('\n', i).let { if (it < 0) n else it }
-                    addStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic), i, end)
-                    i = end
-                    continue
-                }
-                // 块注释 /* ... */
-                if (c == '/' && i + 1 < n && code[i + 1] == '*') {
-                    val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
-                    addStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic), i, end)
-                    i = end
-                    continue
-                }
-                // 字符串 "..." / '...' / `...`
-                if (c == '"' || c == '\'' || c == '`') {
-                    val start = i++
-                    while (i < n) {
-                        if (code[i] == '\\' && i + 1 < n) { i += 2; continue }
-                        if (code[i] == c) { i++; break }
-                        if (c != '`' && code[i] == '\n') break
-                        i++
-                    }
-                    var after = i
-                    while (after < n && code[after] == ' ') after++
-                    val style = if (isJson && after < n && code[after] == ':') SpanStyle(color = keyColor) else SpanStyle(color = stringColor)
-                    addStyle(style, start, i)
-                    continue
-                }
-                // 注解 @Composable
-                if (c == '@' && i + 1 < n && code[i + 1].isLetter()) {
-                    val start = i++
-                    while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i++
-                    addStyle(SpanStyle(color = typeColor), start, i)
-                    continue
-                }
-                // 数字
-                if (c.isDigit() && (i == 0 || !code[i - 1].isLetterOrDigit() && code[i - 1] != '_')) {
-                    val start = i++
-                    while (i < n && (code[i].isLetterOrDigit() || code[i] == '.' || code[i] == '_')) i++
-                    addStyle(SpanStyle(color = numberColor), start, i)
-                    continue
-                }
-                // 标识符 / 关键字 / 类型 / 函数名
-                if (c.isLetter() || c == '_') {
-                    val start = i++
-                    while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i++
-                    val word = code.substring(start, i)
+            if (isDiff) {
+                var lineStart = 0
+                while (lineStart < n) {
+                    val lineEnd = code.indexOf('\n', lineStart).let { if (it < 0) n else it }
                     val style = when {
-                        word in commonKeywords -> SpanStyle(color = keywordColor, fontWeight = FontWeight.Medium)
-                        i < n && code[i] == '(' -> SpanStyle(color = functionColor)
-                        word[0].isUpperCase() && word.any { it.isLowerCase() } -> SpanStyle(color = typeColor)
+                        code.startsWith("@@", lineStart) -> SpanStyle(color = functionColor, fontWeight = FontWeight.Medium)
+                        code.startsWith("+++", lineStart) || code.startsWith("---", lineStart) ||
+                            code.startsWith("diff ", lineStart) || code.startsWith("index ", lineStart) ->
+                            SpanStyle(color = typeColor, fontWeight = FontWeight.Medium)
+                        lineStart < lineEnd && code[lineStart] == '+' -> SpanStyle(color = stringColor)
+                        lineStart < lineEnd && code[lineStart] == '-' -> SpanStyle(color = keywordColor)
                         else -> null
                     }
-                    if (style != null) addStyle(style, start, i)
-                    continue
+                    if (style != null) addStyle(style, lineStart, lineEnd)
+                    lineStart = if (lineEnd < n) lineEnd + 1 else n
                 }
-                i++
+            } else {
+                var i = 0
+                var atLineStart = true
+                while (i < n) {
+                    val c = code[i]
+                    if (c == '\n') {
+                        atLineStart = true
+                        i++
+                        continue
+                    }
+                    if (c == ' ' || c == '\t' || c == '\r') {
+                        i++
+                        continue
+                    }
+                    // YAML / TOML / INI / Conf 行首键高亮（单次前瞻，严格 O(n)）
+                    if (isKvLine && atLineStart) {
+                        if ((lang == "yaml" || lang == "yml") && c == '-' && (i + 1 >= n || code[i + 1] == ' ' || code[i + 1] == '\t')) {
+                            i++
+                            continue
+                        }
+                        if (c == '[' && (lang == "toml" || lang == "ini" || lang == "conf" || lang == "cfg")) {
+                            val close = code.indexOf(']', i + 1)
+                            val lineEnd = code.indexOf('\n', i + 1).let { if (it < 0) n else it }
+                            if (close in (i + 1) until lineEnd) {
+                                addStyle(SpanStyle(color = typeColor, fontWeight = FontWeight.Medium), i, close + 1)
+                                i = close + 1
+                                atLineStart = false
+                                continue
+                            }
+                        }
+                        if (c != '#' && c != ';' && c != '"' && c != '\'') {
+                            val limit = minOf(n, i + 96)
+                            var j = i
+                            while (j < limit && code[j] != '\n' && code[j] != ':' && code[j] != '=' && code[j] != '#') j++
+                            val isKey = j < n && (
+                                code[j] == '=' ||
+                                    (code[j] == ':' && (j + 1 >= n || code[j + 1] == ' ' || code[j + 1] == '\t' || code[j + 1] == '\n' || code[j + 1] == '\r'))
+                                )
+                            if (isKey) {
+                                var keyEnd = j
+                                while (keyEnd > i && (code[keyEnd - 1] == ' ' || code[keyEnd - 1] == '\t')) keyEnd--
+                                if (keyEnd > i) {
+                                    addStyle(SpanStyle(color = keyColor), i, keyEnd)
+                                    i = j + 1
+                                    atLineStart = false
+                                    continue
+                                }
+                            }
+                        }
+                    }
+                    val wasLineStart = atLineStart
+                    atLineStart = false
+
+                    // XML / HTML 注释 <!-- ... --> 与标签 <tag attr="val">
+                    if (isMarkup && c == '<') {
+                        if (code.startsWith("<!--", i)) {
+                            val close = code.indexOf("-->", i + 4)
+                            val end = if (close < 0) n else close + 3
+                            addStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic), i, end)
+                            i = end
+                            continue
+                        }
+                        if (i + 1 < n && (code[i + 1].isLetter() || code[i + 1] == '/' || code[i + 1] == '!' || code[i + 1] == '?')) {
+                            i++ // '<'
+                            if (i < n && (code[i] == '/' || code[i] == '!' || code[i] == '?')) i++
+                            val tagStart = i
+                            while (i < n && (code[i].isLetterOrDigit() || code[i] == '-' || code[i] == '_' || code[i] == ':' || code[i] == '.')) i++
+                            if (i > tagStart) {
+                                val tagColor = if (code[tagStart].isUpperCase()) typeColor else keywordColor
+                                addStyle(SpanStyle(color = tagColor, fontWeight = FontWeight.Medium), tagStart, i)
+                            }
+                            // 扫描标签内属性名与属性值直到 '>'
+                            while (i < n && code[i] != '>') {
+                                val tc = code[i]
+                                if (tc == '<' || tc == ';') break
+                                if (tc == '\n') {
+                                    atLineStart = true
+                                    i++
+                                    continue
+                                }
+                                if (tc == '"' || tc == '\'') {
+                                    val sStart = i++
+                                    while (i < n && code[i] != tc) {
+                                        if (code[i] == '\\' && i + 1 < n) i += 2 else i++
+                                    }
+                                    if (i < n && code[i] == tc) i++
+                                    addStyle(SpanStyle(color = stringColor), sStart, i)
+                                    continue
+                                }
+                                if (tc.isLetter() || tc == '_' || tc == ':' || tc == '@') {
+                                    val aStart = i++
+                                    while (i < n && (code[i].isLetterOrDigit() || code[i] == '-' || code[i] == '_' || code[i] == ':' || code[i] == '.')) i++
+                                    addStyle(SpanStyle(color = keyColor), aStart, i)
+                                    continue
+                                }
+                                i++
+                            }
+                            if (i < n && code[i] == '>') i++
+                            continue
+                        }
+                    }
+
+                    // C/C++/C# 预处理器指令 #include / #define / #pragma
+                    if (isPreprocessor && wasLineStart && c == '#') {
+                        val start = i++
+                        while (i < n && (code[i] == ' ' || code[i] == '\t')) i++
+                        while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i++
+                        addStyle(SpanStyle(color = keywordColor, fontWeight = FontWeight.Medium), start, i)
+                        continue
+                    }
+
+                    // 单行注释 //、#、--（SQL/Lua）或 ;（INI）
+                    if ((c == '/' && i + 1 < n && code[i + 1] == '/') ||
+                        (isHash && c == '#') ||
+                        ((lang == "sql" || lang == "lua") && c == '-' && i + 1 < n && code[i + 1] == '-') ||
+                        ((lang == "ini" || lang == "conf" || lang == "cfg") && wasLineStart && c == ';')
+                    ) {
+                        val end = code.indexOf('\n', i).let { if (it < 0) n else it }
+                        addStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic), i, end)
+                        i = end
+                        continue
+                    }
+
+                    // 块注释 /* ... */（对 Kotlin / Rust / Swift 支持任意层嵌套）
+                    if (c == '/' && i + 1 < n && code[i + 1] == '*') {
+                        val start = i
+                        if (isNestedBlock) {
+                            var depth = 1
+                            i += 2
+                            while (i < n && depth > 0) {
+                                if (code[i] == '/' && i + 1 < n && code[i + 1] == '*') {
+                                    depth++
+                                    i += 2
+                                } else if (code[i] == '*' && i + 1 < n && code[i + 1] == '/') {
+                                    depth--
+                                    i += 2
+                                } else {
+                                    i++
+                                }
+                            }
+                        } else {
+                            i = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
+                        }
+                        addStyle(SpanStyle(color = commentColor, fontStyle = FontStyle.Italic), start, i)
+                        continue
+                    }
+
+                    // 多行三引号字符串 """...""" / '''...'''（Python / Kotlin / Swift）
+                    if ((c == '"' || c == '\'') && i + 2 < n && code[i + 1] == c && code[i + 2] == c) {
+                        val start = i
+                        var segStart = i
+                        i += 3
+                        val allowTemplate = c == '"' && isDollarTemplate
+                        while (i < n) {
+                            if (!isKotlinRaw && code[i] == '\\' && i + 1 < n) {
+                                i += 2
+                                continue
+                            }
+                            if (allowTemplate && code[i] == '$' && i + 1 < n && code[i + 1] == '{') {
+                                if (i > segStart) addStyle(SpanStyle(color = stringColor), segStart, i)
+                                addStyle(SpanStyle(color = keywordColor), i, i + 2)
+                                i += 2
+                                val exprStart = i
+                                var braceDepth = 1
+                                while (i < n && braceDepth > 0) {
+                                    when (code[i]) {
+                                        '{' -> { braceDepth++; i++ }
+                                        '}' -> { braceDepth--; if (braceDepth > 0) i++ }
+                                        else -> i++
+                                    }
+                                }
+                                if (i > exprStart) addStyle(SpanStyle(color = plainColor), exprStart, i)
+                                if (i < n && code[i] == '}') {
+                                    addStyle(SpanStyle(color = keywordColor), i, i + 1)
+                                    i++
+                                }
+                                segStart = i
+                                continue
+                            }
+                            if (i + 2 < n && code[i] == c && code[i + 1] == c && code[i + 2] == c) {
+                                i += 3
+                                break
+                            }
+                            i++
+                        }
+                        if (i > segStart) addStyle(SpanStyle(color = stringColor), segStart, i)
+                        if (start == segStart && i == start) i = minOf(n, start + 3)
+                        continue
+                    }
+
+                    // 普通字符串 "..." / '...' / 模板字符串 `...`（支持 ${...} 插值分段高亮）
+                    if (c == '"' || c == '\'' || c == '`') {
+                        val start = i
+                        var segStart = i++
+                        val allowTemplate = c == '`' || (c == '"' && isDollarTemplate)
+                        var hasTemplate = false
+                        while (i < n) {
+                            if (code[i] == '\\' && i + 1 < n) {
+                                i += 2
+                                continue
+                            }
+                            if (allowTemplate && code[i] == '$' && i + 1 < n && code[i + 1] == '{') {
+                                hasTemplate = true
+                                if (i > segStart) addStyle(SpanStyle(color = stringColor), segStart, i)
+                                addStyle(SpanStyle(color = keywordColor), i, i + 2)
+                                i += 2
+                                val exprStart = i
+                                var braceDepth = 1
+                                while (i < n && braceDepth > 0) {
+                                    when (code[i]) {
+                                        '{' -> { braceDepth++; i++ }
+                                        '}' -> { braceDepth--; if (braceDepth > 0) i++ }
+                                        '\n' -> if (c != '`') { braceDepth = 0 } else i++
+                                        else -> i++
+                                    }
+                                }
+                                if (i > exprStart) addStyle(SpanStyle(color = plainColor), exprStart, i)
+                                if (i < n && code[i] == '}') {
+                                    addStyle(SpanStyle(color = keywordColor), i, i + 1)
+                                    i++
+                                }
+                                segStart = i
+                                continue
+                            }
+                            if (code[i] == c) {
+                                i++
+                                break
+                            }
+                            if (c != '`' && code[i] == '\n') break
+                            i++
+                        }
+                        if (!hasTemplate) {
+                            var after = i
+                            while (after < n && code[after] == ' ') after++
+                            val style = if (isJson && after < n && code[after] == ':') {
+                                SpanStyle(color = keyColor)
+                            } else {
+                                SpanStyle(color = stringColor)
+                            }
+                            addStyle(style, start, i)
+                        } else if (i > segStart) {
+                            addStyle(SpanStyle(color = stringColor), segStart, i)
+                        }
+                        continue
+                    }
+
+                    // 注解 @Composable
+                    if (c == '@' && i + 1 < n && code[i + 1].isLetter()) {
+                        val start = i++
+                        while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i++
+                        addStyle(SpanStyle(color = typeColor), start, i)
+                        continue
+                    }
+
+                    // 数字字面量（整数/浮点/十六进制 0x/二进制 0b/科学计数 1e-5/下划线分隔）
+                    if (c.isDigit() && (i == 0 || (!code[i - 1].isLetterOrDigit() && code[i - 1] != '_'))) {
+                        val start = i++
+                        while (i < n && (code[i].isLetterOrDigit() || code[i] == '.' || code[i] == '_')) {
+                            if ((code[i] == 'e' || code[i] == 'E') && i + 1 < n && (code[i + 1] == '+' || code[i + 1] == '-')) {
+                                i += 2
+                            } else {
+                                i++
+                            }
+                        }
+                        addStyle(SpanStyle(color = numberColor), start, i)
+                        continue
+                    }
+
+                    // 标识符 / 关键字 / SQL 忽略大小写关键字 / 类型 / 函数名
+                    if (c.isLetter() || c == '_') {
+                        val start = i++
+                        while (i < n && (code[i].isLetterOrDigit() || code[i] == '_')) i++
+                        val word = code.substring(start, i)
+                        val isKeyword = word in commonKeywords ||
+                            word in extraLangKeywords ||
+                            (lang == "sql" && word.lowercase() in sqlKeywords)
+                        val style = when {
+                            isKeyword -> SpanStyle(color = keywordColor, fontWeight = FontWeight.Medium)
+                            i < n && code[i] == '(' -> SpanStyle(color = functionColor)
+                            word[0].isUpperCase() && word.any { it.isLowerCase() } -> SpanStyle(color = typeColor)
+                            else -> null
+                        }
+                        if (style != null) addStyle(style, start, i)
+                        continue
+                    }
+                    i++
+                }
             }
         }
-        synchronized(cache) { cache[key] = CacheEntry(code, lang, palHash, result) }
+        if (cacheResult) {
+            synchronized(cache) { cache[key] = CacheEntry(code, lang, palHash, result) }
+        }
         return result
     }
 }

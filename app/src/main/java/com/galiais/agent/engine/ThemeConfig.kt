@@ -90,8 +90,8 @@ data class ThemeConfig(
         val STYLES = setOf(STYLE_GALIAIS, STYLE_MATERIAL)
         val MODES = setOf("system", "light", "dark")
         val PALETTE_STYLES = setOf("tonal", "vibrant", "expressive", "mono")
-        val PAPERS = setOf("warm", "neutral", "cool", "sand", "lavender", "mint")
-        val DARK_TONES = setOf("obsidian", "dim", "amoled", "midnight", "forest", "espresso")
+        val PAPERS = setOf("warm", "parchment", "neutral", "cool", "sand", "lavender", "mint")
+        val DARK_TONES = setOf("obsidian", "graphite", "charcoal", "dim", "amoled", "midnight", "forest", "espresso")
         val CARD_STYLES = setOf(
             "auto", "glass_hairline", "hardware_tactile", "elevated",
             "grouped_expressive", "outlined", "filled",
@@ -107,7 +107,7 @@ data class ThemeConfig(
             "soft_halo", "hazard_header", "tonal_banner",
         )
         val LIST_LAYOUTS = setOf("cards", "tree_guide", "grouped")
-        val TYPOGRAPHY_STYLES = setOf("editorial", "mono_tech", "rounded")
+        val TYPOGRAPHY_STYLES = setOf("editorial", "serif_editorial", "mono_tech", "rounded")
         val DENSITIES = setOf("compact", "standard", "relaxed")
         val CODE_THEMES = setOf("auto", "github-dark", "one-dark", "dracula", "nord", "github-light", "solarized-light")
         val BUBBLE_STYLES = setOf("auto", "neutral", "accent")

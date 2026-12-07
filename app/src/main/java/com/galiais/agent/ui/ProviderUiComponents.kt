@@ -258,7 +258,7 @@ private fun RoutingOverviewTile(
         modifier = modifier,
         shape = D.shape(9.dp),
         color = G.surfaceSubtle,
-        border = BorderStroke(0.5.dp, if (isCustom) accent.copy(alpha = 0.28f) else G.border),
+        border = BorderStroke(D.hairline, if (isCustom) accent.copy(alpha = 0.28f) else G.border),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
@@ -295,7 +295,7 @@ internal fun ProviderAccordionCard(
         modifier = Modifier.fillMaxWidth(),
         shape = D.shape(13.dp),
         color = G.surface,
-        border = BorderStroke(0.75.dp, if (open) G.borderStrong else G.border),
+        border = BorderStroke(D.borderWidth, if (open) G.borderStrong else G.border),
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -514,7 +514,7 @@ internal fun AgentMultiAccountPoolCard(
                                     .onFailure { app.conversations.notify("入池失败：${it.message}") }
                             }
                         })
-                        TagPill("回滚", fg = G.danger, bg = G.dangerTint, onClick = {
+                        CompactActionButton(text = "回滚", danger = true, onClick = {
                             scope.launch {
                                 runCatching { app.conversations.hub.rollbackAccountAdd(agentId) }
                                     .onSuccess {
@@ -541,7 +541,7 @@ internal fun AgentMultiAccountPoolCard(
                             modifier = Modifier.fillMaxWidth(),
                             shape = D.shape(9.dp),
                             color = if (isActive) tint.copy(alpha = 0.55f) else G.surfaceSubtle,
-                            border = BorderStroke(0.75.dp, if (isActive) accent.copy(alpha = 0.45f) else G.border),
+                            border = BorderStroke(D.borderWidth, if (isActive) accent.copy(alpha = 0.45f) else G.border),
                         ) {
                             Row(
                                 Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
@@ -575,7 +575,7 @@ internal fun AgentMultiAccountPoolCard(
                                     }) else null)
                                 }
                                 if (!isActive) {
-                                    TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = {
+                                    CompactActionButton(text = "移除", danger = true, onClick = {
                                         scope.launch {
                                             runCatching { app.conversations.hub.removeAccount(agentId, key) }
                                                 .onSuccess { localTick++ }
@@ -602,7 +602,7 @@ internal fun AgentMultiAccountPoolCard(
                             }
                     }
                 })
-                TagPill("新增隔离账号", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                CompactActionButton(text = "新增隔离账号", onClick = {
                     scope.launch {
                         runCatching { app.conversations.hub.prepareAccountAdd(agentId, clearLive = true) }
                             .onSuccess {

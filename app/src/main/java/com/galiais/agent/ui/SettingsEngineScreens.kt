@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.shape.CircleShape
+
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
@@ -24,7 +26,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -142,7 +143,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         snackbar = snackbar,
         actions = {
             if (settings.providers.isNotEmpty() || settings.routingGroups.isNotEmpty()) {
-                TagPill("导出", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = {
+                CompactActionButton(text = "导出", onClick = {
                     val json = exportProvidersBundleJson(settings.providers, settings.routingGroups)
                     scope.launch {
                         clipboard.setClipEntry(ClipData.newPlainText("solbraid-providers.json", json).toClipEntry())
@@ -150,7 +151,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     }
                 })
             }
-            TagPill("导入", fg = G.accent, bg = G.accentContainer, onClick = {
+            CompactActionButton(text = "导入", tonal = true, onClick = {
                 importError = null
                 showImportDialog = true
             })
@@ -435,7 +436,7 @@ fun ProvidersSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             },
         ) {
             Text("粘贴由「导出」生成的 JSON（或单条服务商配置）。导入后请在对应服务商中补充 API Key。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-            OutlinedTextField(
+            GaliaisTextField(
                 value = importJsonText,
                 onValueChange = { importJsonText = it; importError = null },
                 label = { Text("服务商 JSON") },
@@ -520,7 +521,7 @@ private fun RoutingGroupEditorDialog(
     ) {
         CrispCard(padding = PaddingValues(13.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = name,
                     onValueChange = { name = it.take(60) },
                     label = { Text("路由组名称（如：主力编程高可用）") },
@@ -584,7 +585,7 @@ private fun RoutingGroupEditorDialog(
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = pickModel,
                             onValueChange = { pickModel = it.trim() },
                             label = { Text("目标模型 ID") },
@@ -613,7 +614,7 @@ private fun RoutingGroupEditorDialog(
                             modifier = Modifier.fillMaxWidth(),
                             shape = D.shape(9.dp),
                             color = G.surfaceSubtle,
-                            border = BorderStroke(0.5.dp, G.border),
+                            border = BorderStroke(D.hairline, G.border),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
@@ -632,7 +633,7 @@ private fun RoutingGroupEditorDialog(
                                     Text(t.model, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 if (strategy == "round_robin") {
-                                    TagPill("${t.weight}x", fg = G.accent, bg = G.accentContainer, onClick = {
+                                    CompactActionButton(text = "${t.weight}x", tonal = true, onClick = {
                                         val nextWeight = if (t.weight >= 5) 1 else t.weight + 1
                                         targets = targets.mapIndexed { i, item -> if (i == idx) item.copy(weight = nextWeight) else item }
                                     })
@@ -665,7 +666,7 @@ private fun RoutingGroupEditorDialog(
                                 }
                                 IconButton(
                                     onClick = { targets = targets.filterIndexed { i, _ -> i != idx } },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(38.dp),
                                 ) {
                                     Icon(GaliaisIcons.Trash, contentDescription = "移除", tint = G.danger, modifier = Modifier.size(14.dp))
                                 }
@@ -768,7 +769,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = app.runtime::start)
                         }
                         if (runtime.ready && account != null && account != "未登录" && !account!!.startsWith("读取失败")) {
-                            TagPill("退出登录", fg = G.danger, bg = G.dangerTint, onClick = {
+                            CompactActionButton(text = "退出登录", danger = true, onClick = {
                                 report("退出失败") { app.conversations.codex.logout(); app.conversations.notify("已退出 Codex 账号") }
                             })
                         }
@@ -857,7 +858,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                         modifier = Modifier.weight(1f),
                                     )
                                     if (!flow.running) {
-                                        TagPill("关闭", fg = G.inkMuted, bg = G.surface, onClick = { app.conversations.codex.dismissLoginError() })
+                                        CompactActionButton(text = "关闭", onClick = { app.conversations.codex.dismissLoginError() })
                                     }
                                 }
                                 if (flow.running) {
@@ -871,7 +872,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                                 SelectionContainer(Modifier.weight(1f)) {
                                                     Text(code, fontFamily = Mono, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = G.ink, letterSpacing = 1.5.sp)
                                                 }
-                                                TagPill("复制代码", fg = G.accent, bg = G.accentContainer, onClick = {
+                                                CompactActionButton(text = "复制代码", tonal = true, onClick = {
                                                     scope.launch {
                                                         clipboard.setClipEntry(ClipData.newPlainText("deviceCode", code).toClipEntry())
                                                         app.conversations.notify("已复制设备码：$code")
@@ -923,7 +924,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                     }
                     Hairline()
                     Text("或使用 OpenAI API Key 登录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = codexKey,
                         onValueChange = { codexKey = it.trim() },
                         label = { Text("OpenAI API Key") },
@@ -1019,13 +1020,13 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                                 Text(
                                     rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
                                     fontFamily = Mono,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     color = if (rl.usedPercent >= 85) G.danger else G.inkMuted,
                                 )
                             }
                             LinearProgressIndicator(
                                 progress = { rl.progressFraction() },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                                 color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else G.codex,
                                 trackColor = G.surfaceSubtle,
                             )
@@ -1068,9 +1069,9 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                     } else {
                         mcpServers.forEach { s ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(s.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, modifier = Modifier.weight(1f))
+                                Text(s.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(1f))
                                 TagPill("${s.toolCount} 工具 · ${s.status}", fg = G.inkMuted, bg = G.surfaceSubtle)
-                                TagPill("OAuth", fg = G.accent, bg = G.accentContainer, onClick = {
+                                CompactActionButton(text = "OAuth", tonal = true, onClick = {
                                     report("MCP OAuth 授权失败") {
                                         val authUrl = app.conversations.codex.startMcpOAuthLogin(s.name)
                                         if (!authUrl.isNullOrBlank()) {
@@ -1092,7 +1093,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                         skills.take(15).forEach { sk ->
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(sk.name, fontFamily = Mono, fontSize = 12.5.sp, color = if (sk.enabled) G.ink else G.inkSubtle, fontWeight = FontWeight.Medium)
+                                    Text(sk.name, fontFamily = Mono, fontSize = 12.sp, color = if (sk.enabled) G.ink else G.inkSubtle, fontWeight = FontWeight.Medium)
                                     if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 GaliaisSwitch(checked = sk.enabled, onCheckedChange = { checked ->
@@ -1112,7 +1113,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Codex 原生插件（${nativePlugins.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
-                        TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = {
+                        CompactActionButton(text = "刷新", tonal = true, onClick = {
                             report("刷新原生插件失败") {
                                 nativePlugins = app.conversations.codex.listNativePlugins()
                                 nativeHooks = app.conversations.codex.listHooks()
@@ -1127,7 +1128,7 @@ fun CodexSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, on
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(pl.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        Text(pl.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         if (pl.version.isNotBlank()) TagPill("v${pl.version}", fg = G.inkMuted, bg = G.surfaceSubtle)
                                     }
                                     if (pl.description.isNotBlank()) {
@@ -1309,7 +1310,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                             modifier = Modifier.weight(1f),
                         )
                         if (runtime.ready) {
-                            TagPill("刷新", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { refreshTick++ })
+                            CompactActionButton(text = "刷新", onClick = { refreshTick++ })
                         } else if (!runtime.busy && runtime.bound) {
                             TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = app.runtime::start)
                         }
@@ -1368,7 +1369,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.hasClaudeOauthToken) G.success else G.inkMuted,
                             )
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = claudeOauthInput,
                                 onValueChange = { claudeOauthInput = it.trim() },
                                 label = { Text("CLAUDE_CODE_OAUTH_TOKEN") },
@@ -1401,7 +1402,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (settings.hasClaudeKey) G.success else G.inkMuted,
                             )
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = claudeKey,
                                 onValueChange = { claudeKey = it.trim() },
                                 label = { Text("Anthropic API Key") },
@@ -1437,7 +1438,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                         initiallyOpen = claudeUrl.isNotBlank(),
                     ) {
                         Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = claudeUrl,
                                 onValueChange = { claudeUrl = it.trim() },
                                 label = { Text("API 地址（可选，HTTPS）") },
@@ -1447,7 +1448,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            OutlinedTextField(
+                            GaliaisTextField(
                                 value = claudeModel,
                                 onValueChange = { claudeModel = it.trim() },
                                 label = { Text("自定义模型（可选，如 sonnet / opus）") },
@@ -1542,7 +1543,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("MCP 服务器（${claudeMcpServers.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
-                        TagPill("刷新", fg = G.accent, bg = G.accentContainer, onClick = { refreshTick++ })
+                        CompactActionButton(text = "刷新", tonal = true, onClick = { refreshTick++ })
                     }
                     if (claudeMcpServers.isEmpty()) {
                         Text("暂无活动 MCP 服务，打开会话后查看。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
@@ -1552,7 +1553,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(s.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, fontWeight = FontWeight.Medium)
+                                        Text(s.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, fontWeight = FontWeight.Medium)
                                         val detail = buildString {
                                             append(s.status)
                                             if (s.toolCount > 0) append(" · ${s.toolCount} 工具")
@@ -1562,7 +1563,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                                         Text(detail, style = MaterialTheme.typography.labelSmall, color = if (s.status == "failed") G.danger else G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     if (s.status != "connected" && s.enabled) {
-                                        TagPill("重连", fg = G.accent, bg = G.accentContainer, onClick = {
+                                        CompactActionButton(text = "重连", tonal = true, onClick = {
                                             report("重连 MCP 失败") {
                                                 app.conversations.claude.reconnectMcpServer(s.name)
                                                 refreshTick++
@@ -1605,7 +1606,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                         claudeAgents.take(12).forEach { ag ->
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(ag.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, fontWeight = FontWeight.Medium)
+                                    Text(ag.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, fontWeight = FontWeight.Medium)
                                     ag.model?.let { TagPill(it, fg = G.claude, bg = G.claudeTint) }
                                 }
                                 if (ag.description.isNotBlank()) Text(ag.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1626,7 +1627,7 @@ fun ClaudeSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, o
                     settings.trustedProjects.sorted().forEach { project ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(project, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            TagPill("移除", fg = G.danger, bg = G.dangerTint, onClick = { app.settings.untrust(project) })
+                            CompactActionButton(text = "移除", danger = true, onClick = { app.settings.untrust(project) })
                         }
                     }
                 }
@@ -1778,7 +1779,7 @@ fun CliInteractiveAuthCard(
                 if (authState.running) {
                     TagPill("取消", fg = G.danger, bg = G.dangerTint, onClick = onCancel)
                 } else {
-                    TagPill("关闭", fg = G.inkMuted, bg = G.surface, onClick = onDismiss)
+                    CompactActionButton(text = "关闭", onClick = onDismiss)
                 }
             }
             if (authState.running) {
@@ -1792,7 +1793,7 @@ fun CliInteractiveAuthCard(
                             SelectionContainer(Modifier.weight(1f)) {
                                 Text(code, fontFamily = Mono, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = G.ink, letterSpacing = 1.2.sp)
                             }
-                            TagPill("复制代码", fg = G.accent, bg = G.accentContainer, onClick = {
+                            CompactActionButton(text = "复制代码", tonal = true, onClick = {
                                 scope.launch {
                                     clipboard.setClipEntry(ClipData.newPlainText("deviceCode", code).toClipEntry())
                                     app.conversations.notify("已复制设备码：$code")
@@ -1815,7 +1816,7 @@ fun CliInteractiveAuthCard(
                         })
                     }
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = inputDraft,
                     onValueChange = { inputDraft = it },
                     label = { Text(if (authState.needsInput) "粘贴授权码或回调链接" else "输入授权码 / 回调链接") },
@@ -1847,7 +1848,7 @@ fun CliInteractiveAuthCard(
                 }
             }
             if (authState.lines.isNotEmpty()) {
-                Surface(shape = D.shape(8.dp), color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
+                Surface(shape = D.shape(8.dp), color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
                     Text(
                         authState.lines.takeLast(14).joinToString("\n"),
                         fontFamily = Mono,

@@ -62,7 +62,7 @@
       const iframe = stage.querySelector("iframe.sandbox-frame");
       if (iframe) {
         if (document.body.classList.contains("inline")) {
-          iframe.style.height = Math.min(480, Math.max(120, Math.ceil(d.height) + 8)) + "px";
+          iframe.style.height = Math.min(420, Math.max(120, Math.ceil(d.height) + 8)) + "px";
         } else {
           const minH = Math.max(window.innerHeight || 0, document.documentElement.clientHeight || 0, 560);
           iframe.style.height = Math.max(minH, Math.ceil(d.height) + 20) + "px";
@@ -122,7 +122,16 @@
     const bridge = sandboxBridgeScript(pluginId);
     let html;
     if (/<html[\s>]/i.test(content)) {
-      html = /<\/head>/i.test(content) ? content.replace(/<\/head>/i, themeVars + bridge + "</head>") : bridge + content;
+      if (/<head(?:\s[^>]*)?>/i.test(content)) {
+        html = content.replace(/<head(?:\s[^>]*)?>/i, m => m + themeVars);
+        html = /<\/head>/i.test(html)
+          ? html.replace(/<\/head>/i, () => bridge + "</head>")
+          : html.replace(/<head(?:\s[^>]*)?>/i, m => m + bridge);
+      } else if (/<\/head>/i.test(content)) {
+        html = content.replace(/<\/head>/i, () => themeVars + bridge + "</head>");
+      } else {
+        html = content.replace(/<html(?:\s[^>]*)?>/i, m => m + "<head>" + themeVars + bridge + "</head>");
+      }
     } else {
       html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${themeVars}${bridge}<style>*{box-sizing:border-box;}body{margin:${inlineMode ? "10px" : "16px"};background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans SC",sans-serif;line-height:1.55;}</style></head><body>${content}</body></html>`;
     }
@@ -349,7 +358,11 @@
     stage.className = stage.className.replace(/\bpad\b/g, "").trim();
     const compiled = transpileJsx(content);
     const fnMatch = /(?:function|const|let)\s+([A-Z][A-Za-z0-9_]*)\b/.exec(compiled);
-    const entryName = /__DefaultExport__/.test(compiled) ? "__DefaultExport__" : (fnMatch ? fnMatch[1] : "App");
+    const rawEntryName = /__DefaultExport__/.test(compiled) ? "__DefaultExport__" : (fnMatch ? fnMatch[1] : "App");
+    const entryName = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(rawEntryName) ? rawEntryName : "App";
+    const safeCompiled = String(compiled || "")
+      .replace(/<\/(script)/gi, "<\\/$1")
+      .replace(/<!--/g, "<\\!--");
     const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${sandboxBridgeScript()}<style>
       :root{--bg:${dark ? "#11141c" : "#ffffff"};--surface:${dark ? "#191e2b" : "#f7f8fa"};--ink:${dark ? "#eceff4" : "#14171f"};--muted:${dark ? "#94a3b8" : "#64748b"};--border:${dark ? "#2b3245" : "#dfe3eb"};--accent:${dark ? "#60a5fa" : "#2563eb"};}
       *{box-sizing:border-box;}
@@ -470,16 +483,50 @@
         }
       }
       function scheduleRender() { if (!queued) { queued = true; queueMicrotask(doRender); } }
-      try {
-        const fn = new Function("React","Fragment","useState","useEffect","useMemo","useRef","useCallback", ${JSON.stringify(compiled)} + "\\n;return typeof " + ${JSON.stringify(entryName)} + " !== 'undefined' ? " + ${JSON.stringify(entryName)} + " : null;");
-        RootComp = fn(React, Fragment, useState, useEffect, useMemo, useRef, useCallback);
-        if (typeof RootComp === "function") doRender();
-        else throw new Error("未找到导出的 React 组件函数");
-      } catch (err) {
-        console.error(err.message || String(err));
-        document.getElementById("root").innerHTML = '<pre style="color:#ef4444;white-space:pre-wrap">React 编译错误：' + String(err.message || err) + '</pre>';
-      }
+      window.__SolbraidReactRuntime = {
+        React, Fragment, useState, useEffect, useMemo, useRef, useCallback,
+        mounted: false,
+        mountRoot(comp) {
+          this.mounted = true;
+          try {
+            RootComp = comp;
+            if (typeof RootComp === "function") doRender();
+            else throw new Error("未找到导出的 React 组件函数");
+          } catch (err) {
+            console.error(err.message || String(err));
+            document.getElementById("root").innerHTML = '<pre style="color:#ef4444;white-space:pre-wrap">React 编译错误：' + String(err.message || err) + '</pre>';
+          }
+        },
+        failCompile(err) {
+          this.mounted = true;
+          const msg = err && err.message ? err.message : String(err || "未知语法错误");
+          console.error(msg);
+          document.getElementById("root").innerHTML = '<pre style="color:#ef4444;white-space:pre-wrap">React 编译错误：' + msg + '</pre>';
+        },
+      };
+      window.addEventListener("error", function(ev) {
+        if (window.__SolbraidReactRuntime && !window.__SolbraidReactRuntime.mounted) {
+          window.__SolbraidReactRuntime.failCompile(ev.error || ev.message || "JSX 语法错误");
+        }
+      });
     })();
+    <\/script><script>
+    (function(React, Fragment, useState, useEffect, useMemo, useRef, useCallback) {
+      try {
+${safeCompiled}
+        window.__SolbraidReactRuntime.mountRoot(typeof ${entryName} !== "undefined" ? ${entryName} : null);
+      } catch (err) {
+        window.__SolbraidReactRuntime.failCompile(err);
+      }
+    })(
+      window.__SolbraidReactRuntime.React,
+      window.__SolbraidReactRuntime.Fragment,
+      window.__SolbraidReactRuntime.useState,
+      window.__SolbraidReactRuntime.useEffect,
+      window.__SolbraidReactRuntime.useMemo,
+      window.__SolbraidReactRuntime.useRef,
+      window.__SolbraidReactRuntime.useCallback
+    );
     <\/script></body></html>`;
     const iframe = document.createElement("iframe");
     iframe.className = "sandbox-frame";
@@ -841,135 +888,265 @@
   function renderMarkdown(content, dark) {
     stage.className = "pad";
     const lines = String(content || "").replace(/\r\n/g, "\n").split("\n");
-    const out = [];
+    const safeInlineStyle = rawStyle => {
+      const allowed = [];
+      for (const decl of String(rawStyle || "").split(";")) {
+        const idx = decl.indexOf(":");
+        if (idx <= 0) continue;
+        const k = decl.slice(0, idx).trim().toLowerCase();
+        const v = decl.slice(idx + 1).trim();
+        if (!v || /url\s*\(|expression\s*\(|javascript:/i.test(v)) continue;
+        if (["color", "background-color", "font-weight", "font-style", "text-decoration", "text-align"].includes(k)) {
+          allowed.push(`${k}:${v}`);
+        }
+      }
+      return allowed.join(";");
+    };
+    const splitMdTableRow = r => {
+      let s = String(r || "").trim();
+      if (s.startsWith("|")) s = s.slice(1);
+      if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+      const cells = [];
+      let cur = "";
+      let inCode = false;
+      for (let k = 0; k < s.length; k++) {
+        const ch = s[k];
+        if (ch === "\\" && !inCode && k + 1 < s.length && s[k + 1] === "|") {
+          cur += "|";
+          k++;
+          continue;
+        }
+        if (ch === "`") inCode = !inCode;
+        if (ch === "|" && !inCode) {
+          cells.push(cur.trim());
+          cur = "";
+        } else {
+          cur += ch;
+        }
+      }
+      cells.push(cur.trim());
+      return cells;
+    };
     const inlineFmt = s => {
       const tokens = [];
       const hold = html => { tokens.push(html); return `\u0000T${tokens.length - 1}\u0000`; };
-      let work = String(s || "");
-      // 先保护行内代码与行内公式，避免后续转义/斜体破坏反斜杠与下划线
-      work = work.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`));
-      if (global.SolbraidLatex) {
-        work = work.replace(/\\\(([^)\n]+?)\\\)|(?<!\\)\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (_, a, b) =>
-          hold(global.SolbraidLatex.renderMath(a || b, false)));
-      }
-      work = work.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, url) => {
-        const u = String(url || "").trim();
-        return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(u)
-          ? hold(`<img alt="${esc(alt)}" src="${esc(u)}" style="max-width:100%;border-radius:6px"/>`)
-          : hold(`<span>${esc(alt || "[图片]")}</span>`);
-      });
-      work = work.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, url) => {
-        const href = safeHref(url);
-        return href ? hold(`<a href="${esc(href)}" rel="noopener noreferrer">${esc(text)}</a>`) : esc(text);
-      });
-      let h = esc(work)
-        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-        .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-        .replace(/~~([^~]+)~~/g, "<del>$1</del>");
-      return h.replace(/\u0000T(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
-    };
-    let i = 0;
-    while (i < lines.length) {
-      const line = lines[i];
-      const fence = /^```([a-zA-Z0-9_+-]*)\s*$/.exec(line.trim());
-      if (fence) {
-        const lang = fence[1].toLowerCase();
-        const buf = []; i++;
-        while (i < lines.length && !/^```\s*$/.test(lines[i].trim())) { buf.push(lines[i]); i++; }
-        i++;
-        const code = buf.join("\n");
-        if ((lang === "mermaid" || lang === "mmd") && global.SolbraidMermaid) {
-          out.push(`<div class="svg-wrap" style="margin:10px 0">${global.SolbraidMermaid.render(code, dark) || `<pre class="code-box">${esc(code)}</pre>`}</div>`);
-        } else if (lang === "svg") {
-          out.push(`<div class="svg-wrap" style="margin:10px 0">${sanitizeSvgMarkup(code)}</div>`);
-        } else if ((lang === "math" || lang === "latex" || lang === "tex") && global.SolbraidLatex) {
-          out.push(`<div class="math-block">${global.SolbraidLatex.renderMath(code, true)}</div>`);
-        } else if (lang === "chart" || lang === "echarts" || lang === "chartjs") {
-          const cid = "mdchart-" + i;
-          out.push(`<div class="md-chart-slot" data-spec="${esc(code)}" id="${cid}"></div>`);
-        } else {
-          const langBadge = lang ? `<div class="md-code-head"><span>${esc(lang)}</span></div>` : "";
-          out.push(`<div class="md-code-card">${langBadge}<pre><code>${esc(code)}</code></pre></div>`);
+      const fmt = raw => {
+        let work = String(raw || "");
+        // 1. 先保护行内代码与行内公式，避免后续转义/HTML 还原破坏反斜杠、下划线与字面 <br>
+        work = work.replace(/`([^`]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`));
+        if (global.SolbraidLatex) {
+          work = work.replace(/\\\(([^)\n]+?)\\\)|(?<!\\)\$(?!\s)(?!\d+(?:[.,]\d+)?(?:\s|$|[.,;?!%kKmMbB元万亿/]))([^$\n]+?)(?<!\s)\$(?!\d)/g, (_, a, b) =>
+            hold(global.SolbraidLatex.renderMath(a || b, false)));
         }
-        continue;
-      }
-      if (/^\$\$/.test(line.trim())) {
-        const single = /^\$\$(.+?)\$\$$/.exec(line.trim());
-        let math = "";
-        if (single) { math = single[1]; i++; }
-        else { const buf = []; i++; while (i < lines.length && !/^\$\$/.test(lines[i].trim())) { buf.push(lines[i]); i++; } i++; math = buf.join("\n"); }
-        out.push(global.SolbraidLatex ? `<div class="math-block">${global.SolbraidLatex.renderMath(math, true)}</div>` : `<pre class="code-box">${esc(math)}</pre>`);
-        continue;
-      }
-      const hm = /^(#{1,6})\s+(.+)$/.exec(line);
-      if (hm) { const lv = hm[1].length; out.push(`<h${lv}>${inlineFmt(hm[2])}</h${lv}>`); i++; continue; }
-      if (/^---+$|^\*\*\*+$/.test(line.trim())) { out.push("<hr>"); i++; continue; }
-      // Markdown Table (带对齐解析与圆角滚动外框)
-      if (line.includes("|") && i + 1 < lines.length && /^\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1].trim())) {
-        const splitRow = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim());
-        const ths = splitRow(line);
-        const aligns = splitRow(lines[i + 1]).map(sep => {
-          const s = sep.trim();
-          if (s.startsWith(":") && s.endsWith(":")) return "center";
-          if (s.endsWith(":")) return "right";
-          return "left";
+        // 2. 移除 HTML 注释，还原常见安全行内 HTML（<br>/<br/>/</br>/<hr>/格式化/列表/链接/checkbox）
+        work = work.replace(/<!--[\s\S]*?-->/g, "");
+        work = work.replace(/<\/?br\b[^>]*\/?\s*>/gi, () => hold("<br>"));
+        work = work.replace(/<wbr\b[^>]*\/?\s*>/gi, () => hold("<wbr>"));
+        work = work.replace(/<hr\b[^>]*\/?\s*>/gi, () => hold("<hr>"));
+        work = work.replace(/<input\b([^>]*?)\/?\s*>/gi, (m, attrs) => {
+          if (!/type\s*=\s*["']?checkbox["']?/i.test(attrs)) return m;
+          return hold(/\bchecked\b/i.test(attrs) ? "☑ " : "☐ ");
         });
-        i += 2;
-        const rows = [];
-        while (i < lines.length && lines[i].includes("|") && lines[i].trim()) { rows.push(splitRow(lines[i])); i++; }
-        out.push(`<div class="md-table-wrap"><table><thead><tr>${ths.map((h, k) => `<th style="text-align:${aligns[k] || "left"}">${inlineFmt(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${ths.map((_, k) => `<td style="text-align:${aligns[k] || "left"}">${inlineFmt(r[k] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
-        continue;
-      }
-      if (/^>\s?/.test(line)) {
-        const qLines = [];
-        while (i < lines.length && /^>\s?/.test(lines[i])) { qLines.push(lines[i].replace(/^>\s?/, "")); i++; }
-        const calloutMatch = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*(.*)$/i.exec(qLines[0] || "");
-        if (calloutMatch) {
-          const kind = calloutMatch[1].toLowerCase();
-          const metaMap = {
-            note: {label: "说明", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'},
-            tip: {label: "提示", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>'},
-            important: {label: "重要", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01z"/></svg>'},
-            warning: {label: "注意", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'},
-            caution: {label: "警告", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>'},
-          };
-          const meta = metaMap[kind] || metaMap.note;
-          const bodyLines = [calloutMatch[2].trim(), ...qLines.slice(1)].filter(l => l.trim().length > 0);
-          out.push(`<div class="md-callout md-callout-${kind}"><div class="md-callout-head">${meta.svg}<span>${meta.label}</span></div><div class="md-callout-body">${bodyLines.map(inlineFmt).join("<br>")}</div></div>`);
-        } else {
-          out.push(`<blockquote>${qLines.map(inlineFmt).join("<br>")}</blockquote>`);
+        work = work.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (_, attrs, inner) => {
+          const hm = /href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+          const rawHref = hm ? (hm[1] || hm[2] || hm[3] || "").replace(/&amp;/g, "&") : "";
+          const href = rawHref ? safeHref(rawHref) : null;
+          return href ? hold(`<a href="${esc(href)}" rel="noopener noreferrer">${fmt(inner)}</a>`) : fmt(inner);
+        });
+        work = work.replace(/<span\b([^>]*)>([\s\S]*?)<\/span\s*>/gi, (_, attrs, inner) => {
+          const sm = /style\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+          const st = sm ? safeInlineStyle(sm[1] || sm[2] || "") : "";
+          return hold(st ? `<span style="${esc(st)}">${fmt(inner)}</span>` : `<span>${fmt(inner)}</span>`);
+        });
+        work = work.replace(/<font\b([^>]*)>([\s\S]*?)<\/font\s*>/gi, (_, attrs, inner) => {
+          const cm = /color\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+          const col = cm ? safeInlineStyle(`color:${cm[1] || cm[2] || cm[3] || ""}`) : "";
+          return hold(col ? `<span style="${esc(col)}">${fmt(inner)}</span>` : `<span>${fmt(inner)}</span>`);
+        });
+        const safePaired = /<(b|strong|i|em|u|ins|s|del|strike|code|kbd|samp|tt|sup|sub|mark|small|q|ul|ol|li|p|div)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+        for (let pass = 0; pass < 4 && safePaired.test(work); pass++) {
+          safePaired.lastIndex = 0;
+          work = work.replace(safePaired, (_, tag, inner) => {
+            const t = tag.toLowerCase();
+            return hold(`<${t}>${fmt(inner)}</${t}>`);
+          });
         }
-        continue;
+        work = work.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, url) => {
+          const u = String(url || "").trim();
+          return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(u)
+            ? hold(`<img alt="${esc(alt)}" src="${esc(u)}" style="max-width:100%;border-radius:6px"/>`)
+            : hold(`<span>${esc(alt || "[图片]")}</span>`);
+        });
+        work = work.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, url) => {
+          const href = safeHref(url);
+          return href ? hold(`<a href="${esc(href)}" rel="noopener noreferrer">${fmt(text)}</a>`) : fmt(text);
+        });
+        // 保留常见 HTML 实体（&nbsp; / &rarr; / &#124; 等）免遭二次转义
+        work = work.replace(/&(nbsp|amp|lt|gt|quot|apos|mdash|ndash|hellip|rarr|larr|times|divide|plusmn|copy|reg|trade|bull|middot|#\d+|#x[0-9a-fA-F]+);/g, m => hold(m));
+        return esc(work)
+          .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+          .replace(/__([^_]+)__/g, "<strong>$1</strong>")
+          .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+          .replace(/~~([^~]+)~~/g, "<del>$1</del>");
+      };
+      let h = fmt(s);
+      for (let pass = 0; pass < 8 && h.includes("\u0000T"); pass++) {
+        h = h.replace(/\u0000T(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
       }
-      if (/^\s*[-*+]\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*+]\s+/, "")); i++; }
-        const hasTask = items.some(it => /^\[[ xX]\](\s|$)/.test(it));
-        if (hasTask) {
-          out.push(`<ul class="md-task-list">${items.map(it => {
-            const tm = /^\[([ xX])\](?:\s+(.*)|$)/.exec(it);
-            if (!tm) return `<li>${inlineFmt(it)}</li>`;
-            const checked = tm[1].toLowerCase() === "x";
-            const box = checked
-              ? '<span class="md-checkbox checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg></span>'
-              : '<span class="md-checkbox"></span>';
-            return `<li class="md-task-item">${box}<span class="${checked ? "md-task-done" : ""}">${inlineFmt(tm[2] || "")}</span></li>`;
-          }).join("")}</ul>`);
-        } else {
-          out.push(`<ul>${items.map(it => `<li>${inlineFmt(it)}</li>`).join("")}</ul>`);
+      return h;
+    };
+    let chartSeq = 0;
+    const renderBlockLines = (blockLines, depthGuard) => {
+      const out = [];
+      let i = 0;
+      while (i < blockLines.length) {
+        const line = blockLines[i];
+        const fence = /^```([a-zA-Z0-9_+-]*)\s*$/.exec(line.trim());
+        if (fence) {
+          const lang = fence[1].toLowerCase();
+          const buf = []; i++;
+          while (i < blockLines.length && !/^```\s*$/.test(blockLines[i].trim())) { buf.push(blockLines[i]); i++; }
+          i++;
+          const code = buf.join("\n");
+          if ((lang === "mermaid" || lang === "mmd") && global.SolbraidMermaid) {
+            out.push(`<div class="svg-wrap" style="margin:10px 0">${global.SolbraidMermaid.render(code, dark) || `<pre class="code-box">${esc(code)}</pre>`}</div>`);
+          } else if (lang === "svg") {
+            out.push(`<div class="svg-wrap" style="margin:10px 0">${sanitizeSvgMarkup(code)}</div>`);
+          } else if ((lang === "math" || lang === "latex" || lang === "tex") && global.SolbraidLatex) {
+            out.push(`<div class="math-block">${global.SolbraidLatex.renderMath(code, true)}</div>`);
+          } else if (lang === "chart" || lang === "echarts" || lang === "chartjs") {
+            const cid = "mdchart-" + (++chartSeq);
+            out.push(`<div class="md-chart-slot" data-spec="${esc(code)}" id="${cid}"></div>`);
+          } else {
+            const langBadge = lang ? `<div class="md-code-head"><span>${esc(lang)}</span></div>` : "";
+            out.push(`<div class="md-code-card">${langBadge}<pre><code>${esc(code)}</code></pre></div>`);
+          }
+          continue;
         }
-        continue;
+        if (/^\$\$/.test(line.trim())) {
+          const single = /^\$\$(.+?)\$\$$/.exec(line.trim());
+          let math = "";
+          if (single) { math = single[1]; i++; }
+          else { const buf = []; i++; while (i < blockLines.length && !/^\$\$/.test(blockLines[i].trim())) { buf.push(blockLines[i]); i++; } i++; math = buf.join("\n"); }
+          out.push(global.SolbraidLatex ? `<div class="math-block">${global.SolbraidLatex.renderMath(math, true)}</div>` : `<pre class="code-box">${esc(math)}</pre>`);
+          continue;
+        }
+        if (/^<!--[\s\S]*-->$/.test(line.trim())) { i++; continue; }
+        if (/^<hr\b[^>]*\/?\s*>$/i.test(line.trim())) { out.push("<hr>"); i++; continue; }
+        if (/^<details\b/i.test(line.trim()) && depthGuard < 4) {
+          const openAttr = /\bopen\b/i.test(line) ? " open" : "";
+          const buf = [line];
+          let depth = (line.match(/<details\b/gi) || []).length - (line.match(/<\/details\s*>/gi) || []).length;
+          i++;
+          while (i < blockLines.length && depth > 0) {
+            buf.push(blockLines[i]);
+            depth += (blockLines[i].match(/<details\b/gi) || []).length - (blockLines[i].match(/<\/details\s*>/gi) || []).length;
+            i++;
+          }
+          const joined = buf.join("\n").replace(/^[\s\S]*?<details\b[^>]*>/i, "").replace(/<\/details\s*>\s*$/i, "");
+          const sm = /<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i.exec(joined);
+          const sumText = sm ? inlineFmt(sm[1].trim()) : "查看详情";
+          const bodyMd = sm ? (joined.slice(0, sm.index) + "\n" + joined.slice(sm.index + sm[0].length)).trim() : joined.trim();
+          const innerHtml = bodyMd ? renderBlockLines(bodyMd.split("\n"), depthGuard + 1) : "";
+          out.push(`<details${openAttr}><summary>${sumText}</summary><div class="md-details-body">${innerHtml}</div></details>`);
+          continue;
+        }
+        if (/^<table\b/i.test(line.trim())) {
+          const buf = [line];
+          let depth = (line.match(/<table\b/gi) || []).length - (line.match(/<\/table\s*>/gi) || []).length;
+          i++;
+          while (i < blockLines.length && depth > 0) {
+            buf.push(blockLines[i]);
+            depth += (blockLines[i].match(/<table\b/gi) || []).length - (blockLines[i].match(/<\/table\s*>/gi) || []).length;
+            i++;
+          }
+          const tblHtml = buf.join("\n");
+          const trList = [];
+          for (const trm of tblHtml.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)) {
+            const tds = [];
+            for (const cm of trm[1].matchAll(/<(th|td)\b([^>]*)>([\s\S]*?)<\/\1\s*>/gi)) {
+              const tag = cm[1].toLowerCase();
+              const am = /align\s*=\s*["']?(left|center|right)["']?/i.exec(cm[2]);
+              const st = am ? ` style="text-align:${am[1].toLowerCase()}"` : "";
+              tds.push(`<${tag}${st}>${inlineFmt(cm[3].replace(/\s*\n\s*/g, " ").trim())}</${tag}>`);
+            }
+            if (tds.length) trList.push(`<tr>${tds.join("")}</tr>`);
+          }
+          if (trList.length) {
+            out.push(`<div class="md-table-wrap"><table><tbody>${trList.join("")}</tbody></table></div>`);
+            continue;
+          }
+        }
+        const hm = /^(#{1,6})\s+(.+)$/.exec(line);
+        if (hm) { const lv = hm[1].length; out.push(`<h${lv}>${inlineFmt(hm[2])}</h${lv}>`); i++; continue; }
+        if (/^---+$|^\*\*\*+$/.test(line.trim())) { out.push("<hr>"); i++; continue; }
+        // Markdown Table (带对齐解析、转义管道符与圆角滚动外框)
+        if (line.includes("|") && i + 1 < blockLines.length && /^\|?[\s:-]+\|[\s|:-]*$/.test(blockLines[i + 1].trim())) {
+          const ths = splitMdTableRow(line);
+          const aligns = splitMdTableRow(blockLines[i + 1]).map(sep => {
+            const s = sep.trim();
+            if (s.startsWith(":") && s.endsWith(":")) return "center";
+            if (s.endsWith(":")) return "right";
+            return "left";
+          });
+          i += 2;
+          const rows = [];
+          while (i < blockLines.length && blockLines[i].includes("|") && blockLines[i].trim()) { rows.push(splitMdTableRow(blockLines[i])); i++; }
+          out.push(`<div class="md-table-wrap"><table><thead><tr>${ths.map((h, k) => `<th style="text-align:${aligns[k] || "left"}">${inlineFmt(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(r => `<tr>${ths.map((_, k) => `<td style="text-align:${aligns[k] || "left"}">${inlineFmt(r[k] || "")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+          continue;
+        }
+        if (/^>\s?/.test(line)) {
+          const qLines = [];
+          while (i < blockLines.length && /^>\s?/.test(blockLines[i])) { qLines.push(blockLines[i].replace(/^>\s?/, "")); i++; }
+          const calloutMatch = /^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*(.*)$/i.exec(qLines[0] || "");
+          if (calloutMatch) {
+            const kind = calloutMatch[1].toLowerCase();
+            const metaMap = {
+              note: {label: "说明", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'},
+              tip: {label: "提示", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg>'},
+              important: {label: "重要", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01z"/></svg>'},
+              warning: {label: "注意", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'},
+              caution: {label: "警告", svg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>'},
+            };
+            const meta = metaMap[kind] || metaMap.note;
+            const bodyLines = [calloutMatch[2].trim(), ...qLines.slice(1)].filter(l => l.trim().length > 0);
+            out.push(`<div class="md-callout md-callout-${kind}"><div class="md-callout-head">${meta.svg}<span>${meta.label}</span></div><div class="md-callout-body">${bodyLines.map(inlineFmt).join("<br>")}</div></div>`);
+          } else {
+            out.push(`<blockquote>${qLines.map(inlineFmt).join("<br>")}</blockquote>`);
+          }
+          continue;
+        }
+        if (/^\s*[-*+]\s+/.test(line)) {
+          const items = [];
+          while (i < blockLines.length && /^\s*[-*+]\s+/.test(blockLines[i])) { items.push(blockLines[i].replace(/^\s*[-*+]\s+/, "")); i++; }
+          const hasTask = items.some(it => /^\[[ xX]\](\s|$)/.test(it));
+          if (hasTask) {
+            out.push(`<ul class="md-task-list">${items.map(it => {
+              const tm = /^\[([ xX])\](?:\s+(.*)|$)/.exec(it);
+              if (!tm) return `<li>${inlineFmt(it)}</li>`;
+              const checked = tm[1].toLowerCase() === "x";
+              const box = checked
+                ? '<span class="md-checkbox checked"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg></span>'
+                : '<span class="md-checkbox"></span>';
+              return `<li class="md-task-item">${box}<span class="${checked ? "md-task-done" : ""}">${inlineFmt(tm[2] || "")}</span></li>`;
+            }).join("")}</ul>`);
+          } else {
+            out.push(`<ul>${items.map(it => `<li>${inlineFmt(it)}</li>`).join("")}</ul>`);
+          }
+          continue;
+        }
+        if (/^\s*\d+\.\s+/.test(line)) {
+          const items = [];
+          while (i < blockLines.length && /^\s*\d+\.\s+/.test(blockLines[i])) { items.push(blockLines[i].replace(/^\s*\d+\.\s+/, "")); i++; }
+          out.push(`<ol>${items.map(it => `<li>${inlineFmt(it)}</li>`).join("")}</ol>`);
+          continue;
+        }
+        if (line.trim()) out.push(`<p>${inlineFmt(line)}</p>`);
+        i++;
       }
-      if (/^\s*\d+\.\s+/.test(line)) {
-        const items = [];
-        while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+\.\s+/, "")); i++; }
-        out.push(`<ol>${items.map(it => `<li>${inlineFmt(it)}</li>`).join("")}</ol>`);
-        continue;
-      }
-      if (line.trim()) out.push(`<p>${inlineFmt(line)}</p>`);
-      i++;
-    }
-    stage.innerHTML = `<article class="md-doc">${out.join("\n")}</article>`;
+      return out.join("\n");
+    };
+    stage.innerHTML = `<article class="md-doc">${renderBlockLines(lines, 0)}</article>`;
     stage.querySelectorAll(".md-chart-slot").forEach(el => {
       try {
         const spec = normalizeChartSpec(JSON.parse(el.getAttribute("data-spec") || "{}"));

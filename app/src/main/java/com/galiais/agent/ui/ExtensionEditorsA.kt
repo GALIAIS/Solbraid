@@ -15,9 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -93,7 +91,7 @@ internal fun ScopePicker(
                     }
                 }
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = projPath,
                 onValueChange = { onChange("project:${it.trim()}") },
                 label = { Text("项目绝对路径（Linux 路径）") },
@@ -137,7 +135,7 @@ internal fun PasteImportSheet(
             })
         },
     ) {
-        OutlinedTextField(
+        GaliaisTextField(
             value = raw,
             onValueChange = { raw = it; error = null },
             label = { Text(placeholder) },
@@ -243,15 +241,15 @@ internal fun McpEditorSheet(
         if (initial == null) {
             Text("快捷模板", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("npx Stdio", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "npx Stdio", tonal = true, onClick = {
                     transport = "stdio"; command = "npx"; argsText = "-y @modelcontextprotocol/server-filesystem /home/agent/workspace"
                     if (name.isBlank()) name = "Filesystem MCP"
                 })
-                TagPill("uvx Python", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "uvx Python", tonal = true, onClick = {
                     transport = "stdio"; command = "uvx"; argsText = "mcp-server-fetch"
                     if (name.isBlank()) name = "Fetch MCP"
                 })
-                TagPill("HTTP Bearer", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "HTTP Bearer", tonal = true, onClick = {
                     transport = "http"; url = "https://mcp.example.com/mcp"
                     if (secretRows.none { it.key == "Authorization" }) secretRows.add(SecretDraftRow(key = "Authorization"))
                     if (name.isBlank()) name = "Remote HTTP MCP"
@@ -263,13 +261,13 @@ internal fun McpEditorSheet(
             selected = transport,
             onSelect = { transport = it },
         )
-        OutlinedTextField(
+        GaliaisTextField(
             value = name, onValueChange = { name = it },
             label = { Text("名称（如 Context7 / GitHub）") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
         if (initial == null) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = idDraft, onValueChange = { idDraft = it.trim() },
                 label = { Text("标识 ID（可选，留空自动生成）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -277,27 +275,27 @@ internal fun McpEditorSheet(
             )
         }
         if (transport == "stdio") {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = command, onValueChange = { command = it },
                 label = { Text("启动命令（如 npx / uvx / node）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = argsText, onValueChange = { argsText = it },
                 label = { Text("参数列表（空格分隔）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
         } else {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = url, onValueChange = { url = it.trim() },
                 label = { Text("MCP 服务 URL (https://...)") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
                 textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
         }
-        OutlinedTextField(
+        GaliaisTextField(
             value = envText, onValueChange = { envText = it },
             label = { Text(if (transport == "http") "普通请求头（每行 KEY=VALUE）" else "普通环境变量（每行 KEY=VALUE）") },
             minLines = 2, maxLines = 4,
@@ -317,7 +315,7 @@ internal fun McpEditorSheet(
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = row.key,
                             onValueChange = { secretRows[idx] = row.copy(key = it.trim()) },
                             label = { Text(if (transport == "http") "Header 名（如 Authorization）" else "变量名（如 GITHUB_TOKEN）") },
@@ -327,11 +325,11 @@ internal fun McpEditorSheet(
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { secretRows.removeAt(idx) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { secretRows.removeAt(idx) }, modifier = Modifier.size(38.dp)) {
                             Icon(GaliaisIcons.Close, contentDescription = "移除密钥", tint = G.danger, modifier = Modifier.size(16.dp))
                         }
                     }
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = row.value,
                         onValueChange = { secretRows[idx] = row.copy(value = it) },
                         label = { Text(if (row.alreadySaved) "密钥值（Keystore 已保存，留空不变）" else "密钥值（Keystore AES-GCM 加密）") },
@@ -371,14 +369,10 @@ internal fun McpToolsDialog(
         },
     ) {
         if (probe.toolDetails.size > 4) {
-            OutlinedTextField(
+            SearchBar(
                 value = filter,
                 onValueChange = { filter = it },
-                label = { Text("筛选工具名称或说明") },
-                singleLine = true,
-                shape = D.fieldShape,
-                colors = galiaisTextFieldColors(),
-                modifier = Modifier.fillMaxWidth(),
+                placeholder = "筛选工具名称或说明",
             )
         }
         if (filtered.isEmpty()) {
@@ -430,9 +424,7 @@ internal fun SkillEditorSheet(
         onDismiss = onDismiss,
         footer = {
             if (initial != null && initial.pluginId == null) {
-                TextButton(enabled = !saving && !deleting, onClick = { confirmDelete = true }) {
-                    Text(if (deleting) "删除中…" else "删除", color = G.danger)
-                }
+                CompactActionButton(text = if (deleting) "删除中…" else "删除", danger = true, enabled = !saving && !deleting, onClick = { confirmDelete = true })
             }
             Spacer(Modifier.weight(1f))
             SecondaryPillButton("取消", onClick = onDismiss)
@@ -461,12 +453,12 @@ internal fun SkillEditorSheet(
     ) {
         if (initial == null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("代码审查模板", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "代码审查模板", tonal = true, onClick = {
                     if (name.isBlank()) name = "strict-code-review"
                     if (desc.isBlank()) desc = "按安全、并发、边界条件与性能四维度审查代码变更"
                     body = "# 执行流程\n\n1. 先读取完整变更 diff 与关键调用方。\n2. 逐项检查空指针、并发竞态、资源泄漏与权限边界。\n3. 输出按 P0 / P1 / P2 分级的修复清单与最小侵入补丁。"
                 })
-                TagPill("根因排障模板", fg = G.accent, bg = G.accentContainer, onClick = {
+                CompactActionButton(text = "根因排障模板", tonal = true, onClick = {
                     if (name.isBlank()) name = "root-cause-debug"
                     if (desc.isBlank()) desc = "复现故障、定位根因并验证回归测试"
                     body = "# 排查步骤\n\n1. 收集精确错误栈与最小复现命令。\n2. 提出 2 个以上假设并通过日志或断点验证。\n3. 仅修复根因，补充回归单测并确认全部测试通过。"
@@ -489,17 +481,17 @@ internal fun SkillEditorSheet(
             onSelect = { previewMode = it == "preview" },
         )
         if (!previewMode) {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = name, onValueChange = { name = it },
                 label = { Text("技能名称（建议英文短横线，如 compose-audit）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = desc, onValueChange = { desc = it },
                 label = { Text("触发描述（告诉 Agent 何时调用该技能）") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = body, onValueChange = { body = it },
                 label = { Text("技能正文（Markdown 规范与步骤）") }, minLines = 6, maxLines = 12,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
@@ -604,7 +596,7 @@ internal fun PluginSecretsDialog(
     ) {
         specs.forEach { spec ->
             val saved = app.settings.hasExtensionSecret(bucket, spec.key)
-            OutlinedTextField(
+            GaliaisTextField(
                 value = values[spec.key] ?: "",
                 onValueChange = { values[spec.key] = it },
                 label = { Text(if (saved) "${spec.label}（已保存，留空不变）" else spec.label) },

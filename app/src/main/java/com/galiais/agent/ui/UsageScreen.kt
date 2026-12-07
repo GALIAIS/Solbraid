@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import androidx.compose.foundation.shape.CircleShape
+
 import android.content.ClipData
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
@@ -33,7 +35,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -686,14 +687,14 @@ fun UsageScreen(
 
                 if (hasAnyFilter && mainTab != "context") {
                     item(key = "filters") { FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        filterDay?.let { d -> TagPill("日期 $d ✕", fg = G.accent, bg = G.accentContainer, onClick = { filterDay = null }) }
-                        filterAgent?.let { a -> TagPill("Agent: ${displayAgentName(a)} ✕", fg = G.accent, bg = G.accentContainer, onClick = { filterAgent = null }) }
-                        filterProviderId?.let { TagPill("服务商: ${filterProviderLabel ?: it} ✕", fg = G.accent, bg = G.accentContainer, onClick = { filterProviderId = null; filterProviderLabel = null }) }
-                        filterModel?.let { m -> TagPill("模型: $m ✕", fg = G.accent, bg = G.accentContainer, onClick = { filterModel = null }) }
-                        filterSessionId?.let { TagPill("会话: ${filterSessionLabel ?: it.take(8)} ✕", fg = G.accent, bg = G.accentContainer, onClick = { filterSessionId = null; filterSessionLabel = null }) }
-                        filterSource?.let { s -> TagPill("来源: ${if (s == "direct") "官方直连" else "本地网关"} ✕", fg = G.accent, bg = G.accentContainer, onClick = { filterSource = null }) }
-                        if (failedOnly) TagPill("仅看异常 ✕", fg = G.danger, bg = G.dangerTint, onClick = { failedOnly = false })
-                        TagPill("清除全部筛选", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = ::clearFilters)
+                        filterDay?.let { d -> CompactActionButton(text = "日期 $d ✕", tonal = true, onClick = { filterDay = null }) }
+                        filterAgent?.let { a -> CompactActionButton(text = "Agent: ${displayAgentName(a)} ✕", tonal = true, onClick = { filterAgent = null }) }
+                        filterProviderId?.let { CompactActionButton(text = "服务商: ${filterProviderLabel ?: it} ✕", tonal = true, onClick = { filterProviderId = null; filterProviderLabel = null }) }
+                        filterModel?.let { m -> CompactActionButton(text = "模型: $m ✕", tonal = true, onClick = { filterModel = null }) }
+                        filterSessionId?.let { CompactActionButton(text = "会话: ${filterSessionLabel ?: it.take(8)} ✕", tonal = true, onClick = { filterSessionId = null; filterSessionLabel = null }) }
+                        filterSource?.let { s -> CompactActionButton(text = "来源: ${if (s == "direct") "官方直连" else "本地网关"} ✕", tonal = true, onClick = { filterSource = null }) }
+                        if (failedOnly) CompactActionButton(text = "仅看异常 ✕", danger = true, onClick = { failedOnly = false })
+                        CompactActionButton(text = "清除全部筛选", onClick = ::clearFilters)
                     } }
                 }
 
@@ -813,9 +814,9 @@ fun UsageScreen(
             titleColor = G.danger,
             onDismissRequest = { confirmClear = false },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (canClearFiltered) {
-                        TextButton(onClick = {
+                        CompactActionButton(text = "仅清当前筛选", danger = true, onClick = {
                             confirmClear = false
                             scope.launch {
                                 runCatching {
@@ -833,19 +834,19 @@ fun UsageScreen(
                                 }.onSuccess { res -> UsageScreenCache.clearSummaries(); clearFilters(); tick++; app.conversations.notify("已清除 ${res.optInt("removed")} 条筛选记录") }
                                     .onFailure { app.conversations.notify("清除失败：${it.message}") }
                             }
-                        }) { Text("仅清当前筛选", color = G.warning, fontWeight = FontWeight.SemiBold) }
+                        })
                     }
-                    TextButton(onClick = {
+                    CompactActionButton(text = "清空全部", danger = true, onClick = {
                         confirmClear = false
                         scope.launch {
                             runCatching { app.conversations.hub.clearUsageLedger() }
                                 .onSuccess { UsageScreenCache.clearSummaries(); clearFilters(); tick++; app.conversations.notify("已清空全部本地用量账本") }
                                 .onFailure { app.conversations.notify("清空失败：${it.message}") }
                         }
-                    }) { Text("清空全部", color = G.danger, fontWeight = FontWeight.SemiBold) }
+                    })
                 }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消", color = G.inkMuted) } },
+            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { confirmClear = false }) },
         ) {
             Text(
                 if (canClearFiltered) "可仅清除当前筛选命中的记录，或清空全部历史账本，不可撤销。"
@@ -966,7 +967,7 @@ private fun LazyListScope.usageOverview(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Token 构成", style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text("${fmtExactTokens(totals.totalTokens)} tokens", fontFamily = Mono, fontSize = 11.5.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
+                        Text("${fmtExactTokens(totals.totalTokens)} tokens", fontFamily = Mono, fontSize = 12.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         TagPill("未缓存入 ${fmtExactTokens(totals.uncachedInputTokens)}", fg = G.ink, bg = G.surfaceSubtle)
@@ -1018,7 +1019,7 @@ private fun LazyListScope.usageOverview(
                                         }
                                         LinearProgressIndicator(
                                             progress = { rl.progressFraction() },
-                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                                             color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else agColor,
                                             trackColor = G.surfaceSubtle,
                                         )
@@ -1038,7 +1039,7 @@ private fun LazyListScope.usageOverview(
                                         }
                                         LinearProgressIndicator(
                                             progress = { rl.progressFraction() },
-                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                                             color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else agColor,
                                             trackColor = G.surfaceSubtle,
                                         )
@@ -1052,7 +1053,7 @@ private fun LazyListScope.usageOverview(
                                 }
                                 LinearProgressIndicator(
                                     progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                                     color = if (pct >= 85) G.danger else if (pct >= 65) G.warning else agColor,
                                     trackColor = G.surfaceSubtle,
                                 )
@@ -1113,9 +1114,9 @@ private fun LazyListScope.usageOverview(
                                 maxLines = 1,
                                 modifier = Modifier.width(40.dp),
                             )
-                            Box(Modifier.weight(1f).height(10.dp).clip(RoundedCornerShape(99.dp)).background(G.surfaceSubtle)) {
+                            Box(Modifier.weight(1f).height(10.dp).clip(CircleShape).background(G.surfaceSubtle)) {
                                 val barColor = when (chartMetric) { "cost" -> G.claude; "requests" -> G.codex; else -> G.accent }
-                                Box(Modifier.fillMaxWidth(frac).height(10.dp).clip(RoundedCornerShape(99.dp)).background(barColor))
+                                Box(Modifier.fillMaxWidth(frac).height(10.dp).clip(CircleShape).background(barColor))
                             }
                             val rightText = when (chartMetric) {
                                 "requests" -> "${d.requests} 次" + if (d.errors > 0) " (${d.errors}错)" else ""
@@ -1156,7 +1157,7 @@ private fun UsageKpiCard(title: String, value: String, subtitle: String, modifie
     CrispCard(modifier = modifier, padding = PaddingValues(11.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(value, fontFamily = Mono, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, fontFamily = Mono, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -1213,7 +1214,7 @@ private fun UsageHeatmapCard(
                                 if (r == 0 || r == 2 || r == 4 || r == 6) {
                                     Text(
                                         text = rowWeekdays.getOrElse(r) { "" },
-                                        fontSize = 9.5.sp,
+                                        fontSize = 10.sp,
                                         color = G.inkSubtle,
                                         maxLines = 1,
                                     )
@@ -1251,7 +1252,7 @@ private fun UsageHeatmapCard(
                                                 },
                                             shape = RoundedCornerShape(cellRadius),
                                             color = bg,
-                                            border = if (isSelected) BorderStroke(1.5.dp, G.ink) else if (cell.errors > 0 && cell.requests > 0) BorderStroke(0.75.dp, G.danger.copy(alpha = 0.6f)) else null,
+                                            border = if (isSelected) BorderStroke(D.borderFocused, G.ink) else if (cell.errors > 0 && cell.requests > 0) BorderStroke(D.borderWidth, G.danger.copy(alpha = 0.6f)) else null,
                                         ) {}
                                     }
                                 }
@@ -1277,7 +1278,7 @@ private fun UsageHeatmapCard(
                             modifier = Modifier.weight(1f),
                         )
                         if (cell.requests > 0) {
-                            TagPill("查看请求 ▸", fg = G.accent, bg = G.accentContainer, onClick = { onSelectDay(cell.day) })
+                            CompactActionButton(text = "查看请求 ▸", tonal = true, onClick = { onSelectDay(cell.day) })
                         }
                     }
                 }
@@ -1324,7 +1325,7 @@ private fun UsageBreakdownCard(title: String, rows: List<UsageGroupRow>, onPick:
                 }
                 LinearProgressIndicator(
                     progress = { (row.totalTokens.toFloat() / maxTok.toFloat()).coerceIn(0.02f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                     color = G.accent,
                     trackColor = G.surfaceSubtle,
                 )
@@ -1344,7 +1345,7 @@ private fun UsageBreakdownCard(title: String, rows: List<UsageGroupRow>, onPick:
                         "入 ${fmtCompactTokens(row.inputTokens)} · 出 ${fmtCompactTokens(row.outputTokens)}" +
                             if (row.cacheHitRate > 0.0) " · 缓 ${fmtRatePct(row.cacheHitRate)}" else "",
                         fontFamily = Mono,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         color = G.inkMuted,
                     )
                 }
@@ -1446,18 +1447,18 @@ private fun LazyListScope.usageRequests(
                             if (row.reasoningTokens > 0L) append(" · 思 ${fmtCompactTokens(row.reasoningTokens)}")
                         },
                         fontFamily = Mono,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         color = G.inkSubtle,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(UiTimeFormat.formatMonthDayTimeSec(row.ts), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
-                    if (row.ttftMs > 0) Text("TTFT ${fmtDurationMs(row.ttftMs)}", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
-                    if (row.ms > 0) Text(fmtDurationMs(row.ms), fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
+                    Text(UiTimeFormat.formatMonthDayTimeSec(row.ts), fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                    if (row.ttftMs > 0) Text("TTFT ${fmtDurationMs(row.ttftMs)}", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                    if (row.ms > 0) Text(fmtDurationMs(row.ms), fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
                     if (row.tps > 0.0) {
-                        Text("${String.format(Locale.US, "%.1f", row.tps)}t/s", fontFamily = Mono, fontSize = 10.5.sp, color = G.codex)
+                        Text("${String.format(Locale.US, "%.1f", row.tps)}t/s", fontFamily = Mono, fontSize = 11.sp, color = G.codex)
                     } else if (row.e2eTps > 0.0) {
-                        Text("总 ${String.format(Locale.US, "%.1f", row.e2eTps)}t/s", fontFamily = Mono, fontSize = 10.5.sp, color = G.inkSubtle)
+                        Text("总 ${String.format(Locale.US, "%.1f", row.e2eTps)}t/s", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
                     }
                     Spacer(Modifier.weight(1f))
                     Text(fmtUsd(row.costUsd), fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
@@ -1530,7 +1531,7 @@ private fun LazyListScope.usageSessions(
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(metricLine1, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (metricLine2.isNotBlank()) {
-                            Text(metricLine2, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(metricLine2, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1538,7 +1539,7 @@ private fun LazyListScope.usageSessions(
                     Text(
                         "最近 ${UiTimeFormat.formatMonthDayTime(s.lastAt)}" + if (s.avgLatencyMs > 0) " · 均耗 ${fmtDurationMs(s.avgLatencyMs)}" else "",
                         fontFamily = Mono,
-                        fontSize = 10.5.sp,
+                        fontSize = 11.sp,
                         color = G.inkSubtle,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
@@ -1659,7 +1660,7 @@ private fun LazyListScope.usageContext(
                 if (win != null && ratio != null) {
                     LinearProgressIndicator(
                         progress = { ratio },
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(99.dp)),
+                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                         color = barColor,
                         trackColor = G.surfaceSubtle,
                     )
@@ -1692,9 +1693,9 @@ private fun LazyListScope.usageContext(
                 }.joinToString(" · ")
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(ctxLine1, fontFamily = Mono, fontSize = 10.5.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(ctxLine1, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (ctxLine2.isNotBlank()) {
-                            Text(ctxLine2, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(ctxLine2, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1726,7 +1727,7 @@ private fun LazyListScope.usageContext(
                         Text(
                             "${displayAgentName(s.agent)} · ${s.id.take(10)}",
                             fontFamily = Mono,
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             color = G.ink,
                             fontWeight = FontWeight.Medium,
                         )
@@ -1812,9 +1813,9 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
             }
         }
         if (row.err.isNotBlank()) {
-            Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint, border = BorderStroke(0.75.dp, G.danger.copy(alpha = 0.35f))) {
+            Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint, border = BorderStroke(D.borderWidth, G.danger.copy(alpha = 0.35f))) {
                 SelectionContainer {
-                    Text(row.err, fontFamily = Mono, fontSize = 11.5.sp, color = G.danger, modifier = Modifier.padding(10.dp))
+                    Text(row.err, fontFamily = Mono, fontSize = 12.sp, color = G.danger, modifier = Modifier.padding(10.dp))
                 }
             }
         }
@@ -1827,7 +1828,7 @@ private fun UsageDetailKv(label: String, value: String) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
         Spacer(Modifier.weight(1f))
         SelectionContainer {
-            Text(value, fontFamily = Mono, fontSize = 11.5.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

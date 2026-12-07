@@ -40,11 +40,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
@@ -53,6 +56,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -72,8 +76,11 @@ import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ceil
+import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import java.util.regex.Pattern
 
 /** 流式输出动画风格描述，供设置页选项卡片与实时预览复用。 */
 @Immutable
@@ -139,25 +146,147 @@ internal object StreamRevealProgressRegistry {
     }
 }
 
-/** 校正字符切分边界，绝不截断 UTF-16 代理对（Emoji/扩展汉字）或 `\r\n` 换行对。 */
+private val EXTENDED_GRAPHEME_PATTERN: Pattern = Pattern.compile("\\X")
+
+/**
+ * 扩展字素聚类边界校正（借鉴 ChatGPT `CursorRevealText` 的 `\X` 算法）：
+ * 绝不截断 UTF-16 代理对、ZWJ 复合 Emoji（如 `👨‍👩‍👧‍👦`）、肤色修饰符、国旗区域码、合成音标或 `\r\n` 换行对；
+ * 对普通单字节 ASCII 与常见 CJK 走 O(1) 零分配快速路径。
+ */
 internal fun safeCharBoundary(text: String, targetIndex: Int): Int {
     val len = text.length
     if (targetIndex <= 0) return 0
     if (targetIndex >= len) return len
+    val prev = text[targetIndex - 1]
+    val next = text[targetIndex]
+    if (prev == '\r' && next == '\n') return (targetIndex + 1).coerceAtMost(len)
+    // 快速路径：两侧均为常规非组合/非代理/非 ZWJ 字符时直接返回，避免正则分配
+    val prevSpecial = Character.isSurrogate(prev) || prev == '\u200D' || prev in '\uFE00'..'\uFE0F' || prev in '\u0300'..'\u036F'
+    val nextSpecial = Character.isSurrogate(next) || next == '\u200D' || next in '\uFE00'..'\uFE0F' || next in '\u0300'..'\u036F' || next == '\u20E3'
+    if (!prevSpecial && !nextSpecial) return targetIndex
+    // 仅在目标点附近极小窗口内运行 `\X` 扩展字素聚类，保证 O(1) 常数开销
+    val winStart = (targetIndex - 16).coerceAtLeast(0)
+    val winEnd = (targetIndex + 24).coerceAtMost(len)
+    val relTarget = targetIndex - winStart
+    val matcher = EXTENDED_GRAPHEME_PATTERN.matcher(text.subSequence(winStart, winEnd))
+    while (matcher.find()) {
+        if (matcher.start() < relTarget && matcher.end() > relTarget) {
+            return (winStart + matcher.end()).coerceAtMost(len)
+        }
+        if (matcher.start() >= relTarget) break
+    }
     var idx = targetIndex
     if (idx < len && Character.isHighSurrogate(text[idx - 1]) && Character.isLowSurrogate(text[idx])) {
-        idx++
-    } else if (idx < len && text[idx - 1] == '\r' && text[idx] == '\n') {
         idx++
     }
     return idx.coerceAtMost(len)
 }
 
 /**
+ * Claude 式 16ms 自适应流式平滑节流配置（参数对齐反编译 `StreamSmoothingConfig`）：
+ * 通过目标滞后缓冲 (`catchUpLagMs = 250ms`) + 速度指数缓动 (`rateEasingMs = 250ms`) + 小数位累积，
+ * 彻底消除 120Hz 高刷下的双倍超速与网络 SSE 突发分包抖动。
+ */
+@Immutable
+internal data class StreamSmoothingConfig(
+    val tickIntervalMs: Float = 16f,
+    val catchUpLagMs: Float = 250f,
+    val minCharsPerSecond: Float = 80f,
+    val maxCharsPerSecond: Float = 600f,
+    val rateEasingMs: Float = 250f,
+    val revealWithinMs: Float = 450f,
+    val minMarkdownGroupSizeChars: Int = 800,
+) {
+    companion object {
+        val BALANCED = StreamSmoothingConfig()
+        val GENTLE = StreamSmoothingConfig(
+            catchUpLagMs = 320f,
+            minCharsPerSecond = 48f,
+            maxCharsPerSecond = 340f,
+            rateEasingMs = 280f,
+            revealWithinMs = 450f,
+        )
+        val FAST = StreamSmoothingConfig(
+            catchUpLagMs = 170f,
+            minCharsPerSecond = 135f,
+            maxCharsPerSecond = 920f,
+            rateEasingMs = 180f,
+            revealWithinMs = 260f,
+        )
+
+        fun forSpeed(speed: String): StreamSmoothingConfig = when (speed) {
+            STREAM_SPEED_GENTLE -> GENTLE
+            STREAM_SPEED_FAST -> FAST
+            else -> BALANCED
+        }
+    }
+}
+
+/**
+ * 带速度指数缓动与亚字符分数累积的流式平滑器：
+ * - 在 120Hz 屏幕上精确保持 `80~600 chars/s` 目标速率，不再因每帧强行 `coerceAtLeast(1)` 导致被迫以 120 chars/s 飙车；
+ * - 当弱网突发到达大段 token 时，速度在 `250ms` 内平滑加速追平，回落时同样丝滑减速。
+ */
+internal class AdaptiveStreamSmoother(
+    initialConfig: StreamSmoothingConfig = StreamSmoothingConfig.BALANCED,
+) {
+    private var currentRateCps: Float = initialConfig.minCharsPerSecond
+    private var charCarry: Float = 0f
+
+    fun reset(config: StreamSmoothingConfig) {
+        currentRateCps = config.minCharsPerSecond
+        charCarry = 0f
+    }
+
+    fun nextStep(
+        backlog: Int,
+        dtMs: Float,
+        config: StreamSmoothingConfig,
+        style: String,
+        nextChar: Char?,
+    ): Int {
+        if (backlog <= 0) {
+            charCarry = 0f
+            return 0
+        }
+        if (style == STREAM_ANIM_INSTANT) {
+            charCarry = 0f
+            return backlog
+        }
+        val clampedDt = dtMs.coerceIn(4f, 48f)
+        val styleFactor = when (style) {
+            STREAM_ANIM_TYPEWRITER -> 0.88f
+            STREAM_ANIM_BLUR_SLIDE -> 1.12f
+            STREAM_ANIM_INK_BLOOM -> 0.94f
+            else -> 1f
+        }
+        val catchUpCps = (backlog.toFloat() * 1000f) / config.catchUpLagMs.coerceAtLeast(60f)
+        val desiredCps = maxOf(config.minCharsPerSecond * styleFactor, catchUpCps)
+            .coerceAtMost(config.maxCharsPerSecond * styleFactor)
+        val alpha = (1.0 - exp((-clampedDt / config.rateEasingMs.coerceAtLeast(40f)).toDouble())).toFloat()
+        currentRateCps += (desiredCps - currentRateCps) * alpha
+        val punctuationScale = if (style == STREAM_ANIM_TYPEWRITER && backlog < 40 && nextChar != null) {
+            when (nextChar) {
+                '。', '！', '？', '.', '!', '?', '\n' -> 0.52f
+                '，', '、', '；', '：', ',', ';', ':' -> 0.72f
+                else -> 1f
+            }
+        } else 1f
+        charCarry += currentRateCps * punctuationScale * (clampedDt / 1000f)
+        val emit = floor(charCarry.toDouble()).toInt()
+        if (emit <= 0) return 0
+        charCarry -= emit
+        return emit.coerceAtMost(backlog)
+    }
+
+    val currentRate: Float get() = currentRateCps
+}
+
+/**
  * 自适应 VSync 流速推进计算：
  * - 常规积压平滑匀速释放，消除网络 SSE 分包抖动；
  * - 超高速模型（大积压）自动按比例线性加速追赶，永不掉队；
- * - 流式结束时进入 sprint 冲刺收尾，~180ms 内丝滑落定不硬跳。
+ * - 流式结束时进入 sprint 冲刺收尾，~180ms 内平滑收尾不跳变。
  */
 internal fun computePacerStep(
     backlog: Int,
@@ -206,35 +335,87 @@ internal data class StreamingMarkdownSplit(
     val liveTail: String,
 )
 
+private val STREAM_DETAILS_OPEN_RE = Regex("""<details\b""", RegexOption.IGNORE_CASE)
+private val STREAM_DETAILS_CLOSE_RE = Regex("""</details\s*>""", RegexOption.IGNORE_CASE)
+private val STREAM_HTML_TABLE_OPEN_RE = Regex("""<table\b""", RegexOption.IGNORE_CASE)
+private val STREAM_HTML_TABLE_CLOSE_RE = Regex("""</table\s*>""", RegexOption.IGNORE_CASE)
+private val STREAM_ORDERED_LIST_RE = Regex("""^\s{0,3}\d{1,9}[.)](?:\s|$)""")
+private val STREAM_UNORDERED_LIST_RE = Regex("""^\s{0,3}[-*+](?:\s|$)""")
+
+private fun parseMarkdownFenceOpen(line: String): Pair<Char, Int>? {
+    var lead = 0
+    while (lead < line.length && lead < 4 && line[lead] == ' ') lead++
+    if (lead >= 4 || lead >= line.length) return null
+    val ch = line[lead]
+    if (ch != '`' && ch != '~') return null
+    var count = 0
+    var i = lead
+    while (i < line.length && line[i] == ch) { count++; i++ }
+    if (count < 3) return null
+    // CommonMark §4.5: backtick fence info strings cannot contain backticks
+    if (ch == '`' && line.indexOf('`', i) >= 0) return null
+    return ch to count
+}
+
+private fun isMarkdownFenceClose(line: String, fenceChar: Char, fenceLen: Int): Boolean {
+    var lead = 0
+    while (lead < line.length && lead < 4 && line[lead] == ' ') lead++
+    if (lead >= 4 || lead >= line.length || line[lead] != fenceChar) return false
+    var count = 0
+    var i = lead
+    while (i < line.length && line[i] == fenceChar) { count++; i++ }
+    if (count < fenceLen) return false
+    while (i < line.length) {
+        val c = line[i]
+        if (c != ' ' && c != '\t' && c != '\r') return false
+        i++
+    }
+    return true
+}
+
 /**
- * 块级增量冻结切分：
- * 将流式 Markdown 按安全顶层空行边界拆分为多个不可变已完成块（frozenBlocks）+ 单一活跃尾块（liveTail）。
- * 每个已完成块在后续流式刷新中字符串恒定不变，100% 命中 Compose `key(idx)` 跳过与 CommonMark LRU 缓存。
+ * 统一 CommonMark 安全分块器（供流式块冻结与长消息虚拟分块共用）：
+ * - 严格追踪围栏字符与长度（支持 4+ 反引号包裹 3 反引号示例，且校验合法闭合行）；
+ * - 保护缩进续行（列表多段续行/缩进代码）、表格、多段引用、有序列表序号连续性、数学块、`<details>`、`<table>` 与 `<antArtifact>`；
+ * - 支持 `maxFreezeOffset` 门控：流式虚拟分块仅在已揭示偏移越过块尾后才允许冻结前置块，杜绝未揭示文字突现。
  */
-internal fun splitStreamingMarkdownBlocks(text: String, targetFrozenBlockChars: Int = 360): StreamingMarkdownSplit {
-    if (text.length < 180) return StreamingMarkdownSplit(emptyList(), text)
-    val frozen = ArrayList<String>()
+internal fun splitMarkdownSafeChunksIndexed(
+    text: String,
+    targetChunkChars: Int,
+    minTextLengthToSplit: Int = targetChunkChars,
+    maxFreezeOffset: Int = Int.MAX_VALUE,
+    includeTrailingTail: Boolean = true,
+): List<Pair<Int, String>> {
+    val len = text.length
+    if (len < minTextLengthToSplit) {
+        return if (includeTrailingTail) listOf(0 to text) else emptyList()
+    }
+    val chunks = ArrayList<Pair<Int, String>>()
     var blockStart = 0
     var pos = 0
-    var inFence = false
-    var fenceMarker = ""
+    var fenceChar = '\u0000'
+    var fenceLen = 0
     var inMath = false
     var inArtifact = false
-    val len = text.length
+    var detailsDepth = 0
+    var htmlTableDepth = 0
+    var inOrderedList = false
+    var inBlockquote = false
     while (pos < len) {
         val nl = text.indexOf('\n', pos)
         val end = if (nl < 0) len else nl
         val line = text.substring(pos, end)
         val trimmed = line.trim()
-        if (!inFence) {
-            when {
-                trimmed.startsWith("```") -> { inFence = true; fenceMarker = "```" }
-                trimmed.startsWith("~~~") -> { inFence = true; fenceMarker = "~~~" }
+        if (fenceLen == 0) {
+            parseMarkdownFenceOpen(line)?.let { (ch, count) ->
+                fenceChar = ch
+                fenceLen = count
             }
-        } else if (trimmed.startsWith(fenceMarker)) {
-            inFence = false
-            fenceMarker = ""
+        } else if (isMarkdownFenceClose(line, fenceChar, fenceLen)) {
+            fenceChar = '\u0000'
+            fenceLen = 0
         }
+        val inFence = fenceLen > 0
         if (!inFence) {
             if (trimmed == "$$" || (trimmed.startsWith("$$") && !trimmed.drop(2).contains("$$"))) {
                 inMath = !inMath
@@ -248,22 +429,109 @@ internal fun splitStreamingMarkdownBlocks(text: String, targetFrozenBlockChars: 
             } else if (inArtifact && line.contains("</antArtifact>", ignoreCase = true)) {
                 inArtifact = false
             }
+            if (line.contains("<details", ignoreCase = true)) {
+                detailsDepth += STREAM_DETAILS_OPEN_RE.findAll(line).count()
+            }
+            if (detailsDepth > 0 && line.contains("</details", ignoreCase = true)) {
+                detailsDepth = (detailsDepth - STREAM_DETAILS_CLOSE_RE.findAll(line).count()).coerceAtLeast(0)
+            }
+            if (line.contains("<table", ignoreCase = true)) {
+                htmlTableDepth += STREAM_HTML_TABLE_OPEN_RE.findAll(line).count()
+            }
+            if (htmlTableDepth > 0 && line.contains("</table", ignoreCase = true)) {
+                htmlTableDepth = (htmlTableDepth - STREAM_HTML_TABLE_CLOSE_RE.findAll(line).count()).coerceAtLeast(0)
+            }
+            if (trimmed.isNotEmpty()) {
+                val isIndented = line.startsWith(' ') || line.startsWith('\t')
+                when {
+                    STREAM_ORDERED_LIST_RE.containsMatchIn(line) -> {
+                        inOrderedList = true
+                        inBlockquote = false
+                    }
+                    STREAM_UNORDERED_LIST_RE.containsMatchIn(line) -> {
+                        if (!isIndented) inOrderedList = false
+                        inBlockquote = false
+                    }
+                    trimmed.startsWith(">") -> {
+                        inBlockquote = true
+                        inOrderedList = false
+                    }
+                    !isIndented -> {
+                        inOrderedList = false
+                        inBlockquote = false
+                    }
+                }
+            }
         }
         val nextPos = if (nl < 0) len else nl + 1
-        if (trimmed.isEmpty() && !inFence && !inMath && !inArtifact && nextPos < len && (nextPos - blockStart) >= targetFrozenBlockChars) {
-            val peekEnd = text.indexOf('\n', nextPos).let { if (it < 0) len else it }
-            val nextTrim = text.substring(nextPos, peekEnd).trim()
-            // 表格后续行、缩进续行不切开，保证表格与嵌套列表完整
-            if (nextTrim.isNotEmpty() && !nextTrim.startsWith("|")) {
+        if (
+            trimmed.isEmpty() &&
+            !inFence && !inMath && !inArtifact &&
+            detailsDepth == 0 && htmlTableDepth == 0 &&
+            nextPos < len &&
+            nextPos <= maxFreezeOffset &&
+            (nextPos - blockStart) >= targetChunkChars
+        ) {
+            // 跳过连续空行后查看真正紧邻的下一非空原始行（严禁先 trim 丢失前导缩进）
+            var peekPos = nextPos
+            var peekRaw = ""
+            while (peekPos < len) {
+                val pNl = text.indexOf('\n', peekPos)
+                val pEnd = if (pNl < 0) len else pNl
+                val candidate = text.substring(peekPos, pEnd)
+                if (candidate.trim().isNotEmpty()) {
+                    peekRaw = candidate
+                    break
+                }
+                peekPos = if (pNl < 0) len else pNl + 1
+            }
+            val peekTrim = peekRaw.trim()
+            val nextContinuesContainer = peekRaw.isEmpty() ||
+                peekRaw.startsWith(' ') ||
+                peekRaw.startsWith('\t') ||
+                peekTrim.startsWith("|") ||
+                peekTrim.startsWith(":") ||
+                peekTrim.startsWith("[^") ||
+                (inBlockquote && peekTrim.startsWith(">")) ||
+                (inOrderedList && STREAM_ORDERED_LIST_RE.containsMatchIn(peekRaw))
+            if (!nextContinuesContainer) {
                 val slice = text.substring(blockStart, nextPos).trimEnd()
-                if (slice.isNotEmpty()) frozen += slice
+                if (slice.isNotEmpty()) chunks += (blockStart to slice)
                 blockStart = nextPos
+                inOrderedList = false
+                inBlockquote = false
             }
         }
         pos = nextPos
     }
-    if (frozen.isEmpty()) return StreamingMarkdownSplit(emptyList(), text)
-    val tail = if (blockStart < len) text.substring(blockStart) else ""
+    if (includeTrailingTail && blockStart < len) {
+        val tail = text.substring(blockStart).trimEnd()
+        if (tail.isNotEmpty()) chunks += (blockStart to tail)
+    }
+    return if (includeTrailingTail && chunks.isEmpty()) listOf(0 to text) else chunks
+}
+
+/**
+ * 块级增量冻结切分：
+ * 将流式 Markdown 按安全顶层空行边界拆分为多个不可变已完成块（frozenBlocks）+ 单一活跃尾块（liveTail）。
+ * 每个已完成块在后续流式刷新中字符串恒定不变，100% 命中 Compose `key(idx)` 跳过与 CommonMark LRU 缓存。
+ */
+internal fun splitStreamingMarkdownBlocks(text: String, targetFrozenBlockChars: Int = 360): StreamingMarkdownSplit {
+    if (text.length < 180) return StreamingMarkdownSplit(emptyList(), text)
+    val all = splitMarkdownSafeChunksIndexed(
+        text = text,
+        targetChunkChars = targetFrozenBlockChars,
+        minTextLengthToSplit = 180,
+        maxFreezeOffset = Int.MAX_VALUE,
+        includeTrailingTail = true,
+    )
+    if (all.size <= 1) return StreamingMarkdownSplit(emptyList(), text)
+    val frozen = ArrayList<String>(all.size - 1)
+    for (i in 0 until all.lastIndex) {
+        frozen += all[i].second
+    }
+    val tailStart = all.last().first.coerceIn(0, text.length)
+    val tail = if (tailStart < text.length) text.substring(tailStart) else ""
     return StreamingMarkdownSplit(frozen, tail)
 }
 
@@ -280,6 +548,11 @@ private data class LinkDestScan(
 
 private val INCOMPLETE_ARTIFACT_OPEN_RE = Regex("""<antArtifact\b[^>]*$""", RegexOption.IGNORE_CASE)
 private val INCOMPLETE_AUTOLINK_RE = Regex("""<(?:https?://|file:///|mailto:)[^\s<>]+$""", RegexOption.IGNORE_CASE)
+private val INCOMPLETE_HTML_COMMENT_RE = Regex("""<!--(?:(?!-->)[\s\S])*$""")
+private val INCOMPLETE_INLINE_HTML_TAG_RE = Regex(
+    """<(?:br(?:\s+[^<>]*)?/?|/br|hr(?:\s+[^<>]*)?/?|/(?:b|strong|i|em|u|ins|s|del|strike|code|kbd|sup|sub|mark|small|span|font|a|li|ul|ol|p|div|summary|details|td|th|tr|table)|(?:span|font|a|img|input|details|summary)\s+[^<>]*)$""",
+    RegexOption.IGNORE_CASE,
+)
 
 /** 扫描 URL 目的地之后的空白与可选标题（`"..."` / `'...'` / `(...)`）直至闭合 `)`。 */
 private fun scanAfterLinkDestination(text: String, start: Int, end: Int): LinkDestScan {
@@ -779,6 +1052,16 @@ internal fun repairStreamingMarkdownTail(tail: String): String {
     // 若当前不在行内代码内，继续修复自动链接 `<url...`、粗体 **、删除线 ~~ 与行内公式 \(...\)
     val effectiveBackticks = fixed.count { it == '`' }
     if (effectiveBackticks % 2 == 0) {
+        INCOMPLETE_HTML_COMMENT_RE.find(fixed)?.let { match ->
+            if (fixed.substring(0, match.range.first).count { it == '`' } % 2 == 0) {
+                fixed = fixed.substring(0, match.range.first)
+            }
+        }
+        INCOMPLETE_INLINE_HTML_TAG_RE.find(fixed)?.let { match ->
+            if (fixed.substring(0, match.range.first).count { it == '`' } % 2 == 0) {
+                fixed = fixed.substring(0, match.range.first)
+            }
+        }
         if (INCOMPLETE_AUTOLINK_RE.containsMatchIn(fixed)) {
             val match = INCOMPLETE_AUTOLINK_RE.find(fixed)
             if (match != null && fixed.substring(0, match.range.first).count { it == '`' } % 2 == 0) {
@@ -873,12 +1156,15 @@ internal fun rememberPacedStreamingText(
     speed: String,
     globalOffset: Int = 0,
     skipMarkdownDestinations: Boolean = true,
+    enableHaptics: Boolean = true,
 ): PacedStreamState {
     val latestFullText by rememberUpdatedState(fullText)
     val latestStreaming by rememberUpdatedState(streaming)
     val latestStyle by rememberUpdatedState(style)
     val latestSpeed by rememberUpdatedState(speed)
     val latestSkipMarkdownDestinations by rememberUpdatedState(skipMarkdownDestinations)
+    val latestStreamingHaptics by rememberUpdatedState(enableHaptics && RPrefs.streamingHaptics)
+    val haptics = rememberSolbraidHaptics()
 
     val initialRevealed = remember(sourceId, globalOffset) {
         initialStreamReveal(fullText, streaming, StreamRevealProgressRegistry.maxRevealed(sourceId), globalOffset)
@@ -903,10 +1189,13 @@ internal fun rememberPacedStreamingText(
     }
 
     val needsAdvance = revealedLen < fullText.length
+    val smoother = remember(sourceId, globalOffset) { AdaptiveStreamSmoother(StreamSmoothingConfig.forSpeed(speed)) }
     LaunchedEffect(sourceId, globalOffset, streaming, needsAdvance, style, speed) {
         if (!needsAdvance) return@LaunchedEffect
         var lastFrameNanos = 0L
         var finishingStartedNanos = 0L
+        var lastHapticNanos = 0L
+        var accumulatedDtMs = 0f
         while (true) {
             if (revealedLen >= latestFullText.length) break
             val curStyle = latestStyle
@@ -920,29 +1209,47 @@ internal fun rememberPacedStreamingText(
                 lastFrameNanos = frameNanos
                 delta
             }
+            accumulatedDtMs += dtMs.coerceIn(4f, 48f)
             // The target may have changed while waiting for the next display frame.
             val target = latestFullText
             val cur = revealedLen.coerceAtMost(target.length)
             val backlog = target.length - cur
+            if (backlog <= 0) break
+            // 活跃流式期间将 Markdown/布局触发频率收敛至 ~24Hz（42ms 合批，与仓库层 50ms 合批对齐），
+            // 避免 120Hz 高刷屏把已合批输入重新放大为逐帧全文 CommonMark 解析与代码高亮；首字与收尾冲刺零延迟。
+            if (latestStreaming && cur > 0 && accumulatedDtMs < 42f) {
+                continue
+            }
+            val stepDtMs = accumulatedDtMs.coerceIn(4f, 48f)
+            accumulatedDtMs = 0f
             val nextChar = target.getOrNull(cur)
             val step = if (!latestStreaming) {
                 if (finishingStartedNanos == 0L) finishingStartedNanos = lastFrameNanos
-                finishingRevealStep(backlog, dtMs, (lastFrameNanos - finishingStartedNanos) / 1_000_000f)
-            } else computePacerStep(
-                backlog = backlog,
-                dtMs = dtMs,
-                speed = latestSpeed,
-                style = curStyle,
-                finishing = false,
-                nextChar = nextChar,
-            )
+                finishingRevealStep(backlog, stepDtMs, (lastFrameNanos - finishingStartedNanos) / 1_000_000f)
+            } else {
+                smoother.nextStep(
+                    backlog = backlog,
+                    dtMs = stepDtMs,
+                    config = StreamSmoothingConfig.forSpeed(latestSpeed),
+                    style = curStyle,
+                    nextChar = nextChar,
+                )
+            }
+            if (step <= 0) continue
             val nextLen = if (latestSkipMarkdownDestinations) {
                 advancePacedRevealIndex(target, cur, step)
             } else {
                 safeCharBoundary(target, cur + step)
             }
-            revealedLen = nextLen
-            StreamRevealProgressRegistry.record(sourceId, globalOffset + nextLen)
+            if (nextLen != revealedLen) {
+                val advanced = nextLen > revealedLen
+                revealedLen = nextLen
+                StreamRevealProgressRegistry.record(sourceId, globalOffset + nextLen)
+                if (advanced && latestStreamingHaptics && latestStreaming && lastFrameNanos - lastHapticNanos >= 36_000_000L) {
+                    lastHapticNanos = lastFrameNanos
+                    haptics.streamTick()
+                }
+            }
         }
     }
 
@@ -959,6 +1266,32 @@ private data class RevealSpan(
 )
 
 private const val STREAM_CURSOR_INLINE_ID = "solbraid_stream_cursor"
+private const val STREAM_INITIAL_FADE_MAX_CHARS = 16
+
+/**
+ * 计算流式尾部文本真正需要淡入的新增字符区间：
+ * - 常规单调追加（或尾部 <= 4 字符 Markdown 闭合收敛）：仅淡入公共前缀之后的新增尾字；
+ * - 块冻结切分/列表回收导致新段整体挂载且已有较长内容（>16 字）：返回 null，保持常亮，严禁整段闪白重淡入。
+ */
+internal fun computeStreamingRevealDelta(prevText: String, curText: String, streaming: Boolean): IntRange? {
+    if (!streaming || curText.isEmpty() || curText == prevText) return null
+    val limit = minOf(prevText.length, curText.length)
+    var common = 0
+    while (common < limit && prevText[common] == curText[common]) common++
+    // 常规增量追加（允许最多 4 字符尾部 Markdown 语法闭合收敛，例如 `**` / `` ` ``）
+    if (prevText.isNotEmpty() && curText.length > prevText.length && common >= (prevText.length - 4).coerceAtLeast(0)) {
+        return common until curText.length
+    }
+    // 段落刚起步且尚未积累大量文字时，仅淡入首段短字，避免切块后长段落整块重播
+    if (prevText.isEmpty() && curText.length <= STREAM_INITIAL_FADE_MAX_CHARS) {
+        return 0 until curText.length
+    }
+    // 若前缀完全替换（例如冻结块剥离了前一段），仅当剩余新尾段很短时做轻淡入
+    if (common == 0 && curText.length <= STREAM_INITIAL_FADE_MAX_CHARS) {
+        return 0 until curText.length
+    }
+    return null
+}
 
 /**
  * 渲染空间尾部流式动效文本组件：
@@ -979,10 +1312,12 @@ internal fun StreamingTailText(
     val accentColor = G.accent
     val darkTheme = G.dark
     val spans = remember(effectKey, style) { ArrayDeque<RevealSpan>() }
-    var prevLen by remember(effectKey, style) {
-        mutableIntStateOf(if (streaming) 0 else annotated.length)
+    val layoutRef = remember(effectKey, style) { object { var value: TextLayoutResult? = null } }
+    var prevText by remember(effectKey, style) {
+        mutableStateOf(if (streaming && annotated.length <= STREAM_INITIAL_FADE_MAX_CHARS) "" else annotated.text)
     }
     var spanActivationTick by remember(effectKey, style) { mutableIntStateOf(0) }
+    var hasActiveSpans by remember(effectKey, style) { mutableStateOf(false) }
     var frameClockNanos by remember(effectKey, style) { mutableLongStateOf(0L) }
 
     val fadeDurationMs = when (style) {
@@ -995,42 +1330,63 @@ internal fun StreamingTailText(
     }
     val fadeDurationNanos = (fadeDurationMs * 1_000_000f).toLong()
 
-    // 记录渲染后文本的实际增长区间；若文本因 Markdown 符号收敛略微变短则安全裁剪
-    val curLen = annotated.length
+    // 仅对真正新追加的尾部增量字符施加淡入 Span；若发生冻结切块/前缀收敛，绝不把已显示的整段文字重置为透明重播
+    val curText = annotated.text
+    val curLen = curText.length
     if (!streaming && spans.isEmpty()) {
-        prevLen = curLen
-    } else if (curLen < prevLen) {
-        prevLen = curLen
-        while (spans.isNotEmpty() && spans.last().start >= curLen) spans.removeLast()
-        val tailSpan = spans.lastOrNull()
-        if (tailSpan != null && tailSpan.end > curLen) {
-            spans.removeLast()
-            spans.addLast(tailSpan.copy(end = curLen))
-        }
-    } else if (curLen > prevLen && fadeDurationNanos > 0L) {
-        val now = System.nanoTime()
-        val wasEmpty = spans.isEmpty()
-        val start = prevLen
-        // 同一帧（<10ms）内的相邻增量合并，保持 Span 数量极小
-        val last = spans.lastOrNull()
-        if (last != null && last.end == start && (now - last.startNanos) < 10_000_000L) {
-            spans.removeLast()
-            spans.addLast(RevealSpan(last.start, curLen, last.startNanos))
+        prevText = curText
+    } else if (curText != prevText) {
+        val delta = if (fadeDurationNanos > 0L) computeStreamingRevealDelta(prevText, curText, streaming) else null
+        if (delta != null && delta.first <= delta.last) {
+            while (spans.isNotEmpty() && spans.last().start >= curLen) spans.removeLast()
+            val tailSpan = spans.lastOrNull()
+            if (tailSpan != null && tailSpan.end > curLen) {
+                spans.removeLast()
+                spans.addLast(tailSpan.copy(end = curLen))
+            }
+            val now = System.nanoTime()
+            val wasEmpty = spans.isEmpty()
+            val start = delta.first
+            val end = delta.last + 1
+            val last = spans.lastOrNull()
+            if (last != null && last.end == start && (now - last.startNanos) < 10_000_000L) {
+                spans.removeLast()
+                spans.addLast(RevealSpan(last.start, end, last.startNanos))
+            } else {
+                spans.addLast(RevealSpan(start, end, now))
+                while (spans.size > 28) spans.removeFirst()
+            }
+            if (wasEmpty) {
+                hasActiveSpans = true
+                spanActivationTick++
+                frameClockNanos = now
+            }
         } else {
-            spans.addLast(RevealSpan(start, curLen, now))
-            while (spans.size > 28) spans.removeFirst()
+            val limit = minOf(prevText.length, curLen)
+            var common = 0
+            while (common < limit && prevText[common] == curText[common]) common++
+            if (common < (prevText.length - 4).coerceAtLeast(0)) {
+                spans.clear()
+                hasActiveSpans = false
+            } else {
+                while (spans.isNotEmpty() && spans.last().start >= curLen) spans.removeLast()
+                val tailSpan = spans.lastOrNull()
+                if (tailSpan != null && tailSpan.end > curLen) {
+                    spans.removeLast()
+                    spans.addLast(tailSpan.copy(end = curLen))
+                }
+                if (spans.isEmpty()) hasActiveSpans = false
+            }
         }
-        prevLen = curLen
-        if (wasEmpty) {
-            spanActivationTick++
-            frameClockNanos = now
-        }
-    } else if (curLen > prevLen) {
-        prevLen = curLen
+        prevText = curText
     }
 
     LaunchedEffect(effectKey, style, spanActivationTick) {
-        if (fadeDurationNanos <= 0L || spans.isEmpty()) return@LaunchedEffect
+        if (fadeDurationNanos <= 0L || spans.isEmpty()) {
+            hasActiveSpans = false
+            return@LaunchedEffect
+        }
+        hasActiveSpans = true
         while (spans.isNotEmpty()) {
             withFrameNanos { it }
             val monoNow = System.nanoTime()
@@ -1040,11 +1396,14 @@ internal fun StreamingTailText(
             frameClockNanos = monoNow
             if (spans.isEmpty()) break
         }
+        hasActiveSpans = false
     }
 
-    // 上浮：新块初次出现在活跃流式尾部时执行一次极轻量 GPU 上浮滑入
+    // 上浮：仅在新块刚起步（短文本）出现在活跃流式尾部时执行一次极轻量 GPU 上浮滑入，避免切块后长段整体抖动
     val entryLift = remember(effectKey, style) {
-        androidx.compose.animation.core.Animatable(if (streaming && style == STREAM_ANIM_BLUR_SLIDE) 1f else 0f)
+        androidx.compose.animation.core.Animatable(
+            if (streaming && style == STREAM_ANIM_BLUR_SLIDE && annotated.length <= STREAM_INITIAL_FADE_MAX_CHARS) 1f else 0f,
+        )
     }
     LaunchedEffect(effectKey, style) {
         if (entryLift.value > 0f) {
@@ -1052,65 +1411,14 @@ internal fun StreamingTailText(
         }
     }
 
-    val nowNanos = if (spans.isNotEmpty()) System.nanoTime() else 0L
-    // 读取 frameClockNanos 仅在仍有活跃淡入 Span 时驱动重绘；停顿时零重组！
-    @Suppress("UNUSED_VARIABLE")
-    val tick = frameClockNanos
-
-    val styledText = remember(annotated, streaming, style, baseColor, accentColor, darkTheme, tick, spans.size) {
-        if (!streaming && spans.isEmpty()) {
+    // 文本与布局仅随内容/流式态变化更新；动画时钟完全下沉至 GPU 绘制阶段，逐帧 0 次 AnnotatedString 拷贝、0 次 Text 重组。
+    val displayText = remember(annotated, streaming) {
+        if (!streaming) {
             annotated
         } else {
             buildAnnotatedString {
                 append(annotated)
-                if (spans.isNotEmpty() && fadeDurationNanos > 0L) {
-                    val textStr = annotated.text
-                    for (sp in spans) {
-                        val s = safeCharBoundary(textStr, sp.start).coerceIn(0, length)
-                        val e = safeCharBoundary(textStr, sp.end).coerceIn(s, length)
-                        if (s >= e) continue
-                        val rawT = ((nowNanos - sp.startNanos).toFloat() / fadeDurationNanos.toFloat()).coerceIn(0f, 1f)
-                        val ease = FastOutSlowInEasing.transform(rawT)
-                        val spanStyle = when (style) {
-                            STREAM_ANIM_SMOOTH_FADE -> {
-                                val alpha = 0.08f + 0.92f * ease
-                                SpanStyle(color = baseColor.copy(alpha = baseColor.alpha * alpha))
-                            }
-                            STREAM_ANIM_TYPEWRITER -> {
-                                val alpha = 0.55f + 0.45f * ease
-                                val col = lerp(accentColor, baseColor, (ease * 1.4f).coerceIn(0f, 1f))
-                                SpanStyle(color = col.copy(alpha = col.alpha * alpha))
-                            }
-                            STREAM_ANIM_LUMINOUS_SWEEP -> {
-                                val col = lerp(accentColor, baseColor, ease)
-                                val alpha = 0.25f + 0.75f * ease
-                                val bgAlpha = (1f - ease) * (if (darkTheme) 0.20f else 0.14f)
-                                SpanStyle(
-                                    color = col.copy(alpha = col.alpha * alpha),
-                                    background = if (bgAlpha > 0.01f) accentColor.copy(alpha = bgAlpha) else Color.Unspecified,
-                                )
-                            }
-                            STREAM_ANIM_INK_BLOOM -> {
-                                val col = lerp(accentColor.copy(alpha = 0.78f), baseColor, ease)
-                                val alpha = 0.14f + 0.86f * ease
-                                val bgAlpha = (1f - ease) * (1f - ease) * (if (darkTheme) 0.16f else 0.11f)
-                                SpanStyle(
-                                    color = col.copy(alpha = col.alpha * alpha),
-                                    background = if (bgAlpha > 0.008f) accentColor.copy(alpha = bgAlpha) else Color.Unspecified,
-                                )
-                            }
-                            STREAM_ANIM_BLUR_SLIDE -> {
-                                val alpha = 0.10f + 0.90f * ease
-                                SpanStyle(color = baseColor.copy(alpha = baseColor.alpha * alpha))
-                            }
-                            else -> null
-                        }
-                        if (spanStyle != null) addStyle(spanStyle, s, e)
-                    }
-                }
-                if (streaming) {
-                    appendInlineContent(STREAM_CURSOR_INLINE_ID, "\u200B")
-                }
+                appendInlineContent(STREAM_CURSOR_INLINE_ID, "\u200B")
             }
         }
     }
@@ -1145,19 +1453,103 @@ internal fun StreamingTailText(
         }
     }
 
-    Text(
-        text = styledText,
-        inlineContent = inlineContent,
-        style = textStyle,
-        color = baseColor,
-        fontWeight = fontWeight,
-        modifier = if (style == STREAM_ANIM_BLUR_SLIDE) {
-            modifier.graphicsLayer {
+    val drawRevealModifier = modifier
+        .graphicsLayer {
+            compositingStrategy = if (hasActiveSpans) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            if (style == STREAM_ANIM_BLUR_SLIDE) {
                 val p = entryLift.value
                 translationY = p * 5.dp.toPx()
                 alpha = 1f - p * 0.25f
             }
-        } else modifier,
+        }
+        .drawWithContent {
+            drawContent()
+            if (!hasActiveSpans || fadeDurationNanos <= 0L) return@drawWithContent
+            val tickNanos = frameClockNanos
+            val layout = layoutRef.value ?: return@drawWithContent
+            val contentLen = minOf(annotated.length, layout.layoutInput.text.length)
+            if (contentLen <= 0 || layout.lineCount <= 0) return@drawWithContent
+            val textStr = annotated.text
+            for (sp in spans) {
+                val s = safeCharBoundary(textStr, sp.start).coerceIn(0, contentLen)
+                val e = safeCharBoundary(textStr, sp.end).coerceIn(s, contentLen)
+                if (s >= e) continue
+                val rawT = ((tickNanos - sp.startNanos).toFloat() / fadeDurationNanos.toFloat()).coerceIn(0f, 1f)
+                val ease = FastOutSlowInEasing.transform(rawT)
+                val targetAlpha: Float
+                val glowAlpha: Float
+                when (style) {
+                    STREAM_ANIM_SMOOTH_FADE -> {
+                        targetAlpha = 0.08f + 0.92f * ease
+                        glowAlpha = 0f
+                    }
+                    STREAM_ANIM_TYPEWRITER -> {
+                        targetAlpha = 0.55f + 0.45f * ease
+                        glowAlpha = (1f - ease) * (if (darkTheme) 0.16f else 0.10f)
+                    }
+                    STREAM_ANIM_LUMINOUS_SWEEP -> {
+                        targetAlpha = 0.25f + 0.75f * ease
+                        glowAlpha = (1f - ease) * (if (darkTheme) 0.20f else 0.14f)
+                    }
+                    STREAM_ANIM_INK_BLOOM -> {
+                        targetAlpha = 0.14f + 0.86f * ease
+                        glowAlpha = (1f - ease) * (1f - ease) * (if (darkTheme) 0.16f else 0.11f)
+                    }
+                    STREAM_ANIM_BLUR_SLIDE -> {
+                        targetAlpha = 0.10f + 0.90f * ease
+                        glowAlpha = 0f
+                    }
+                    else -> {
+                        targetAlpha = 1f
+                        glowAlpha = 0f
+                    }
+                }
+                val eraseAlpha = (1f - targetAlpha).coerceIn(0f, 1f)
+                if (eraseAlpha <= 0.004f && glowAlpha <= 0.008f) continue
+                val firstLine = layout.getLineForOffset(s).coerceIn(0, layout.lineCount - 1)
+                val lastLine = layout.getLineForOffset((e - 1).coerceAtLeast(s)).coerceIn(firstLine, layout.lineCount - 1)
+                for (line in firstLine..lastLine) {
+                    val lineStart = maxOf(s, layout.getLineStart(line))
+                    val lineEnd = minOf(e, layout.getLineEnd(line, visibleEnd = true))
+                    if (lineStart >= lineEnd || lineStart >= contentLen) continue
+                    val startBox = layout.getBoundingBox(lineStart)
+                    val endBox = layout.getBoundingBox((lineEnd - 1).coerceIn(lineStart, contentLen - 1))
+                    val left = minOf(startBox.left, endBox.left).coerceAtLeast(0f)
+                    val right = maxOf(startBox.right, endBox.right).coerceAtMost(size.width)
+                    val top = layout.getLineTop(line)
+                    val bottom = layout.getLineBottom(line)
+                    val rectW = right - left
+                    val rectH = bottom - top
+                    if (rectW <= 0.5f || rectH <= 0.5f) continue
+                    // BlendMode.DstOut 在区域外 alpha_src=0 为恒等变换，区域内按 targetAlpha 精确淡入新增字形
+                    if (eraseAlpha > 0.004f) {
+                        drawRect(
+                            color = Color.Black.copy(alpha = eraseAlpha),
+                            topLeft = Offset(left, top),
+                            size = Size(rectW, rectH),
+                            blendMode = BlendMode.DstOut,
+                        )
+                    }
+                    if (glowAlpha > 0.008f) {
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = glowAlpha),
+                            topLeft = Offset(left, top + 1f),
+                            size = Size(rectW, (rectH - 2f).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius(4f, 4f),
+                        )
+                    }
+                }
+            }
+        }
+
+    Text(
+        text = displayText,
+        inlineContent = inlineContent,
+        style = textStyle,
+        color = baseColor,
+        fontWeight = fontWeight,
+        onTextLayout = { layoutRef.value = it },
+        modifier = drawRevealModifier,
     )
 }
 
@@ -1390,6 +1782,7 @@ fun StreamingAnimationPreviewCard(
         streaming = isStreaming,
         style = style,
         speed = speed,
+        enableHaptics = false,
     )
     val option = remember(style) {
         STREAM_ANIMATION_OPTIONS.firstOrNull { it.id == style } ?: STREAM_ANIMATION_OPTIONS.first()
@@ -1399,7 +1792,7 @@ fun StreamingAnimationPreviewCard(
         modifier = modifier.fillMaxWidth(),
         shape = D.shape(12.dp),
         color = G.surfaceSubtle.copy(alpha = if (G.dark) 0.56f else 0.72f),
-        border = BorderStroke(0.75.dp, G.border),
+        border = BorderStroke(D.borderWidth, G.border),
     ) {
         Column(
             modifier = Modifier

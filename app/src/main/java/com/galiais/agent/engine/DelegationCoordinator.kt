@@ -624,7 +624,7 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
         val reason = validateDelegationRequest(
             delegationEnabled = settingsState.delegationEnabled,
             parent = parent,
-            parentIsChild = parentState?.summary?.parent != null,
+            parentIsChild = parentState?.summary?.parent != null && parentState.summary.parentKind != ConversationParentKind.FORK,
             targetAvailable = targetAvailable,
             task = task,
             activeCountForParent = activeCount,
@@ -745,7 +745,7 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
         val settings = repo.settings.state.value
         val validation = validateDelegationRequest(
             settings.delegationEnabled, parent.takeIf { repo.state(it) != null },
-            repo.state(parent)?.summary?.parent != null, isTargetAvailable(launchConfig.target),
+            repo.state(parent)?.summary?.let { it.parent != null && it.parentKind != ConversationParentKind.FORK } == true, isTargetAvailable(launchConfig.target),
             request.task, activeCount, request.effort, request.resumeSessionId,
         )
         val provider = launchConfig.providerId?.takeIf { it.isNotEmpty() }
@@ -949,7 +949,15 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
             baselineItems = repo.state(child)?.items?.size ?: 0
             val titleLabel = request.description ?: request.task.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(40) ?: "子任务"
             if (!resumed) {
-                repo.update(child) { it.copy(summary = it.summary.copy(title = "子代理：$titleLabel", parent = parent)) }
+                repo.update(child) {
+                    it.copy(
+                        summary = it.summary.copy(
+                            title = "子代理：$titleLabel",
+                            parent = parent,
+                            parentKind = ConversationParentKind.DELEGATION,
+                        ),
+                    )
+                }
             } else if (repo.state(child)?.model != launch.model && launch.model != null) {
                 repo.adapter(launch.target).setModel(child, launch.model)
                 ensureRunActive(entry)
@@ -1157,6 +1165,7 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
                 webSearch = launch.webSearch,
                 inheritConfiguration = launch.inheritConfiguration,
                 parent = parent,
+                parentKind = ConversationParentKind.DELEGATION,
                 allowDelegation = false,
             ),
         )

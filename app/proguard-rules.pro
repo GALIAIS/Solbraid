@@ -12,11 +12,25 @@
 # 保留 org.commonmark 扩展与节点类
 -keep class org.commonmark.** { *; }
 
-# 保留 FileProvider 与 Manifest 声明组件
+# 保留 AndroidSVG 矢量解析反射字段与 ProfileInstaller
+-keep class com.caverock.androidsvg.** { *; }
+-dontwarn com.caverock.androidsvg.**
+-keep class androidx.profileinstaller.** { *; }
+
+# 保留 FileProvider、灵动岛/悬浮气泡、快捷磁贴与 Manifest 声明组件
 -keep class androidx.core.content.FileProvider { *; }
 -keep class com.galiais.agent.VmRuntimeService { *; }
+-keep class com.galiais.agent.VmRuntimeActionReceiver { *; }
+-keep class com.galiais.agent.RuntimeBootReceiver { *; }
+-keep class com.galiais.agent.RuntimeQuickTileService { *; }
+-keep class com.galiais.agent.engine.UsbPcBridgeReceiver { *; }
 -keep class com.galiais.agent.MainActivity { *; }
 -keep class com.galiais.agent.GaliaisApplication { *; }
+-keep class com.galiais.agent.island.AgentBubbleActivity { *; }
+-keep class com.galiais.agent.island.** { *; }
+-keep class com.galiais.agent.ui.ArtifactWebViewPool$PooledArtifactWebView { *; }
+-keep class com.galiais.agent.engine.mobile.MobileDisplayHost { *; }
+-keep class com.galiais.agent.engine.mobile.MobileDisplayHost$* { *; }
 -keep class com.galiais.agent.engine.mobile.SolbraidAccessibilityService { *; }
 -keep class com.galiais.agent.engine.mobile.SolbraidNotificationListenerService { *; }
 -keep class com.galiais.agent.engine.mobile.SolbraidShizukuUserService { *; }

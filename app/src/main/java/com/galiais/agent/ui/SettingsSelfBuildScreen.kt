@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -241,7 +240,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 )
                             }
                         }
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = timeoutText,
                             onValueChange = { s -> timeoutText = s.filter { it.isDigit() }.take(3) },
                             label = { Text("自定义看门狗超时（秒）") },
@@ -251,7 +250,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = customGradleArgs,
                             onValueChange = { customGradleArgs = it },
                             label = { Text("附加 Gradle 参数（可选，如 --offline --stacktrace）") },
@@ -268,7 +267,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 SectionLabel("工具链与目录路径")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = signingPropertiesPath,
                             onValueChange = { signingPropertiesPath = it },
                             label = { Text("签名配置文件路径") },
@@ -278,7 +277,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Text("签名配置文件（含 storeFile、密码与别名）请存放在项目外私有目录，安装前校验证书。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = repoDir,
                             onValueChange = { repoDir = it },
                             label = { Text("Solbraid 源码仓库目录") },
@@ -288,7 +287,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = androidHome,
                             onValueChange = { androidHome = it },
                             label = { Text("Android SDK 目录（ANDROID_HOME）") },
@@ -298,7 +297,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = javaHome,
                             onValueChange = { javaHome = it },
                             label = { Text("JDK 17 目录（留空自动检测）") },
@@ -308,7 +307,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = aapt2Path,
                             onValueChange = { aapt2Path = it },
                             label = { Text("原生 ARM64 aapt2 路径（留空自动检测）") },

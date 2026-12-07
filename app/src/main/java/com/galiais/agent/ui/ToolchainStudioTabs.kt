@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,7 +60,7 @@ internal fun ToolchainOutputCard(res: ToolchainCmdResult, onDismiss: () -> Unit)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TagPill(if (res.ok) "通过 ${res.ms}ms" else "失败 (${res.exitCode})", fg = if (res.ok) G.success else G.danger, bg = if (res.ok) G.successTint else G.dangerTint)
                 Text(res.command, fontFamily = Mono, fontSize = 11.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                TagPill("关闭", fg = G.inkMuted, bg = G.surface, onClick = onDismiss)
+                CompactActionButton(text = "关闭", onClick = onDismiss)
             }
             if (res.artifactPath.isNotBlank()) {
                 Text("产物：${res.artifactPath} (${String.format("%.2f MB", res.artifactSize / 1048576.0)})", fontFamily = Mono, fontSize = 11.sp, color = G.success)
@@ -107,11 +106,10 @@ internal fun ToolchainAptTab(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
+                SearchBar(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("过滤已装包或搜索软件源") },
-                    singleLine = true,
+                    placeholder = "过滤已装包或搜索软件源",
                     modifier = Modifier.weight(1f),
                 )
                 CompactActionButton("已装", primary = searchMode == "installed", enabled = runtimeReady && !busy, onClick = {
@@ -125,7 +123,7 @@ internal fun ToolchainAptTab(
             }
             if (aptWritable) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    TagPill("更新索引", fg = G.accent, bg = G.accentContainer, onClick = {
+                    CompactActionButton(text = "更新索引", tonal = true, onClick = {
                         if (!busy && runtimeReady) {
                             onBusyChange(true)
                             scope.launch {
@@ -136,7 +134,7 @@ internal fun ToolchainAptTab(
                         }
                     })
                     curatedLibs.forEach { pkg ->
-                        TagPill(pkg, fg = G.ink, bg = G.surfaceSubtle, onClick = { if (!busy && runtimeReady) pendingConfirm = "install" to pkg })
+                        CompactActionButton(text = pkg, onClick = { if (!busy && runtimeReady) pendingConfirm = "install" to pkg })
                     }
                 }
             }
@@ -166,9 +164,9 @@ internal fun ToolchainAptTab(
                     }
                     if (aptWritable) {
                         if (p.installed) {
-                            TagPill("卸载", fg = G.danger, bg = G.dangerTint, onClick = { if (!busy && runtimeReady) pendingConfirm = "remove" to p.name })
+                            CompactActionButton(text = "卸载", danger = true, onClick = { if (!busy && runtimeReady) pendingConfirm = "remove" to p.name })
                         } else {
-                            TagPill("安装", fg = G.onAccent, bg = G.accent, onClick = { if (!busy && runtimeReady) pendingConfirm = "install" to p.name })
+                            CompactActionButton(text = "安装", primary = true, onClick = { if (!busy && runtimeReady) pendingConfirm = "install" to p.name })
                         }
                     }
                 }
@@ -241,7 +239,7 @@ internal fun ToolchainBuildAndMirrorTab(
             if (targets.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     targets.forEach { t ->
-                        TagPill(t.label, fg = G.onAccent, bg = G.accent, onClick = {
+                        CompactActionButton(text = t.label, primary = true, onClick = {
                             if (!busy && runtimeReady) {
                                 onBusyChange(true)
                                 scope.launch {
@@ -261,7 +259,7 @@ internal fun ToolchainBuildAndMirrorTab(
             }
             Hairline()
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = singleFile,
                     onValueChange = { singleFile = it },
                     label = { Text("单文件编译（如 main.c / app.go / main.rs / Main.kt / main.dart）") },
@@ -326,7 +324,7 @@ internal fun ToolchainBuildAndMirrorTab(
                 Text(c.label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
                 Text(String.format("%.1f MB", c.bytes / 1048576.0), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
                 if (c.bytes > 0L) {
-                    TagPill("清理", fg = G.danger, bg = G.dangerTint, onClick = {
+                    CompactActionButton(text = "清理", danger = true, onClick = {
                         if (!busy && runtimeReady) {
                             onBusyChange(true)
                             scope.launch {

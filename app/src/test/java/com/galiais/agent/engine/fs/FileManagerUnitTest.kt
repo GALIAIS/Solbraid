@@ -1,5 +1,7 @@
 package com.galiais.agent.engine.fs
 
+import android.content.Intent
+import com.galiais.agent.ui.files.buildPathBreadcrumbs
 import com.galiais.agent.ui.files.computeLineDiffLines
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -145,5 +147,200 @@ class FileManagerUnitTest {
         assertTrue(diff.any { it.first == '-' && it.second == "b" })
         assertTrue(diff.any { it.first == '+' && it.second == "b2" })
         assertTrue(diff.any { it.first == '+' && it.second == "d" })
+    }
+
+    @Test
+    fun safFallbackDisplayNameHandlesTreeDocIdsAndEncoding() {
+        assertEquals(
+            "Projects",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2FProjects",
+                lastPathSegment = "primary:Download/Projects",
+                treeDocId = "primary:Download/Projects",
+                defaultName = "外部目录",
+            ),
+        )
+        assertEquals(
+            "Camera",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = null,
+                lastPathSegment = null,
+                treeDocId = "primary:DCIM/Camera/",
+                defaultName = "外部目录",
+            ),
+        )
+        assertEquals(
+            "内部存储",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = "content://com.android.externalstorage.documents/tree/primary%3A",
+                lastPathSegment = "primary:",
+                treeDocId = "primary:",
+                defaultName = "外部目录",
+            ),
+        )
+        assertEquals(
+            "文档",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = "content://com.android.externalstorage.documents/tree/primary%3ADownload%2F%E6%96%87%E6%A1%A3",
+                lastPathSegment = null,
+                treeDocId = null,
+                defaultName = "外部目录",
+            ),
+        )
+        assertEquals(
+            "C++ Notes",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = null,
+                lastPathSegment = "primary%3ADownload%2FC%2B%2B%20Notes",
+                treeDocId = null,
+                defaultName = "外部目录",
+            ),
+        )
+        assertEquals(
+            "1234-5678",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = null,
+                lastPathSegment = null,
+                treeDocId = "1234-5678:",
+                defaultName = "外部目录",
+            ),
+        )
+        assertEquals(
+            "外部目录",
+            ExternalStorageBridge.extractFallbackDisplayName(
+                rawUriString = "content://example.provider/tree",
+                lastPathSegment = "tree",
+                treeDocId = null,
+                defaultName = "外部目录",
+            ),
+        )
+    }
+
+    @Test
+    fun safPersistablePermissionCandidatesFallbackToReadOnly() {
+        val read = Intent.FLAG_GRANT_READ_URI_PERMISSION
+        val write = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val rw = read or write
+
+        assertEquals(listOf(rw, read), ExternalStorageBridge.persistableGrantFlagCandidates(0))
+        assertEquals(listOf(rw, read), ExternalStorageBridge.persistableGrantFlagCandidates(rw))
+        assertEquals(listOf(read), ExternalStorageBridge.persistableGrantFlagCandidates(read))
+        assertEquals(listOf(write), ExternalStorageBridge.persistableGrantFlagCandidates(write))
+    }
+
+    @Test
+    fun safFileRefParentPathNameAndBreadcrumbs() {
+        val rootRef = FileRef(FileScope.ANDROID_STORAGE, "saf://a1b2c3d4/")
+        assertEquals("saf://a1b2c3d4", rootRef.normalizedPath)
+        assertEquals("saf://a1b2c3d4", rootRef.parentPath)
+        assertEquals("a1b2c3d4", rootRef.name)
+
+        val childRef = FileRef(FileScope.ANDROID_STORAGE, "saf://a1b2c3d4/primary%3ADownload%2Fhello%20world.txt")
+        assertEquals("saf://a1b2c3d4", childRef.parentPath)
+        assertEquals("hello world.txt", childRef.name)
+
+        val trees = listOf(MountedSafTree("a1b2c3d4", "content://com.android.externalstorage.documents/tree/primary%3ADownload", "Download"))
+        assertEquals(
+            listOf("SAF · Download" to "saf://a1b2c3d4"),
+            buildPathBreadcrumbs("saf://a1b2c3d4", trees),
+        )
+        assertEquals(
+            listOf(
+                "SAF · Download" to "saf://a1b2c3d4",
+                "SubDir" to "saf://a1b2c3d4/primary%3ADownload%2FSubDir",
+            ),
+            buildPathBreadcrumbs("saf://a1b2c3d4/primary%3ADownload%2FSubDir", trees),
+        )
+        assertEquals("SAF·Download", FileTab(scope = FileScope.ANDROID_STORAGE, path = "saf://a1b2c3d4").displayTitle(trees))
+        assertEquals("SubDir", FileTab(scope = FileScope.ANDROID_STORAGE, path = "saf://a1b2c3d4/primary%3ADownload%2FSubDir").displayTitle(trees))
+    }
+
+    @Test
+    fun scopeSwitchRemembersMountedSafPathAndFallsBackCleanly() {
+        val treeA = MountedSafTree("treeA", "content://ext/tree/primary%3ADownload", "Download")
+        val treeB = MountedSafTree("treeB", "content://ext/tree/1234-5678%3AProjects", "Projects")
+        val trees = listOf(treeA, treeB)
+
+        // Switching back to ANDROID_STORAGE preserves mounted SAF directory (and nested subfolder)
+        assertEquals(
+            "saf://treeA/primary%3ADownload%2Fnotes",
+            resolveScopeSwitchTarget(
+                targetScope = FileScope.ANDROID_STORAGE,
+                rememberedPath = "saf://treeA/primary%3ADownload%2Fnotes",
+                defaultPath = "/storage/emulated/0",
+                mountedSafTrees = trees,
+                hasDirectAndroidStorageAccess = true,
+            ),
+        )
+
+        // Unmounted remembered SAF tree falls back to remaining mounted SAF when direct storage access is absent
+        assertEquals(
+            "saf://treeB",
+            resolveScopeSwitchTarget(
+                targetScope = FileScope.ANDROID_STORAGE,
+                rememberedPath = "saf://removedId",
+                defaultPath = "/storage/emulated/0",
+                mountedSafTrees = trees,
+                hasDirectAndroidStorageAccess = false,
+            ),
+        )
+
+        // Without direct storage access, even a prior /storage/emulated/0 path switches into mounted SAF tree
+        assertEquals(
+            "saf://treeB",
+            resolveScopeSwitchTarget(
+                targetScope = FileScope.ANDROID_STORAGE,
+                rememberedPath = "/storage/emulated/0",
+                defaultPath = "/storage/emulated/0",
+                mountedSafTrees = trees,
+                hasDirectAndroidStorageAccess = false,
+            ),
+        )
+
+        // With direct storage access, explicit internal storage subfolder is remembered
+        assertEquals(
+            "/storage/emulated/0/DCIM",
+            resolveScopeSwitchTarget(
+                targetScope = FileScope.ANDROID_STORAGE,
+                rememberedPath = "/storage/emulated/0/DCIM",
+                defaultPath = "/storage/emulated/0",
+                mountedSafTrees = trees,
+                hasDirectAndroidStorageAccess = true,
+            ),
+        )
+
+        // Workspace scope remembers last visited subdirectory
+        assertEquals(
+            "/home/agent/workspace/Solbraid",
+            resolveScopeSwitchTarget(
+                targetScope = FileScope.LINUX_WORKSPACE,
+                rememberedPath = "/home/agent/workspace/Solbraid",
+                defaultPath = "/home/agent/workspace",
+                mountedSafTrees = trees,
+                hasDirectAndroidStorageAccess = false,
+            ),
+        )
+    }
+
+    @Test
+    fun safMirrorPathDisambiguationIncrementalSkipAndJsonCompat() {
+        val t1 = MountedSafTree("1111aaaa", "content://ext/tree/1", "My Project", "/home/agent/workspace/mounts/My_Project", 1_700_000_005_000L)
+        val t2 = MountedSafTree("2222bbbb", "content://ext/tree/2", "My Project")
+
+        assertEquals("/home/agent/workspace/mounts/My_Project", resolveSafMirrorPath(t1, listOf(t1, t2)))
+        assertEquals("/home/agent/workspace/mounts/My_Project_2222", resolveSafMirrorPath(t2, listOf(t1, t2)))
+
+        // Backwards-compatible JSON roundtrip
+        val parsedNew = MountedSafTree.fromJson(t1.toJson())!!
+        assertEquals(t1, parsedNew)
+        val legacyJson = org.json.JSONObject().put("id", "old1").put("uri", "content://ext/tree/old").put("name", "Legacy")
+        val parsedLegacy = MountedSafTree.fromJson(legacyJson)!!
+        assertEquals(MountedSafTree("old1", "content://ext/tree/old", "Legacy", null, 0L), parsedLegacy)
+
+        // Incremental sync skip rules (whole-second comparison)
+        assertTrue(shouldSkipSyncFile(100L, 1_700_000_005_400L, 100L, 1_700_000_005_000L))
+        assertFalse(shouldSkipSyncFile(100L, 1_700_000_008_100L, 100L, 1_700_000_005_900L))
+        assertFalse(shouldSkipSyncFile(101L, 1_700_000_005_000L, 100L, 1_700_000_005_000L))
+        assertFalse(shouldSkipSyncFile(100L, 0L, 100L, 1_700_000_005_000L))
     }
 }

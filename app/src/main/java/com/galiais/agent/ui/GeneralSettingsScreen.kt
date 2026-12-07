@@ -330,6 +330,13 @@ fun GeneralSettingsScreen(
                         }
                     }
                 }
+                Hairline()
+                SettingsToggleRow(
+                    title = "流式输出微触觉",
+                    subtitle = "流式逐字揭示时叠加极轻线性马达刻度反馈（默认关闭）",
+                    checked = settings.streamingHaptics,
+                    onCheckedChange = app.settings::setStreamingHaptics,
+                )
             }
         }
 
@@ -354,10 +361,31 @@ fun GeneralSettingsScreen(
                 }
                 Hairline()
                 SettingsToggleRow(
+                    title = "提问置顶流式阅读",
+                    subtitle = "发消息后将问题置顶、下方留白随回复自然收缩，避免流式追字疲劳",
+                    checked = settings.anchorTopStreaming,
+                    onCheckedChange = app.settings::setAnchorTopStreaming,
+                )
+                Hairline()
+                SettingsToggleRow(
                     title = "自动跟随新消息",
                     subtitle = "接近底部时自动滚动到最新内容",
                     checked = settings.autoScroll,
                     onCheckedChange = app.settings::setAutoScroll,
+                )
+                Hairline()
+                SettingsToggleRow(
+                    title = "顶/底栏渐进磨砂边缘",
+                    subtitle = "Android 13+ 启用 GPU 毛玻璃边缘溶出，低版本自动使用柔光渐变",
+                    checked = settings.progressiveGlassChrome,
+                    onCheckedChange = app.settings::setProgressiveGlassChrome,
+                )
+                Hairline()
+                SettingsToggleRow(
+                    title = "审批与提问轻提示音",
+                    subtitle = "等待确认操作或回答提问时播放轻柔提示音（遵循系统静音模式）",
+                    checked = settings.approvalSoundEnabled,
+                    onCheckedChange = app.settings::setApprovalSoundEnabled,
                 )
                 Hairline()
                 SettingsToggleRow(

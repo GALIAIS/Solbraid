@@ -33,7 +33,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -241,7 +240,7 @@ fun PluginSduiSheet(
                         Text(it, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                IconButton(onClick = { reloadSeq += 1 }, enabled = !loading, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = { reloadSeq += 1 }, enabled = !loading, modifier = Modifier.size(38.dp)) {
                     Icon(GaliaisIcons.Refresh, contentDescription = "刷新", tint = if (loading) G.inkSubtle else G.inkMuted, modifier = Modifier.size(18.dp))
                 }
             }
@@ -408,9 +407,9 @@ fun PluginSlotActionBar(
             val pillText = slot.badge.takeIf { it.isNotBlank() } ?: slot.label
             TagPill(
                 text = pillText,
-                fg = if (darkStyle) Color(0xFF7AA2F7) else G.accent,
-                bg = if (darkStyle) Color(0xFF1E2433) else G.accentContainer,
-                border = if (darkStyle) Color(0xFF262F42) else null,
+                fg = if (darkStyle) DarkOverlayTokens.accent else G.accent,
+                bg = if (darkStyle) DarkOverlayTokens.chrome else G.accentContainer,
+                border = if (darkStyle) DarkOverlayTokens.trackInactive else null,
                 onClick = { trigger(slot) },
             )
         }
@@ -738,7 +737,7 @@ internal fun PluginSduiNode(
         }
         "metric" -> {
             val (fg, _) = sduiToneColors(node.optString("tone", "accent"))
-            Surface(modifier = modifier, shape = D.shape(12.dp), color = G.surfaceSubtle, border = BorderStroke(0.75.dp, G.border)) {
+            Surface(modifier = modifier, shape = D.shape(12.dp), color = G.surfaceSubtle, border = BorderStroke(D.borderWidth, G.border)) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(node.optString("value", "0"), style = MaterialTheme.typography.titleLarge, color = fg, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(node.optString("label"), style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -772,7 +771,7 @@ internal fun PluginSduiNode(
             modifier = modifier.fillMaxWidth(),
             shape = D.codeShape,
             color = G.codeBg,
-            border = BorderStroke(0.75.dp, G.codeBorder),
+            border = BorderStroke(D.borderWidth, G.codeBorder),
         ) {
             SelectionContainer {
                 CodeContent(AnnotatedString(node.optString("text"), SpanStyle(color = G.codeInk)), baseSize = 11.5f, contentPadding = 10.dp)
@@ -827,7 +826,7 @@ internal fun PluginSduiNode(
         "input" -> {
             val key = node.optString("key", "input")
             val textVal = (formState[key] as? String) ?: node.optString("value")
-            OutlinedTextField(
+            GaliaisTextField(
                 value = textVal,
                 onValueChange = { formState[key] = it },
                 label = { Text(node.optString("label", key)) },

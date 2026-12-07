@@ -26,9 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,7 +89,7 @@ fun SshHostEditorSheet(
         ) {
             Text(if (initial == null) "添加 SSH 主机" else "编辑 SSH 主机 · ${initial.name}", style = MaterialTheme.typography.titleLarge, color = G.ink)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = name,
                     onValueChange = {
                         name = it
@@ -105,7 +103,7 @@ fun SshHostEditorSheet(
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.weight(1f),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = alias,
                     onValueChange = { alias = it.trim() },
                     label = { Text("ssh 别名") },
@@ -118,7 +116,7 @@ fun SshHostEditorSheet(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = host,
                     onValueChange = { host = it.trim() },
                     label = { Text("主机 / IP") },
@@ -128,7 +126,7 @@ fun SshHostEditorSheet(
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1.4f),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = port,
                     onValueChange = { port = it.filter(Char::isDigit).take(5) },
                     label = { Text("端口") },
@@ -139,7 +137,7 @@ fun SshHostEditorSheet(
                     modifier = Modifier.weight(0.6f),
                 )
             }
-            OutlinedTextField(
+            GaliaisTextField(
                 value = user,
                 onValueChange = { user = it.trim() },
                 label = { Text("用户名") },
@@ -162,7 +160,7 @@ fun SshHostEditorSheet(
                         }
                     }
                 }
-                OutlinedTextField(
+                GaliaisTextField(
                     value = keyName,
                     onValueChange = { keyName = it.trim() },
                     label = { Text("~/.ssh/ 下的私钥文件名") },
@@ -174,7 +172,7 @@ fun SshHostEditorSheet(
                 )
             } else {
                 val hasSaved = initial != null && app.envSsh.hasSshPassword(initial.id)
-                OutlinedTextField(
+                GaliaisTextField(
                     value = password,
                     onValueChange = { password = it },
                     label = { Text(if (hasSaved) "登录密码（已加密保存，留空不变）" else "登录密码（Android Keystore 加密）") },
@@ -187,7 +185,7 @@ fun SshHostEditorSheet(
             }
             Collapsible("高级选项（跳板机 / 默认目录 / 启动命令）", initiallyOpen = proxyJump.isNotBlank() || defaultPath.isNotBlank() || startupCommand.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = proxyJump,
                         onValueChange = { proxyJump = it.trim() },
                         label = { Text("跳板机 ProxyJump（已有别名或 user@host:port）") },
@@ -207,7 +205,7 @@ fun SshHostEditorSheet(
                             }
                         }
                     }
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = defaultPath,
                         onValueChange = { defaultPath = it.trim() },
                         label = { Text("连上后自动切换目录（可选，如 /srv/app）") },
@@ -217,7 +215,7 @@ fun SshHostEditorSheet(
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = startupCommand,
                         onValueChange = { startupCommand = it },
                         label = { Text("连接后执行命令（可选，如 tmux attach || tmux）") },
@@ -228,7 +226,7 @@ fun SshHostEditorSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = group,
                             onValueChange = { group = it },
                             label = { Text("主机分组（如 生产 / GPU）") },
@@ -237,7 +235,7 @@ fun SshHostEditorSheet(
                             colors = galiaisTextFieldColors(),
                             modifier = Modifier.weight(1.2f),
                         )
-                        OutlinedTextField(
+                        GaliaisTextField(
                             value = keepAliveSec,
                             onValueChange = { keepAliveSec = it.filter(Char::isDigit).take(3) },
                             label = { Text("心跳秒数") },
@@ -346,7 +344,7 @@ fun SshTunnelEditorSheet(
                     if (it == "dynamic" && localPort == "8080") localPort = "1080"
                 },
             )
-            OutlinedTextField(
+            GaliaisTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("隧道名称") },
@@ -357,7 +355,7 @@ fun SshTunnelEditorSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = localPort,
                     onValueChange = { localPort = it.filter(Char::isDigit).take(5) },
                     label = { Text(if (mode == "remote") "手机本地端口" else "本地监听端口") },
@@ -368,7 +366,7 @@ fun SshTunnelEditorSheet(
                     modifier = Modifier.weight(1f),
                 )
                 if (mode != "dynamic") {
-                    OutlinedTextField(
+                    GaliaisTextField(
                         value = remotePort,
                         onValueChange = { remotePort = it.filter(Char::isDigit).take(5) },
                         label = { Text("远端端口") },
@@ -381,7 +379,7 @@ fun SshTunnelEditorSheet(
                 }
             }
             if (mode != "dynamic") {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = remoteHost,
                     onValueChange = { remoteHost = it.trim() },
                     label = { Text(if (mode == "local") "远端目标主机" else "本地转发目标") },
@@ -465,7 +463,7 @@ fun GenerateSshKeyDialog(
                         if (keyName == "id_rsa" && it == "ed25519") keyName = "id_ed25519"
                     },
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = keyName,
                     onValueChange = { keyName = it.trim() },
                     label = { Text("文件名（~/.ssh/ 下）") },
@@ -475,7 +473,7 @@ fun GenerateSshKeyDialog(
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = comment,
                     onValueChange = { comment = it },
                     label = { Text("备注（Comment）") },
@@ -484,7 +482,7 @@ fun GenerateSshKeyDialog(
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
                     label = { Text("密钥口令（可选）") },
@@ -498,7 +496,7 @@ fun GenerateSshKeyDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = {
+            CompactActionButton(text = "生成", primary = true, enabled = !busy, onClick = {
                 val clean = keyName.trim()
                 if (!Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$").matches(clean)) {
                     error = "文件名仅允许字母、数字、点、短横线和下划线"
@@ -511,10 +509,10 @@ fun GenerateSshKeyDialog(
                         finally { busy = false }
                     }
                 }
-            }) { Text("生成", color = G.accent, fontWeight = FontWeight.SemiBold) }
+            })
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) }
+            CompactActionButton(text = "取消", ghost = true, onClick = onDismiss)
         },
     )
 }
@@ -536,7 +534,7 @@ fun ImportSshKeyDialog(
         title = "导入 SSH 私钥",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = keyName,
                     onValueChange = { keyName = it.trim() },
                     label = { Text("保存文件名（~/.ssh/ 下）") },
@@ -546,7 +544,7 @@ fun ImportSshKeyDialog(
                     textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                GaliaisTextField(
                     value = privateKey,
                     onValueChange = { privateKey = it },
                     label = { Text("OpenSSH / PEM 私钥全文") },
@@ -559,7 +557,7 @@ fun ImportSshKeyDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text("将自动写入 0600 权限并派生 .pub 公钥。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                OutlinedTextField(
+                GaliaisTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
                     label = { Text("密钥口令（加密私钥必填）") },
@@ -573,7 +571,7 @@ fun ImportSshKeyDialog(
             }
         },
         confirmButton = {
-            TextButton(enabled = !busy, onClick = {
+            CompactActionButton(text = "导入", primary = true, enabled = !busy, onClick = {
                 val clean = keyName.trim()
                 when {
                     !Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$").matches(clean) -> error = "文件名无效"
@@ -588,10 +586,10 @@ fun ImportSshKeyDialog(
                         }
                     }
                 }
-            }) { Text("导入", color = G.accent, fontWeight = FontWeight.SemiBold) }
+            })
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) }
+            CompactActionButton(text = "取消", ghost = true, onClick = onDismiss)
         },
     )
 }
@@ -652,23 +650,23 @@ fun SftpBrowserSheet(
                 Icon(GaliaisIcons.Server, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("SFTP · ${host.name}", style = MaterialTheme.typography.titleMedium, color = G.ink)
-                    Text(displayPath, fontFamily = Mono, fontSize = 11.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(displayPath, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                TagPill("刷新", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { reloadNonce++ })
+                CompactActionButton(text = "刷新", onClick = { reloadNonce++ })
             }
 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (displayPath != "/" && displayPath != ".") {
-                    TagPill("↑ 上级", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = {
+                    CompactActionButton(text = "↑ 上级", onClick = {
                         val trimmed = displayPath.trimEnd('/')
                         val idx = trimmed.lastIndexOf('/')
                         requestPath = if (idx <= 0) "/" else trimmed.substring(0, idx)
                     })
                 }
-                TagPill("+ 目录", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = { showMkdir = true })
-                TagPill("上传", fg = G.accent, bg = G.accentContainer, onClick = { showUploadPicker = true })
-                TagPill("转到路径", fg = G.ink, bg = G.surfaceSubtle, onClick = { jumpPath = displayPath })
-                TagPill("在此开终端", fg = G.accent, bg = G.accentContainer, onClick = { onOpenTerminalAt(displayPath) })
+                CompactActionButton(text = "+ 目录", onClick = { showMkdir = true })
+                CompactActionButton(text = "上传", tonal = true, onClick = { showUploadPicker = true })
+                CompactActionButton(text = "转到路径", onClick = { jumpPath = displayPath })
+                CompactActionButton(text = "在此开终端", tonal = true, onClick = { onOpenTerminalAt(displayPath) })
             }
 
             HeaderProgressSlot(loading)
@@ -711,7 +709,7 @@ fun SftpBrowserSheet(
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(entry.name, fontFamily = Mono, fontSize = 12.5.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         buildString {
                                             if (entry.permissions.isNotBlank()) append(entry.permissions).append(" · ")
@@ -726,7 +724,7 @@ fun SftpBrowserSheet(
                                     )
                                 }
                                 Box {
-                                    IconButton(onClick = { rowMenu = true }, modifier = Modifier.size(34.dp)) {
+                                    IconButton(onClick = { rowMenu = true }, modifier = Modifier.size(38.dp)) {
                                         Icon(GaliaisIcons.MoreHoriz, contentDescription = "文件操作", tint = G.inkMuted, modifier = Modifier.size(17.dp))
                                     }
                                     GaliaisDropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
@@ -772,7 +770,7 @@ fun SftpBrowserSheet(
             onDismissRequest = { jumpPath = null },
             title = "转到远端目录",
             text = {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = value,
                     onValueChange = { value = it },
                     label = { Text("目录路径") },
@@ -783,8 +781,8 @@ fun SftpBrowserSheet(
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
-            confirmButton = { TextButton(enabled = value.isNotBlank(), onClick = { requestPath = value; jumpPath = null }) { Text("打开", color = G.accent, fontWeight = FontWeight.SemiBold) } },
-            dismissButton = { TextButton(onClick = { jumpPath = null }) { Text("取消", color = G.inkMuted) } },
+            confirmButton = { CompactActionButton(text = "打开", primary = true, enabled = value.isNotBlank(), onClick = { requestPath = value; jumpPath = null }) },
+            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { jumpPath = null }) },
         )
     }
     if (showMkdir) {
@@ -793,7 +791,7 @@ fun SftpBrowserSheet(
             onDismissRequest = { showMkdir = false },
             title = "新建远端目录",
             text = {
-                OutlinedTextField(
+                GaliaisTextField(
                     value = dirName,
                     onValueChange = { dirName = it },
                     label = { Text("目录名称") },
@@ -805,7 +803,7 @@ fun SftpBrowserSheet(
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                CompactActionButton(text = "创建", primary = true, onClick = {
                     val clean = dirName.trim().trim('/')
                     if (clean.isNotEmpty() && !clean.contains('/')) {
                         showMkdir = false
@@ -822,10 +820,10 @@ fun SftpBrowserSheet(
                             }
                         }
                     }
-                }) { Text("创建", color = G.accent, fontWeight = FontWeight.SemiBold) }
+                })
             },
             dismissButton = {
-                TextButton(onClick = { showMkdir = false }) { Text("取消", color = G.inkMuted) }
+                CompactActionButton(text = "取消", ghost = true, onClick = { showMkdir = false })
             },
         )
     }
@@ -881,7 +879,7 @@ private fun LocalUploadPickerDialog(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(localDir, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (localDir != "/" && localDir != "/home/agent") {
-                        TagPill("上级", fg = G.ink, bg = G.surfaceSubtle, onClick = {
+                        CompactActionButton(text = "上级", onClick = {
                             val t = localDir.trimEnd('/')
                             val idx = t.lastIndexOf('/')
                             localDir = if (idx <= 0) "/" else t.substring(0, idx)
@@ -921,7 +919,7 @@ private fun LocalUploadPickerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭", color = G.inkMuted) }
+            CompactActionButton(text = "关闭", ghost = true, onClick = onDismiss)
         },
     )
 }

@@ -1,5 +1,7 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.CompactActionButton
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
@@ -57,10 +59,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
+import com.galiais.agent.engine.fs.ExternalStorageBridge
 import com.galiais.agent.engine.fs.FileNode
 import com.galiais.agent.engine.fs.FileScope
 import com.galiais.agent.engine.fs.FileTab
 import com.galiais.agent.engine.fs.MediaFilter
+import com.galiais.agent.engine.fs.MountedSafTree
 import com.galiais.agent.engine.fs.MountInfo
 import com.galiais.agent.engine.fs.SortField
 import com.galiais.agent.engine.fs.TransferJob
@@ -142,6 +146,7 @@ internal fun ScopeSegmentedHeader(
     tabs: List<FileTab>,
     activeTabId: String,
     activeScope: FileScope,
+    safTrees: List<MountedSafTree> = emptyList(),
     onSwitchScope: (FileScope) -> Unit,
     onSelectTab: (String) -> Unit,
     onOpenNewTab: () -> Unit,
@@ -177,7 +182,8 @@ internal fun ScopeSegmentedHeader(
             ) {
                 tabs.forEach { tab ->
                     val active = tab.id == activeTabId
-                    val label = if (tab.title == tab.scope.shortLabel) "${tab.scope.shortLabel}:/" else "${tab.scope.shortLabel}:${tab.title}"
+                    val tabTitle = tab.displayTitle(safTrees)
+                    val label = if (tabTitle == tab.scope.shortLabel) "${tab.scope.shortLabel}:/" else "${tab.scope.shortLabel}:$tabTitle"
                     Surface(
                         onClick = { onSelectTab(tab.id) },
                         shape = D.shape(8.dp),
@@ -185,23 +191,23 @@ internal fun ScopeSegmentedHeader(
                         border = BorderStroke(if (active) 0.85.dp else 0.5.dp, if (active) G.accent.copy(alpha = 0.65f) else G.border),
                     ) {
                         Row(
-                            modifier = Modifier.padding(start = 9.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(label, fontFamily = Mono, fontSize = 11.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = if (active) G.ink else G.inkMuted, maxLines = 1)
                             Box(
-                                modifier = Modifier.size(16.dp).clip(CircleShape).clickable { onCloseTab(tab.id) },
+                                modifier = Modifier.size(28.dp).clip(CircleShape).clickable { onCloseTab(tab.id) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(GaliaisIcons.Close, contentDescription = "关闭标签", tint = G.inkSubtle, modifier = Modifier.size(10.dp))
+                                Icon(GaliaisIcons.Close, contentDescription = "关闭标签", tint = G.inkSubtle, modifier = Modifier.size(12.dp))
                             }
                         }
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(32.dp)
                         .clip(D.shape(8.dp))
                         .background(G.accentContainer)
                         .clickable(onClick = onOpenNewTab),
@@ -214,6 +220,31 @@ internal fun ScopeSegmentedHeader(
     }
 }
 
+/** 构建路径面包屑片段（兼容常规 POSIX 路径与已挂载 `saf://` 外部目录）。 */
+internal fun buildPathBreadcrumbs(path: String, safTrees: List<MountedSafTree> = emptyList()): List<Pair<String, String>> {
+    if (path.startsWith("saf://")) {
+        val withoutScheme = path.removePrefix("saf://")
+        val treeId = withoutScheme.substringBefore('/')
+        val docSegment = withoutScheme.substringAfter('/', "")
+        val rootPath = "saf://$treeId"
+        val treeName = safTrees.firstOrNull { it.id == treeId }?.displayName?.ifBlank { null } ?: treeId.ifBlank { "外部目录" }
+        val rootLabel = "SAF · $treeName"
+        if (docSegment.isEmpty()) return listOf(rootLabel to rootPath)
+        val leafLabel = ExternalStorageBridge.extractFallbackDisplayName(null, null, docSegment, docSegment)
+        return if (leafLabel.isBlank() || leafLabel == treeName) {
+            listOf(rootLabel to rootPath)
+        } else {
+            listOf(rootLabel to rootPath, leafLabel to path)
+        }
+    }
+    val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
+    return buildList {
+        add("/" to "/")
+        var acc = ""
+        parts.forEach { p -> acc += "/$p"; add(p to acc) }
+    }
+}
+
 /** 一体化路径面包屑 + 筛选/排序/视图切换工具条（单行 36dp，取代多层分散按钮）。 */
 @Composable
 internal fun PathAndUtilityBar(
@@ -221,23 +252,13 @@ internal fun PathAndUtilityBar(
     viewMode: ViewMode,
     filterActive: Boolean,
     filterExpanded: Boolean,
+    safTrees: List<MountedSafTree> = emptyList(),
     onNavigate: (String) -> Unit,
     onManualPath: () -> Unit,
     onToggleFilterTray: () -> Unit,
     onCycleViewMode: () -> Unit,
 ) {
-    val segments = remember(path) {
-        if (path.startsWith("saf://")) {
-            listOf(path.substringAfter("saf://").substringBefore('/') to path)
-        } else {
-            val parts = path.trim('/').split('/').filter { it.isNotEmpty() }
-            buildList {
-                add("/" to "/")
-                var acc = ""
-                parts.forEach { p -> acc += "/$p"; add(p to acc) }
-            }
-        }
-    }
+    val segments = remember(path, safTrees) { buildPathBreadcrumbs(path, safTrees) }
     val breadcrumbScroll = rememberScrollState()
     LaunchedEffect(path) {
         breadcrumbScroll.scrollTo(breadcrumbScroll.maxValue)
@@ -266,7 +287,7 @@ internal fun PathAndUtilityBar(
                     Text(
                         label,
                         fontFamily = Mono,
-                        fontSize = 11.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (isLast) G.ink else G.inkMuted,
                         maxLines = 1,
@@ -315,6 +336,235 @@ internal fun PathAndUtilityBar(
             contentAlignment = Alignment.Center,
         ) {
             Icon(viewIcon, contentDescription = null, tint = if (viewMode == ViewMode.GRID) G.accent else G.inkMuted, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** 手机存储域顶部的已挂载 SAF 外部目录切换条（无挂载时零占位；支持一键在内部存储与各挂载目录间切换、管理、同步到工作区与卸载）。 */
+@Composable
+internal fun SafMountStrip(
+    safTrees: List<MountedSafTree>,
+    currentPath: String,
+    onSelectInternalStorage: () -> Unit,
+    onSelectTree: (MountedSafTree) -> Unit,
+    onSyncToWorkspace: (MountedSafTree) -> Unit,
+    onOpenMirror: (MountedSafTree) -> Unit,
+    onPushToSaf: (MountedSafTree) -> Unit,
+    onOpenInNewTab: (MountedSafTree) -> Unit,
+    onUnmount: (MountedSafTree) -> Unit,
+    onMountNew: () -> Unit,
+) {
+    val activeTreeId = remember(currentPath) {
+        if (currentPath.startsWith("saf://")) currentPath.removePrefix("saf://").substringBefore('/') else null
+    }
+    var menuTreeId by remember { mutableStateOf<String?>(null) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 14.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val internalActive = activeTreeId == null
+        Surface(
+            onClick = onSelectInternalStorage,
+            shape = D.shape(8.dp),
+            color = if (internalActive) G.accentContainer else G.surfaceSubtle,
+            border = BorderStroke(if (internalActive) 0.85.dp else 0.5.dp, if (internalActive) G.accent.copy(alpha = 0.6f) else G.border),
+        ) {
+            Text(
+                "内部存储",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (internalActive) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (internalActive) G.accent else G.inkMuted,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            )
+        }
+        safTrees.forEach { tree ->
+            val active = activeTreeId == tree.id
+            Box {
+                Surface(
+                    shape = D.shape(8.dp),
+                    color = if (active) G.accentContainer else G.surfaceSubtle,
+                    border = BorderStroke(if (active) 0.85.dp else 0.5.dp, if (active) G.accent.copy(alpha = 0.65f) else G.border),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clickable {
+                                if (active) menuTreeId = tree.id else onSelectTree(tree)
+                            }
+                            .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    ) {
+                        Icon(
+                            GaliaisIcons.Folder,
+                            contentDescription = null,
+                            tint = if (active) G.accent else G.codex,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            tree.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (active) G.accent else G.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (!tree.workspaceMirrorPath.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(G.success),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .clickable { menuTreeId = tree.id },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                GaliaisIcons.MoreHoriz,
+                                contentDescription = "管理挂载目录 ${tree.displayName}",
+                                tint = if (active) G.accent else G.inkSubtle,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
+                GaliaisDropdownMenu(
+                    expanded = menuTreeId == tree.id,
+                    onDismissRequest = { menuTreeId = null },
+                ) {
+                    Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        GaliaisMenuRow("同步到 Linux 工作区（供 AI 使用）", icon = GaliaisIcons.Download, onClick = {
+                            menuTreeId = null; onSyncToWorkspace(tree)
+                        })
+                        if (!tree.workspaceMirrorPath.isNullOrBlank()) {
+                            GaliaisMenuRow("打开工作区镜像目录", icon = GaliaisIcons.Folder, onClick = {
+                                menuTreeId = null; onOpenMirror(tree)
+                            })
+                            GaliaisMenuRow("将工作区改动写回此目录", icon = GaliaisIcons.Upload, onClick = {
+                                menuTreeId = null; onPushToSaf(tree)
+                            })
+                        }
+                        GaliaisMenuRow("在新标签页打开", icon = GaliaisIcons.Add, onClick = {
+                            menuTreeId = null; onOpenInNewTab(tree)
+                        })
+                        GaliaisMenuRow("卸载此外部目录", icon = GaliaisIcons.Close, danger = true, onClick = {
+                            menuTreeId = null; onUnmount(tree)
+                        })
+                    }
+                }
+            }
+        }
+        Surface(
+            onClick = onMountNew,
+            shape = D.shape(8.dp),
+            color = Color.Transparent,
+            border = BorderStroke(0.6.dp, G.border),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            ) {
+                Icon(GaliaisIcons.Add, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.dp))
+                Text("挂载", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** 处于已挂载 SAF 目录内部时的精简上下文操作条：提供免拷贝直读说明与一键同步/写回 Linux 工作区闭环。 */
+@Composable
+internal fun SafActiveBridgeBar(
+    tree: MountedSafTree,
+    busy: Boolean,
+    onSyncToWorkspace: () -> Unit,
+    onOpenMirror: () -> Unit,
+    onPushToSaf: () -> Unit,
+) {
+    val hasMirror = !tree.workspaceMirrorPath.isNullOrBlank()
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+        shape = D.shape(10.dp),
+        color = G.surfaceSubtle,
+        border = BorderStroke(0.65.dp, G.border),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    if (hasMirror) "已关联工作区镜像 · 可供 AI/终端读写" else "外部 SAF 直读目录 · 同步后可供 AI/终端使用",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = G.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (hasMirror) {
+                    Text(
+                        tree.workspaceMirrorPath.orEmpty().replaceFirst("/home/agent", "~"),
+                        fontFamily = Mono,
+                        fontSize = 10.sp,
+                        color = G.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasMirror) {
+                CompactActionButton(text = "工作区", tonal = true, enabled = !busy, onClick = onOpenMirror)
+                CompactActionButton(text = if (busy) "同步中…" else "拉取", enabled = !busy, onClick = onSyncToWorkspace)
+                CompactActionButton(text = "写回", primary = true, enabled = !busy, onClick = onPushToSaf)
+            } else {
+                CompactActionButton(text = if (busy) "同步中…" else "同步到工作区", primary = true, enabled = !busy, onClick = onSyncToWorkspace)
+            }
+        }
+    }
+}
+
+/** 处于 Linux 工作区内的外部目录镜像时显示的精简同步条：支持一键拉取外部更新、将 AI/终端改动写回手机目录或切回外部目录。 */
+@Composable
+internal fun SafWorkspaceMirrorBar(
+    tree: MountedSafTree,
+    busy: Boolean,
+    onPullFromSaf: () -> Unit,
+    onPushToSaf: () -> Unit,
+    onOpenExternal: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp),
+        shape = D.shape(10.dp),
+        color = G.accentContainer.copy(alpha = 0.45f),
+        border = BorderStroke(0.7.dp, G.accent.copy(alpha = 0.35f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                "外部镜像 · ${tree.displayName}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = G.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            CompactActionButton(text = "拉取", enabled = !busy, onClick = onPullFromSaf)
+            CompactActionButton(text = if (busy) "同步中…" else "写回手机", primary = true, enabled = !busy, onClick = onPushToSaf)
+            CompactActionButton(text = "外部", tonal = true, enabled = !busy, onClick = onOpenExternal)
         }
     }
 }
@@ -406,7 +656,7 @@ internal fun CompactRootStatusBar(
         Text(
             summary,
             fontFamily = Mono,
-            fontSize = 10.5.sp,
+            fontSize = 11.sp,
             color = if (writeUnlocked) G.danger else G.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -450,16 +700,16 @@ internal fun TransferDock(
                 modifier = Modifier.fillMaxWidth(),
                 shape = D.shape(10.dp),
                 color = if (job.phase == TransferPhase.FAILED) G.dangerTint else G.surface,
-                border = BorderStroke(0.75.dp, if (job.phase == TransferPhase.FAILED) G.danger else G.accent.copy(alpha = 0.45f)),
+                border = BorderStroke(D.borderWidth, if (job.phase == TransferPhase.FAILED) G.danger else G.accent.copy(alpha = 0.45f)),
             ) {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(job.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (job.active) {
-                            if (job.speedBytesPerSec > 0L) Text("${formatFileSize(job.speedBytesPerSec)}/s", fontFamily = Mono, fontSize = 10.5.sp, color = G.accent)
-                            TagPill("取消", fg = G.danger, bg = G.dangerTint, onClick = { onCancel(job.id) })
+                            if (job.speedBytesPerSec > 0L) Text("${formatFileSize(job.speedBytesPerSec)}/s", fontFamily = Mono, fontSize = 11.sp, color = G.accent)
+                            CompactActionButton(text = "取消", danger = true, onClick = { onCancel(job.id) })
                         } else {
-                            TagPill("关闭", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = { onDismiss(job.id) })
+                            CompactActionButton(text = "关闭", onClick = { onDismiss(job.id) })
                         }
                     }
                     if (job.active) {
@@ -535,7 +785,7 @@ internal fun FileListRow(
                         fontWeight = FontWeight.SemiBold,
                         color = if (node.isBrokenSymlink) G.danger else G.accent,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(D.shape(4.dp))
                             .background(if (node.isBrokenSymlink) G.dangerTint else G.accentContainer)
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
@@ -552,7 +802,7 @@ internal fun FileListRow(
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = fg,
-                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(bg).padding(horizontal = 4.dp, vertical = 1.dp),
+                        modifier = Modifier.clip(D.shape(4.dp)).background(bg).padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
             }
@@ -571,14 +821,14 @@ internal fun FileListRow(
                     }
                 }
                 if (sub.isNotBlank()) {
-                    Text(sub, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
         if (!selectionMode) {
             IconButton(
                 onClick = onOpenActions,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(38.dp),
             ) {
                 Icon(GaliaisIcons.MoreHoriz, contentDescription = "操作 ${node.name}", tint = G.inkSubtle, modifier = Modifier.size(16.dp))
             }
@@ -668,7 +918,7 @@ internal fun MediaGridTile(
                 }
             }
             Text(node.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (node.isDirectory) "文件夹" else formatFileSize(node.size), fontFamily = Mono, fontSize = 9.5.sp, color = G.inkMuted, maxLines = 1)
+            Text(if (node.isDirectory) "文件夹" else formatFileSize(node.size), fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted, maxLines = 1)
         }
     }
 }
@@ -692,23 +942,29 @@ internal fun MultiSelectActionBar(
         modifier = modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
         shape = D.shape(18.dp),
         color = G.surfaceElevated,
-        shadowElevation = 6.dp,
-        border = BorderStroke(0.75.dp, G.borderStrong.copy(alpha = 0.65f)),
+        shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
+        border = BorderStroke(D.borderWidth, G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.62f)),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TagPill("复制 ($count)", fg = G.onAccent, bg = G.accent, onClick = onCopy)
-            TagPill("移动", fg = G.ink, bg = G.surfaceSubtle, border = G.border, onClick = onCut)
-            if (canDiffTwo) {
-                TagPill("对比差异", fg = G.artifact, bg = G.artifactTint, onClick = onDiffTwo)
+            androidx.compose.foundation.layout.FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CompactActionButton(text = "复制 ($count)", primary = true, onClick = onCopy)
+                CompactActionButton(text = "移动", onClick = onCut)
+                if (canDiffTwo) {
+                    TagPill("对比差异", fg = G.artifact, bg = G.artifactTint, onClick = onDiffTwo)
+                }
+                CompactActionButton(text = "删除", danger = true, onClick = onDelete)
             }
-            Spacer(Modifier.weight(1f))
-            TagPill("删除", fg = G.danger, bg = G.dangerTint, onClick = onDelete)
             Box {
-                IconButton(onClick = { moreOpen = true }, modifier = Modifier.size(34.dp)) {
+                IconButton(onClick = { moreOpen = true }, modifier = Modifier.size(38.dp)) {
                     Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多批量操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
                 GaliaisDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {

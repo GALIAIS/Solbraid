@@ -29,7 +29,7 @@ internal fun PendingDelegationDrawerCard(
         modifier = Modifier.fillMaxWidth(),
         shape = D.shape(12.dp),
         color = G.warningTint.copy(alpha = if (G.dark) 0.45f else 0.72f),
-        border = BorderStroke(0.75.dp, G.warning.copy(alpha = 0.45f)),
+        border = BorderStroke(D.borderWidth, G.warning.copy(alpha = 0.45f)),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {

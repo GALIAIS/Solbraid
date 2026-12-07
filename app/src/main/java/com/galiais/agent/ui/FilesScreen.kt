@@ -1,8 +1,15 @@
 package com.galiais.agent.ui
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -32,10 +39,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -74,6 +79,7 @@ import com.galiais.agent.engine.fs.FileScope
 import com.galiais.agent.engine.fs.LocalFsHelper
 import com.galiais.agent.engine.fs.MediaFilter
 import com.galiais.agent.engine.fs.MountInfo
+import com.galiais.agent.engine.fs.MountedSafTree
 import com.galiais.agent.engine.fs.SearchHit
 import com.galiais.agent.engine.fs.TextCodec
 import com.galiais.agent.engine.fs.ViewMode
@@ -87,7 +93,9 @@ import com.galiais.agent.engine.fs.importExternalUris
 import com.galiais.agent.engine.fs.joinVfsPath
 import com.galiais.agent.engine.fs.normalizeVfsPath
 import com.galiais.agent.engine.fs.pasteClipboard
+import com.galiais.agent.engine.fs.pushWorkspaceToSafTree
 import com.galiais.agent.engine.fs.search
+import com.galiais.agent.engine.fs.syncSafTreeToWorkspace
 import com.galiais.agent.ui.files.BatchRenameDialog
 import com.galiais.agent.ui.files.CodeEditorDialog
 import com.galiais.agent.ui.files.CreateFileDialog
@@ -103,15 +111,21 @@ import com.galiais.agent.ui.files.FilterAndSortTray
 import com.galiais.agent.ui.files.MediaGridTile
 import com.galiais.agent.ui.files.MultiSelectActionBar
 import com.galiais.agent.ui.files.PathAndUtilityBar
+import com.galiais.agent.ui.files.SafActiveBridgeBar
+import com.galiais.agent.ui.files.SafMountStrip
+import com.galiais.agent.ui.files.SafWorkspaceMirrorBar
 import com.galiais.agent.ui.files.ScopeSegmentedHeader
 import com.galiais.agent.ui.files.TabCounterButton
 import com.galiais.agent.ui.files.TabManagerSheet
 import com.galiais.agent.ui.files.TransferDock
 import com.galiais.agent.ui.files.TwoFileDiffSheet
 import com.galiais.agent.ui.files.UniversalFileViewerDialog
+import com.galiais.agent.ui.files.buildPathBreadcrumbs
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.regex.PatternSyntaxException
 
 internal fun validateFileSearchRegex(query: String, useRegex: Boolean): String? {
@@ -127,6 +141,25 @@ internal fun validateFileSearchRegex(query: String, useRegex: Boolean): String? 
 /** 全功能四域文件管理器主页面（Editorial Craft 轻盈分层架构 + 单手拇指 FAB + 全格式查看与专业代码编辑）。 */
 private val SAF_ROOT_RE = Regex("^saf://[^/]+$")
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif")
+
+private data class SafTreePickResult(val uri: Uri, val grantedFlags: Int)
+
+/** 保留结果 Intent 授权掩码的 SAF 目录树选择契约，便于按实际权限精确持久化并兼容只读提供程序。 */
+private class OpenPersistableDocumentTreeContract : ActivityResultContract<Uri?, SafTreePickResult?>() {
+    override fun createIntent(context: Context, input: Uri?): Intent {
+        return Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            if (input != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, input)
+            }
+        }
+    }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): SafTreePickResult? {
+        if (resultCode != Activity.RESULT_OK || intent == null) return null
+        val uri = intent.data ?: return null
+        return SafTreePickResult(uri, intent.flags)
+    }
+}
 
 @Composable
 fun FilesScreen(
@@ -155,6 +188,7 @@ fun FilesScreen(
     val rootWriteUnlocked by fm.rootWriteUnlocked.collectAsState()
     val backupOnRootEdit by fm.backupOnRootEdit.collectAsState()
     val pendingSharedUris by fm.pendingSharedUris.collectAsState()
+    val safTrees by fm.mountedSafTrees.collectAsState()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val activeScope = activeTab.scope
@@ -221,6 +255,56 @@ fun FilesScreen(
     var pendingZipExportRefs by remember { mutableStateOf<List<FileRef>?>(null) }
     var openingPluginSurface by remember { mutableStateOf<Pair<String, String>?>(null) }
     var openingPluginPanel by remember { mutableStateOf<Pair<String, ChatArtifact>?>(null) }
+    var safSyncBusy by remember { mutableStateOf(false) }
+
+    val activeSafTree = remember(activeScope, path, safTrees) {
+        if (activeScope == FileScope.ANDROID_STORAGE && path.startsWith("saf://")) {
+            val id = path.removePrefix("saf://").substringBefore('/')
+            safTrees.firstOrNull { it.id == id }
+        } else null
+    }
+    val linkedWorkspaceSafTree = remember(activeScope, path, safTrees) {
+        if (activeScope == FileScope.LINUX_WORKSPACE) fm.findSafTreeForWorkspacePath(path) else null
+    }
+
+    fun runSyncSafToWorkspace(tree: MountedSafTree, navigateToMirror: Boolean = true) {
+        if (safSyncBusy) return
+        scope.launch {
+            safSyncBusy = true
+            try {
+                val res = fm.syncSafTreeToWorkspace(tree.id)
+                app.conversations.notify("已同步「${tree.displayName}」到工作区：更新 ${res.copiedFiles} 项，跳过 ${res.skippedFiles} 项")
+                if (navigateToMirror) {
+                    fm.navigate(FileScope.LINUX_WORKSPACE, res.mirrorPath)
+                }
+                reload++
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                app.conversations.notify("同步到工作区失败：${e.message ?: "请检查外部目录授权"}")
+            } finally {
+                safSyncBusy = false
+            }
+        }
+    }
+
+    fun runPushWorkspaceToSaf(tree: MountedSafTree) {
+        if (safSyncBusy) return
+        scope.launch {
+            safSyncBusy = true
+            try {
+                val res = fm.pushWorkspaceToSafTree(tree.id)
+                app.conversations.notify("已写回外部目录「${tree.displayName}」：写入 ${res.copiedFiles} 项，跳过 ${res.skippedFiles} 项")
+                reload++
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                app.conversations.notify("写回外部目录失败：${e.message ?: "请确认外部目录具备写入权限"}")
+            } finally {
+                safSyncBusy = false
+            }
+        }
+    }
 
     // SAF 启动器
     val uploadFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -247,16 +331,34 @@ fun FilesScreen(
                 .onFailure { error = "文件夹上传失败：${it.message}" }
         }
     }
-    val mountSafLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
-        if (treeUri == null) return@rememberLauncherForActivityResult
-        runCatching {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+    fun launchSafSafely(label: String, action: () -> Unit) {
+        runCatching(action).onFailure { e ->
+            app.conversations.notify("无法打开系统$label：${e.message ?: "未找到系统文件选择器"}")
         }
-        val name = ExternalStorageBridge.queryDisplayName(context, treeUri)
-        val mounted = fm.mountSafTree(treeUri, name)
-        app.conversations.notify("已挂载外部目录：$name")
-        fm.navigate(FileScope.ANDROID_STORAGE, "saf://${mounted.id}")
+    }
+
+    val mountSafLauncher = rememberLauncherForActivityResult(OpenPersistableDocumentTreeContract()) { picked ->
+        if (picked == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                val (treeUri, grantedFlags) = picked
+                withContext(Dispatchers.IO) {
+                    check(DocumentsContract.isTreeUri(treeUri)) { "所选路径不是可挂载的目录" }
+                    runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrElse {
+                        throw IllegalStateException("所选外部目录授权无效，请重新选择", it)
+                    }
+                    ExternalStorageBridge.takePersistableTreePermission(context, treeUri, grantedFlags)
+                    val name = ExternalStorageBridge.queryDisplayName(context, treeUri)
+                    fm.mountSafTree(treeUri, name)
+                }
+            }.onSuccess { mounted ->
+                app.conversations.notify("已挂载外部目录：${mounted.displayName}")
+                fm.navigate(FileScope.ANDROID_STORAGE, "saf://${mounted.id}")
+            }.onFailure { e ->
+                if (e is CancellationException) throw e
+                app.conversations.notify("挂载外部目录失败：${e.message ?: "请重新选择目录"}")
+            }
+        }
     }
     val saveAsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val target = pendingSaveAsRef
@@ -416,8 +518,8 @@ fun FilesScreen(
         }
     }
 
-    val parentPath = remember(path) {
-        if (path.startsWith("saf://")) path.substringBeforeLast('/') else normalizeVfsPath(path).substringBeforeLast('/').ifEmpty { "/" }
+    val parentPath = remember(activeScope, path) {
+        FileRef(activeScope, path).parentPath
     }
     val canGoParent = remember(path) { path != "/" && !SAF_ROOT_RE.matches(path) }
     BackHandler(enabled = selectionMode || searching || activeTab.backStack.isNotEmpty() || canGoParent) {
@@ -453,9 +555,9 @@ fun FilesScreen(
                         Icon(GaliaisIcons.Close, contentDescription = "退出多选", tint = G.ink, modifier = Modifier.size(18.dp))
                     }
                     Text("已选 ${selectedPaths.size} 项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
-                    TagPill("全选", fg = G.accent, bg = G.accentContainer, onClick = { selectedPaths = visibleEntries.map { it.path }.toSet() })
+                    CompactActionButton(text = "全选", tonal = true, onClick = { selectedPaths = visibleEntries.map { it.path }.toSet() })
                     Spacer(Modifier.size(4.dp))
-                    TagPill("反选", fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border, onClick = {
+                    CompactActionButton(text = "反选", onClick = {
                         val all = visibleEntries.map { it.path }.toSet()
                         selectedPaths = all - selectedPaths
                     })
@@ -492,7 +594,7 @@ fun FilesScreen(
                                 GaliaisMenuRow("刷新当前目录", icon = GaliaisIcons.Refresh, onClick = { showHeaderMore = false; reload++ })
                                 GaliaisMenuRow(if (showHidden) "隐藏 .点文件" else "显示 .点文件", icon = if (showHidden) GaliaisIcons.EyeOff else GaliaisIcons.Eye, onClick = { showHeaderMore = false; fm.setShowHidden(!showHidden) })
                                 GaliaisMenuRow("磁盘空间占用分析", icon = GaliaisIcons.BarChart, onClick = { showHeaderMore = false; showDiskUsage = true })
-                                GaliaisMenuRow("挂载外部手机目录 (SAF)", icon = GaliaisIcons.FolderSearch, onClick = { showHeaderMore = false; mountSafLauncher.launch(null) })
+                                GaliaisMenuRow("挂载外部手机目录 (SAF)", icon = GaliaisIcons.FolderSearch, onClick = { showHeaderMore = false; launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } })
                                 if (runtime.ready && activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.LINUX_ROOT)) {
                                     GaliaisMenuRow("在此打开终端", icon = GaliaisIcons.Terminal, onClick = { showHeaderMore = false; onOpenTerminal(path) { reload++ } })
                                     GaliaisMenuRow("Git 改动与提交", icon = GaliaisIcons.GitBranch, onClick = { showHeaderMore = false; showGit = true })
@@ -514,6 +616,7 @@ fun FilesScreen(
                 tabs = tabs,
                 activeTabId = activeTabId,
                 activeScope = activeScope,
+                safTrees = safTrees,
                 onSwitchScope = { sc ->
                     if (sc == FileScope.HOST_ROOT && !hasRoot) {
                         app.runtime.probeRoot()
@@ -546,7 +649,7 @@ fun FilesScreen(
                                     .onFailure { app.conversations.notify("保存分享失败：${it.message}") }
                             }
                         })
-                        TagPill("忽略", fg = G.inkMuted, bg = G.surface, onClick = { fm.consumeSharedUris() })
+                        CompactActionButton(text = "忽略", onClick = { fm.consumeSharedUris() })
                     }
                 }
             }
@@ -583,7 +686,7 @@ fun FilesScreen(
                                     }
                                 }
                                 if (searchRegexError == null) {
-                                    TextButton(onClick = { searchRetry++ }) { Text("重试", color = G.danger) }
+                                    CompactActionButton(text = "重试", danger = true, onClick = { searchRetry++ })
                                 }
                             }
                         }
@@ -604,7 +707,7 @@ fun FilesScreen(
                             Text(
                                 "· ${path.replaceFirst("/home/agent", "~")}",
                                 fontFamily = Mono,
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 color = G.inkSubtle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -635,7 +738,7 @@ fun FilesScreen(
                                     Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(28.dp))
                                     Text("未找到与「$searchQuery」匹配的结果", style = MaterialTheme.typography.bodyMedium, color = G.ink, textAlign = TextAlign.Center)
                                     Text("试试更短的关键词，或切换文件名 / 全文搜索。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, textAlign = TextAlign.Center)
-                                    TextButton(onClick = { searchQuery = "" }) { Text("清空搜索", color = G.accent) }
+                                    CompactActionButton(text = "清空搜索", ghost = true, onClick = { searchQuery = "" })
                                 }
                             }
                         }
@@ -659,7 +762,7 @@ fun FilesScreen(
                                 Text(hit.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 hit.lineNumber?.let { TagPill("L$it", fg = G.accent, bg = G.accentContainer) }
                             }
-                            Text(hit.path, fontFamily = Mono, fontSize = 10.5.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(hit.path, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             hit.previewLine?.let { Text(it, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                         }
                     }
@@ -671,6 +774,7 @@ fun FilesScreen(
                     viewMode = viewMode,
                     filterActive = mediaFilter != MediaFilter.ALL,
                     filterExpanded = showFilterTray,
+                    safTrees = safTrees,
                     onNavigate = { fm.navigate(activeScope, it) },
                     onManualPath = { showManualPath = true },
                     onToggleFilterTray = { showFilterTray = !showFilterTray },
@@ -700,12 +804,7 @@ fun FilesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        TagPill(
-                            text = "已筛选：${mediaFilter.label}  ×",
-                            fg = G.accent,
-                            bg = G.accentContainer,
-                            onClick = { mediaFilter = MediaFilter.ALL },
-                        )
+                        CompactActionButton(text = "已筛选：${mediaFilter.label}  ×", tonal = true, onClick = { mediaFilter = MediaFilter.ALL })
                     }
                 }
 
@@ -720,6 +819,52 @@ fun FilesScreen(
                     )
                 }
 
+                if (activeScope == FileScope.ANDROID_STORAGE && safTrees.isNotEmpty()) {
+                    SafMountStrip(
+                        safTrees = safTrees,
+                        currentPath = path,
+                        onSelectInternalStorage = {
+                            fm.navigate(FileScope.ANDROID_STORAGE, Environment.getExternalStorageDirectory().absolutePath)
+                        },
+                        onSelectTree = { tree ->
+                            fm.navigate(FileScope.ANDROID_STORAGE, "saf://${tree.id}")
+                        },
+                        onSyncToWorkspace = { tree -> runSyncSafToWorkspace(tree, navigateToMirror = true) },
+                        onOpenMirror = { tree ->
+                            tree.workspaceMirrorPath?.let { fm.navigate(FileScope.LINUX_WORKSPACE, it) }
+                        },
+                        onPushToSaf = { tree -> runPushWorkspaceToSaf(tree) },
+                        onOpenInNewTab = { tree -> fm.openTab(FileScope.ANDROID_STORAGE, "saf://${tree.id}") },
+                        onUnmount = { tree ->
+                            fm.unmountSafTree(tree.id)
+                            app.conversations.notify("已卸载外部目录：${tree.displayName}")
+                        },
+                        onMountNew = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } },
+                    )
+                }
+
+                activeSafTree?.let { tree ->
+                    SafActiveBridgeBar(
+                        tree = tree,
+                        busy = safSyncBusy,
+                        onSyncToWorkspace = { runSyncSafToWorkspace(tree, navigateToMirror = true) },
+                        onOpenMirror = {
+                            tree.workspaceMirrorPath?.let { fm.navigate(FileScope.LINUX_WORKSPACE, it) }
+                        },
+                        onPushToSaf = { runPushWorkspaceToSaf(tree) },
+                    )
+                }
+
+                linkedWorkspaceSafTree?.let { tree ->
+                    SafWorkspaceMirrorBar(
+                        tree = tree,
+                        busy = safSyncBusy,
+                        onPullFromSaf = { runSyncSafToWorkspace(tree, navigateToMirror = false) },
+                        onPushToSaf = { runPushWorkspaceToSaf(tree) },
+                        onOpenExternal = { fm.navigate(FileScope.ANDROID_STORAGE, "saf://${tree.id}") },
+                    )
+                }
+
                 if (activeScope == FileScope.ANDROID_STORAGE && !LocalFsHelper.hasAllFilesAccess(context) && !hasRoot && !path.startsWith("saf://")) {
                     Surface(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
@@ -728,9 +873,15 @@ fun FilesScreen(
                         border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.4f)),
                     ) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("授予所有文件权限或挂载 SAF 目录即可免 Root 读写", style = MaterialTheme.typography.labelSmall, color = G.ink, modifier = Modifier.weight(1f))
-                            TagPill("去授权", fg = G.onAccent, bg = G.accent, onClick = { ExternalStorageBridge.openAllFilesPermissionSettings(context) })
-                            TagPill("SAF", fg = G.accent, bg = G.surface, border = G.accent.copy(alpha = 0.4f), onClick = { mountSafLauncher.launch(null) })
+                            Text(
+                                if (safTrees.isNotEmpty()) "已挂载 ${safTrees.size} 个外部目录可在上方切换；访问完整内部存储需授予所有文件权限"
+                                else "授予所有文件权限或挂载 SAF 目录即可免 Root 读写",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = G.ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            CompactActionButton(text = "去授权", primary = true, onClick = { ExternalStorageBridge.openAllFilesPermissionSettings(context) })
+                            CompactActionButton(text = "SAF", tonal = true, onClick = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } })
                         }
                     }
                 }
@@ -744,7 +895,7 @@ fun FilesScreen(
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("启动运行环境后可访问 Linux 工作区", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
-                            TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = { app.runtime.start() })
+                            CompactActionButton(text = "启动环境", primary = true, onClick = { app.runtime.start() })
                         }
                     }
                 }
@@ -921,7 +1072,7 @@ fun FilesScreen(
                 onExportZip = {
                     pendingZipExportRefs = chosenRefs
                     selectedPaths = emptySet()
-                    exportZipLauncher.launch("solbraid_selection.zip")
+                    launchSafSafely("保存选择器") { exportZipLauncher.launch("solbraid_selection.zip") }
                 },
                 onDelete = { deleteTargets = chosenRefs; selectedPaths = emptySet() },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = LocalFloatingNavBottomInset.current),
@@ -934,9 +1085,10 @@ fun FilesScreen(
             ) {
                 clipboard?.let { cb ->
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
+                        shape = CircleShape,
                         color = G.success,
-                        shadowElevation = 5.dp,
+                        shadowElevation = 0.dp,
+                        tonalElevation = 0.dp,
                     ) {
                         Row(
                             modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
@@ -974,7 +1126,8 @@ fun FilesScreen(
                     onClick = { showCreateSheet = true },
                     shape = D.fabShape,
                     color = G.accent,
-                    shadowElevation = 6.dp,
+                    shadowElevation = 0.dp,
+                    tonalElevation = 0.dp,
                     modifier = Modifier.size(52.dp).semantics { contentDescription = "新建与上传" },
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1010,8 +1163,10 @@ fun FilesScreen(
             onExtract = if (isZip) ({
                 scope.launch {
                     val subName = node.name.substringBeforeLast('.', "").ifBlank { "${node.name}_extracted" }
-                    val targetDir = joinVfsPath(path, subName)
-                    runCatching { fm.extractArchive(node.ref, activeScope, targetDir) }
+                    runCatching {
+                        val targetDirRef = fm.createDirectoryIn(activeScope, path, subName)
+                        fm.extractArchive(node.ref, targetDirRef.scope, targetDirRef.path)
+                    }
                         .onSuccess { cnt -> app.conversations.notify("已解压 $cnt 个文件到 $subName"); reload++ }
                         .onFailure { app.conversations.notify("解压失败：${it.message}") }
                 }
@@ -1027,25 +1182,52 @@ fun FilesScreen(
     }
 
     if (showCreateSheet) {
+        val sheetDisplayPath = remember(path, safTrees) {
+            if (path.startsWith("saf://")) buildPathBreadcrumbs(path, safTrees).joinToString(" / ") { it.first } else path
+        }
         CreateAndImportSheet(
             scope = activeScope,
             path = path,
+            displayPath = sheetDisplayPath,
             runtimeReady = runtime.ready,
-            onUploadMultiFiles = { uploadFilesLauncher.launch(arrayOf("*/*")) },
-            onUploadFolderTree = { uploadFolderLauncher.launch(null) },
-            onUploadZipExtract = { uploadZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) },
-            onMountSafTree = { mountSafLauncher.launch(null) },
+            onUploadMultiFiles = { launchSafSafely("文件选择器") { uploadFilesLauncher.launch(arrayOf("*/*")) } },
+            onUploadFolderTree = { launchSafSafely("目录选择器") { uploadFolderLauncher.launch(null) } },
+            onUploadZipExtract = { launchSafSafely("文件选择器") { uploadZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) } },
+            onMountSafTree = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } },
             onCreateFile = { creatingFile = true },
             onCreateDir = { creatingDir = true },
-            onCreateSymlink = { creatingSymlink = true },
+            onCreateSymlink = if (!path.startsWith("saf://")) ({ creatingSymlink = true }) else null,
             onBookmarkDir = {
-                fm.addBookmark(path.substringAfterLast('/').ifEmpty { activeScope.shortLabel }, activeScope, path)
+                val label = if (path.startsWith("saf://")) {
+                    val treeId = path.removePrefix("saf://").substringBefore('/')
+                    safTrees.firstOrNull { it.id == treeId }?.displayName?.ifBlank { null } ?: FileRef(activeScope, path).name
+                } else {
+                    path.substringAfterLast('/').ifEmpty { activeScope.shortLabel }
+                }
+                fm.addBookmark(label, activeScope, path)
                 app.conversations.notify("已收藏当前目录")
             },
             onExportDirZip = {
                 pendingZipExportRefs = listOf(FileRef(activeScope, path))
-                val dirName = path.substringAfterLast('/').ifBlank { activeScope.id }
-                exportZipLauncher.launch("$dirName.zip")
+                val dirName = if (path.startsWith("saf://")) {
+                    val treeId = path.removePrefix("saf://").substringBefore('/')
+                    ExternalStorageBridge.sanitizeFilename(
+                        safTrees.firstOrNull { it.id == treeId }?.displayName?.ifBlank { null } ?: FileRef(activeScope, path).name,
+                    )
+                } else {
+                    path.substringAfterLast('/').ifBlank { activeScope.id }
+                }
+                launchSafSafely("保存选择器") { exportZipLauncher.launch("$dirName.zip") }
+            },
+            onSyncSafToWorkspace = activeSafTree?.let { tree -> { runSyncSafToWorkspace(tree, navigateToMirror = true) } },
+            onOpenSafMirror = activeSafTree?.workspaceMirrorPath?.let { mirror -> { fm.navigate(FileScope.LINUX_WORKSPACE, mirror) } },
+            onPushWorkspaceToSaf = (activeSafTree?.takeIf { !it.workspaceMirrorPath.isNullOrBlank() } ?: linkedWorkspaceSafTree)
+                ?.let { tree -> { runPushWorkspaceToSaf(tree) } },
+            onUnmountSaf = activeSafTree?.let { tree ->
+                {
+                    fm.unmountSafTree(tree.id)
+                    app.conversations.notify("已卸载外部目录：${tree.displayName}")
+                }
             },
             onUseAsProject = if (activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.LINUX_ROOT)) ({ onUseDirectory(path) }) else null,
             onOpenTerminal = if (activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.LINUX_ROOT)) ({ onOpenTerminal(path) {} }) else null,
@@ -1059,6 +1241,7 @@ fun FilesScreen(
         TabManagerSheet(
             tabs = tabs,
             activeTabId = activeTabId,
+            safTrees = safTrees,
             onSelectTab = fm::selectTab,
             onCloseTab = fm::closeTab,
             onOpenNewTab = { fm.openTab(activeScope, path) },
@@ -1110,7 +1293,7 @@ fun FilesScreen(
             app = app,
             onNavigate = { sc, targetPath -> fm.navigate(sc, targetPath) },
             onOpenRecentFile = { ref -> openNodeSmart(FileNode(ref.scope, ref.path, ref.name, isDirectory = false)) },
-            onMountSafTree = { mountSafLauncher.launch(null) },
+            onMountSafTree = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } },
             onRestored = { reload++ },
             onDismiss = { showBookmarksSheet = false },
         )
@@ -1139,7 +1322,7 @@ fun FilesScreen(
             app = app,
             fileRef = ref,
             actionScope = scope,
-            onSaveAsDocument = { r -> pendingSaveAsRef = r; saveAsLauncher.launch(r.name) },
+            onSaveAsDocument = { r -> pendingSaveAsRef = r; launchSafSafely("保存选择器") { saveAsLauncher.launch(r.name) } },
             onDismiss = { exportTarget = null },
         )
     }
@@ -1199,21 +1382,21 @@ fun FilesScreen(
             title = "创建符号链接 (ln -s)",
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = linkName, onValueChange = { linkName = it }, label = { Text("链接名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = targetPath, onValueChange = { targetPath = it }, label = { Text("指向目标路径") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = linkName, onValueChange = { linkName = it }, label = { Text("链接名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                    GaliaisTextField(value = targetPath, onValueChange = { targetPath = it }, label = { Text("指向目标路径") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
-                TextButton(enabled = linkName.isNotBlank() && targetPath.isNotBlank(), onClick = {
+                CompactActionButton(text = "创建", primary = true, enabled = linkName.isNotBlank() && targetPath.isNotBlank(), onClick = {
                     val ln = linkName.trim(); val tg = targetPath.trim(); creatingSymlink = false
                     scope.launch {
                         runCatching { fm.createSymlink(activeScope, path, ln, tg) }
                             .onSuccess { app.conversations.notify("已创建软链接：$ln"); reload++ }
                             .onFailure { app.conversations.notify("创建软链接失败：${it.message}") }
                     }
-                }) { Text("创建", color = G.accent, fontWeight = FontWeight.SemiBold) }
+                })
             },
-            dismissButton = { TextButton(onClick = { creatingSymlink = false }) { Text("取消", color = G.inkMuted) } },
+            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { creatingSymlink = false }) },
         )
     }
 
@@ -1256,7 +1439,7 @@ fun FilesScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                CompactActionButton(text = if (moveToTrash) "移入回收站" else "永久删除", danger = true, onClick = {
                     val toDelete = refs; val trash = moveToTrash; deleteTargets = null
                     scope.launch {
                         var ok = 0; var lastErr: String? = null
@@ -1267,9 +1450,9 @@ fun FilesScreen(
                         else app.conversations.notify(if (trash) "已移入回收站（$ok 项）" else "已永久删除 $ok 项")
                         reload++
                     }
-                }) { Text(if (moveToTrash) "移入回收站" else "永久删除", color = G.danger, fontWeight = FontWeight.SemiBold) }
+                })
             },
-            dismissButton = { TextButton(onClick = { deleteTargets = null }) { Text("取消", color = G.inkMuted) } },
+            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { deleteTargets = null }) },
         )
     }
 
@@ -1362,7 +1545,7 @@ private fun SingleInputDialog(
         onDismissRequest = onDismiss,
         title = title,
         text = {
-            OutlinedTextField(
+            GaliaisTextField(
                 value = value,
                 onValueChange = { value = it },
                 label = { Text(label) },
@@ -1373,11 +1556,9 @@ private fun SingleInputDialog(
             )
         },
         confirmButton = {
-            TextButton(enabled = value.isNotBlank(), onClick = { val v = value.trim(); onDismiss(); onConfirm(v) }) {
-                Text(confirmLabel, color = G.accent, fontWeight = FontWeight.SemiBold)
-            }
+            CompactActionButton(text = confirmLabel, primary = true, enabled = value.isNotBlank(), onClick = { val v = value.trim(); onDismiss(); onConfirm(v) })
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = G.inkMuted) } },
+        dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = onDismiss) },
     )
 }
 

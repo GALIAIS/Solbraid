@@ -563,7 +563,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
         settings.setClaudeSessionProvider(key.id, providerId)
         repo.update(key) {
             it.copy(
-                summary = ConversationSummary(key, "新会话", "", opened.str("cwd") ?: cwd, System.currentTimeMillis(), parent = options.parent),
+                summary = ConversationSummary(key, "新会话", "", opened.str("cwd") ?: cwd, System.currentTimeMillis(), parent = options.parent, parentKind = options.parentKind),
                 loaded = true,
                 providerId = providerId,
                 model = opts.str("model") ?: it.model,
@@ -804,6 +804,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     cwd = cwd,
                     updatedAt = System.currentTimeMillis(),
                     parent = key,
+                    parentKind = ConversationParentKind.FORK,
                 ),
                 loaded = false,
                 providerId = current?.providerId,
@@ -814,6 +815,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                 fastMode = current?.fastMode,
             )
         }
+        repo.persistOptions(newKey)
         return newKey
     }
 
@@ -937,6 +939,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                         providerId = current.providerId ?: "",
                         model = current.model,
                         parent = current.summary.parent,
+                        parentKind = current.summary.parentKind,
                         allowDelegation = settings.state.value.delegationEnabled && current.summary.parent == null,
                     ),
                     restoredOptions = ConversationOptions.from(current),
@@ -1172,6 +1175,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                     cwd = cwd,
                     updatedAt = System.currentTimeMillis(),
                     parent = key,
+                    parentKind = ConversationParentKind.FORK,
                 ),
                 loaded = false,
                 providerId = current?.providerId,
@@ -1184,6 +1188,7 @@ class ClaudeEngine(private val repo: ConversationRepository) : EngineAdapter {
                 ultracode = current?.ultracode == true,
             )
         }
+        repo.persistOptions(newKey)
         return newKey
     }
 
