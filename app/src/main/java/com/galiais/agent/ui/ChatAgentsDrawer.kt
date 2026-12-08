@@ -57,10 +57,12 @@ internal class RightAgentsDrawerState(
     val isOpen: Boolean get() = progress.targetValue >= 0.5f
 
     fun open() {
+        SmartRefreshRateController.boostInteractive()
         scope.launch { progress.animateTo(1f, DRAWER_SPRING) }
     }
 
     fun close() {
+        SmartRefreshRateController.boostInteractive()
         scope.launch { progress.animateTo(0f, DRAWER_SPRING) }
     }
 
@@ -69,6 +71,7 @@ internal class RightAgentsDrawerState(
     }
 
     fun settle(velocityX: Float) {
+        SmartRefreshRateController.boostInteractive()
         val target = if (shouldOpenDrawerOnRelease(progress.value, velocityX)) 1f else 0f
         scope.launch { progress.animateTo(target, DRAWER_SPRING) }
     }
@@ -215,12 +218,7 @@ internal fun ChatAgentsDrawerOverlay(
     }
 
     val hasTicking = snapshot.runningDelegations.isNotEmpty() || snapshot.otherRunningDelegations.isNotEmpty()
-    val nowMs by produceState(System.currentTimeMillis(), hasTicking) {
-        while (hasTicking) {
-            value = System.currentTimeMillis()
-            delay(1000L)
-        }
-    }
+    val nowMs by rememberSharedSecondClockMs(active = hasTicking)
 
     val p = drawerState.progress.value.coerceIn(0f, 1f)
     Box(

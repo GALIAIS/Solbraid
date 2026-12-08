@@ -118,14 +118,23 @@ while True:
             os.killpg(pid, signal.SIGTERM)
         except Exception:
             pass
+        leader_reaped = False
         for _ in range(15):
-            try:
-                wpid, status = os.waitpid(pid, os.WNOHANG)
-                if wpid == pid:
-                    exit_code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+            if not leader_reaped:
+                try:
+                    wpid, status = os.waitpid(pid, os.WNOHANG)
+                    if wpid == pid:
+                        exit_code = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (status >> 8)
+                        leader_reaped = True
+                except ChildProcessError:
+                    leader_reaped = True
+            if leader_reaped:
+                try:
+                    os.killpg(pid, 0)
+                except ProcessLookupError:
                     break
-            except ChildProcessError:
-                break
+                except PermissionError:
+                    pass
             select.select([], [], [], 0.02)
         else:
             try:

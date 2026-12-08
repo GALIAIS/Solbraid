@@ -81,6 +81,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
@@ -661,18 +665,42 @@ private fun NativeVideoPlayer(file: File) {
         }.getOrDefault("")
     }
 
-    DisposableEffect(file) {
-        onDispose { runCatching { videoViewRef?.stopPlayback() } }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(file, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                runCatching {
+                    val vv = videoViewRef
+                    if (vv != null && vv.isPlaying) {
+                        vv.pause()
+                        playing = false
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching { videoViewRef?.stopPlayback() }
+        }
     }
 
-    LaunchedEffect(playing, videoViewRef) {
-        while (true) {
-            val vv = videoViewRef
-            if (vv != null && vv.duration > 0) {
-                durationMs = vv.duration.toLong()
-                posMs = vv.currentPosition.toLong()
+    LaunchedEffect(playing, videoViewRef, lifecycleOwner) {
+        val vv = videoViewRef ?: return@LaunchedEffect
+        if (vv.duration > 0) {
+            durationMs = vv.duration.toLong()
+            posMs = vv.currentPosition.toLong()
+        }
+        if (!playing) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (playing) {
+                if (vv.duration > 0) {
+                    durationMs = vv.duration.toLong()
+                    posMs = vv.currentPosition.toLong()
+                }
+                delay(350)
             }
-            delay(350)
         }
     }
 

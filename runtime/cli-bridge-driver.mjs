@@ -14,14 +14,20 @@ function expandHome(raw) {
 }
 
 function signalProcess(child, signal) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
   try {
-    if (process.platform === "linux" && child.pid) process.kill(-child.pid, signal);
-    else child.kill(signal);
+    // Linux 下以 detached 启动的独立进程组，即使主进程已先退出也要把 SIGKILL 升级送达残留的同组后代（无成员时 ESRCH 自动忽略）
+    if (process.platform === "linux" && child.pid) {
+      process.kill(-child.pid, signal);
+      return;
+    }
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    child.kill(signal);
   } catch (error) {
     if (error?.code === "ESRCH") return;
     if (error?.code === "EPERM") {
-      try { child.kill(signal); } catch {}
+      if (child.exitCode === null && child.signalCode === null) {
+        try { child.kill(signal); } catch {}
+      }
       return;
     }
     throw error;

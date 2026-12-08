@@ -5,7 +5,7 @@ import {createHash, randomUUID} from "node:crypto";
 // Keep image bytes out of the repeatedly rewritten session JSON and history frames.
 // Content-addressed files also remain valid when a session is forked or rewound.
 export async function persistSessionImages(root, images) {
-  if (images.length > 4) throw new Error("最多发送 4 张图片");
+  if (images.length > 9) throw new Error("最多发送 9 张图片");
   const decoded = images.map(image => {
     if (typeof image?.base64 !== "string" || image.base64.length > 12 * 1024 * 1024 ||
         !/^image\/(jpeg|png|webp|gif|bmp)$/i.test(image.mimeType || "image/jpeg")) throw new Error("图片格式无效");

@@ -27,7 +27,8 @@ export async function testConversationImages() {
     assert.deepEqual(await expandSessionImageReferences(expanded, root), expanded, "Retries must not duplicate images");
     await assert.rejects(persistSessionImages(root, [{mimeType: "text/html", base64: source.base64}]));
     await assert.rejects(persistSessionImages(root, [{...source, base64: "not!base64"}]));
-    await assert.rejects(persistSessionImages(root, Array(5).fill(source)));
+    assert.equal((await persistSessionImages(root, Array(9).fill(source))).length, 9);
+    await assert.rejects(persistSessionImages(root, Array(10).fill(source)));
     await fs.unlink(refs[0].path);
     await assert.rejects(expandSessionImageReferences(body, root), "Missing images must not silently become text-only input");
   } finally { await fs.rm(root, {recursive: true, force: true}); }

@@ -17,6 +17,8 @@ import com.galiais.agent.engine.terminal.SolbraidTerminalEngine
 import com.galiais.agent.engine.terminal.TerminalAnsiUtils
 import com.galiais.agent.engine.terminal.TerminalColorScheme
 import com.galiais.agent.engine.terminal.TerminalCursorStyle
+import com.galiais.agent.engine.terminal.TerminalLayoutCalculator
+import com.galiais.agent.engine.terminal.TerminalLayoutMode
 import com.galiais.agent.engine.terminal.TerminalMediaRequest
 import com.galiais.agent.engine.terminal.TerminalProgressState
 import com.galiais.agent.engine.terminal.TerminalThemes
@@ -432,11 +434,11 @@ class LiveTerminalSession(
         if (!err.isNullOrBlank()) {
             errorMessage.value = err
             status.value = TermSessionStatus.ERROR
-            writeToScreen("\r\n\u001b[38;5;203m● 连接中断：$err\u001b[0m\r\n")
+            writeToScreen("\r\n\u001b[1;31m● 连接中断\u001b[0m \u001b[31m$err\u001b[0m\r\n")
         } else {
             status.value = TermSessionStatus.EXITED
             val codeText = code?.toString() ?: "0"
-            writeToScreen("\r\n\u001b[38;5;244m● 会话已结束（退出码 $codeText）\u001b[0m\r\n")
+            writeToScreen("\r\n\u001b[2m● 会话已结束（退出码 $codeText）\u001b[0m\r\n")
         }
         stopTranscript()
         onStatusChanged()
@@ -515,6 +517,18 @@ class NativeTerminalManager(
     private val visualBellFlow = MutableStateFlow(prefs.getBoolean("terminal.visual_bell", false))
     val visualBellEnabled: StateFlow<Boolean> = visualBellFlow.asStateFlow()
 
+    private val semanticHighlightFlow = MutableStateFlow(prefs.getBoolean("terminal.semantic_highlight", true))
+    val semanticHighlightEnabled: StateFlow<Boolean> = semanticHighlightFlow.asStateFlow()
+
+    private val layoutModeFlow = MutableStateFlow(TerminalLayoutMode.fromId(prefs.getString("terminal.layout_mode", null)))
+    val layoutMode: StateFlow<TerminalLayoutMode> = layoutModeFlow.asStateFlow()
+
+    private val preferredFontSizeFlow = MutableStateFlow(
+        prefs.getFloat("terminal.font_size_sp", TerminalLayoutCalculator.DEFAULT_FONT_SIZE_SP)
+            .coerceIn(TerminalLayoutCalculator.MIN_FONT_SIZE_SP, TerminalLayoutCalculator.MAX_FONT_SIZE_SP),
+    )
+    val preferredFontSizeSp: StateFlow<Float> = preferredFontSizeFlow.asStateFlow()
+
     private val historyFlow = MutableStateFlow(loadHistory())
     val commandHistory: StateFlow<List<String>> = historyFlow.asStateFlow()
 
@@ -567,6 +581,23 @@ class NativeTerminalManager(
     fun setVisualBellEnabled(enabled: Boolean) {
         visualBellFlow.value = enabled
         prefs.edit().putBoolean("terminal.visual_bell", enabled).apply()
+    }
+
+    fun setSemanticHighlightEnabled(enabled: Boolean) {
+        semanticHighlightFlow.value = enabled
+        prefs.edit().putBoolean("terminal.semantic_highlight", enabled).apply()
+    }
+
+    fun setLayoutMode(mode: TerminalLayoutMode) {
+        layoutModeFlow.value = mode
+        prefs.edit().putString("terminal.layout_mode", mode.id).apply()
+    }
+
+    fun setPreferredFontSizeSp(sizeSp: Float) {
+        val snapped = (Math.round(sizeSp * 2f) / 2f)
+            .coerceIn(TerminalLayoutCalculator.MIN_FONT_SIZE_SP, TerminalLayoutCalculator.MAX_FONT_SIZE_SP)
+        preferredFontSizeFlow.value = snapped
+        prefs.edit().putFloat("terminal.font_size_sp", snapped).apply()
     }
 
     fun transcriptOutputDir(): File = File(app.filesDir, "terminal-transcripts").apply { mkdirs() }
@@ -641,7 +672,7 @@ class NativeTerminalManager(
     }
 
     private fun connectSshInto(session: LiveTerminalSession, host: SshHostConfig) {
-        session.writeToScreen("\u001b[38;5;111m● 正在连接 ${host.user}@${host.host}:${host.port}...\u001b[0m\r\n")
+        session.writeToScreen("\u001b[36m●\u001b[0m \u001b[2m正在连接\u001b[0m \u001b[1;36m${host.user}@${host.host}\u001b[0m\u001b[2m:${host.port}…\u001b[0m\r\n")
         val job = scope.launch {
             var handle: NativeSshSessionHandle? = null
             var channel: ChannelShell? = null
@@ -652,6 +683,9 @@ class NativeTerminalManager(
                 channel.setPty(true)
                 channel.setPtyType("xterm-256color")
                 channel.setPtySize(c.coerceIn(10, 500), r.coerceIn(2, 300), 0, 0)
+                // 请求 TrueColor 与彩色 CLI 环境变量（若远端 sshd AcceptEnv 未开放则静默忽略，绝不阻断建连）
+                runCatching { channel.setEnv("COLORTERM", "truecolor") }
+                runCatching { channel.setEnv("CLICOLOR", "1") }
                 channel.setAgentForwarding(host.forwardAgent)
                 val input = channel.inputStream
                 val output = BufferedOutputStream(channel.outputStream, 8192)
@@ -659,7 +693,7 @@ class NativeTerminalManager(
 
                 if (session.disposed) return@launch
                 session.attachSsh(handle, channel, output, coroutineContext[Job]!!)
-                session.writeToScreen("\u001b[38;5;114m● 已连接 ${host.name}\u001b[0m\r\n")
+                session.writeToScreen("\u001b[32m●\u001b[0m \u001b[32m已连接\u001b[0m \u001b[1m${host.name}\u001b[0m\r\n")
 
                 val initParts = buildList {
                     val remoteDir = host.defaultPath.trim()

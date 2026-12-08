@@ -696,7 +696,7 @@ class AppSettings(context: Context) {
                 showAgentProgress = prefs.getBoolean("island.showAgentProgress", true),
                 showApprovalsAndQuestions = prefs.getBoolean("island.showApprovalsAndQuestions", true),
                 showCompletionToast = prefs.getBoolean("island.showCompletionToast", true),
-                overlayOffsetYDp = prefs.getInt("island.overlayOffsetYDp", 6).coerceIn(0, 96),
+                overlayOffsetYDp = prefs.getInt("island.overlayOffsetYDp", 0).coerceIn(0, 96),
                 bubblesEnabled = prefs.getBoolean("island.bubblesEnabled", false),
             ),
         )

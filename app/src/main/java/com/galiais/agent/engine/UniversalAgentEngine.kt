@@ -164,6 +164,10 @@ class AgentHubController(val repo: ConversationRepository) {
     /** 账本任意新请求落盘（直连 Codex/Claude/Antigravity/外部 Agent 或本地网关跨进程写入）后立即递增。 */
     val usageLedgerVersion: StateFlow<Long> = usageLedgerVersionFlow.asStateFlow()
 
+    private val accountSwitchVersionFlow = MutableStateFlow(0L)
+    /** 任意多账号池切换、入池、回滚、移除或登出完成后递增，用于失效全局额度缓存并触发实时刷新。 */
+    val accountSwitchVersion: StateFlow<Long> = accountSwitchVersionFlow.asStateFlow()
+
     val terminals = TerminalRepository(runtime, repo.scope) { ssh ->
         repo.envSsh.syncBeforeLaunch()
         if (ssh) repo.envSsh.syncSshNow()
@@ -1008,17 +1012,23 @@ class AgentHubController(val repo: ConversationRepository) {
 
     suspend fun completeAccountAdd(agentId: String, alias: String? = null): JSONObject {
         check(runtime.hubAvailable) { "运行环境未就绪" }
-        return runtime.hubRequest("accounts/completeAdd", jsonOf("agentId" to agentId, "alias" to alias), 15_000)
+        return runtime.hubRequest("accounts/completeAdd", jsonOf("agentId" to agentId, "alias" to alias), 15_000).also {
+            if (it.optBoolean("ok")) accountSwitchVersionFlow.value += 1L
+        }
     }
 
     suspend fun rollbackAccountAdd(agentId: String): JSONObject {
         check(runtime.hubAvailable) { "运行环境未就绪" }
-        return runtime.hubRequest("accounts/rollbackAdd", jsonOf("agentId" to agentId), 15_000)
+        return runtime.hubRequest("accounts/rollbackAdd", jsonOf("agentId" to agentId), 15_000).also {
+            accountSwitchVersionFlow.value += 1L
+        }
     }
 
     suspend fun switchAccount(agentId: String, key: String): JSONObject {
         check(runtime.hubAvailable) { "运行环境未就绪" }
-        return runtime.hubRequest("accounts/switch", jsonOf("agentId" to agentId, "key" to key), 20_000)
+        return runtime.hubRequest("accounts/switch", jsonOf("agentId" to agentId, "key" to key), 20_000).also {
+            accountSwitchVersionFlow.value += 1L
+        }
     }
 
     suspend fun updateAccount(agentId: String, key: String, alias: String? = null, disabled: Boolean? = null): JSONObject {
@@ -1028,7 +1038,9 @@ class AgentHubController(val repo: ConversationRepository) {
 
     suspend fun removeAccount(agentId: String, key: String): JSONObject {
         check(runtime.hubAvailable) { "运行环境未就绪" }
-        return runtime.hubRequest("accounts/remove", jsonOf("agentId" to agentId, "key" to key), 15_000)
+        return runtime.hubRequest("accounts/remove", jsonOf("agentId" to agentId, "key" to key), 15_000).also {
+            accountSwitchVersionFlow.value += 1L
+        }
     }
 
     suspend fun refreshAccountQuotas(
@@ -1582,6 +1594,9 @@ class AgentHubController(val repo: ConversationRepository) {
             }
             "usage/updated" -> {
                 usageLedgerVersionFlow.value += 1L
+            }
+            "accounts/changed" -> {
+                accountSwitchVersionFlow.value += 1L
             }
             "sessions/started", "sessions/completed", "sessions/failed" -> {
                 val kind = EngineKind.of(params.getString("agentId"))
@@ -2198,7 +2213,7 @@ class AgentHubController(val repo: ConversationRepository) {
             runCatching { runtime.hubRequest("agents/authStatus", jsonOf("agentId" to "antigravity"), timeoutMs = 10_000) }.getOrNull()
         } else null
         val liveQuota = if (key.engine.id == "antigravity") {
-            runCatching { runtime.hubRequest("agy/usage", jsonOf(), timeoutMs = 25_000).optJSONObject("quota") }.getOrNull()
+            runCatching { runtime.hubRequest("agy/usage", jsonOf("force" to true), timeoutMs = 25_000).optJSONObject("quota") }.getOrNull()
         } else null
         val windows = parseAntigravityUsageWindows(liveQuota)
         return EngineUsageReport(

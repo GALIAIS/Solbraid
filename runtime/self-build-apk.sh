@@ -293,6 +293,45 @@ cmd_bootstrap() {
     cmd_status "$repo_arg"
 }
 
+_SOLBRAID_BUILD_REPO_DIR=""
+
+stop_build_daemons() {
+    local repo_dir="${1:-$_SOLBRAID_BUILD_REPO_DIR}"
+    if [ "${SOLBRAID_KEEP_GRADLE_DAEMON:-0}" = "1" ]; then
+        return 0
+    fi
+    if [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" != "1" ] && [ -n "$repo_dir" ] && [ -x "$repo_dir/gradlew" ]; then
+        (cd "$repo_dir" && ./gradlew --stop >/dev/null 2>&1 || true)
+    fi
+    # Gradle `--stop` 仅关闭 GradleDaemon，构建完成或中途被取消时常遗留孤儿 KotlinCompileDaemon 空转占满 CPU，需按当前 UID 精准清扫
+    local my_uid orphan_pids pid uid cmd
+    my_uid="$(id -u)"
+    orphan_pids=""
+    while read -r pid uid cmd; do
+        [ -n "$pid" ] || continue
+        [ "$pid" != "$$" ] || continue
+        [ "$uid" = "$my_uid" ] || continue
+        case "$cmd" in
+            *java*KotlinCompileDaemon*|*java*kotlin-build-tools-compat*)
+                orphan_pids="$orphan_pids $pid"
+                ;;
+        esac
+    done < <(ps -eo pid=,uid=,args= 2>/dev/null || true)
+    if [ -n "$orphan_pids" ]; then
+        kill -TERM $orphan_pids 2>/dev/null || true
+        sleep 1
+        local alive=""
+        for pid in $orphan_pids; do
+            if kill -0 "$pid" 2>/dev/null; then
+                alive="$alive $pid"
+            fi
+        done
+        if [ -n "$alive" ]; then
+            kill -KILL $alive 2>/dev/null || true
+        fi
+    fi
+}
+
 cmd_build() {
     local repo_arg=""
     local skip_tests="false"
@@ -376,10 +415,11 @@ cmd_build() {
     fi
 
     echo "[self-build] repo=$repo_dir arch=$arch abis=$abis heap=${heap_mb}m tasks=${tasks[*]}"
+    _SOLBRAID_BUILD_REPO_DIR="$repo_dir"
+    trap 'stop_build_daemons "$_SOLBRAID_BUILD_REPO_DIR"' EXIT INT TERM
     (cd "$repo_dir" && chmod +x ./gradlew && ./gradlew "${tasks[@]}" "${gradle_args[@]}")
-    if [ "${SOLBRAID_KEEP_GRADLE_DAEMON:-0}" != "1" ] && [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" != "1" ]; then
-        (cd "$repo_dir" && ./gradlew --stop >/dev/null 2>&1 || true)
-    fi
+    stop_build_daemons "$repo_dir"
+    trap - EXIT INT TERM
 
     local apk_dir="$repo_dir/app/build/outputs/apk/$variant"
     local out_apk="$apk_dir/app-arm64-v8a-$variant.apk"

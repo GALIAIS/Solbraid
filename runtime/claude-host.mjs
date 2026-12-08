@@ -16,6 +16,7 @@ import {ClaudeRemoteTransport, NativeRemoteControlDaemonManager, RemoteEndpointS
 import {stripLocalOnlyToolsForRemote} from "./security-policy.mjs";
 import {createDelegateMcpHandler} from "./delegate-mcp.mjs";
 import {createPluginControlMcpHandler} from "./plugin-mcp.mjs";
+import {callHostControl} from "./solbraid-ctl-client.mjs";
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(500);
 let installation = await resolveCliInstallation("claude");
 let sdkDirectory = installation.sdkDirectory;
@@ -302,18 +303,26 @@ function getSession(params) {
   if (!session || session.closed || (!session.query && !session.remoteTransport)) throw new Error("Claude Code session is not connected");
   return session;
 }
-// 进程内零子进程委派控制器：直接通过 ask(session, "delegate", ...) 驱动宿主子代理，同时支持异步 jobId 句柄（start/wait/status/list）。
-function createSessionDelegationController(session) {
-  const jobs = new Map();
-  const MAX_JOBS = 64;
-  const prune = () => {
-    if (jobs.size <= MAX_JOBS) return;
-    const done = [...jobs.values()].filter(j => j.status !== "running").sort((a, b) => (a.finishedAt || a.startedAt) - (b.finishedAt || b.startedAt));
-    while (jobs.size > MAX_JOBS && done.length > 0) jobs.delete(done.shift().jobId);
-  };
-  const summarize = (job, includeText = true) => ({
+// 跨会话共享的 Claude 委派任务注册表（并同步到 agent-hub 统一控制总线，供 Antigravity/Codex/其他 Claude 会话跨会话只读查询与等待）。
+const claudeDelegationJobs = new Map();
+const MAX_CLAUDE_DELEGATION_JOBS = 64;
+
+function pruneClaudeDelegationJobs() {
+  if (claudeDelegationJobs.size <= MAX_CLAUDE_DELEGATION_JOBS) return;
+  const done = [...claudeDelegationJobs.values()]
+    .filter(j => j.status !== "running")
+    .sort((a, b) => (a.finishedAt || a.startedAt) - (b.finishedAt || b.startedAt));
+  while (claudeDelegationJobs.size > MAX_CLAUDE_DELEGATION_JOBS && done.length > 0) {
+    claudeDelegationJobs.delete(done.shift().jobId);
+  }
+}
+
+function summarizeClaudeDelegationJob(job, includeText = true, currentSessionId = "") {
+  return {
     jobId: job.jobId,
     status: job.status,
+    sourceAgent: job.sourceAgent || "claude",
+    sourceSessionId: job.sourceSessionId || null,
     targetAgent: job.targetAgent || "inherit",
     description: job.description || null,
     model: job.model || null,
@@ -321,9 +330,34 @@ function createSessionDelegationController(session) {
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
     elapsedMs: Math.max(0, (job.finishedAt || Date.now()) - job.startedAt),
+    ...(currentSessionId ? {sameSession: job.sourceSessionId === currentSessionId} : {}),
     ...(job.status !== "running" ? {ok: job.ok === true} : {}),
     ...(includeText && job.status !== "running" ? {text: job.text || ""} : {}),
-  });
+  };
+}
+
+function syncClaudeDelegationJobToHub(job) {
+  void callHostControl("delegateRecord", {
+    jobId: job.jobId,
+    sourceAgent: job.sourceAgent || "claude",
+    sourceSessionId: job.sourceSessionId || "",
+    parentKey: job.sourceSessionId ? `claude:${job.sourceSessionId}` : "claude",
+    targetAgent: job.targetAgent || "",
+    description: job.description || "",
+    model: job.model || "",
+    effort: job.effort || "",
+    status: job.status,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    ok: job.ok === true,
+    text: job.status !== "running" ? (job.text || "") : "",
+    ownerPid: process.pid,
+  }).catch(() => {});
+}
+
+// 进程内零子进程委派控制器：直接通过 ask(session, "delegate", ...) 驱动宿主子代理，同时支持跨会话/跨 Agent 读取与等待。
+function createSessionDelegationController(session) {
+  const sessionWaiters = new Set();
   const startJob = payload => {
     const jobId = `cdel-${randomUUID().slice(0, 12)}`;
     const details = {
@@ -337,6 +371,8 @@ function createSessionDelegationController(session) {
     };
     const job = {
       jobId,
+      sourceAgent: "claude",
+      sourceSessionId: session.id || "",
       targetAgent: payload.targetAgent || "",
       description: payload.description || "",
       model: payload.model || "",
@@ -348,8 +384,9 @@ function createSessionDelegationController(session) {
       text: "",
       waiters: new Set(),
     };
-    jobs.set(jobId, job);
-    prune();
+    claudeDelegationJobs.set(jobId, job);
+    pruneClaudeDelegationJobs();
+    syncClaudeDelegationJobToHub(job);
     ask(session, "delegate", details, session.controller.signal)
       .then(
         res => { job.ok = res?.ok === true; job.text = String(res?.text ?? ""); job.status = job.ok ? "completed" : "failed"; },
@@ -359,37 +396,48 @@ function createSessionDelegationController(session) {
         job.finishedAt = Date.now();
         for (const w of job.waiters) w();
         job.waiters.clear();
-        prune();
+        pruneClaudeDelegationJobs();
+        syncClaudeDelegationJobToHub(job);
       });
     return job;
   };
-  const waitJob = (jobId, timeoutMs, signal) => {
-    const job = jobs.get(String(jobId || "").trim());
-    if (!job) return Promise.resolve({ok: false, text: `未找到委派任务：${jobId}`});
-    if (job.status !== "running") return Promise.resolve({ok: job.ok, text: job.text, data: summarize(job, true)});
-    return new Promise(resolve => {
+  const waitJob = async (jobId, timeoutMs, signal) => {
+    const cleanId = String(jobId || "").trim();
+    const job = claudeDelegationJobs.get(cleanId);
+    if (!job) {
+      const reply = await callHostControl("delegateWait", {jobId: cleanId, timeoutMs}, {timeoutMs: 0, signal});
+      if (!reply?.ok) return {ok: false, text: reply?.error || `未找到委派任务：${cleanId}`};
+      const data = reply.data || {};
+      return {ok: data.status === "running" || data.ok === true, text: typeof data.text === "string" ? data.text : "", data};
+    }
+    if (job.status !== "running") return {ok: job.ok, text: job.text, data: summarizeClaudeDelegationJob(job, true, session.id)};
+    return await new Promise(resolve => {
       let timer = null;
-      const onDone = () => {
+      const cleanup = () => {
         if (timer) clearTimeout(timer);
         if (signal) signal.removeEventListener("abort", onAbort);
         job.waiters.delete(onDone);
-        resolve({ok: job.ok, text: job.text, data: summarize(job, true)});
+        sessionWaiters.delete(waiterEntry);
+      };
+      const onDone = () => {
+        cleanup();
+        resolve({ok: job.ok, text: job.text, data: summarizeClaudeDelegationJob(job, true, session.id)});
       };
       const onAbort = () => {
-        if (timer) clearTimeout(timer);
-        job.waiters.delete(onDone);
-        resolve({ok: false, text: "委派等待已取消", data: {...summarize(job, false), cancelled: true}});
+        cleanup();
+        resolve({ok: false, text: "委派等待已取消", data: {...summarizeClaudeDelegationJob(job, false, session.id), cancelled: true}});
       };
+      const waiterEntry = {onAbort};
       job.waiters.add(onDone);
+      sessionWaiters.add(waiterEntry);
       if (signal) {
         if (signal.aborted) { onAbort(); return; }
         signal.addEventListener("abort", onAbort, {once: true});
       }
       if (timeoutMs > 0) {
         timer = setTimeout(() => {
-          if (signal) signal.removeEventListener("abort", onAbort);
-          job.waiters.delete(onDone);
-          resolve({ok: true, text: "", data: {...summarize(job, false), timedOut: true}});
+          cleanup();
+          resolve({ok: true, text: "", data: {...summarizeClaudeDelegationJob(job, false, session.id), timedOut: true}});
         }, timeoutMs);
       }
     });
@@ -401,19 +449,34 @@ function createSessionDelegationController(session) {
     }
     if (op === "start") {
       const job = startJob(payload);
-      return {ok: true, data: summarize(job, false)};
+      return {ok: true, data: summarizeClaudeDelegationJob(job, false, session.id)};
     }
     if (op === "wait") {
       const ms = Number(payload.timeoutSec) > 0 ? Math.round(Number(payload.timeoutSec) * 1000) : 90_000;
       return await waitJob(payload.jobId, ms, signal);
     }
     if (op === "status") {
-      const job = jobs.get(String(payload.jobId || "").trim());
-      if (!job) return {ok: false, text: `未找到委派任务：${payload.jobId}`};
-      return {ok: true, data: summarize(job, true)};
+      const cleanId = String(payload.jobId || "").trim();
+      const job = claudeDelegationJobs.get(cleanId);
+      if (job) return {ok: true, data: summarizeClaudeDelegationJob(job, true, session.id)};
+      const reply = await callHostControl("delegateStatus", {jobId: cleanId}, {signal});
+      if (!reply?.ok) return {ok: false, text: reply?.error || `未找到委派任务：${cleanId}`};
+      return {ok: true, data: reply.data};
     }
     if (op === "list") {
-      const list = [...jobs.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 32).map(j => summarize(j, false));
+      const merged = new Map();
+      const hubReply = await callHostControl("delegateList", {}, {signal}).catch(() => null);
+      if (hubReply?.ok && Array.isArray(hubReply.data?.jobs)) {
+        for (const item of hubReply.data.jobs) {
+          if (item?.jobId) merged.set(item.jobId, item);
+        }
+      }
+      for (const job of claudeDelegationJobs.values()) {
+        merged.set(job.jobId, summarizeClaudeDelegationJob(job, false, session.id));
+      }
+      const list = [...merged.values()]
+        .sort((a, b) => (Number(b.startedAt) || 0) - (Number(a.startedAt) || 0))
+        .slice(0, MAX_CLAUDE_DELEGATION_JOBS);
       return {ok: true, data: {jobs: list, runningCount: list.filter(j => j.status === "running").length}};
     }
     return {ok: false, text: `未知委派操作：${op}`};
@@ -423,10 +486,8 @@ function createSessionDelegationController(session) {
   return {
     sdkServer,
     close() {
-      for (const job of jobs.values()) {
-        for (const w of job.waiters) w();
-        job.waiters.clear();
-      }
+      for (const waiter of [...sessionWaiters]) waiter.onAbort();
+      sessionWaiters.clear();
       void sdkServer.instance.close().catch(() => {});
     },
   };

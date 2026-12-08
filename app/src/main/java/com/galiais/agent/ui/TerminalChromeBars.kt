@@ -63,8 +63,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.terminal.PsReadLinePredictor
 import com.galiais.agent.engine.terminal.SecretRedactionMode
+import com.galiais.agent.engine.terminal.TerminalChromePalette
 import com.galiais.agent.engine.terminal.TerminalColorScheme
 import com.galiais.agent.engine.terminal.TerminalCursorStyle
+import com.galiais.agent.engine.terminal.TerminalLayoutCalculator
+import com.galiais.agent.engine.terminal.TerminalLayoutMode
 import com.galiais.agent.engine.terminal.TerminalSearchOptions
 import com.galiais.agent.engine.terminal.TerminalThemes
 import kotlinx.coroutines.delay
@@ -383,8 +386,9 @@ internal fun TerminalSplitPaneHeader(
     onToggleZoom: () -> Unit,
     onClosePane: () -> Unit,
 ) {
-    val mutedFg = scheme.fgColor.copy(alpha = 0.68f)
-    val disabledFg = scheme.fgColor.copy(alpha = 0.36f)
+    val palette = remember(scheme) { TerminalChromePalette.from(scheme) }
+    val mutedFg = palette.mutedFg
+    val disabledFg = palette.disabledFg
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -412,7 +416,7 @@ internal fun TerminalSplitPaneHeader(
             modifier = Modifier.weight(1f),
         )
         if (broadcastActive) {
-            Text("广播", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TermAmber)
+            Text("广播", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.warning)
         }
         Text("${dims.first}×${dims.second}", fontFamily = Mono, fontSize = 10.sp, color = mutedFg)
         Box(
@@ -446,28 +450,34 @@ internal fun TerminalSplitPaneHeader(
     }
 }
 
-/** Windows Terminal / PowerShell / Warp 外观、渲染与安全隐私设置面板（12 套深浅主题 + 密钥脱敏 + 安全防护）。 */
+/** Windows Terminal / PowerShell / Warp 外观、自适应排版、语义配色与安全设置面板。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TerminalAppearanceSheet(
     currentTheme: TerminalColorScheme,
     currentCursor: TerminalCursorStyle,
+    layoutMode: TerminalLayoutMode,
+    currentDims: Pair<Int, Int>,
     boxDrawingEnabled: Boolean,
     minContrastEnabled: Boolean,
+    semanticHighlightEnabled: Boolean,
     secretRedactionMode: SecretRedactionMode,
     safeGuardEnabled: Boolean,
     bellHapticEnabled: Boolean,
     visualBellEnabled: Boolean,
-    fontSize: Int,
+    fontSizeSp: Float,
     onSelectTheme: (TerminalColorScheme) -> Unit,
     onSelectCursor: (TerminalCursorStyle) -> Unit,
+    onSelectLayoutMode: (TerminalLayoutMode) -> Unit,
     onToggleBoxDrawing: (Boolean) -> Unit,
     onToggleMinContrast: (Boolean) -> Unit,
+    onToggleSemanticHighlight: (Boolean) -> Unit,
     onSelectSecretMode: (SecretRedactionMode) -> Unit,
     onToggleSafeGuard: (Boolean) -> Unit,
     onToggleBellHaptic: (Boolean) -> Unit,
     onToggleVisualBell: (Boolean) -> Unit,
-    onFontDelta: (Int) -> Unit,
+    onFontDelta: (Float) -> Unit,
+    onFontReset: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     GaliaisSheet(onDismissRequest = onDismiss) {
@@ -480,7 +490,52 @@ internal fun TerminalAppearanceSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("终端外观与渲染设置", style = MaterialTheme.typography.titleMedium, color = G.ink)
+            Text("终端外观与自适应排版", style = MaterialTheme.typography.titleMedium, color = G.ink)
+
+            // 实时配色与语义高亮预览卡片
+            TerminalThemePreviewCard(
+                scheme = currentTheme,
+                cursorStyle = currentCursor,
+                semanticHighlight = semanticHighlightEnabled,
+                dims = currentDims,
+                layoutMode = layoutMode,
+            )
+
+            Text("排版与列宽适配", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            SegmentedPillBar(
+                options = TerminalLayoutMode.entries.map { it.id to it.label },
+                selected = layoutMode.id,
+                onSelect = { id -> onSelectLayoutMode(TerminalLayoutMode.fromId(id)) },
+            )
+            Text(
+                text = when (layoutMode) {
+                    TerminalLayoutMode.AUTO_FIT -> "竖屏自动微调浮点字号以完整容纳 80 列，消除系统信息与表格断词折行；横屏自动恢复偏好字号。"
+                    TerminalLayoutMode.WIDE_PAN -> "保持舒适大字号并维持 ≥100 列宽屏缓冲，可左右平滑拖览 docker ps / df -h 等宽表。"
+                    TerminalLayoutMode.MANUAL -> "严格按偏好字号渲染，并随双指缩放自动执行软折行重排 (Reflow)。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = G.inkMuted,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val formattedSp = String.format(java.util.Locale.US, "%.1f", fontSizeSp)
+                Column(Modifier.weight(1f)) {
+                    Text("偏好字号 ${formattedSp}sp", style = MaterialTheme.typography.bodyMedium, color = G.ink)
+                    Text("当前视口 ${currentDims.first}×${currentDims.second}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                }
+                CompactActionButton(text = "A−", onClick = { onFontDelta(-0.5f) })
+                CompactActionButton(
+                    text = "默认",
+                    ghost = true,
+                    enabled = kotlin.math.abs(fontSizeSp - TerminalLayoutCalculator.DEFAULT_FONT_SIZE_SP) > 0.05f,
+                    onClick = onFontReset,
+                )
+                CompactActionButton(text = "A+", onClick = { onFontDelta(0.5f) })
+            }
 
             Text("配色方案（PowerShell / Warp 深浅 12 套 · CascadiaMonoNF）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -520,34 +575,30 @@ internal fun TerminalAppearanceSheet(
                 onSelect = { id -> onSelectCursor(TerminalCursorStyle.fromId(id)) },
             )
 
-            Text("敏感凭据自动脱敏（Warp Secret Redaction · 点按单条可临时显隐）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("敏感凭据自动脱敏（点按单条可临时显隐）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
             SegmentedPillBar(
                 options = SecretRedactionMode.entries.map { it.id to it.label },
                 selected = secretRedactionMode.id,
                 onSelect = { id -> onSelectSecretMode(SecretRedactionMode.fromId(id)) },
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("字体大小 ${fontSize}sp", style = MaterialTheme.typography.bodyMedium, color = G.ink, modifier = Modifier.weight(1f))
-                CompactActionButton(text = "A−", onClick = { onFontDelta(-1) })
-                CompactActionButton(text = "A+", onClick = { onFontDelta(1) })
-            }
-
             SettingsToggleRow(
-                title = "绘制终端线框字符",
-                subtitle = "使用几何绘制制表符、块元素与 Powerline 符号，避免对齐断缝",
-                checked = boxDrawingEnabled,
-                onCheckedChange = onToggleBoxDrawing,
+                title = "纯文本智能语义高亮",
+                subtitle = "为无 ANSI 着色的提示符、IP、URL、系统指标与告警自动分色，不覆盖远端显式颜色与 TUI",
+                checked = semanticHighlightEnabled,
+                onCheckedChange = onToggleSemanticHighlight,
             )
             SettingsToggleRow(
                 title = "最小对比度护眼增强",
-                subtitle = "保持色相自动提亮低对比 ANSI 文本（如黑底暗蓝），提升夜间可读性",
+                subtitle = "保色度提升低对比 ANSI 文本至 ≥4.2:1，杜绝暗蓝/暗灰在深底隐身",
                 checked = minContrastEnabled,
                 onCheckedChange = onToggleMinContrast,
+            )
+            SettingsToggleRow(
+                title = "绘制终端线框字符",
+                subtitle = "使用几何矢量绘制制表符、块元素与 Powerline 符号，避免对齐断缝",
+                checked = boxDrawingEnabled,
+                onCheckedChange = onToggleBoxDrawing,
             )
             SettingsToggleRow(
                 title = "高危命令二次确认拦截",
@@ -568,6 +619,106 @@ internal fun TerminalAppearanceSheet(
                 onCheckedChange = onToggleVisualBell,
             )
         }
+    }
+}
+
+@Composable
+private fun TerminalThemePreviewCard(
+    scheme: TerminalColorScheme,
+    cursorStyle: TerminalCursorStyle,
+    semanticHighlight: Boolean,
+    dims: Pair<Int, Int>,
+    layoutMode: TerminalLayoutMode,
+) {
+    val light = scheme.isLight
+    val cRed = Color(if (light) scheme.ansi16[1] else scheme.ansi16[9])
+    val cGreen = Color(if (light) scheme.ansi16[2] else scheme.ansi16[10])
+    val cYellow = Color(if (light) scheme.ansi16[3] else scheme.ansi16[11])
+    val cBlue = Color(if (light) scheme.ansi16[4] else scheme.ansi16[12])
+    val cMagenta = Color(if (light) scheme.ansi16[5] else scheme.ansi16[13])
+    val cCyan = Color(if (light) scheme.ansi16[6] else scheme.ansi16[14])
+    val cMuted = scheme.fgColor.copy(alpha = 0.62f)
+    val cursorGlyph = when (cursorStyle) {
+        TerminalCursorStyle.BAR -> "▏"
+        TerminalCursorStyle.BLOCK -> "█"
+        TerminalCursorStyle.UNDERLINE -> "▁"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(scheme.bgColor)
+            .border(0.8.dp, scheme.borderColor, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("${scheme.label} · ${layoutMode.shortLabel} ${dims.first}×${dims.second}", fontFamily = Mono, fontSize = 10.sp, color = cMuted)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(cRed, cYellow, cGreen, cCyan, cBlue, cMagenta).forEach { swatch ->
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(swatch))
+                }
+            }
+        }
+        Text(
+            text = buildAnnotatedString {
+                pushStyle(SpanStyle(color = if (semanticHighlight) cMuted else scheme.fgColor))
+                append("Usage of /: ")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cYellow else scheme.fgColor))
+                append("7.7% ")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cMuted else scheme.fgColor))
+                append("IPv4: ")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cCyan else scheme.fgColor))
+                append("172.16.145.80 ")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cGreen else scheme.fgColor, fontWeight = FontWeight.SemiBold))
+                append("ACTIVE")
+                pop()
+            },
+            fontFamily = Mono,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = buildAnnotatedString {
+                pushStyle(SpanStyle(color = if (semanticHighlight) cRed else scheme.fgColor, fontWeight = FontWeight.Bold))
+                append("root")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cMuted else scheme.fgColor))
+                append("@")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cCyan else scheme.fgColor, fontWeight = FontWeight.Bold))
+                append("ecs-prod")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cMuted else scheme.fgColor))
+                append(":")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cBlue else scheme.fgColor, fontWeight = FontWeight.Bold))
+                append("~/app")
+                pop()
+                pushStyle(SpanStyle(color = if (semanticHighlight) cYellow else scheme.fgColor, fontWeight = FontWeight.Bold))
+                append("# ")
+                pop()
+                pushStyle(SpanStyle(color = scheme.fgColor))
+                append("ls -la ")
+                pop()
+                pushStyle(SpanStyle(color = scheme.cursorColor))
+                append(cursorGlyph)
+                pop()
+            },
+            fontFamily = Mono,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

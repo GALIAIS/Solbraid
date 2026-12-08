@@ -295,4 +295,19 @@ class AgentProtocolAdaptationTest {
         val idle = com.galiais.agent.engine.AgentAuthState(agentId = "claude")
         assertFalse(idle.shouldShowPanel)
     }
+
+    @Test
+    fun usageScreenCacheClearQuotasResetsStaleAccountQuotaAndVersion() {
+        com.galiais.agent.ui.seedUsageQuotaCacheForTest(
+            JSONObject().put(
+                "antigravity",
+                JSONObject().put("email", "acct-a@example.com").put("fiveHourUsedPercent", 12),
+            ),
+            accountVersion = 3L,
+        )
+        com.galiais.agent.ui.invalidateUsageQuotaCache()
+        val (quotas, version) = com.galiais.agent.ui.readUsageQuotaCacheForTest()
+        assertNull(quotas)
+        assertEquals(-1L, version)
+    }
 }

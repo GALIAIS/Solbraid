@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -25,6 +26,7 @@ import com.galiais.agent.engine.CustomProvider
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.ProviderAuthMode
 import com.galiais.agent.engine.ProviderProtocol
+import com.galiais.agent.engine.parseAntigravityUsageWindows
 import kotlinx.coroutines.launch
 
 /** 常用服务商一键预设，新建服务商时快速预填协议、地址与默认鉴权方式。 */
@@ -401,26 +403,47 @@ internal fun AgentMultiAccountPoolCard(
     onAccountChanged: () -> Unit = {},
 ) {
     val runtime by app.runtime.snapshot.collectAsState()
+    val accountVersion by app.conversations.hub.accountSwitchVersion.collectAsState()
     val scope = rememberCoroutineScope()
     var poolJson by remember(agentId) { mutableStateOf<org.json.JSONObject?>(null) }
     var quotaJson by remember(agentId) { mutableStateOf<org.json.JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var quotaLoading by remember(agentId) { mutableStateOf(false) }
+    var forceNextQuotaRefresh by remember(agentId) { mutableStateOf(false) }
+    var lastObservedAccountVersion by remember(agentId) { mutableLongStateOf(accountVersion) }
     var localTick by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(runtime.ready, agentId, refreshTrigger, localTick) {
+    LaunchedEffect(runtime.ready, agentId, refreshTrigger, localTick, accountVersion) {
         if (!runtime.ready) {
             poolJson = null
             quotaJson = null
+            quotaLoading = false
             return@LaunchedEffect
         }
+        val accountChanged = accountVersion != lastObservedAccountVersion
+        lastObservedAccountVersion = accountVersion
+        if (accountChanged) {
+            quotaJson = null
+        }
+        val forceLive = forceNextQuotaRefresh || accountChanged
+        forceNextQuotaRefresh = false
         runCatching {
             val res = app.conversations.hub.listAccountPools(agentId)
             poolJson = res.optJSONObject("pool")
         }
-        runCatching {
-            val qRes = app.conversations.hub.refreshAccountQuotas(agentId)
-            quotaJson = qRes.optJSONObject("quotas")?.optJSONObject(agentId)
-            qRes.optJSONObject("pools")?.optJSONObject(agentId)?.let { poolJson = it }
+        quotaLoading = true
+        try {
+            runCatching {
+                val qRes = app.conversations.hub.refreshAccountQuotas(
+                    agentId = agentId,
+                    fast = false,
+                    force = forceLive,
+                )
+                quotaJson = qRes.optJSONObject("quotas")?.optJSONObject(agentId)
+                qRes.optJSONObject("pools")?.optJSONObject(agentId)?.let { poolJson = it }
+            }
+        } finally {
+            quotaLoading = false
         }
     }
 
@@ -469,18 +492,28 @@ internal fun AgentMultiAccountPoolCard(
                     Text(liveSummary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 TagPill(
-                    text = if (busy) "同步中…" else "刷新额度",
+                    text = if (busy || quotaLoading) "同步中…" else "刷新额度",
                     fg = accent,
                     bg = tint,
-                    onClick = if (!busy) ({
+                    onClick = if (!busy && !quotaLoading) ({
                         busy = true
+                        quotaLoading = true
                         scope.launch {
-                            runCatching { app.conversations.hub.refreshAccountQuotas(agentId) }
-                                .onSuccess { qRes ->
+                            try {
+                                runCatching {
+                                    app.conversations.hub.refreshAccountQuotas(
+                                        agentId = agentId,
+                                        fast = false,
+                                        force = true,
+                                    )
+                                }.onSuccess { qRes ->
                                     quotaJson = qRes.optJSONObject("quotas")?.optJSONObject(agentId)
                                     qRes.optJSONObject("pools")?.optJSONObject(agentId)?.let { poolJson = it }
                                 }
-                            busy = false
+                            } finally {
+                                busy = false
+                                quotaLoading = false
+                            }
                         }
                     }) else null,
                 )
@@ -505,6 +538,9 @@ internal fun AgentMultiAccountPoolCard(
                                     .onSuccess { res ->
                                         if (res.optBoolean("ok")) {
                                             app.conversations.notify("新账号已入池")
+                                            quotaJson = null
+                                            invalidateUsageQuotaCache()
+                                            forceNextQuotaRefresh = true
                                             localTick++
                                             onAccountChanged()
                                         } else {
@@ -519,6 +555,9 @@ internal fun AgentMultiAccountPoolCard(
                                 runCatching { app.conversations.hub.rollbackAccountAdd(agentId) }
                                     .onSuccess {
                                         app.conversations.notify("已回滚恢复原账号凭据")
+                                        quotaJson = null
+                                        invalidateUsageQuotaCache()
+                                        forceNextQuotaRefresh = true
                                         localTick++
                                         onAccountChanged()
                                     }
@@ -566,6 +605,10 @@ internal fun AgentMultiAccountPoolCard(
                                             runCatching { app.conversations.hub.switchAccount(agentId, key) }
                                                 .onSuccess {
                                                     app.conversations.notify("已切换至账号：$alias")
+                                                    // 立即清空旧账号额度展示与全局用量缓存，并强制从云端拉取新账号实时配额
+                                                    quotaJson = null
+                                                    invalidateUsageQuotaCache()
+                                                    forceNextQuotaRefresh = true
                                                     localTick++
                                                     onAccountChanged()
                                                 }
@@ -578,7 +621,10 @@ internal fun AgentMultiAccountPoolCard(
                                     CompactActionButton(text = "移除", danger = true, onClick = {
                                         scope.launch {
                                             runCatching { app.conversations.hub.removeAccount(agentId, key) }
-                                                .onSuccess { localTick++ }
+                                                .onSuccess {
+                                                    invalidateUsageQuotaCache()
+                                                    localTick++
+                                                }
                                         }
                                     })
                                 }
@@ -615,8 +661,40 @@ internal fun AgentMultiAccountPoolCard(
                 })
             }
 
+            if (quotaLoading && quotaJson == null) {
+                Hairline()
+                Text("正在同步当前账号实时额度…", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+            }
             quotaJson?.let { q ->
                 Hairline()
+                val quotaWindows = parseAntigravityUsageWindows(q)
+                val qEmail = q.optString("email").orEmpty().takeIf { it.isNotBlank() && it != "null" }
+                if (quotaWindows.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (qEmail != null) {
+                            Text("当前账号云端额度 · $qEmail", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        }
+                        quotaWindows.forEach { rl ->
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    Text(
+                                        rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
+                                        fontFamily = Mono,
+                                        fontSize = 11.sp,
+                                        color = if (rl.usedPercent >= 85) G.danger else G.inkMuted,
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { rl.progressFraction() },
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                    color = if (rl.usedPercent >= 85) G.danger else if (rl.usedPercent >= 65) G.warning else accent,
+                                    trackColor = G.surfaceSubtle,
+                                )
+                            }
+                        }
+                    }
+                }
                 val fivePct = if (q.has("fiveHourUsedPercent") && !q.isNull("fiveHourUsedPercent")) q.optInt("fiveHourUsedPercent", -1) else -1
                 val weekPct = if (q.has("weeklyUsedPercent") && !q.isNull("weeklyUsedPercent")) q.optInt("weeklyUsedPercent", -1) else -1
                 val fiveTok = q.optLong("fiveHourTokens", 0L)

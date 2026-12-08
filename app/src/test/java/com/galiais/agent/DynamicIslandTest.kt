@@ -11,6 +11,7 @@ import com.galiais.agent.engine.Question
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.island.DynamicIslandCapabilities
 import com.galiais.agent.island.DynamicIslandConfig
+import com.galiais.agent.island.DynamicIslandDesign
 import com.galiais.agent.island.DynamicIslandNotificationAdapter
 import com.galiais.agent.island.DynamicIslandRomSupport
 import com.galiais.agent.island.DynamicIslandStateProjector
@@ -313,7 +314,45 @@ class DynamicIslandTest {
         assertTrue(island.has("bigIslandArea"))
         assertTrue(island.has("smallIslandArea"))
         assertTrue(v2.has("baseInfo"))
+        assertTrue(v2.getJSONObject("baseInfo").has("picInfo"))
         assertEquals(33, v2.getJSONObject("progressInfo").getInt("progress"))
+        assertEquals("miui.focus.pic_tracker", v2.getJSONObject("progressInfo").getString("picForward"))
+    }
+
+    @Test
+    fun nativeCardCopyUsesTwoCleanLinesAndBrandMatchedAccent() {
+        val convKey = ConversationKey(EngineKind.CLAUDE, "c10")
+        val runningConv = sampleConv(
+            id = "c10",
+            engine = EngineKind.CLAUDE,
+            title = "正在重构灵动岛适配",
+            running = true,
+            items = listOf(
+                TimelineItem.CommandRun("cmd1", "./gradlew :app:testDebugUnitTest", null, "", null, ItemStatus.RUNNING),
+            ),
+            plan = listOf(
+                PlanStep("s1", "completed"),
+                PlanStep("s2", "completed"),
+                PlanStep("s3", "in_progress"),
+                PlanStep("s4", "pending"),
+                PlanStep("s5", "pending"),
+            ),
+        )
+        val runningState = DynamicIslandStateProjector.project(
+            conversations = mapOf(convKey to runningConv),
+            requests = emptyList(),
+            config = DynamicIslandConfig(),
+            nowMs = 20_000L,
+        )
+        val copy = DynamicIslandNotificationAdapter.formatNativeCardCopy(runningState)
+        assertFalse("Title must strip redundant engine prefix: ${copy.title}", copy.title.startsWith("Claude Code"))
+        assertTrue("Title should include compact step ratio without orphan 步: ${copy.title}", copy.title.endsWith(" · 2/5"))
+        assertFalse("Subtitle should not duplicate engine prefix when brand icon shows it: ${copy.subtitle}", copy.subtitle.startsWith("Claude Code"))
+        assertTrue("Subtitle should show real command: ${copy.subtitle}", copy.subtitle.contains("gradlew"))
+        assertFalse("Subtitle should not duplicate [2/5 步] prefix", copy.subtitle.contains("[2/5 步]"))
+        assertEquals(0xFFD97757.toInt(), DynamicIslandNotificationAdapter.accentColorFor(runningState))
+        assertEquals("重构灵动岛适配", DynamicIslandNotificationAdapter.fitSingleLine("重构灵动岛适配", 9.8f))
+        assertTrue(DynamicIslandNotificationAdapter.fitSingleLine("这是一个非常非常长的任务标题内容", 9.8f).endsWith("…"))
     }
 
     @Test
@@ -322,5 +361,56 @@ class DynamicIslandTest {
             val hits = searchSettingsDestinations(query)
             assertTrue("Expected settings/island for query='$query'", hits.any { it.route == "settings/island" })
         }
+    }
+
+    @Test
+    fun redesignedIslandMetricsKeepSlimHeightAndAutoCenterOnPunchHole() {
+        // Centered punch-hole phone (e.g. Redmi K70 / Pixel): slim 24..29dp height & symmetric cutout split
+        val punchHole = DynamicIslandDesign.computeLayoutMetrics(
+            screenWidthDp = 392f,
+            cutoutWidthDp = 18f,
+            cutoutHeightDp = 22f,
+            cutoutTopDp = 10f,
+            cutoutCentered = true,
+            userOffsetYDp = 0,
+        )
+        assertTrue(punchHole.splitAroundCutout)
+        assertEquals(25f, punchHole.collapsedHeightDp, 0.01f)
+        assertEquals(24f, punchHole.cutoutGapDp, 0.01f)
+        assertEquals(8.5f, punchHole.topOffsetDp, 0.01f)
+        assertEquals(316f, punchHole.expandedWidthDp, 0.01f)
+
+        // Manual offset overrides auto vertical centering
+        val manual = DynamicIslandDesign.computeLayoutMetrics(
+            screenWidthDp = 392f,
+            cutoutWidthDp = 18f,
+            cutoutHeightDp = 22f,
+            cutoutTopDp = 10f,
+            cutoutCentered = true,
+            userOffsetYDp = 14,
+        )
+        assertEquals(14f, manual.topOffsetDp, 0.01f)
+
+        // Off-center or missing cutout falls back cleanly to ultra-slim unified pill
+        val offCenter = DynamicIslandDesign.computeLayoutMetrics(
+            screenWidthDp = 392f,
+            cutoutWidthDp = 20f,
+            cutoutHeightDp = 22f,
+            cutoutTopDp = 8f,
+            cutoutCentered = false,
+            userOffsetYDp = 0,
+        )
+        assertFalse(offCenter.splitAroundCutout)
+        assertEquals(DynamicIslandDesign.SLIM_BASE_HEIGHT_DP, offCenter.collapsedHeightDp, 0.01f)
+        assertEquals(0f, offCenter.cutoutGapDp, 0.01f)
+
+        assertTrue(DynamicIslandDesign.isCutoutHorizontallyCentered(510, 570, 1080, 36f))
+        assertFalse(DynamicIslandDesign.isCutoutHorizontallyCentered(40, 100, 1080, 36f))
+        assertEquals("0:09", DynamicIslandDesign.formatCompactClock(9))
+        assertEquals("12:05", DynamicIslandDesign.formatCompactClock(725))
+
+        // Approval / completed primary pills use dark ink for crisp WCAG contrast on warm amber / emerald
+        val approvalPalette = DynamicIslandDesign.paletteFor(IslandPhase.APPROVAL)
+        assertEquals(0xFF090B10.toInt(), approvalPalette.primaryBtnText)
     }
 }

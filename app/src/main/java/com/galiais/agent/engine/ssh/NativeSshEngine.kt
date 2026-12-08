@@ -142,10 +142,27 @@ class NativeSshEngine(
     val activeNativeTunnels: StateFlow<List<SshActiveTunnel>> = nativeTunnelsFlow.asStateFlow()
 
     private val ephemeralPasswords = ConcurrentHashMap<String, String>()
-    private val tunnelMonitor = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "Solbraid-SshTunnelMonitor").apply { isDaemon = true }
-    }.also { exec ->
-        exec.scheduleWithFixedDelay({
+    private val tunnelOpLock = Any()
+    private val tunnelGenSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val tunnelGenerations = ConcurrentHashMap<String, Long>()
+    private val tunnelMonitorLock = Any()
+    private var tunnelMonitorExecutor: java.util.concurrent.ScheduledExecutorService? = null
+    private var tunnelMonitorTask: java.util.concurrent.ScheduledFuture<*>? = null
+
+    private fun syncTunnelMonitorLocked() {
+        if (nativeTunnels.isEmpty()) {
+            tunnelMonitorTask?.cancel(false)
+            tunnelMonitorTask = null
+            tunnelMonitorExecutor?.shutdownNow()
+            tunnelMonitorExecutor = null
+            return
+        }
+        val existing = tunnelMonitorTask
+        if (existing != null && !existing.isCancelled && !existing.isDone) return
+        val exec = tunnelMonitorExecutor?.takeIf { !it.isShutdown } ?: Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "Solbraid-SshTunnelMonitor").apply { isDaemon = true }
+        }.also { tunnelMonitorExecutor = it }
+        tunnelMonitorTask = exec.scheduleWithFixedDelay({
             if (nativeTunnels.isNotEmpty()) runCatching { publishNativeTunnels() }
         }, 15L, 15L, TimeUnit.SECONDS)
     }
@@ -648,9 +665,19 @@ class NativeSshEngine(
     // ── 原生端口转发隧道（-L / -R，无需本地 Linux 运行时） ───────────────────────
 
     suspend fun startNativeTunnel(preset: SshTunnelPreset, host: SshHostConfig, allHosts: List<SshHostConfig>) = withContext(Dispatchers.IO) {
-        stopNativeTunnel(preset.id)
+        val (myGen, oldEntry) = synchronized(tunnelOpLock) {
+            val g = tunnelGenSeq.incrementAndGet()
+            tunnelGenerations[preset.id] = g
+            g to nativeTunnels.remove(preset.id)
+        }
+        oldEntry?.second?.let { old -> runCatching { old.close() } }
         val handle = openSession(host, allHosts, interactive = true, timeoutMs = 15_000)
-        try {
+        // 若连接期间已被 stopNativeTunnel / stopAllNativeTunnels 或新一轮 startNativeTunnel 抢占，则立即关闭过期会话
+        if (synchronized(tunnelOpLock) { tunnelGenerations[preset.id] != myGen }) {
+            handle.close()
+            return@withContext
+        }
+        val installed = try {
             when (preset.mode) {
                 "remote" -> handle.session.setPortForwardingR("127.0.0.1", preset.remotePort, preset.remoteHost.ifBlank { "127.0.0.1" }, preset.localPort)
                 else -> handle.session.setPortForwardingL("127.0.0.1", preset.localPort, preset.remoteHost.ifBlank { "127.0.0.1" }, preset.remotePort)
@@ -666,29 +693,57 @@ class NativeSshEngine(
                 status = "running",
                 startedAt = System.currentTimeMillis(),
             )
-            nativeTunnels[preset.id] = active to handle
-            publishNativeTunnels()
+            val prev = synchronized(tunnelOpLock) {
+                if (tunnelGenerations[preset.id] != myGen) {
+                    null
+                } else {
+                    nativeTunnels.put(preset.id, active to handle) ?: (active to handle)
+                }
+            }
+            if (prev == null) {
+                handle.close()
+                false
+            } else {
+                if (prev.second !== handle) runCatching { prev.second.close() }
+                true
+            }
         } catch (e: Exception) {
             handle.close()
             throw e
         }
+        if (installed) publishNativeTunnels()
     }
 
     fun stopNativeTunnel(id: String) {
-        nativeTunnels.remove(id)?.second?.close()
+        val removed = synchronized(tunnelOpLock) {
+            tunnelGenerations[id] = tunnelGenSeq.incrementAndGet()
+            nativeTunnels.remove(id)
+        }
+        removed?.second?.close()
         publishNativeTunnels()
     }
 
     fun stopAllNativeTunnels() {
-        nativeTunnels.values.forEach { it.second.close() }
-        nativeTunnels.clear()
+        val drained = synchronized(tunnelOpLock) {
+            for (k in tunnelGenerations.keys) {
+                tunnelGenerations[k] = tunnelGenSeq.incrementAndGet()
+            }
+            val list = nativeTunnels.values.toList()
+            nativeTunnels.clear()
+            list
+        }
+        drained.forEach { runCatching { it.second.close() } }
         publishNativeTunnels()
     }
 
     private fun publishNativeTunnels() {
-        val dead = nativeTunnels.entries.filter { !it.value.second.session.isConnected }.map { it.key }
-        dead.forEach { nativeTunnels.remove(it)?.second?.close() }
+        val deadPairs = synchronized(tunnelOpLock) {
+            val dead = nativeTunnels.entries.filter { !it.value.second.session.isConnected }.map { it.key to it.value }
+            dead.filter { (k, v) -> nativeTunnels.remove(k, v) }.map { it.second }
+        }
+        deadPairs.forEach { runCatching { it.second.close() } }
         nativeTunnelsFlow.value = nativeTunnels.values.map { it.first }
+        synchronized(tunnelMonitorLock) { syncTunnelMonitorLocked() }
     }
 
     companion object {

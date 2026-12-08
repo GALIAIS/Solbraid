@@ -2,13 +2,8 @@ package com.galiais.agent.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -314,7 +309,7 @@ enum class StatusVisual {
     PENDING,
 }
 
-/** Duotone 轨道微弧旋转 / 真实进度环：progress 非空时按真实比例绘制，为空时 60/120fps 平滑旋转。 */
+/** Duotone 轨道微弧旋转 / 真实进度环：progress 非空时按真实比例绘制，为空时采用全局 60 FPS VSync 锁相硬件图层旋转（0 Canvas 重绘，失焦/退后台自动 0Hz）。 */
 @Composable
 fun StatusProgressArc(
     color: Color,
@@ -323,6 +318,7 @@ fun StatusProgressArc(
     strokeWidth: Dp = 1.9.dp,
     modifier: Modifier = Modifier,
 ) {
+    val trackColor = remember(color) { color.copy(alpha = 0.24f) }
     if (progress != null) {
         val animatedProgress by animateFloatAsState(
             targetValue = progress.coerceIn(0.06f, 1f),
@@ -334,24 +330,35 @@ fun StatusProgressArc(
             val pad = stroke.width / 2f
             val arcSize = androidx.compose.ui.geometry.Size(this.size.width - stroke.width, this.size.height - stroke.width)
             val topLeft = Offset(pad, pad)
-            drawArc(color = color.copy(alpha = 0.24f), startAngle = 0f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
+            drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
             drawArc(color = color, startAngle = -90f, sweepAngle = animatedProgress * 360f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
         }
     } else {
-        val transition = rememberInfiniteTransition(label = "statusSpin")
-        val angle by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(950, easing = LinearEasing), RepeatMode.Restart),
-            label = "statusSpinAngle",
-        )
-        Canvas(modifier = modifier.size(size)) {
+        val animateNow = rememberAmbientAnimationActive(active = true)
+        val clockMs = if (animateNow) {
+            rememberAmbientElapsedMsState(smoothMotion = true, active = true)
+        } else {
+            null
+        }
+        Canvas(
+            modifier = modifier
+                .size(size)
+                .then(
+                    if (clockMs != null) {
+                        Modifier.graphicsLayer {
+                            rotationZ = AmbientAnimationClock.phaseOf(clockMs.value, 950) * 360f
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
             val stroke = Stroke(width = strokeWidth.toPx(), cap = StrokeCap.Round)
             val pad = stroke.width / 2f
             val arcSize = androidx.compose.ui.geometry.Size(this.size.width - stroke.width, this.size.height - stroke.width)
             val topLeft = Offset(pad, pad)
-            drawArc(color = color.copy(alpha = 0.24f), startAngle = 0f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
-            drawArc(color = color, startAngle = angle - 90f, sweepAngle = 115f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
+            drawArc(color = trackColor, startAngle = 0f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
+            drawArc(color = color, startAngle = -90f, sweepAngle = 115f, useCenter = false, topLeft = topLeft, size = arcSize, style = stroke)
         }
     }
 }
@@ -1664,7 +1671,6 @@ fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, runnin
         onClick = onClick,
         interactionSource = interaction,
         modifier = modifier
-            .analyticalGlassShadow(cornerRadius = 20.dp, blurRadius = 12.dp, offsetY = 3.dp)
             .size(40.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .testTag("scroll-to-latest")
@@ -1676,7 +1682,7 @@ fun ScrollToBottomFab(onClick: () -> Unit, modifier: Modifier = Modifier, runnin
         color = if (D.material) MaterialTheme.colorScheme.secondaryContainer else G.surfaceElevated,
         contentColor = if (D.material) MaterialTheme.colorScheme.onSecondaryContainer else G.ink,
         border = BorderStroke(0.85.dp, G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.56f)),
-        shadowElevation = if (G.dark) 0.dp else 2.dp,
+        shadowElevation = 0.dp,
         tonalElevation = 0.dp,
     ) {
         Box(contentAlignment = Alignment.Center) {

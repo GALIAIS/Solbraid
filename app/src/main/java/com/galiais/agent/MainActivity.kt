@@ -8,20 +8,27 @@ import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisApp
 import com.galiais.agent.ui.GaliaisTheme
+import com.galiais.agent.ui.SmartRefreshRateController
+import com.galiais.agent.ui.configureAdaptiveRefreshRateWindow
+import com.galiais.agent.ui.smartAdaptiveFrameRate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -56,6 +63,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        configureAdaptiveRefreshRateWindow(window)
+        SmartRefreshRateController.setWindowFocused(hasWindowFocus())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -83,7 +92,9 @@ class MainActivity : ComponentActivity() {
                     window.setBackgroundDrawable(ColorDrawable(canvasArgb))
                     window.decorView.setBackgroundColor(canvasArgb)
                 }
-                GaliaisApp(app)
+                Box(Modifier.fillMaxSize().smartAdaptiveFrameRate()) {
+                    GaliaisApp(app)
+                }
                 LaunchedEffect(Unit) {
                     withFrameNanos { }
                     writeSelfUpdateHealthHeartbeat()
@@ -96,6 +107,24 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // 锁屏解锁或从后台切回前台时，立即唤醒因后台 EPERM 网络受限而等待重连的会话
         (application as GaliaisApplication).conversations.hub.notifyNetworkRecovered()
+        SmartRefreshRateController.boostInteractive()
+    }
+
+    override fun onPause() {
+        SmartRefreshRateController.onActivityPaused()
+        super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        SmartRefreshRateController.setWindowFocused(hasFocus)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev != null) {
+            SmartRefreshRateController.onDispatchTouchEvent(ev.actionMasked)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onNewIntent(intent: Intent) {

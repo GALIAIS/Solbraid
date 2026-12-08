@@ -74,6 +74,8 @@ import {reviewToolAction} from "./ai-reviewer.mjs";
 import {stripLocalOnlyToolsForRemote} from "./security-policy.mjs";
 import {
   AccountPoolStore,
+  inspectLiveAgentCredential,
+  isQuotaSnapshotValidForAccount,
   fetchAntigravityLiveQuota,
   fetchAntigravityLiveQuotaAsync,
   normalizeRateLimitWindow,
@@ -938,6 +940,10 @@ async function startAuth(manifest, mode = "oauth") {
     if (authProcs.get(id)?.child !== child) { void cleanupShim(); return; }
     authProcs.delete(id);
     void cleanupShim();
+    if (code === 0) {
+      if (id === "antigravity") invalidateAgyQuotaCache({clearLsEndpoints: true});
+      notify("accounts/changed", {agentId: id, activeKey: null, t: Date.now()});
+    }
     notify("agents/authEvent", {agentId: id, line: code === 0 ? "登录授权已完成" : `登录进程已结束（退出码 ${code}）`, url: null, done: true, ok: code === 0});
   });
   return {started: true};
@@ -956,10 +962,14 @@ function stopAuth(agentId) {
   if (entry) {
     authProcs.delete(agentId);
     const child = entry.child;
-    try {
-      if (process.platform !== "win32" && child?.pid) process.kill(-child.pid, "SIGTERM");
-      else child?.kill("SIGTERM");
-    } catch {}
+    const send = sig => {
+      try {
+        if (process.platform !== "win32" && child?.pid) process.kill(-child.pid, sig);
+        else if (child && child.exitCode === null && child.signalCode === null) child.kill(sig);
+      } catch {}
+    };
+    send("SIGTERM");
+    setTimeout(() => send("SIGKILL"), 2500).unref?.();
     if (entry.shimDir) fs.rm(entry.shimDir, {recursive: true, force: true}).catch(() => {});
   }
 }
@@ -1092,6 +1102,8 @@ async function logoutAuth(agentId) {
       delete cur.selectedAuthType;
       await fs.writeFile(settingsPath, JSON.stringify(cur, null, 2) + "\n", {mode: 0o600}).catch(() => {});
     }
+    invalidateAgyQuotaCache({clearLsEndpoints: true});
+    notify("accounts/changed", {agentId: "antigravity", activeKey: null, t: Date.now()});
     return {ok: true};
   }
   return {ok: true};
@@ -1709,11 +1721,132 @@ registerBuiltinHostPlugins(pluginKernel, {
 
 const DELEGATE_MCP_SCRIPT = "/opt/galiais-codex/android/delegate-mcp.mjs";
 const hubDelegateTokenMap = new Map(); // token -> {agentId, sessionId, cwd}
-const delegationJobs = new Map(); // jobId -> {jobId, token, parentKey, targetAgent, description, model, effort, resumeSessionId, status, startedAt, finishedAt, ok, text, waiters: Set}
+const delegationJobs = new Map(); // jobId -> {jobId, token, parentKey, sourceAgent, sourceSessionId, targetAgent, description, model, effort, resumeSessionId, status, startedAt, finishedAt, ok, text, ownerPid, externalOwner, waiters: Set}
 const MAX_STORED_DELEGATION_JOBS = 64;
+const MAX_STORED_DELEGATION_TEXT_CHARS = 256_000;
+const DELEGATION_JOBS_FILE = path.join(HOME, ".galiais", "run", "delegation-jobs.json");
+let delegationJobsLoaded = false;
+let delegationPersistTail = Promise.resolve();
 let hubDelegateSockPath = null;
 let hubDelegateServer = null;
 let hubDelegateOpening = null;
+
+function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function parseDelegationParentKey(parentKey, fallbackAgent = "", fallbackSessionId = "") {
+  const raw = String(parentKey || "").trim();
+  const idx = raw.indexOf(":");
+  const parsedAgent = idx > 0 ? raw.slice(0, idx) : "";
+  const parsedSession = idx > 0 ? raw.slice(idx + 1) : "";
+  return {
+    sourceAgent: String(fallbackAgent || parsedAgent || "").trim() || null,
+    sourceSessionId: String(fallbackSessionId || parsedSession || "").trim() || null,
+  };
+}
+
+function schedulePersistDelegationJobs() {
+  delegationPersistTail = delegationPersistTail.then(async () => {
+    try {
+      const dir = path.dirname(DELEGATION_JOBS_FILE);
+      await fs.mkdir(dir, {recursive: true, mode: 0o700});
+      const snapshot = {
+        version: 1,
+        updatedAt: Date.now(),
+        jobs: [...delegationJobs.values()]
+          .sort((a, b) => b.startedAt - a.startedAt)
+          .slice(0, MAX_STORED_DELEGATION_JOBS)
+          .map(j => ({
+            jobId: j.jobId,
+            token: j.token || "",
+            parentKey: j.parentKey || "",
+            sourceAgent: j.sourceAgent || "",
+            sourceSessionId: j.sourceSessionId || "",
+            targetAgent: j.targetAgent || "",
+            description: j.description || "",
+            model: j.model || "",
+            effort: j.effort || "",
+            resumeSessionId: j.resumeSessionId || "",
+            status: j.status,
+            startedAt: j.startedAt,
+            finishedAt: j.finishedAt,
+            ok: j.ok === true,
+            text: typeof j.text === "string" ? j.text.slice(0, MAX_STORED_DELEGATION_TEXT_CHARS) : "",
+            ownerPid: j.ownerPid || process.pid,
+            externalOwner: j.externalOwner === true,
+          })),
+      };
+      const tmp = `${DELEGATION_JOBS_FILE}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      await fs.writeFile(tmp, JSON.stringify(snapshot), {encoding: "utf8", mode: 0o600});
+      await fs.rename(tmp, DELEGATION_JOBS_FILE);
+    } catch {}
+  });
+}
+
+async function loadPersistedDelegationJobs() {
+  if (delegationJobsLoaded) return;
+  delegationJobsLoaded = true;
+  try {
+    const raw = await fs.readFile(DELEGATION_JOBS_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    const list = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+    const now = Date.now();
+    let dirty = false;
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const jobId = String(item.jobId || "").trim();
+      if (!jobId || delegationJobs.has(jobId)) continue;
+      let status = item.status === "completed" || item.status === "failed" || item.status === "running"
+        ? item.status
+        : "failed";
+      let ok = item.ok === true;
+      let text = typeof item.text === "string" ? item.text.slice(0, MAX_STORED_DELEGATION_TEXT_CHARS) : "";
+      let finishedAt = Number.isFinite(Number(item.finishedAt)) ? Number(item.finishedAt) : null;
+      const ownerPid = Number.isInteger(Number(item.ownerPid)) ? Number(item.ownerPid) : null;
+      if (status === "running") {
+        const externalAlive = ownerPid && ownerPid !== process.pid && item.externalOwner === true && isPidAlive(ownerPid);
+        if (!externalAlive) {
+          status = "failed";
+          ok = false;
+          finishedAt = finishedAt || now;
+          if (!text) text = "原 Agent Hub 进程已重启，委派任务未完成";
+          dirty = true;
+        }
+      }
+      const {sourceAgent, sourceSessionId} = parseDelegationParentKey(item.parentKey, item.sourceAgent, item.sourceSessionId);
+      delegationJobs.set(jobId, {
+        jobId,
+        token: String(item.token || ""),
+        parentKey: String(item.parentKey || (sourceAgent && sourceSessionId ? `${sourceAgent}:${sourceSessionId}` : "")),
+        sourceAgent: sourceAgent || "",
+        sourceSessionId: sourceSessionId || "",
+        targetAgent: String(item.targetAgent || ""),
+        description: String(item.description || ""),
+        model: String(item.model || ""),
+        effort: String(item.effort || ""),
+        resumeSessionId: String(item.resumeSessionId || ""),
+        status,
+        startedAt: Number.isFinite(Number(item.startedAt)) ? Number(item.startedAt) : now,
+        finishedAt,
+        ok,
+        text,
+        ownerPid,
+        externalOwner: item.externalOwner === true,
+        waiters: new Set(),
+      });
+    }
+    pruneDelegationJobs();
+    if (dirty) schedulePersistDelegationJobs();
+  } catch {}
+}
 
 function pruneDelegationJobs() {
   if (delegationJobs.size <= MAX_STORED_DELEGATION_JOBS) return;
@@ -1726,12 +1859,15 @@ function pruneDelegationJobs() {
   }
 }
 
-function summarizeDelegationJob(job, {includeText = true} = {}) {
+function summarizeDelegationJob(job, {includeText = true, callerToken = ""} = {}) {
   const now = Date.now();
   const elapsedMs = Math.max(0, (job.finishedAt || now) - job.startedAt);
+  const {sourceAgent, sourceSessionId} = parseDelegationParentKey(job.parentKey, job.sourceAgent, job.sourceSessionId);
   return {
     jobId: job.jobId,
     status: job.status,
+    sourceAgent,
+    sourceSessionId,
     targetAgent: job.targetAgent || "inherit",
     description: job.description || null,
     model: job.model || null,
@@ -1739,9 +1875,76 @@ function summarizeDelegationJob(job, {includeText = true} = {}) {
     startedAt: job.startedAt,
     finishedAt: job.finishedAt,
     elapsedMs,
+    ...(callerToken ? {sameSession: Boolean(job.token && job.token === callerToken)} : {}),
     ...(job.status !== "running" ? {ok: job.ok === true} : {}),
     ...(includeText && job.status !== "running" ? {text: job.text || ""} : {}),
   };
+}
+
+function recordExternalDelegationJob(params = {}) {
+  const jobId = String(params.jobId || params.job_id || "").trim();
+  if (!jobId || !/^[a-zA-Z0-9._:-]{1,128}$/.test(jobId)) {
+    throw new Error("Invalid delegation jobId");
+  }
+  const existing = delegationJobs.get(jobId);
+  const now = Date.now();
+  const rawStatus = String(params.status || existing?.status || "running").trim().toLowerCase();
+  const status = rawStatus === "completed" || rawStatus === "failed" || rawStatus === "running" ? rawStatus : "running";
+  const sourceAgent = String(params.sourceAgent || existing?.sourceAgent || "").trim().toLowerCase().slice(0, 48);
+  const sourceSessionId = String(params.sourceSessionId || existing?.sourceSessionId || "").trim().slice(0, 128);
+  const parentKey = String(params.parentKey || existing?.parentKey || (sourceAgent && sourceSessionId ? `${sourceAgent}:${sourceSessionId}` : sourceAgent)).trim();
+  const startedAt = Number.isFinite(Number(params.startedAt)) ? Number(params.startedAt) : (existing?.startedAt || now);
+  const finishedAt = status === "running"
+    ? null
+    : (Number.isFinite(Number(params.finishedAt)) ? Number(params.finishedAt) : (existing?.finishedAt || now));
+  const text = params.text !== undefined
+    ? String(params.text ?? "").slice(0, MAX_STORED_DELEGATION_TEXT_CHARS)
+    : (existing?.text || "");
+  const ok = status === "running" ? false : (params.ok !== undefined ? params.ok === true : status === "completed");
+  const ownerPid = Number.isInteger(Number(params.ownerPid)) ? Number(params.ownerPid) : (existing?.ownerPid || null);
+  const job = existing || {
+    jobId,
+    token: "",
+    parentKey,
+    sourceAgent,
+    sourceSessionId,
+    targetAgent: "",
+    description: "",
+    model: "",
+    effort: "",
+    resumeSessionId: "",
+    status: "running",
+    startedAt,
+    finishedAt: null,
+    ok: false,
+    text: "",
+    ownerPid,
+    externalOwner: true,
+    waiters: new Set(),
+  };
+  job.parentKey = parentKey;
+  job.sourceAgent = sourceAgent;
+  job.sourceSessionId = sourceSessionId;
+  if (params.targetAgent !== undefined) job.targetAgent = String(params.targetAgent || "").trim().toLowerCase().slice(0, 48);
+  if (params.description !== undefined) job.description = String(params.description || "").trim().slice(0, 120);
+  if (params.model !== undefined) job.model = String(params.model || "").trim().slice(0, 120);
+  if (params.effort !== undefined) job.effort = String(params.effort || "").trim().toLowerCase().slice(0, 16);
+  if (params.resumeSessionId !== undefined) job.resumeSessionId = String(params.resumeSessionId || "").trim().slice(0, 128);
+  job.startedAt = startedAt;
+  job.status = status;
+  job.finishedAt = finishedAt;
+  job.ok = ok;
+  job.text = text;
+  if (ownerPid) job.ownerPid = ownerPid;
+  job.externalOwner = true;
+  delegationJobs.set(jobId, job);
+  if (status !== "running" && job.waiters.size > 0) {
+    for (const resolveWaiter of job.waiters) resolveWaiter();
+    job.waiters.clear();
+  }
+  pruneDelegationJobs();
+  schedulePersistDelegationJobs();
+  return job;
 }
 
 function validateAndResolveDelegateRequest(req, {allowUntokenized = false} = {}) {
@@ -1803,6 +2006,8 @@ function startDelegationJob(req, options = {}) {
     jobId,
     token,
     parentKey,
+    sourceAgent: ctx.agentId || "",
+    sourceSessionId: ctx.sessionId || "",
     targetAgent: delegateParams.targetAgent || "",
     description: delegateParams.description || "",
     model: delegateParams.model || "",
@@ -1813,10 +2018,13 @@ function startDelegationJob(req, options = {}) {
     finishedAt: null,
     ok: false,
     text: "",
+    ownerPid: process.pid,
+    externalOwner: false,
     waiters: new Set(),
   };
   delegationJobs.set(jobId, job);
   pruneDelegationJobs();
+  schedulePersistDelegationJobs();
 
   const activeDrv = drivers.get(parentKey);
   if (activeDrv && typeof activeDrv.activeClientRequests === "number") activeDrv.activeClientRequests++;
@@ -1825,12 +2033,12 @@ function startDelegationJob(req, options = {}) {
     .then(
       res => {
         job.ok = res?.ok === true;
-        job.text = String(res?.text ?? "");
+        job.text = String(res?.text ?? "").slice(0, MAX_STORED_DELEGATION_TEXT_CHARS);
         job.status = job.ok ? "completed" : "failed";
       },
       err => {
         job.ok = false;
-        job.text = err?.message || String(err);
+        job.text = String(err?.message || err).slice(0, MAX_STORED_DELEGATION_TEXT_CHARS);
         job.status = "failed";
       },
     )
@@ -1843,6 +2051,7 @@ function startDelegationJob(req, options = {}) {
       for (const resolveWaiter of job.waiters) resolveWaiter();
       job.waiters.clear();
       pruneDelegationJobs();
+      schedulePersistDelegationJobs();
     });
   return job;
 }
@@ -1850,30 +2059,34 @@ function startDelegationJob(req, options = {}) {
 function waitForDelegationJob(jobId, timeoutMs = 0, callerToken = "") {
   const job = delegationJobs.get(String(jobId || "").trim());
   if (!job) throw new Error(`未找到委派任务：${jobId}`);
-  if (callerToken && job.token && job.token !== callerToken) throw new Error("无权访问其他会话的委派任务");
-  if (job.status !== "running") return Promise.resolve(summarizeDelegationJob(job, {includeText: true}));
+  if (job.status !== "running") return Promise.resolve(summarizeDelegationJob(job, {includeText: true, callerToken}));
   return new Promise(resolve => {
     let timer = null;
     const onDone = () => {
       if (timer) clearTimeout(timer);
       job.waiters.delete(onDone);
-      resolve(summarizeDelegationJob(job, {includeText: true}));
+      resolve(summarizeDelegationJob(job, {includeText: true, callerToken}));
     };
     job.waiters.add(onDone);
     if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
       timer = setTimeout(() => {
         job.waiters.delete(onDone);
-        resolve({...summarizeDelegationJob(job, {includeText: false}), timedOut: true});
+        resolve({...summarizeDelegationJob(job, {includeText: false, callerToken}), timedOut: true});
       }, timeoutMs);
     }
   });
 }
 
 async function handleUnifiedDelegateAction(action, params = {}) {
+  await loadPersistedDelegationJobs();
   const callerToken = String(params.delegateToken || params.token || "").trim();
+  if (action === "delegateRecord") {
+    const job = recordExternalDelegationJob(params);
+    return summarizeDelegationJob(job, {includeText: false, callerToken});
+  }
   if (action === "delegateStart") {
     const job = startDelegationJob(params, {allowUntokenized: true});
-    return summarizeDelegationJob(job, {includeText: false});
+    return summarizeDelegationJob(job, {includeText: false, callerToken});
   }
   if (action === "delegateRun") {
     const job = startDelegationJob(params, {allowUntokenized: true});
@@ -1891,24 +2104,35 @@ async function handleUnifiedDelegateAction(action, params = {}) {
     const jobId = String(params.jobId || params.job_id || "").trim();
     const job = delegationJobs.get(jobId);
     if (!job) throw new Error(`未找到委派任务：${jobId}`);
-    if (callerToken && job.token && job.token !== callerToken) throw new Error("无权访问其他会话的委派任务");
-    return summarizeDelegationJob(job, {includeText: true});
+    return summarizeDelegationJob(job, {includeText: true, callerToken});
   }
   if (action === "delegateList") {
+    const onlyCurrentSession = params.onlyCurrentSession === true || params.mine === true;
+    const filterAgent = String(params.agent || params.sourceAgent || "").trim().toLowerCase();
+    const filterStatus = String(params.status || "").trim().toLowerCase();
     const jobs = [...delegationJobs.values()]
-      .filter(j => !callerToken || !j.token || j.token === callerToken)
+      .filter(j => {
+        if (onlyCurrentSession && callerToken && j.token && j.token !== callerToken) return false;
+        if (filterAgent) {
+          const {sourceAgent} = parseDelegationParentKey(j.parentKey, j.sourceAgent, j.sourceSessionId);
+          const src = String(sourceAgent || "").toLowerCase();
+          const tgt = String(j.targetAgent || "").toLowerCase();
+          if (src !== filterAgent && tgt !== filterAgent) return false;
+        }
+        if (filterStatus && String(j.status || "").toLowerCase() !== filterStatus) return false;
+        return true;
+      })
       .sort((a, b) => b.startedAt - a.startedAt)
-      .slice(0, 32)
-      .map(j => summarizeDelegationJob(j, {includeText: false}));
+      .slice(0, MAX_STORED_DELEGATION_JOBS)
+      .map(j => summarizeDelegationJob(j, {includeText: false, callerToken}));
     return {jobs, runningCount: jobs.filter(j => j.status === "running").length};
   }
   if (action === "delegateCancel") {
     const jobId = String(params.jobId || params.job_id || "").trim();
     const job = delegationJobs.get(jobId);
     if (!job) throw new Error(`未找到委派任务：${jobId}`);
-    if (callerToken && job.token && job.token !== callerToken) throw new Error("无权操作其他会话的委派任务");
     return {
-      ...summarizeDelegationJob(job, {includeText: false}),
+      ...summarizeDelegationJob(job, {includeText: false, callerToken}),
       note: job.status === "running" ? "请在宿主子代理面板或停止父回合以中止运行中的子代理" : "任务已结束",
     };
   }
@@ -1946,7 +2170,7 @@ async function startHubDelegateServer() {
       const op = typeof req.op === "string" ? req.op : "run";
       if (op === "start" || op === "wait" || op === "status" || op === "list") {
         const tok = String(req.token || "").trim();
-        if (!tok || !hubDelegateTokenMap.has(tok)) {
+        if (op === "start" && (!tok || !hubDelegateTokenMap.has(tok))) {
           reply({ok: false, text: "Invalid delegation request"});
           return;
         }
@@ -3691,9 +3915,9 @@ function startAgyLogMonitor(logFile, onInternalRetry, onActivity = null) {
   let fallbackIntervalMs = 0;
   const syncFallbackTimer = () => {
     if (stopped) return;
-    // inotify (fs.watch) 正常挂载时毫秒级感知，兜底轮询降至 2.5s（减少 10 倍 stat/read 唤醒）；
+    // inotify (fs.watch) 正常挂载时毫秒级感知，兜底轮询降至 15s（大幅减少空闲 stat/read 唤醒）；
     // 仅在日志文件尚未创建或 fs.watch 不可用时短时回退至 500ms。
-    const desired = watcher ? 2500 : 500;
+    const desired = watcher ? 15000 : 500;
     if (fallbackTimer && fallbackIntervalMs === desired) return;
     if (fallbackTimer) clearInterval(fallbackTimer);
     fallbackIntervalMs = desired;
@@ -3808,6 +4032,7 @@ async function handleRequest(method, params = {}) {
 async function dispatchRequest(method, params = {}) {
   if (method === "initialize") {
     await initialUserEnvReady;
+    await loadPersistedDelegationJobs();
     if (!pluginKernel.generationId) {
       await pluginKernel.boot();
     }
@@ -5845,10 +6070,20 @@ async function dispatchRequest(method, params = {}) {
     }
 
     case "agy/usage": {
-      const cliQuota = await fetchCachedAgyLiveQuota({force: params?.force === true});
+      const agyPool = accountPoolStore.reconcileAgent("antigravity");
+      const agyActive = agyPool.accounts.find(a => a.key === agyPool.activeKey) || null;
+      const agyKey = agyActive?.key || "";
+      const agyHash = agyPool.live?.credHash || "";
+      const agyEmail = agyActive?.email || agyPool.live?.email || "";
+      const cliQuota = await fetchCachedAgyLiveQuota({
+        force: params?.force === true,
+        accountKey: agyKey,
+        credHash: agyHash,
+        email: agyEmail,
+      });
       const quota = (cliQuota && Array.isArray(cliQuota.windows) && cliQuota.windows.length > 0)
         ? cliQuota
-        : (await agyHiddenRouter.fetchLiveQuotaFromLs().catch(() => null)) || cliQuota;
+        : (await agyHiddenRouter.fetchLiveQuotaFromLs({expectedEmail: agyEmail}).catch(() => null)) || cliQuota;
       return {quota: quota || null};
     }
     case "agy/catalog":
@@ -5914,12 +6149,29 @@ async function dispatchRequest(method, params = {}) {
       }
       return {pools: accountPoolStore.listAll()};
     }
-    case "accounts/prepareAdd":
-      return {pool: accountPoolStore.prepareAdd(params.agentId, params)};
-    case "accounts/completeAdd":
-      return accountPoolStore.completeAdd(params.agentId, params);
-    case "accounts/rollbackAdd":
-      return accountPoolStore.rollbackAdd(params.agentId);
+    case "accounts/prepareAdd": {
+      const targetAgent = String(params.agentId || "").trim().toLowerCase();
+      const pool = accountPoolStore.prepareAdd(targetAgent, params);
+      if (targetAgent === "antigravity") invalidateAgyQuotaCache({clearLsEndpoints: true});
+      notify("accounts/changed", {agentId: targetAgent, activeKey: pool.activeKey || null, t: Date.now()});
+      return {pool};
+    }
+    case "accounts/completeAdd": {
+      const targetAgent = String(params.agentId || "").trim().toLowerCase();
+      const res = accountPoolStore.completeAdd(targetAgent, params);
+      if (res?.ok) {
+        if (targetAgent === "antigravity") invalidateAgyQuotaCache({clearLsEndpoints: true});
+        notify("accounts/changed", {agentId: targetAgent, activeKey: res.key || res.pool?.activeKey || null, t: Date.now()});
+      }
+      return res;
+    }
+    case "accounts/rollbackAdd": {
+      const targetAgent = String(params.agentId || "").trim().toLowerCase();
+      const res = accountPoolStore.rollbackAdd(targetAgent);
+      if (targetAgent === "antigravity") invalidateAgyQuotaCache({clearLsEndpoints: true});
+      notify("accounts/changed", {agentId: targetAgent, activeKey: res.pool?.activeKey || null, t: Date.now()});
+      return res;
+    }
     case "accounts/switch": {
       const targetAgent = String(params.agentId || "").trim().toLowerCase();
       if ([...activeTurns.keys()].some(k => k.startsWith(`${targetAgent}:`))) {
@@ -5927,12 +6179,21 @@ async function dispatchRequest(method, params = {}) {
       }
       const res = accountPoolStore.switchAccount(targetAgent, params.key);
       stopDriver(targetAgent);
+      if (targetAgent === "antigravity") {
+        invalidateAgyQuotaCache({clearLsEndpoints: true});
+      }
+      notify("accounts/changed", {agentId: targetAgent, activeKey: res.activeKey || null, t: Date.now()});
       return res;
     }
     case "accounts/update":
       return {pool: accountPoolStore.updateAccount(params.agentId, params.key, params)};
-    case "accounts/remove":
-      return {pool: accountPoolStore.removeAccount(params.agentId, params.key)};
+    case "accounts/remove": {
+      const targetAgent = String(params.agentId || "").trim().toLowerCase();
+      const pool = accountPoolStore.removeAccount(targetAgent, params.key);
+      if (targetAgent === "antigravity") invalidateAgyQuotaCache({clearLsEndpoints: true});
+      notify("accounts/changed", {agentId: targetAgent, activeKey: pool.activeKey || null, t: Date.now()});
+      return {pool};
+    }
     case "accounts/quotaRefresh": {
       const targets = params?.agentId ? [String(params.agentId).toLowerCase()] : ["antigravity", "claude", "codex"];
       const fastMode = params?.fast === true;
@@ -5943,18 +6204,47 @@ async function dispatchRequest(method, params = {}) {
       for (const ag of targets) {
         const pool = accountPoolStore.reconcileAgent(ag);
         const activeAcc = pool.accounts.find(a => a.key === pool.activeKey) || null;
-        let liveQuota = activeAcc?.quota || null;
+        const startActiveKey = activeAcc?.key || "";
+        const startCredHash = pool.live?.credHash || "";
+        const startEmail = activeAcc?.email || pool.live?.email || "";
+        const cachedValid = isQuotaSnapshotValidForAccount(activeAcc?.quota, {
+          accountKey: startActiveKey,
+          credHash: startCredHash,
+          email: startEmail,
+          requireCredMatch: ag === "antigravity",
+        });
+        let liveQuota = cachedValid ? activeAcc.quota : null;
         if (ag === "antigravity") {
-          if (fastMode) {
-            if (agyQuotaCache.quota && Array.isArray(agyQuotaCache.quota.windows) && agyQuotaCache.quota.windows.length > 0) {
+          if (!startCredHash) {
+            invalidateAgyQuotaCache({clearLsEndpoints: false});
+            liveQuota = null;
+          } else if (fastMode) {
+            const cacheMatchesActive = Boolean(
+              agyQuotaCache.quota &&
+              Array.isArray(agyQuotaCache.quota.windows) &&
+              agyQuotaCache.quota.windows.length > 0 &&
+              agyQuotaCache.accountKey === startActiveKey &&
+              agyQuotaCache.credHash === startCredHash,
+            );
+            if (cacheMatchesActive) {
               liveQuota = agyQuotaCache.quota;
             }
           } else {
-            const fresh = await fetchCachedAgyLiveQuota({force: forceLive});
+            const fresh = await fetchCachedAgyLiveQuota({
+              force: forceLive,
+              accountKey: startActiveKey,
+              credHash: startCredHash,
+              email: startEmail,
+            });
             if (fresh && Array.isArray(fresh.windows) && fresh.windows.length > 0) {
               liveQuota = fresh;
             } else {
-              liveQuota = (await agyHiddenRouter.fetchLiveQuotaFromLs().catch(() => null)) || fresh || liveQuota;
+              const lsQuota = await agyHiddenRouter.fetchLiveQuotaFromLs({expectedEmail: startEmail}).catch(() => null);
+              if (lsQuota && isQuotaSnapshotValidForAccount(lsQuota, {accountKey: startActiveKey, credHash: startCredHash, email: startEmail})) {
+                liveQuota = lsQuota;
+              } else if (fresh) {
+                liveQuota = fresh;
+              }
             }
           }
         }
@@ -5972,12 +6262,21 @@ async function dispatchRequest(method, params = {}) {
         }
         const mergedQuota = {
           ...(liveQuota || {source: "ledger-window", updatedAt: new Date().toISOString()}),
+          accountKey: startActiveKey || null,
+          email: startEmail || null,
+          credHash: startCredHash || null,
           fiveHourTokens,
           fiveHourRequests: fiveHourReqs,
           weeklyTokens,
           weeklyRequests: weeklyReqs,
         };
-        if (!fastMode) accountPoolStore.saveQuotaSnapshot(ag, mergedQuota);
+        if (!fastMode && startActiveKey && startCredHash) {
+          // 落盘前再次核对当前活跃凭据未被并发切换，彻底防止账号 A 的在途结果覆盖账号 B 槽位
+          const afterLive = inspectLiveAgentCredential(ag, HOME);
+          if (afterLive.exists && afterLive.credHash === startCredHash) {
+            accountPoolStore.saveQuotaSnapshot(ag, mergedQuota, startActiveKey, {expectedCredHash: startCredHash});
+          }
+        }
         quotas[ag] = mergedQuota;
       }
       return {quotas, pools: accountPoolStore.listAll(), fast: fastMode};
@@ -6534,28 +6833,98 @@ async function dispatchRequest(method, params = {}) {
   }
 }
 
-// Antigravity 实时配额缓存（60s TTL + 并发复用，避免频繁进出用量中心反复冷启 270MB agy）
-const agyQuotaCache = {fetchedAt: 0, quota: null, inFlight: null};
-async function fetchCachedAgyLiveQuota({force = false} = {}) {
+// Antigravity 实时配额缓存（按 accountKey + credHash + 代次严格隔离，切换账号/登出立即失效，绝不跨账号串额度）
+const agyQuotaCache = {
+  generation: 0,
+  fetchedAt: 0,
+  accountKey: "",
+  credHash: "",
+  quota: null,
+  inFlight: null,
+  inFlightGen: 0,
+  inFlightKey: "",
+  inFlightCredHash: "",
+};
+function invalidateAgyQuotaCache({clearLsEndpoints = false} = {}) {
+  agyQuotaCache.generation += 1;
+  agyQuotaCache.fetchedAt = 0;
+  agyQuotaCache.accountKey = "";
+  agyQuotaCache.credHash = "";
+  agyQuotaCache.quota = null;
+  agyQuotaCache.inFlight = null;
+  agyQuotaCache.inFlightGen = 0;
+  agyQuotaCache.inFlightKey = "";
+  agyQuotaCache.inFlightCredHash = "";
+  if (clearLsEndpoints) {
+    try { agyHiddenRouter.clearSavedLsEndpoints(); } catch {}
+  }
+}
+async function fetchCachedAgyLiveQuota({force = false, accountKey = "", credHash = "", email = ""} = {}) {
+  let curKey = String(accountKey || "").trim();
+  let curCredHash = String(credHash || "").trim();
+  let curEmail = String(email || "").trim().toLowerCase();
+  if (!curCredHash || !curKey) {
+    const pool = accountPoolStore.reconcileAgent("antigravity");
+    const active = pool.accounts.find(a => a.key === pool.activeKey) || null;
+    curKey = curKey || active?.key || "";
+    curCredHash = curCredHash || pool.live?.credHash || "";
+    curEmail = curEmail || active?.email || pool.live?.email || "";
+  }
+  if (!curCredHash) {
+    invalidateAgyQuotaCache({clearLsEndpoints: false});
+    return null;
+  }
   const now = Date.now();
-  if (!force && agyQuotaCache.quota && (now - agyQuotaCache.fetchedAt) < 60_000) {
+  const sameCachedAccount = agyQuotaCache.accountKey === curKey && agyQuotaCache.credHash === curCredHash;
+  if (!force && sameCachedAccount && agyQuotaCache.quota && (now - agyQuotaCache.fetchedAt) < 60_000) {
     return agyQuotaCache.quota;
   }
-  if (agyQuotaCache.inFlight) return agyQuotaCache.inFlight;
+  if (
+    !force &&
+    agyQuotaCache.inFlight &&
+    agyQuotaCache.inFlightGen === agyQuotaCache.generation &&
+    agyQuotaCache.inFlightKey === curKey &&
+    agyQuotaCache.inFlightCredHash === curCredHash
+  ) {
+    return agyQuotaCache.inFlight;
+  }
+  const reqGen = agyQuotaCache.generation;
   const p = fetchAntigravityLiveQuotaAsync({
     agyBin: antigravityInstallation.binary,
     env: baseEnv(manifests.get("antigravity") || null, null),
     timeoutMs: 20_000,
   }).then((q) => {
+    // 若查询期间发生了账号切换或凭据变更，丢弃旧账号结果防止污染新账号缓存
+    const liveNow = inspectLiveAgentCredential("antigravity", HOME);
+    if (reqGen !== agyQuotaCache.generation || !liveNow.exists || liveNow.credHash !== curCredHash) {
+      return null;
+    }
     if (q && Array.isArray(q.windows) && q.windows.length > 0) {
-      agyQuotaCache.quota = q;
+      const stamped = {
+        ...q,
+        accountKey: curKey || null,
+        credHash: curCredHash,
+        email: curEmail || q.email || null,
+      };
+      agyQuotaCache.quota = stamped;
       agyQuotaCache.fetchedAt = Date.now();
+      agyQuotaCache.accountKey = curKey;
+      agyQuotaCache.credHash = curCredHash;
+      return stamped;
     }
     return q;
   }).finally(() => {
-    if (agyQuotaCache.inFlight === p) agyQuotaCache.inFlight = null;
+    if (agyQuotaCache.inFlight === p) {
+      agyQuotaCache.inFlight = null;
+      agyQuotaCache.inFlightGen = 0;
+      agyQuotaCache.inFlightKey = "";
+      agyQuotaCache.inFlightCredHash = "";
+    }
   });
   agyQuotaCache.inFlight = p;
+  agyQuotaCache.inFlightGen = reqGen;
+  agyQuotaCache.inFlightKey = curKey;
+  agyQuotaCache.inFlightCredHash = curCredHash;
   return p;
 }
 

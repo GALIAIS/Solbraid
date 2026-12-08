@@ -194,14 +194,21 @@ async function testUnifiedControlBusCliAndInProcessHandlers() {
     const listed = await runCli(["delegate", "list"]);
     assert.ok(listed.jobs.length >= 2);
 
-    // 6. Delegate disabled env guard
+    // 6. Delegate disabled env guard: blocks creating/mutating delegations, but allows cross-session read-only list/status/wait
     let blockedExit = false;
     try {
       await runCli(["delegate", "run", "--task", "forbidden"], {SOLBRAID_DELEGATE_DISABLED: "1"});
     } catch {
       blockedExit = true;
     }
-    assert.equal(blockedExit, true, "SOLBRAID_DELEGATE_DISABLED=1 must reject delegation");
+    assert.equal(blockedExit, true, "SOLBRAID_DELEGATE_DISABLED=1 must reject delegate run");
+
+    const disabledList = await runCli(["delegate", "list"], {SOLBRAID_DELEGATE_DISABLED: "1"});
+    assert.ok(Array.isArray(disabledList.jobs) && disabledList.jobs.length >= 2, "SOLBRAID_DELEGATE_DISABLED=1 must still allow delegate list");
+    const disabledStatus = await runCli(["delegate", "status", "--job", started.jobId], {SOLBRAID_DELEGATE_DISABLED: "1"});
+    assert.equal(disabledStatus.jobId, started.jobId, "SOLBRAID_DELEGATE_DISABLED=1 must still allow delegate status");
+    const disabledWait = await runCli(["delegate", "wait", "--job", started.jobId, "--timeout", "2"], {SOLBRAID_DELEGATE_DISABLED: "1"});
+    assert.equal(disabledWait.status, "completed", "SOLBRAID_DELEGATE_DISABLED=1 must still allow delegate wait");
 
     // 7. In-process delegate MCP handler (used by Claude SDK type:"sdk", zero subprocesses!)
     const delHandler = createDelegateMcpHandler({
@@ -703,6 +710,40 @@ async function testFullAuditP0Regressions() {
         err => /禁用|未开启|disabled/i.test(String(err.stderr || err.stdout || err.message)),
         "SOLBRAID_DELEGATE_DISABLED=1 must block delegateRun even via job start",
       );
+
+      // Cross-session read-only commands must work even with SOLBRAID_DELEGATE_DISABLED=1, and --mine maps to onlyCurrentSession
+      await runCliWithInput(["delegate", "list"], null, {SOLBRAID_DELEGATE_DISABLED: "1"});
+      const listAllCall = seenCalls.at(-1);
+      assert.equal(listAllCall.action, "delegateList");
+      assert.equal(listAllCall.params.onlyCurrentSession, undefined, "default delegate list must include all sessions");
+
+      await runCliWithInput(["delegate", "list", "--mine", "--agent", "codex"], null, {
+        SOLBRAID_DELEGATE_DISABLED: "1",
+        SOLBRAID_DELEGATE_TOKEN: "dtok-mine",
+      });
+      const listMineCall = seenCalls.at(-1);
+      assert.equal(listMineCall.action, "delegateList");
+      assert.equal(listMineCall.params.onlyCurrentSession, true, "--mine must set onlyCurrentSession=true");
+      assert.equal(listMineCall.params.agent, "codex");
+
+      await runCliWithInput(["call", "delegateStatus", "--json", "{\"jobId\":\"del-cross\"}"], null, {
+        SOLBRAID_DELEGATE_DISABLED: "1",
+      });
+      assert.equal(seenCalls.at(-1).action, "delegateStatus");
+
+      // Source contracts: no cross-session read blocking in agent-hub, disk persistence & cross-agent sync in claude-host
+      const hubSrc = fs.readFileSync(path.join(ROOT, "runtime", "agent-hub.mjs"), "utf8");
+      assert.ok(!hubSrc.includes("无权访问其他会话"), "agent-hub must allow cross-session delegation reads");
+      assert.ok(!hubSrc.includes("无权操作其他会话"), "agent-hub must not block cross-session delegation lookups");
+      assert.ok(hubSrc.includes('action === "delegateRecord"'), "agent-hub must support delegateRecord for cross-agent sync");
+      assert.ok(hubSrc.includes("delegation-jobs.json"), "agent-hub must persist delegation jobs across restarts");
+
+      const claudeSrc = fs.readFileSync(path.join(ROOT, "runtime", "claude-host.mjs"), "utf8");
+      assert.ok(claudeSrc.includes("const claudeDelegationJobs = new Map()"), "claude-host must share delegation jobs across Claude sessions");
+      assert.ok(claudeSrc.includes('callHostControl("delegateRecord"'), "claude-host must sync jobs to agent-hub");
+      assert.ok(claudeSrc.includes('callHostControl("delegateStatus"'), "claude-host must read hub jobs on delegateStatus");
+      assert.ok(claudeSrc.includes('callHostControl("delegateWait"'), "claude-host must wait on hub jobs on delegateWait");
+      assert.ok(claudeSrc.includes('callHostControl("delegateList"'), "claude-host must merge hub jobs on delegateList");
     } finally {
       await new Promise(resolve => ctlServer.close(resolve));
     }

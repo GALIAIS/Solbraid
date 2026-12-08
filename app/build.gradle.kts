@@ -113,8 +113,8 @@ android {
         applicationId = "com.galiais.agent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.0.2"
+        versionCode = 13
+        versionName = "1.0.3"
         testInstrumentationRunner = "com.galiais.agent.acceptance.DeviceAcceptanceRunner"
         val engines = componentConfig["engines"] as Map<*, *>
         for (id in listOf("codex", "claude", "antigravity")) {
@@ -173,6 +173,11 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+    lint {
+        // 本机自构建开启 AOT/R8 时会设置 isDebuggable=false，关闭自动 lintVital 避免本地打包额外耗时 1~2 分钟；
+        // 发布/CI 仍可显式执行 ./gradlew :app:lintVitalRelease 或 :app:lint。
+        checkReleaseBuilds = false
     }
     // Debug 与正式 Release 签名解耦：
     // - Debug 继续使用 signing.properties（与现有开发测试环境非破坏兼容）；

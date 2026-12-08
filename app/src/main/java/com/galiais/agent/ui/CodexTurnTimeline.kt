@@ -58,11 +58,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -719,16 +723,9 @@ private fun LiveTraceHeaderText(
     staticLabel: String,
     modifier: Modifier = Modifier,
 ) {
-    var liveElapsedMs by remember(inProgress, activeTurnStartedAt) {
-        mutableLongStateOf(activeTurnStartedAt?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L)
-    }
-    LaunchedEffect(inProgress, awaitingApproval, activeTurnStartedAt) {
-        if (!inProgress || awaitingApproval || activeTurnStartedAt == null) return@LaunchedEffect
-        while (true) {
-            liveElapsedMs = (System.currentTimeMillis() - activeTurnStartedAt).coerceAtLeast(0L)
-            delay(1000)
-        }
-    }
+    val ticking = inProgress && !awaitingApproval && activeTurnStartedAt != null
+    val sharedNowMs by rememberSharedSecondClockMs(active = ticking)
+    val liveElapsedMs = if (activeTurnStartedAt != null) (sharedNowMs - activeTurnStartedAt).coerceAtLeast(0L) else 0L
     val text = when {
         !inProgress -> staticLabel
         awaitingApproval -> "等待确认"

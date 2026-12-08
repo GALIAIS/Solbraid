@@ -1,11 +1,6 @@
 package com.galiais.agent.ui
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -36,7 +31,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1190,64 +1187,63 @@ internal fun rememberPacedStreamingText(
 
     val needsAdvance = revealedLen < fullText.length
     val smoother = remember(sourceId, globalOffset) { AdaptiveStreamSmoother(StreamSmoothingConfig.forSpeed(speed)) }
-    LaunchedEffect(sourceId, globalOffset, streaming, needsAdvance, style, speed) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(sourceId, globalOffset, streaming, needsAdvance, style, speed, lifecycleOwner) {
         if (!needsAdvance) return@LaunchedEffect
-        var lastFrameNanos = 0L
-        var finishingStartedNanos = 0L
-        var lastHapticNanos = 0L
-        var accumulatedDtMs = 0f
-        while (true) {
-            if (revealedLen >= latestFullText.length) break
-            val curStyle = latestStyle
-            if (curStyle == STREAM_ANIM_INSTANT) {
-                revealedLen = latestFullText.length
-                StreamRevealProgressRegistry.record(sourceId, globalOffset + revealedLen)
-                break
-            }
-            val dtMs = withFrameNanos { frameNanos ->
-                val delta = if (lastFrameNanos == 0L) 16f else (frameNanos - lastFrameNanos) / 1_000_000f
-                lastFrameNanos = frameNanos
-                delta
-            }
-            accumulatedDtMs += dtMs.coerceIn(4f, 48f)
-            // The target may have changed while waiting for the next display frame.
-            val target = latestFullText
-            val cur = revealedLen.coerceAtMost(target.length)
-            val backlog = target.length - cur
-            if (backlog <= 0) break
-            // 活跃流式期间将 Markdown/布局触发频率收敛至 ~24Hz（42ms 合批，与仓库层 50ms 合批对齐），
-            // 避免 120Hz 高刷屏把已合批输入重新放大为逐帧全文 CommonMark 解析与代码高亮；首字与收尾冲刺零延迟。
-            if (latestStreaming && cur > 0 && accumulatedDtMs < 42f) {
-                continue
-            }
-            val stepDtMs = accumulatedDtMs.coerceIn(4f, 48f)
-            accumulatedDtMs = 0f
-            val nextChar = target.getOrNull(cur)
-            val step = if (!latestStreaming) {
-                if (finishingStartedNanos == 0L) finishingStartedNanos = lastFrameNanos
-                finishingRevealStep(backlog, stepDtMs, (lastFrameNanos - finishingStartedNanos) / 1_000_000f)
-            } else {
-                smoother.nextStep(
-                    backlog = backlog,
-                    dtMs = stepDtMs,
-                    config = StreamSmoothingConfig.forSpeed(latestSpeed),
-                    style = curStyle,
-                    nextChar = nextChar,
-                )
-            }
-            if (step <= 0) continue
-            val nextLen = if (latestSkipMarkdownDestinations) {
-                advancePacedRevealIndex(target, cur, step)
-            } else {
-                safeCharBoundary(target, cur + step)
-            }
-            if (nextLen != revealedLen) {
-                val advanced = nextLen > revealedLen
-                revealedLen = nextLen
-                StreamRevealProgressRegistry.record(sourceId, globalOffset + nextLen)
-                if (advanced && latestStreamingHaptics && latestStreaming && lastFrameNanos - lastHapticNanos >= 36_000_000L) {
-                    lastHapticNanos = lastFrameNanos
-                    haptics.streamTick()
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var lastStepNanos = System.nanoTime()
+            var finishingStartedNanos = 0L
+            var lastHapticNanos = 0L
+            while (true) {
+                if (revealedLen >= latestFullText.length) break
+                val curStyle = latestStyle
+                if (curStyle == STREAM_ANIM_INSTANT) {
+                    revealedLen = latestFullText.length
+                    StreamRevealProgressRegistry.record(sourceId, globalOffset + revealedLen)
+                    break
+                }
+                val curBeforeWait = revealedLen.coerceAtMost(latestFullText.length)
+                // 活跃流式直接以 42ms (~24Hz) 合批推进，替代 120Hz withFrameNanos 空转唤醒；首字零等待，收尾 16ms 顺滑收束。
+                if (curBeforeWait > 0) {
+                    delay(if (latestStreaming) 42L else 16L)
+                }
+                val nowNanos = System.nanoTime()
+                val stepDtMs = ((nowNanos - lastStepNanos) / 1_000_000f).coerceIn(8f, 48f)
+                lastStepNanos = nowNanos
+                val target = latestFullText
+                val cur = revealedLen.coerceAtMost(target.length)
+                val backlog = target.length - cur
+                if (backlog <= 0) break
+                val nextChar = target.getOrNull(cur)
+                val step = if (!latestStreaming) {
+                    if (finishingStartedNanos == 0L) finishingStartedNanos = nowNanos
+                    finishingRevealStep(backlog, stepDtMs, (nowNanos - finishingStartedNanos) / 1_000_000f)
+                } else {
+                    smoother.nextStep(
+                        backlog = backlog,
+                        dtMs = stepDtMs,
+                        config = StreamSmoothingConfig.forSpeed(latestSpeed),
+                        style = curStyle,
+                        nextChar = nextChar,
+                    )
+                }
+                if (step <= 0) continue
+                val nextLen = if (latestSkipMarkdownDestinations) {
+                    advancePacedRevealIndex(target, cur, step)
+                } else {
+                    safeCharBoundary(target, cur + step)
+                }
+                if (nextLen != revealedLen) {
+                    val advanced = nextLen > revealedLen
+                    revealedLen = nextLen
+                    StreamRevealProgressRegistry.record(sourceId, globalOffset + nextLen)
+                    if (advanced && latestStreaming) {
+                        SmartRefreshRateController.notifyStreamingBurst()
+                        if (latestStreamingHaptics && nowNanos - lastHapticNanos >= 36_000_000L) {
+                            lastHapticNanos = nowNanos
+                            haptics.streamTick()
+                        }
+                    }
                 }
             }
         }
@@ -1381,22 +1377,25 @@ internal fun StreamingTailText(
         prevText = curText
     }
 
-    LaunchedEffect(effectKey, style, spanActivationTick) {
+    val revealLifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(effectKey, style, spanActivationTick, revealLifecycleOwner) {
         if (fadeDurationNanos <= 0L || spans.isEmpty()) {
             hasActiveSpans = false
             return@LaunchedEffect
         }
         hasActiveSpans = true
-        while (spans.isNotEmpty()) {
-            withFrameNanos { it }
-            val monoNow = System.nanoTime()
-            while (spans.isNotEmpty() && (monoNow - spans.first().startNanos) >= fadeDurationNanos) {
-                spans.removeFirst()
+        revealLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (spans.isNotEmpty()) {
+                delay(SmartRefreshRateController.currentRevealStepMs())
+                val monoNow = System.nanoTime()
+                while (spans.isNotEmpty() && (monoNow - spans.first().startNanos) >= fadeDurationNanos) {
+                    spans.removeFirst()
+                }
+                frameClockNanos = monoNow
+                if (spans.isEmpty()) break
             }
-            frameClockNanos = monoNow
-            if (spans.isEmpty()) break
         }
-        hasActiveSpans = false
+        if (spans.isEmpty()) hasActiveSpans = false
     }
 
     // 上浮：仅在新块刚起步（短文本）出现在活跃流式尾部时执行一次极轻量 GPU 上浮滑入，避免切块后长段整体抖动
@@ -1553,7 +1552,7 @@ internal fun StreamingTailText(
     )
 }
 
-/** 纯 GPU 绘制阶段驱动的行内流式光标，停顿闪烁期间触发 0 次 Compose 重组。 */
+/** 纯 GPU 绘制阶段驱动的行内流式光标（30 FPS 独立慢速频道，在页持续运行、离开页面自动 0 FPS，全程 0 次重组）。 */
 @Composable
 internal fun StreamingInlineCursor(
     style: String,
@@ -1561,32 +1560,32 @@ internal fun StreamingInlineCursor(
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "streamCursor_$style")
+    val animateNow = rememberAmbientAnimationActive(active = true)
+    val clockMs = if (animateNow) {
+        rememberAmbientElapsedMsState(smoothMotion = false, active = true)
+    } else {
+        null
+    }
     when (style) {
         STREAM_ANIM_TYPEWRITER -> {
-            val blink = transition.animateFloat(
-                initialValue = 1f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(
-                    animation = keyframes {
-                        durationMillis = 900
-                        1f at 0
-                        1f at 420
-                        0.12f at 500
-                        0.12f at 820
-                        1f at 900
-                    },
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "typewriterCaret",
-            )
             Canvas(modifier.fillMaxSize()) {
+                val blink = if (clockMs != null) {
+                    val p = AmbientAnimationClock.phaseOf(clockMs.value, 900)
+                    when {
+                        p < 0.467f -> 1f
+                        p < 0.556f -> 1f - ((p - 0.467f) / 0.089f) * 0.88f
+                        p < 0.911f -> 0.12f
+                        else -> 0.12f + ((p - 0.911f) / 0.089f) * 0.88f
+                    }.coerceIn(0.12f, 1f)
+                } else {
+                    0.85f
+                }
                 val barW = (size.width * 0.44f).coerceIn(2.2.dp.toPx(), 5.dp.toPx())
                 val barH = (size.height * 0.88f).coerceAtLeast(10.dp.toPx())
                 val x = (size.width - barW) * 0.45f
                 val y = (size.height - barH) * 0.5f
                 drawRoundRect(
-                    color = accentColor.copy(alpha = blink.value),
+                    color = accentColor.copy(alpha = blink),
                     topLeft = Offset(x, y),
                     size = Size(barW, barH),
                     cornerRadius = CornerRadius(1.2.dp.toPx()),
@@ -1594,14 +1593,8 @@ internal fun StreamingInlineCursor(
             }
         }
         STREAM_ANIM_LUMINOUS_SWEEP -> {
-            val phase = transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(920, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "luminousNeedle",
-            )
             Canvas(modifier.fillMaxSize()) {
-                val p = phase.value
+                val p = if (clockMs != null) AmbientAnimationClock.breathOf(clockMs.value, 1840) else 0.5f
                 val cx = size.width * 0.52f
                 val h = size.height * 0.92f
                 val topY = (size.height - h) * 0.5f
@@ -1632,14 +1625,9 @@ internal fun StreamingInlineCursor(
             }
         }
         STREAM_ANIM_INK_BLOOM -> {
-            val pulse = transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(1150, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "inkBloomDot",
-            )
+            val coreBase = remember(inkColor, accentColor) { lerp(inkColor, accentColor, 0.58f) }
             Canvas(modifier.fillMaxSize()) {
-                val p = pulse.value
+                val p = if (clockMs != null) AmbientAnimationClock.breathOf(clockMs.value, 2300) else 0.5f
                 val center = Offset(size.width * 0.55f, size.height * 0.54f)
                 val coreR = (2.3f + 0.55f * p).dp.toPx()
                 val haloR = (4.2f + 1.8f * p).dp.toPx()
@@ -1649,47 +1637,47 @@ internal fun StreamingInlineCursor(
                     center = center,
                 )
                 drawCircle(
-                    color = lerp(inkColor, accentColor, 0.58f).copy(alpha = 0.72f + 0.28f * p),
+                    color = coreBase.copy(alpha = 0.72f + 0.28f * p),
                     radius = coreR,
                     center = center,
                 )
             }
         }
         STREAM_ANIM_BLUR_SLIDE -> {
-            val wave = transition.animateFloat(
-                initialValue = 0f,
-                targetValue = (2.0 * PI).toFloat(),
-                animationSpec = infiniteRepeatable(tween(960, easing = androidx.compose.animation.core.LinearEasing), RepeatMode.Restart),
-                label = "slideWave",
-            )
             Canvas(modifier.fillMaxSize()) {
                 val r = 1.85.dp.toPx()
                 val gap = 5.4.dp.toPx()
                 val startX = (size.width - gap * 2f) * 0.5f + 1.dp.toPx()
                 val baseY = size.height * 0.58f
                 val amp = 2.1.dp.toPx()
-                for (i in 0 until 3) {
-                    val phase = wave.value - i * 0.85f
-                    val dy = -sin(phase).coerceAtLeast(0f) * amp
-                    val alpha = 0.38f + 0.62f * ((cos(phase - PI.toFloat() / 2f) + 1f) * 0.5f)
-                    drawCircle(
-                        color = accentColor.copy(alpha = alpha),
-                        radius = r,
-                        center = Offset(startX + i * gap, baseY + dy),
-                    )
+                if (clockMs != null) {
+                    val wave = AmbientAnimationClock.phaseOf(clockMs.value, 960) * (2.0 * PI).toFloat()
+                    for (i in 0 until 3) {
+                        val phase = wave - i * 0.85f
+                        val dy = -sin(phase).coerceAtLeast(0f) * amp
+                        val alpha = 0.38f + 0.62f * ((cos(phase - PI.toFloat() / 2f) + 1f) * 0.5f)
+                        drawCircle(
+                            color = accentColor.copy(alpha = alpha),
+                            radius = r,
+                            center = Offset(startX + i * gap, baseY + dy),
+                        )
+                    }
+                } else {
+                    for (i in 0 until 3) {
+                        drawCircle(
+                            color = accentColor.copy(alpha = 0.72f),
+                            radius = r,
+                            center = Offset(startX + i * gap, baseY),
+                        )
+                    }
                 }
             }
         }
         STREAM_ANIM_INSTANT -> {
-            val pulse = transition.animateFloat(
-                initialValue = 0.45f,
-                targetValue = 0.95f,
-                animationSpec = infiniteRepeatable(tween(720), RepeatMode.Reverse),
-                label = "instantDot",
-            )
             Canvas(modifier.fillMaxSize()) {
+                val pulse = if (clockMs != null) 0.45f + 0.50f * AmbientAnimationClock.breathOf(clockMs.value, 1440) else 0.78f
                 drawCircle(
-                    color = accentColor.copy(alpha = pulse.value),
+                    color = accentColor.copy(alpha = pulse),
                     radius = 2.1.dp.toPx(),
                     center = Offset(size.width * 0.58f, size.height * 0.55f),
                 )
@@ -1697,14 +1685,8 @@ internal fun StreamingInlineCursor(
         }
         else -> {
             // smooth_fade：柔光呼吸圆点
-            val breath = transition.animateFloat(
-                initialValue = 0f,
-                targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(1020, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "smoothOrb",
-            )
             Canvas(modifier.fillMaxSize()) {
-                val p = breath.value
+                val p = if (clockMs != null) AmbientAnimationClock.breathOf(clockMs.value, 2040) else 0.5f
                 val center = Offset(size.width * 0.55f, size.height * 0.54f)
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -1749,30 +1731,33 @@ fun StreamingAnimationPreviewCard(
     var isStreaming by remember(style, speed, replayEpoch) { mutableStateOf(true) }
     val previewSourceId = remember(style, speed, replayEpoch) { "preview-$style-$speed-$replayEpoch" }
 
-    LaunchedEffect(style, speed, replayEpoch) {
-        StreamRevealProgressRegistry.clear(previewSourceId)
-        val sb = StringBuilder()
-        while (true) {
-            sb.setLength(0)
-            arrivedText = ""
-            isStreaming = true
+    val previewLifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(style, speed, replayEpoch, previewLifecycleOwner) {
+        previewLifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             StreamRevealProgressRegistry.clear(previewSourceId)
-            delay(180L)
-            for ((idx, chunk) in STREAM_PREVIEW_CHUNKS.withIndex()) {
-                sb.append(chunk)
-                arrivedText = sb.toString()
-                val burstDelay = when {
-                    style == STREAM_ANIM_INSTANT -> 165L
-                    idx % 3 == 0 -> 150L
-                    else -> 95L
+            val sb = StringBuilder()
+            while (true) {
+                sb.setLength(0)
+                arrivedText = ""
+                isStreaming = true
+                StreamRevealProgressRegistry.clear(previewSourceId)
+                delay(180L)
+                for ((idx, chunk) in STREAM_PREVIEW_CHUNKS.withIndex()) {
+                    sb.append(chunk)
+                    arrivedText = sb.toString()
+                    val burstDelay = when {
+                        style == STREAM_ANIM_INSTANT -> 165L
+                        idx % 3 == 0 -> 150L
+                        else -> 95L
+                    }
+                    delay(burstDelay)
                 }
-                delay(burstDelay)
+                isStreaming = false
+                delay(2200L)
+                // 循环重播时更换内部 sourceId 清理已揭示记录，确保完整展示下一轮动效
+                replayEpoch++
+                break
             }
-            isStreaming = false
-            delay(2200L)
-            // 循环重播时更换内部 sourceId 清理已揭示记录，确保完整展示下一轮动效
-            replayEpoch++
-            break
         }
     }
 

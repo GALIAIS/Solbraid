@@ -212,6 +212,9 @@ fun GaliaisApp(app: GaliaisApplication) {
         "chat" -> 96.dp
         else -> 0.dp
     }
+    LaunchedEffect(currentLogicalRoute, tab) {
+        SmartRefreshRateController.boostInteractive()
+    }
 
     CompositionLocalProvider(
         LocalRenderPrefs provides settings,

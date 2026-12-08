@@ -614,13 +614,16 @@ fun <T : Any> KeepAliveTabHost(
     val orderedTabs = visited.toList()
     val activeSlot = orderedTabs.indexOf(activeTab).coerceAtLeast(0)
 
+    val parentPageActive = LocalPageAnimationsActive.current
     Layout(
         modifier = modifier,
         content = {
             orderedTabs.forEach { tabKey ->
                 key(tabKey) {
-                    Box(propagateMinConstraints = true) {
-                        content(tabKey)
+                    CompositionLocalProvider(LocalPageAnimationsActive provides (parentPageActive && tabKey == activeTab)) {
+                        Box(propagateMinConstraints = true) {
+                            content(tabKey)
+                        }
                     }
                 }
             }

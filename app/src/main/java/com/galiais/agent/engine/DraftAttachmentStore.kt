@@ -189,7 +189,7 @@ class DraftAttachmentStore(private val baseDir: File) {
     }
 
     private fun validateDraft(draft: DraftAttachments) {
-        require(draft.images.size <= MAX_IMAGES) { "单条消息最多附带 4 张图片" }
+        require(draft.images.size <= MAX_IMAGES) { "单条消息最多附带 $MAX_IMAGES 张图片" }
         var size = 0L
         draft.images.forEach {
             require(it.base64.length <= MAX_IMAGE_BYTES) { "图片草稿过大" }
@@ -300,16 +300,16 @@ class DraftAttachmentStore(private val baseDir: File) {
         var retired = false
     }
 
-    private companion object {
-        const val MAX_MANIFEST_BYTES = 256 * 1024
-        const val MAX_IMAGES = 4
-        const val MAX_IMAGE_BYTES = 4_500_000
-        const val MAX_PDF_BYTES = 7_000_000
-        const val MAX_TEXT_BYTES = 512 * 1024
-        const val MAX_ROUTE_BYTES = 16 * 1024 * 1024
-        fun encodedSize(bytes: Int): Long = ((bytes.toLong() + 2) / 3) * 4
-        val revisionCounter = AtomicLong()
-        val lock = Any()
-        val ledgers = mutableMapOf<Pair<String, String>, RouteDraftLedger>()
+    companion object {
+        private const val MAX_MANIFEST_BYTES = 256 * 1024
+        const val MAX_IMAGES = 9
+        private const val MAX_IMAGE_BYTES = 4_500_000
+        private const val MAX_PDF_BYTES = 7_000_000
+        private const val MAX_TEXT_BYTES = 512 * 1024
+        private const val MAX_ROUTE_BYTES = 16 * 1024 * 1024
+        private fun encodedSize(bytes: Int): Long = ((bytes.toLong() + 2) / 3) * 4
+        private val revisionCounter = AtomicLong()
+        private val lock = Any()
+        private val ledgers = mutableMapOf<Pair<String, String>, RouteDraftLedger>()
     }
 }

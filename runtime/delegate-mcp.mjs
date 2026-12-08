@@ -113,7 +113,7 @@ export const DELEGATE_TOOLS = [
   },
   {
     name: "delegate_list",
-    description: "列出当前会话正在运行与最近完成的异步委派任务。",
+    description: "列出所有会话与 Agent 正在运行及最近完成的异步委派任务（支持跨会话/跨 Agent 读取）。",
     inputSchema: {
       type: "object",
       properties: {},

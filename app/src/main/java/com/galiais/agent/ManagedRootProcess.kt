@@ -25,6 +25,76 @@ fun launchPlatformProcess(context: Context, mode: String, script: File, argument
     if (mode == RUNTIME_MODE_PROOT) ManagedLocalProcess(context, script, arguments)
     else ManagedRootProcess(context, script, arguments)
 
+/**
+ * 构造安全的 Root 进程组核验与清理命令：
+ * - 严禁直接将 `/proc/<pid>/environ` 重定向给 Android Toybox `tr`（目标进程退出时 procfs 读错可诱发 `tr` 100% CPU 死循环）；
+ * - 优先通过 `timeout 2 dd bs=65536 count=1` 单次有界读取至匿名管道后再由 `tr | grep -qFx` 精确匹配；
+ * - 若设备缺少 `/system/bin/dd`，则回退至有界 `timeout 2 grep -a -qF`（绝不让 `tr` 直接读取 `/proc/`）；
+ * - `TERM -> 等待 -> KILL` 面向整组/已采集后代集合，不因主进程先退出而跳过 `SIGKILL` 升级。
+ */
+internal fun buildRootVerifyAndKillCommand(group: Long, launchKey: String, usePgrp: Boolean): String {
+    val marker = quote("GALIAIS_LAUNCH_ID=$launchKey")
+    val matchPidFn = "match_env() { _mp=\"\$1\"; test -r \"/proc/\$_mp/environ\" || return 1; " +
+        "{ test -x /system/bin/dd && /system/bin/timeout -k 1 2 /system/bin/dd if=\"/proc/\$_mp/environ\" bs=65536 count=1 2>/dev/null | /system/bin/tr '\\000' '\\n' | /system/bin/grep -qFx $marker; } || " +
+        "{ test ! -x /system/bin/dd && /system/bin/timeout -k 1 2 /system/bin/grep -a -qF $marker \"/proc/\$_mp/environ\" 2>/dev/null; }; }; "
+    return if (usePgrp) {
+        matchPidFn +
+            "verified=0; " +
+            "if test -d /proc/$group && match_env $group; then verified=1; " +
+            "elif kill -0 -- -$group 2>/dev/null; then " +
+            "for f in /proc/[0-9]*/stat; do test -r \"\$f\" || continue; p=\"\${f#/proc/}\"; p=\"\${p%/stat}\"; " +
+            "IFS= read -r _st < \"\$f\" 2>/dev/null || continue; _rest=\"\${_st##*) }\"; set -f; set -- \$_rest; set +f; " +
+            "if test \"\${3:-}\" = \"$group\" && match_env \"\$p\"; then verified=1; break; fi; done; " +
+            "fi; " +
+            "if test \"\$verified\" = 1; then " +
+            "kill -TERM -- -$group 2>/dev/null || true; " +
+            "_i=0; while test \"\$_i\" -lt 10 && kill -0 -- -$group 2>/dev/null; do sleep 0.1 2>/dev/null || sleep 1; _i=\$((_i + 1)); done; " +
+            "if kill -0 -- -$group 2>/dev/null; then kill -KILL -- -$group 2>/dev/null || true; fi; " +
+            "fi"
+    } else {
+        matchPidFn +
+            "read_st() { _rs=\"\"; IFS= read -r _rs < \"/proc/\$1/stat\" 2>/dev/null || return 1; _rr=\"\${_rs##*) }\"; set -f; set -- \$_rr; set +f; test \"\${1:-}\" != Z || return 1; if test \$# -ge 20; then shift 19; printf '%s' \"\${1:-0}\"; else printf '0'; fi; }; " +
+            "if test -d /proc/$group && match_env $group; then " +
+            "_targets=\" $group \"; _entries=\"\"; " +
+            "_depth=0; while test \"\$_depth\" -lt 32; do _added=0; " +
+            "for f in /proc/[0-9]*/stat; do test -r \"\$f\" || continue; _p=\"\${f#/proc/}\"; _p=\"\${_p%/stat}\"; " +
+            "case \"\$_targets\" in *\" \$_p \"*) continue ;; esac; " +
+            "IFS= read -r _st < \"\$f\" 2>/dev/null || continue; _rest=\"\${_st##*) }\"; set -f; set -- \$_rest; set +f; " +
+            "case \"\$_targets\" in *\" \${2:-} \"*) _targets=\"\$_targets\$_p \"; _added=1 ;; esac; done; " +
+            "test \"\$_added\" = 0 && break; _depth=\$((_depth + 1)); done; " +
+            "for _tp in \$_targets; do _ts=\$(read_st \"\$_tp\" || true); test -n \"\$_ts\" && _entries=\"\$_entries \$_tp:\$_ts\"; done; " +
+            "for _e in \$_entries; do kill -TERM \"\${_e%%:*}\" 2>/dev/null || true; done; " +
+            "_i=0; while test \"\$_i\" -lt 10; do _alive=0; for _e in \$_entries; do _cur=\$(read_st \"\${_e%%:*}\" || true); if test -n \"\$_cur\" && test \"\$_cur\" = \"\${_e#*:}\"; then _alive=1; break; fi; done; test \"\$_alive\" = 0 && break; sleep 0.1 2>/dev/null || sleep 1; _i=\$((_i + 1)); done; " +
+            "for _e in \$_entries; do _cur=\$(read_st \"\${_e%%:*}\" || true); if test -n \"\$_cur\" && test \"\$_cur\" = \"\${_e#*:}\"; then kill -KILL \"\${_e%%:*}\" 2>/dev/null || true; fi; done; " +
+            "fi"
+    }
+}
+
+private fun isProcessGroupPresent(pgid: Int): Boolean {
+    if (pgid <= 1) return false
+    return try {
+        Os.kill(-pgid, 0)
+        true
+    } catch (e: android.system.ErrnoException) {
+        // EPERM 表示该进程组内仍有存活进程（例如 root 权限子进程）；ESRCH 表示组内已无任何进程
+        e.errno != OsConstants.ESRCH
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private data class LocalPidIdentity(val pid: Int, val startTime: String)
+
+private fun readLocalPidStartTime(pid: Int): String? {
+    val stat = runCatching { File("/proc/$pid/stat").readText(Charsets.US_ASCII) }.getOrNull() ?: return null
+    val closeParen = stat.lastIndexOf(')')
+    if (closeParen <= 0 || closeParen + 2 >= stat.length) return null
+    val fields = stat.substring(closeParen + 2).trim().split(' ')
+    val state = fields.getOrNull(0) ?: return null
+    if (state == "Z" || state == "X" || state == "x") return null
+    return fields.getOrNull(19) ?: "0"
+}
+
 class ManagedRootProcess(context: Context, script: File, arguments: List<String> = emptyList()) : ManagedProcess {
     private val key = UUID.randomUUID().toString()
     private val lease = File(context.filesDir, "root-session-$key.lease")
@@ -77,18 +147,10 @@ class ManagedRootProcess(context: Context, script: File, arguments: List<String>
             try { process.outputStream.close() } catch (error: java.io.IOException) { if (process.isAlive) failure = error }
             process.waitFor(graceSeconds, TimeUnit.SECONDS)
             val group = if (ownership.isDone && !ownership.isCompletedExceptionally) ownership.getNow(null) else null
-            // 仅在进程尚未退出或仍需清理进程组/进程树时调用 su，兼容 Android 9-10 (API 28-29 无 setsid -w) 与 Android 11+
-            if (group != null && process.isAlive) {
-                val usePgrp = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
-                val killTree = if (usePgrp) {
-                    "kill -TERM -- -$group 2>/dev/null || true; sleep 1; test -d /proc/$group && kill -KILL -- -$group 2>/dev/null || true;"
-                } else {
-                    "kill_tree() { local p=\"\$1\" s=\"\$2\" _st _rest pid ppid; for f in /proc/[0-9]*/stat; do test -r \"\$f\" || continue; pid=\"\${f#/proc/}\"; pid=\"\${pid%/stat}\"; IFS= read -r _st < \"\$f\" 2>/dev/null || continue; _rest=\"\${_st##*) }\"; set -- \$_rest; ppid=\"\${2:-}\"; if test \"\$ppid\" = \"\$p\"; then kill_tree \"\$pid\" \"\$s\"; fi; done; kill -\"\$s\" \"\$p\" 2>/dev/null || true; }; kill_tree $group TERM; sleep 1; test -d /proc/$group && kill_tree $group KILL;"
-                }
-                val verify = "if test -d /proc/$group; then " +
-                    "if /system/bin/tr '\\000' '\\n' < /proc/$group/environ 2>/dev/null | /system/bin/grep -qFx ${quote("GALIAIS_LAUNCH_ID=$key")}; then " +
-                    killTree +
-                    "fi; fi"
+            // 无论 wrapper 是否已退出，只要进程组内仍有存活成员（含忽略 TERM 的后代）就执行完整清理
+            val usePgrp = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+            if (group != null && (process.isAlive || (usePgrp && isProcessGroupPresent(group.toInt())))) {
+                val verify = buildRootVerifyAndKillCommand(group = group, launchKey = key, usePgrp = usePgrp)
                 val stop = RootShell.process(RootShell.cleanCommand(verify)).start()
                 try {
                     if (!stop.waitFor(6, TimeUnit.SECONDS)) { stop.destroyForcibly(); failure = IllegalStateException("停止 Root 进程组超时") }
@@ -160,29 +222,39 @@ class ManagedLocalProcess(context: Context, script: File, arguments: List<String
         process.outputStream.flush()
     }
 
-    private fun signalLocalProcessTree(rootPid: Int, signal: Int) {
+    private fun captureLocalProcessTree(rootPid: Int): List<LocalPidIdentity> {
         val procDir = File("/proc")
         val parentOf = HashMap<Int, Int>()
+        val startOf = HashMap<Int, String>()
         procDir.listFiles()?.forEach { entry ->
             val pid = entry.name.toIntOrNull() ?: return@forEach
             val stat = runCatching { File(entry, "stat").readText(Charsets.US_ASCII) }.getOrNull() ?: return@forEach
             val closeParen = stat.lastIndexOf(')')
             if (closeParen <= 0 || closeParen + 2 >= stat.length) return@forEach
             val fields = stat.substring(closeParen + 2).trim().split(' ')
+            val state = fields.getOrNull(0) ?: return@forEach
+            if (state == "Z" || state == "X" || state == "x") return@forEach
             val ppid = fields.getOrNull(1)?.toIntOrNull() ?: return@forEach
             parentOf[pid] = ppid
+            startOf[pid] = fields.getOrNull(19) ?: "0"
         }
-        val targets = mutableListOf<Int>()
+        val targets = mutableListOf<LocalPidIdentity>()
         val queue = ArrayDeque<Int>().apply { add(rootPid) }
         val seen = HashSet<Int>().apply { add(rootPid) }
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
-            targets += cur
+            val st = startOf[cur]
+            if (st != null) targets += LocalPidIdentity(cur, st)
             for ((pid, ppid) in parentOf) {
                 if (ppid == cur && seen.add(pid)) queue.add(pid)
             }
         }
-        targets.asReversed().forEach { pid -> runCatching { Os.kill(pid, signal) } }
+        return targets.asReversed()
+    }
+
+    private fun isLocalIdentityAlive(id: LocalPidIdentity): Boolean {
+        val cur = readLocalPidStartTime(id.pid) ?: return false
+        return id.startTime == "0" || cur == id.startTime
     }
 
     override fun close(graceSeconds: Long) {
@@ -193,19 +265,31 @@ class ManagedLocalProcess(context: Context, script: File, arguments: List<String
             try { process.outputStream.close() } catch (error: java.io.IOException) { if (process.isAlive) failure = error }
             process.waitFor(graceSeconds, TimeUnit.SECONDS)
             val group = if (ownership.isDone && !ownership.isCompletedExceptionally) ownership.getNow(null) else null
-            if (group != null && process.isAlive) {
+            if (group != null) {
                 if (hasOwnProcessGroup) {
-                    try { Os.kill(-group.toInt(), OsConstants.SIGTERM) } catch (_: Exception) { }
-                    if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                        try { Os.kill(-group.toInt(), OsConstants.SIGKILL) } catch (_: Exception) { }
-                        process.destroyForcibly()
+                    if (process.isAlive || isProcessGroupPresent(group.toInt())) {
+                        try { Os.kill(-group.toInt(), OsConstants.SIGTERM) } catch (_: Exception) { }
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                        while ((process.isAlive || isProcessGroupPresent(group.toInt())) && System.nanoTime() < deadline) {
+                            process.waitFor(100, TimeUnit.MILLISECONDS)
+                        }
+                        if (process.isAlive || isProcessGroupPresent(group.toInt())) {
+                            try { Os.kill(-group.toInt(), OsConstants.SIGKILL) } catch (_: Exception) { }
+                            process.destroyForcibly()
+                        }
                     }
-                } else {
-                    signalLocalProcessTree(group.toInt(), OsConstants.SIGTERM)
-                    if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                        signalLocalProcessTree(group.toInt(), OsConstants.SIGKILL)
-                        process.destroyForcibly()
+                } else if (process.isAlive) {
+                    // API 28-29：TERM 前捕获完整后代 (pid, starttime)，即便主进程退出致后代重挂 PPID=1 也能精准升级 SIGKILL
+                    val snapshot = captureLocalProcessTree(group.toInt())
+                    snapshot.forEach { id -> runCatching { Os.kill(id.pid, OsConstants.SIGTERM) } }
+                    val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                    while ((process.isAlive || snapshot.any(::isLocalIdentityAlive)) && System.nanoTime() < deadline) {
+                        process.waitFor(100, TimeUnit.MILLISECONDS)
                     }
+                    snapshot.forEach { id ->
+                        if (isLocalIdentityAlive(id)) runCatching { Os.kill(id.pid, OsConstants.SIGKILL) }
+                    }
+                    if (process.isAlive) process.destroyForcibly()
                 }
             }
             if (!process.waitFor(5, TimeUnit.SECONDS)) { process.destroyForcibly(); failure = IllegalStateException("无法确认 PRoot 进程已经退出") }

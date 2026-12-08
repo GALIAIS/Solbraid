@@ -16,6 +16,8 @@ import com.galiais.agent.ui.computeApprovalDockBudget
 import com.galiais.agent.ui.computeChatTopBarStatus
 import com.galiais.agent.ui.computeComposerState
 import com.galiais.agent.ui.findTurnSearchMatches
+import com.galiais.agent.ui.formatMultiImageImportNotice
+import com.galiais.agent.ui.mergeDraftAttachmentImages
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -259,7 +261,7 @@ class ChatComposerAndDraftTest {
         RandomAccessFile(manifestFile, "rw").use { it.setLength(256 * 1024L + 1) }
         assertEquals(DraftAttachments(), store.load("route"))
         val images = manifest.getJSONArray("images")
-        repeat(4) { images.put(JSONObject(images.getJSONObject(0).toString()).put("id", "extra-$it")) }
+        repeat(DraftAttachmentStore.MAX_IMAGES) { images.put(JSONObject(images.getJSONObject(0).toString()).put("id", "extra-$it")) }
         manifestFile.writeText(manifest.toString())
         assertEquals(DraftAttachments(), store.load("route"))
     }
@@ -288,7 +290,7 @@ class ChatComposerAndDraftTest {
             assertEquals(original, store.snapshot("route"))
             assertEquals(original.attachments, DraftAttachmentStore(directory).load("route"))
         }
-        rejected(images = List(5) { image("$it") })
+        rejected(images = List(DraftAttachmentStore.MAX_IMAGES + 1) { image("$it") })
         rejected(images = listOf(image("large").copy(base64 = "A".repeat(4_500_001))))
         rejected(document = PendingClaudeDocument("large.pdf", "application/pdf", "A".repeat(7_000_001), true))
         rejected(document = PendingClaudeDocument("large.txt", "text/plain", "x".repeat(512 * 1024 + 1), false))
@@ -301,6 +303,23 @@ class ChatComposerAndDraftTest {
         )
         rejected(images = listOf(image("metadata").copy(name = "x".repeat(256 * 1024))))
         assertEquals(2, directory.listFiles()!!.single().listFiles()!!.size)
+    }
+
+    @Test fun multiImageImportAllowsUpToNineImagesAndFormatsOverflowAndErrorNotices() = withStore { _, store ->
+        val nine = List(DraftAttachmentStore.MAX_IMAGES) { image("m-$it") }
+        val saved = store.save("multi-route", nine, null)
+        assertEquals(9, saved.attachments.images.size)
+
+        assertNull(formatMultiImageImportNotice(addedCount = 3, overflowCount = 0, failedCount = 0, sizeSkippedCount = 0))
+        val overflowMsg = formatMultiImageImportNotice(addedCount = 4, overflowCount = 2, failedCount = 0, sizeSkippedCount = 0)
+        assertNotNull(overflowMsg)
+        assertTrue(overflowMsg!!.contains("已添加 4 张图片"))
+        assertTrue(overflowMsg.contains("忽略 2 张"))
+
+        val failOnly = formatMultiImageImportNotice(addedCount = 0, overflowCount = 0, failedCount = 2, sizeSkippedCount = 1)
+        assertNotNull(failOnly)
+        assertTrue(failOnly!!.contains("跳过 1 张"))
+        assertTrue(failOnly.contains("2 张读取失败"))
     }
 
     @Test fun successfulOldSendAndDelayedSaveCannotWipeANewerEditableDraft() = withStore { directory, store ->
@@ -469,6 +488,42 @@ class ChatComposerAndDraftTest {
         assertFalse(snippet.contains('\n'))
         assertTrue(snippet.length < 130)
         assertEquals("answer-long", matches.single().itemId)
+    }
+
+    @Test fun nineImageDraftSurvivesMergeAutoSaveReloadAndFailedSendRecovery() = withStore { directory, store ->
+        val route = "codex/multi-image-9"
+        val nineImages = (1..DraftAttachmentStore.MAX_IMAGES).map { i -> image("img-$i") }
+        assertEquals(9, nineImages.size)
+
+        // 1. 模拟自动保存回调（applyAttachmentSnapshot -> mergeDraftAttachmentImages），不得截断为 4 张
+        val savedSnap = store.save(route, nineImages, null)
+        val mergedAfterSave = mergeDraftAttachmentImages(
+            localImages = nineImages,
+            savedImages = savedSnap.attachments.images,
+            baselineImages = emptyList(),
+        )
+        assertEquals(nineImages.map { it.id }, mergedAfterSave.map { it.id })
+
+        // 2. 重建 Store 从磁盘重载 9 张草稿并再次合并，确认 9 张完整保留
+        val reloaded = DraftAttachmentStore(directory).snapshot(route)
+        val mergedAfterReload = mergeDraftAttachmentImages(
+            localImages = emptyList(),
+            savedImages = reloaded.attachments.images,
+            baselineImages = emptyList(),
+        )
+        assertEquals(9, mergedAfterReload.size)
+        assertEquals(nineImages.map { it.id }, mergedAfterReload.map { it.id })
+
+        // 3. 本地删掉第 5 张并新增第 10 张，确认精确保留 9 张且不含已删项
+        val editedLocal = mergedAfterReload.filterNot { it.id == "img-5" } + image("img-10")
+        val mergedAfterEdit = mergeDraftAttachmentImages(
+            localImages = editedLocal,
+            savedImages = reloaded.attachments.images,
+            baselineImages = mergedAfterReload,
+        )
+        assertEquals(9, mergedAfterEdit.size)
+        assertFalse(mergedAfterEdit.any { it.id == "img-5" })
+        assertTrue(mergedAfterEdit.any { it.id == "img-10" })
     }
 
     @Test fun searchSnippetsRemainSingleLineAndBoundedEvenForVeryLongQueries() {

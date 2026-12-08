@@ -16,8 +16,10 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.TextUtils
-import android.transition.AutoTransition
+import android.transition.ChangeBounds
+import android.transition.Fade
 import android.transition.TransitionManager
+import android.transition.TransitionSet
 import android.util.TypedValue
 import android.view.Display
 import android.view.Gravity
@@ -25,18 +27,17 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import kotlin.math.abs
 
 /**
- * 应用自绘全局悬浮灵动岛（降级 / 通用模式）：
- * - 基于 `TYPE_APPLICATION_OVERLAY` 与 Android 11+ `createWindowContext`，适配居中挖孔与刘海屏安全区；
- * - 支持收起态胶囊（呼吸状态点 + 精简状态 + 实时计时）与点击平滑展开交互卡片（实时步骤进度 + 一键允许/拒绝/中止/跳转会话）；
- * - 支持点击外部自动收起、上滑胶囊临时隐藏、以及 12 秒无操作自动折叠。
+ * 重构版极简纤薄悬浮灵动岛（Obsidian 曜石黑 + 挖孔自适应双翼 + 玻璃微光交互卡片）：
+ * - 收起态固定 24–29dp 纤薄高度，居中挖孔机型自动贴合并左右双翼对称包裹摄像头（左翼微光轨道指示器 + 右翼精简态与等宽计时）；
+ * - 点击经弹性过渡展开为精致 316dp 曜石黑圆角卡片（微光徽标、层级排版、3dp 极细进度条、磨砂玻璃操作胶囊与底部手势条）；
+ * - 支持息屏自动暂停所有动画与计时器、点击外部/上滑快速收起或隐藏、以及 10 秒无操作自动折叠。
  */
 internal class DynamicIslandOverlayController(
     private val app: Application,
@@ -51,66 +52,85 @@ internal class DynamicIslandOverlayController(
     private var rootFrame: FrameLayout? = null
     private var cardLayout: LinearLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var metrics: IslandLayoutMetrics = IslandLayoutMetrics(
+        collapsedHeightDp = DynamicIslandDesign.SLIM_BASE_HEIGHT_DP,
+        topOffsetDp = 6f,
+        splitAroundCutout = false,
+        cutoutGapDp = 0f,
+        expandedWidthDp = 312f,
+    )
 
-    // 收起态胶囊视图
+    // 收起态纤薄胶囊视图
     private var pillRow: LinearLayout? = null
-    private var pillDot: View? = null
+    private var pillGlyph: IslandGlyphView? = null
+    private var pillCutoutGap: View? = null
     private var pillChip: TextView? = null
     private var pillMeta: TextView? = null
 
-    // 展开态卡片视图
+    // 展开态曜石黑交互卡片视图
     private var expandedBox: LinearLayout? = null
-    private var expDot: View? = null
+    private var expEmblemBox: FrameLayout? = null
+    private var expGlyph: IslandGlyphView? = null
     private var expEngine: TextView? = null
     private var expTimer: TextView? = null
     private var expCollapseBtn: TextView? = null
     private var expTitle: TextView? = null
     private var expSubtitle: TextView? = null
-    private var expProgress: ProgressBar? = null
+    private var expProgress: IslandProgressTrackView? = null
     private var expActionsRow: LinearLayout? = null
     private var expPrimaryBtn: TextView? = null
     private var expSecondaryBtn: TextView? = null
     private var expTertiaryBtn: TextView? = null
 
     private var currentState: DynamicIslandState = DynamicIslandState()
-    private var currentOffsetYDp: Int = 6
+    private var currentOffsetYDp: Int = 0
     private var appliedOffsetYDp: Int = -1
     private var expanded: Boolean = false
     private var lastUrgentSignature: String? = null
     private var pendingRebindOnScreenOn: Boolean = false
-    private var screenOnReceiverRegistered: Boolean = false
+    private var screenReceiverRegistered: Boolean = false
 
-    private val screenOnReceiver = object : BroadcastReceiver() {
+    private val screenStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != Intent.ACTION_SCREEN_ON) return
-            mainHandler.post {
-                if (!currentState.isActive) return@post
-                if (pendingRebindOnScreenOn || rootFrame != null) {
-                    pendingRebindOnScreenOn = false
-                    applyVisibleStateNow(currentState, currentOffsetYDp)
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> mainHandler.post {
+                    mainHandler.removeCallbacks(timerTickRunnable)
+                    pillGlyph?.setAnimating(false)
+                    expGlyph?.setAnimating(false)
+                    expProgress?.setAnimating(false)
+                }
+                Intent.ACTION_SCREEN_ON -> mainHandler.post {
+                    if (!currentState.isActive) return@post
+                    if (pendingRebindOnScreenOn || rootFrame != null) {
+                        pendingRebindOnScreenOn = false
+                        applyVisibleStateNow(currentState, currentOffsetYDp)
+                    }
                 }
             }
         }
     }
 
-    private fun ensureScreenOnReceiverRegistered() {
-        if (screenOnReceiverRegistered) return
-        val filter = IntentFilter(Intent.ACTION_SCREEN_ON)
+    private fun ensureScreenReceiverRegistered() {
+        if (screenReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                app.registerReceiver(screenOnReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                app.registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
-                app.registerReceiver(screenOnReceiver, filter)
+                app.registerReceiver(screenStateReceiver, filter)
             }
-            screenOnReceiverRegistered = true
+            screenReceiverRegistered = true
         }
     }
 
-    private fun unregisterScreenOnReceiver() {
-        if (!screenOnReceiverRegistered) return
-        screenOnReceiverRegistered = false
-        runCatching { app.unregisterReceiver(screenOnReceiver) }
+    private fun unregisterScreenReceiver() {
+        if (!screenReceiverRegistered) return
+        screenReceiverRegistered = false
+        runCatching { app.unregisterReceiver(screenStateReceiver) }
     }
 
     private fun isDisplayInteractive(): Boolean =
@@ -140,11 +160,13 @@ internal class DynamicIslandOverlayController(
             }
             currentState = state
             currentOffsetYDp = offsetYDp.coerceIn(0, 96)
-            ensureScreenOnReceiverRegistered()
+            ensureScreenReceiverRegistered()
             if (!isDisplayInteractive()) {
-                // 息屏期仅记录最新状态并停止计时器，避免后台流式更新无意义地重绑 View/重建背景；亮屏后统一绑定一次。
                 pendingRebindOnScreenOn = true
                 mainHandler.removeCallbacks(timerTickRunnable)
+                pillGlyph?.setAnimating(false)
+                expGlyph?.setAnimating(false)
+                expProgress?.setAnimating(false)
                 return@post
             }
             pendingRebindOnScreenOn = false
@@ -163,9 +185,8 @@ internal class DynamicIslandOverlayController(
         if (!mounted) return
         if (appliedOffsetYDp != currentOffsetYDp) {
             appliedOffsetYDp = currentOffsetYDp
-            updateWindowOffsetY()
+            refreshMetricsAndOffset()
         }
-        // 新审批或提问到达时自动微展一次，方便一键处理
         val urgentSig = if (state.phase == IslandPhase.APPROVAL || state.phase == IslandPhase.QUESTION) {
             "${state.phase}:${state.approvalAction?.requestId ?: state.title}:${state.pendingRequestCount}"
         } else null
@@ -187,7 +208,10 @@ internal class DynamicIslandOverlayController(
     private fun hideNow() {
         mainHandler.removeCallbacks(timerTickRunnable)
         mainHandler.removeCallbacks(autoCollapseRunnable)
-        unregisterScreenOnReceiver()
+        unregisterScreenReceiver()
+        pillGlyph?.setAnimating(false)
+        expGlyph?.setAnimating(false)
+        expProgress?.setAnimating(false)
         pendingRebindOnScreenOn = false
         appliedOffsetYDp = -1
         expanded = false
@@ -217,10 +241,52 @@ internal class DynamicIslandOverlayController(
     private fun dp(ctx: Context, value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.resources.displayMetrics).toInt()
 
+    private fun dpF(ctx: Context, value: Float): Float =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, ctx.resources.displayMetrics)
+
+    private fun measureDeviceMetrics(ctx: Context, wm: WindowManager): IslandLayoutMetrics {
+        val dm = ctx.resources.displayMetrics
+        val density = dm.density.coerceAtLeast(1f)
+        val screenWPx = dm.widthPixels
+        val screenWDp = screenWPx / density
+
+        var cutoutWDp = 0f
+        var cutoutHDp = 0f
+        var cutoutTopDp = 0f
+        var cutoutCentered = false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val topRect = wm.currentWindowMetrics.windowInsets.displayCutout?.boundingRectTop
+                if (topRect != null && !topRect.isEmpty) {
+                    cutoutWDp = topRect.width() / density
+                    cutoutHDp = topRect.height() / density
+                    cutoutTopDp = topRect.top / density
+                    cutoutCentered = DynamicIslandDesign.isCutoutHorizontallyCentered(
+                        cutoutLeftPx = topRect.left,
+                        cutoutRightPx = topRect.right,
+                        screenWidthPx = screenWPx,
+                        tolerancePx = dpF(ctx, 14f),
+                    )
+                }
+            }
+        }
+        return DynamicIslandDesign.computeLayoutMetrics(
+            screenWidthDp = screenWDp,
+            cutoutWidthDp = cutoutWDp,
+            cutoutHeightDp = cutoutHDp,
+            cutoutTopDp = cutoutTopDp,
+            cutoutCentered = cutoutCentered,
+            userOffsetYDp = currentOffsetYDp,
+        )
+    }
+
     private fun ensureMounted(): Boolean {
         if (rootFrame != null) return true
         val ctx = overlayWindowContext()
         val wm = ctx.getSystemService(WindowManager::class.java) ?: app.getSystemService(WindowManager::class.java) ?: return false
+        metrics = measureDeviceMetrics(ctx, wm)
+
         val root = object : FrameLayout(ctx) {
             override fun onTouchEvent(event: MotionEvent?): Boolean {
                 if (event?.action == MotionEvent.ACTION_OUTSIDE && expanded) {
@@ -232,26 +298,31 @@ internal class DynamicIslandOverlayController(
         }
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            elevation = dp(ctx, 12f).toFloat()
+            elevation = dpF(ctx, 14f)
             clipToPadding = false
+            clipChildren = true
         }
 
-        // 收起态胶囊
+        // ── 1. 收起态纤薄胶囊（24..29dp，居中挖孔自动左右等宽双翼对称，确保挖孔严格居中零遮挡） ──
         var downY = 0f
         var moved = false
+        val pillHeightPx = dp(ctx, metrics.collapsedHeightDp)
         val pill = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(ctx, 13f), dp(ctx, 7f), dp(ctx, 14f), dp(ctx, 7f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, pillHeightPx)
+            if (!metrics.splitAroundCutout) {
+                setPadding(dp(ctx, 9f), 0, dp(ctx, 10f), 0)
+            }
             setOnTouchListener { _, ev ->
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> { downY = ev.rawY; moved = false; true }
                     MotionEvent.ACTION_MOVE -> {
-                        if (abs(ev.rawY - downY) > dp(ctx, 8f)) moved = true
+                        if (abs(ev.rawY - downY) > dp(ctx, 7f)) moved = true
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (moved && downY - ev.rawY > dp(ctx, 22f)) {
+                        if (moved && downY - ev.rawY > dp(ctx, 20f)) {
                             onDismiss()
                         } else if (!moved) {
                             setExpanded(true)
@@ -262,88 +333,185 @@ internal class DynamicIslandOverlayController(
                 }
             }
         }
-        val pDot = View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 8f), dp(ctx, 8f)).apply { marginEnd = dp(ctx, 8f) }
+        val glyphSizePx = dp(ctx, 14f)
+        val pGlyph = IslandGlyphView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(glyphSizePx, glyphSizePx)
+        }
+        val pGap = View(ctx).apply {
+            visibility = if (metrics.splitAroundCutout) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, metrics.cutoutGapDp), 1)
         }
         val pChip = TextView(ctx).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(DynamicIslandDesign.TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
         val pMeta = TextView(ctx).apply {
-            setTextColor(Color.parseColor("#B8C0D4"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(DynamicIslandDesign.TEXT_MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            typeface = Typeface.MONOSPACE
+            fontFeatureSettings = "tnum"
+            includeFontPadding = false
             maxLines = 1
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(ctx, 8f)
-            }
         }
-        pill.addView(pDot)
-        pill.addView(pChip)
-        pill.addView(pMeta)
+        if (metrics.splitAroundCutout) {
+            // 左右翼等宽 54dp，确保中段 pGap 数学上绝对居中覆盖前置摄像头挖孔
+            val wingWidthPx = dp(ctx, 54f)
+            val leftWing = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(ctx, 7f), 0, dp(ctx, 2f), 0)
+                layoutParams = LinearLayout.LayoutParams(wingWidthPx, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            pMeta.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(ctx, 4f) }
+            leftWing.addView(pGlyph)
+            leftWing.addView(pMeta)
 
-        // 展开态交互卡片
-        val screenW = ctx.resources.displayMetrics.widthPixels
-        val expandedWidth = minOf(dp(ctx, 336f), (screenW - dp(ctx, 24f)).coerceAtLeast(dp(ctx, 260f)))
+            val rightWing = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(dp(ctx, 2f), 0, dp(ctx, 8f), 0)
+                layoutParams = LinearLayout.LayoutParams(wingWidthPx, ViewGroup.LayoutParams.MATCH_PARENT)
+            }
+            pChip.gravity = Gravity.END
+            rightWing.addView(pChip)
+
+            pill.addView(leftWing)
+            pill.addView(pGap)
+            pill.addView(rightWing)
+        } else {
+            pChip.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(ctx, 5.5f)
+            }
+            pMeta.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(ctx, 5f)
+            }
+            pill.addView(pGlyph)
+            pill.addView(pChip)
+            pill.addView(pMeta)
+        }
+
+        // ── 2. 展开态曜石黑微光交互卡片 ──
+        val expandedWidthPx = dp(ctx, metrics.expandedWidthDp)
+        var expDownY = 0f
+        var expSwipedUp = false
         val exp = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
-            setPadding(dp(ctx, 15f), dp(ctx, 12f), dp(ctx, 15f), dp(ctx, 13f))
-            layoutParams = LinearLayout.LayoutParams(expandedWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(ctx, 14f), dp(ctx, 12f), dp(ctx, 14f), dp(ctx, 9f))
+            layoutParams = LinearLayout.LayoutParams(expandedWidthPx, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { expDownY = ev.rawY; expSwipedUp = false; false }
+                    MotionEvent.ACTION_MOVE -> {
+                        if (expDownY - ev.rawY > dp(ctx, 26f)) expSwipedUp = true
+                        false
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (expSwipedUp) {
+                            setExpanded(false)
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
         }
+
+        // 顶部身份行：微光徽标容器 + 引擎状态/标题双行 + 圆形收起钮
         val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val eDot = View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 8f), dp(ctx, 8f)).apply { marginEnd = dp(ctx, 7f) }
+        val emblemBox = FrameLayout(ctx).apply {
+            val s = dp(ctx, 30f)
+            layoutParams = LinearLayout.LayoutParams(s, s).apply { marginEnd = dp(ctx, 10f) }
+        }
+        val eGlyph = IslandGlyphView(ctx).apply {
+            val g = dp(ctx, 17f)
+            layoutParams = FrameLayout.LayoutParams(g, g, Gravity.CENTER)
+        }
+        emblemBox.addView(eGlyph)
+
+        val titleCol = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val metaRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         val eEngine = TextView(ctx).apply {
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(DynamicIslandDesign.paletteFor(IslandPhase.THINKING).softAccentText)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val eTimer = TextView(ctx).apply {
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(ctx, 6f), 0, dp(ctx, 8f), 0)
+            setTextColor(DynamicIslandDesign.TEXT_MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.MONOSPACE
+            fontFeatureSettings = "tnum"
+            includeFontPadding = false
+            setPadding(dp(ctx, 6f), 0, dp(ctx, 6f), 0)
         }
-        val eCollapse = TextView(ctx).apply {
-            text = "收起"
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setPadding(dp(ctx, 8f), dp(ctx, 3f), dp(ctx, 8f), dp(ctx, 3f))
-            setOnClickListener { setExpanded(false) }
-        }
-        header.addView(eDot)
-        header.addView(eEngine)
-        header.addView(eTimer)
-        header.addView(eCollapse)
+        metaRow.addView(eEngine)
+        metaRow.addView(eTimer)
 
         val eTitle = TextView(ctx).apply {
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(DynamicIslandDesign.TEXT_PRIMARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, dp(ctx, 6f), 0, dp(ctx, 2f))
+            setPadding(0, dp(ctx, 2f), dp(ctx, 4f), 0)
         }
+        titleCol.addView(metaRow)
+        titleCol.addView(eTitle)
+
+        val eCollapse = TextView(ctx).apply {
+            text = "×"
+            setTextColor(DynamicIslandDesign.TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            val btnSize = dp(ctx, 26f)
+            layoutParams = LinearLayout.LayoutParams(btnSize, btnSize)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(DynamicIslandDesign.CLOSE_BG_COLOR)
+            }
+            contentDescription = "收起灵动岛"
+            setOnClickListener { setExpanded(false) }
+        }
+        header.addView(emblemBox)
+        header.addView(titleCol)
+        header.addView(eCollapse)
+
         val eSub = TextView(ctx).apply {
-            setTextColor(Color.parseColor("#CBD5E1"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(DynamicIslandDesign.TEXT_SECONDARY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(dpF(ctx, 2f), 1f)
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(ctx, 7f)
+            }
         }
-        val eProg = ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
+        val eProg = IslandProgressTrackView(ctx).apply {
             visibility = View.GONE
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 5f)).apply {
-                topMargin = dp(ctx, 8f)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 3f)).apply {
+                topMargin = dp(ctx, 9f)
             }
         }
         val eActions = LinearLayout(ctx).apply {
@@ -360,11 +528,22 @@ internal class DynamicIslandOverlayController(
         eActions.addView(secondary)
         eActions.addView(tertiary)
 
+        val grabHandle = View(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 26f), dp(ctx, 2.5f)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(ctx, 8f)
+            }
+            background = GradientDrawable().apply {
+                setColor(DynamicIslandDesign.HANDLE_COLOR)
+                cornerRadius = dpF(ctx, 99f)
+            }
+        }
+
         exp.addView(header)
-        exp.addView(eTitle)
         exp.addView(eSub)
         exp.addView(eProg)
         exp.addView(eActions)
+        exp.addView(grabHandle)
 
         card.addView(pill)
         card.addView(exp)
@@ -381,7 +560,7 @@ internal class DynamicIslandOverlayController(
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = dp(ctx, currentOffsetYDp.toFloat())
+            y = dp(ctx, metrics.topOffsetDp)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -393,11 +572,13 @@ internal class DynamicIslandOverlayController(
             cardLayout = card
             layoutParams = lp
             pillRow = pill
-            pillDot = pDot
+            pillGlyph = pGlyph
+            pillCutoutGap = pGap
             pillChip = pChip
             pillMeta = pMeta
             expandedBox = exp
-            expDot = eDot
+            expEmblemBox = emblemBox
+            expGlyph = eGlyph
             expEngine = eEngine
             expTimer = eTimer
             expCollapseBtn = eCollapse
@@ -408,19 +589,20 @@ internal class DynamicIslandOverlayController(
             expPrimaryBtn = primary
             expSecondaryBtn = secondary
             expTertiaryBtn = tertiary
+            appliedOffsetYDp = currentOffsetYDp
             true
         }.getOrDefault(false)
     }
 
     private fun makeActionPill(ctx: Context, primary: Boolean): TextView = TextView(ctx).apply {
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        setTypeface(typeface, if (primary) Typeface.BOLD else Typeface.NORMAL)
+        setTextColor(DynamicIslandDesign.TEXT_PRIMARY)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        typeface = Typeface.create("sans-serif-medium", if (primary) Typeface.BOLD else Typeface.NORMAL)
+        includeFontPadding = false
         gravity = Gravity.CENTER
-        setPadding(dp(ctx, 12f), dp(ctx, 6f), dp(ctx, 12f), dp(ctx, 6f))
-        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = dp(ctx, 6f)
-        }
+        val h = dp(ctx, 31f)
+        setPadding(dp(ctx, 10f), 0, dp(ctx, 10f), 0)
+        layoutParams = LinearLayout.LayoutParams(0, h, 1f)
     }
 
     private fun setExpanded(next: Boolean) {
@@ -429,101 +611,114 @@ internal class DynamicIslandOverlayController(
         mainHandler.removeCallbacks(autoCollapseRunnable)
         rootFrame?.let { root ->
             runCatching {
-                TransitionManager.beginDelayedTransition(
-                    root,
-                    AutoTransition().apply {
-                        duration = 210L
-                        interpolator = AccelerateDecelerateInterpolator()
-                    },
-                )
+                val morph = TransitionSet().apply {
+                    ordering = TransitionSet.ORDERING_TOGETHER
+                    addTransition(ChangeBounds())
+                    addTransition(Fade(Fade.IN))
+                    duration = 230L
+                    interpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+                }
+                TransitionManager.beginDelayedTransition(root, morph)
             }
         }
         bindViews()
         if (expanded && currentState.phase != IslandPhase.APPROVAL) {
-            mainHandler.postDelayed(autoCollapseRunnable, 12_000L)
+            mainHandler.postDelayed(autoCollapseRunnable, 10_000L)
         }
     }
 
-    private fun updateWindowOffsetY() {
+    private fun refreshMetricsAndOffset() {
         val root = rootFrame ?: return
+        val wm = windowManager ?: return
         val lp = layoutParams ?: return
-        lp.y = dp(root.context, currentOffsetYDp.toFloat())
-        runCatching { windowManager?.updateViewLayout(root, lp) }
+        metrics = measureDeviceMetrics(root.context, wm)
+        lp.y = dp(root.context, metrics.topOffsetDp)
+        runCatching { wm.updateViewLayout(root, lp) }
     }
 
     private fun bindViews() {
         val card = cardLayout ?: return
         val ctx = card.context
         val state = currentState
-        val accent = DynamicIslandNotificationAdapter.accentColorFor(state.phase)
+        val palette = DynamicIslandDesign.paletteFor(state.phase)
+        val interactive = isDisplayInteractive()
 
-        val bg = GradientDrawable().apply {
-            setColor(Color.parseColor("#F40E1117"))
-            cornerRadius = dp(ctx, if (expanded) 22f else 999f).toFloat()
-            val borderAlpha = if (state.isUrgent) 0xCC else 0x55
-            val borderColor = (borderAlpha shl 24) or (accent and 0x00FFFFFF)
-            setStroke(dp(ctx, 1f), borderColor)
+        // 曜石黑基底 + 0.5dp 极细微光玻璃边
+        card.background = GradientDrawable().apply {
+            setColor(if (expanded) DynamicIslandDesign.SURFACE_EXPANDED else DynamicIslandDesign.SURFACE_COLLAPSED)
+            cornerRadius = dpF(ctx, if (expanded) 26f else 999f)
+            val strokePx = dp(ctx, 0.6f).coerceAtLeast(1)
+            setStroke(strokePx, palette.rimStrokeColor)
         }
-        card.background = bg
-
-        val dotDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(accent)
-        }
-        pillDot?.background = dotDrawable
-        expDot?.background = dotDrawable.constantState?.newDrawable()?.mutate() ?: dotDrawable
 
         pillRow?.visibility = if (expanded) View.GONE else View.VISIBLE
         expandedBox?.visibility = if (expanded) View.VISIBLE else View.GONE
 
-        pillChip?.text = state.chipText.ifBlank { "运行中" }
+        // 仅在对应视图可见且亮屏时开启动画，彻底零后台渲染开销
+        pillGlyph?.bind(state.phase, palette.accentColor, state.progressPercent, animate = !expanded && interactive)
+        expGlyph?.bind(state.phase, palette.accentColor, state.progressPercent, animate = expanded && interactive)
+        expEmblemBox?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(palette.emblemFillColor)
+            setStroke(dp(ctx, 0.6f).coerceAtLeast(1), palette.emblemStrokeColor)
+        }
+
+        pillChip?.text = state.chipText.ifBlank { "执行中" }
+        expEngine?.setTextColor(palette.softAccentText)
         expEngine?.text = buildString {
             append(state.engineLabel.ifBlank { "Solbraid" })
+            val phaseTag = state.chipText.takeIf { it.isNotBlank() }
+            if (phaseTag != null) append(" · ").append(phaseTag)
             if (state.isPreview) append(" · 预览")
             else if (state.activeTaskCount > 1) append(" · ${state.activeTaskCount} 任务")
         }
-        expTitle?.text = state.title.ifBlank { state.conversationTitle.ifBlank { "Solbraid" } }
-        expSubtitle?.text = state.subtitle.ifBlank { state.chipText }
+        expTitle?.text = state.conversationTitle.ifBlank { state.title.ifBlank { "Solbraid" } }
+        expSubtitle?.text = state.subtitle.ifBlank { state.title.ifBlank { state.chipText } }
         updateClockText()
 
         val prog = expProgress
         if (prog != null) {
-            val showProg = state.phase in setOf(IslandPhase.THINKING, IslandPhase.TOOL_RUNNING, IslandPhase.RESPONDING)
+            val showProg = expanded && state.phase in setOf(IslandPhase.THINKING, IslandPhase.TOOL_RUNNING, IslandPhase.RESPONDING)
             prog.visibility = if (showProg) View.VISIBLE else View.GONE
-            if (showProg) {
-                val pct = state.progressPercent
-                prog.isIndeterminate = pct == null
-                if (pct != null) prog.progress = pct.coerceIn(0, 100)
-                prog.progressTintList = android.content.res.ColorStateList.valueOf(accent)
-                prog.indeterminateTintList = android.content.res.ColorStateList.valueOf(accent)
-            }
+            prog.bind(palette.accentColor, state.progressPercent, animate = showProg && interactive)
         }
 
-        bindActionButtons(ctx, state, accent)
+        bindActionButtons(ctx, state, palette)
     }
 
-    private fun bindActionButtons(ctx: Context, state: DynamicIslandState, accent: Int) {
+    private fun bindActionButtons(ctx: Context, state: DynamicIslandState, palette: IslandVisualPalette) {
         val pBtn = expPrimaryBtn ?: return
         val sBtn = expSecondaryBtn ?: return
         val tBtn = expTertiaryBtn ?: return
 
-        fun styleBtn(btn: TextView, label: String?, fillColor: Int, onClick: (() -> Unit)?) {
+        fun styleBtn(
+            btn: TextView,
+            label: String?,
+            fillColor: Int,
+            strokeColor: Int,
+            textColor: Int,
+            marginEndDp: Float,
+            onClick: (() -> Unit)?,
+        ) {
             if (label == null || onClick == null) {
                 btn.visibility = View.GONE
                 btn.setOnClickListener(null)
             } else {
                 btn.visibility = View.VISIBLE
                 btn.text = label
+                btn.setTextColor(textColor)
+                (btn.layoutParams as? LinearLayout.LayoutParams)?.marginEnd = dp(ctx, marginEndDp)
                 btn.background = GradientDrawable().apply {
                     setColor(fillColor)
-                    cornerRadius = dp(ctx, 14f).toFloat()
+                    cornerRadius = dpF(ctx, 999f)
+                    if (strokeColor != Color.TRANSPARENT) {
+                        setStroke(dp(ctx, 0.6f).coerceAtLeast(1), strokeColor)
+                    }
                 }
                 btn.setOnClickListener { onClick() }
             }
         }
 
-        val neutralFill = Color.parseColor("#2A303E")
-        val dangerFill = Color.parseColor("#5C2026")
         when (state.phase) {
             IslandPhase.APPROVAL -> {
                 val act = state.approvalAction
@@ -531,48 +726,90 @@ internal class DynamicIslandOverlayController(
                     styleBtn(
                         pBtn,
                         if (act.allowOnceSupported) "允许本次" else "打开审批",
-                        accent,
+                        palette.accentColor,
+                        Color.TRANSPARENT,
+                        palette.primaryBtnText,
+                        7f,
                     ) {
                         if (act.allowOnceSupported) onApprove(act) else onOpenConversation(state)
                         setExpanded(false)
                     }
-                    styleBtn(sBtn, "拒绝", dangerFill) {
+                    styleBtn(
+                        sBtn,
+                        "拒绝",
+                        DynamicIslandDesign.DANGER_BTN_FILL,
+                        DynamicIslandDesign.DANGER_BTN_STROKE,
+                        DynamicIslandDesign.DANGER_BTN_TEXT,
+                        7f,
+                    ) {
                         onDeny(act)
                         setExpanded(false)
                     }
-                    styleBtn(tBtn, "查看", neutralFill) {
+                    styleBtn(
+                        tBtn,
+                        "详情",
+                        DynamicIslandDesign.GLASS_BTN_FILL,
+                        DynamicIslandDesign.GLASS_BTN_STROKE,
+                        DynamicIslandDesign.TEXT_PRIMARY,
+                        0f,
+                    ) {
                         onOpenConversation(state)
                         setExpanded(false)
                     }
                 } else {
-                    styleBtn(pBtn, "打开会话", accent) { onOpenConversation(state); setExpanded(false) }
-                    styleBtn(sBtn, "关闭预览", neutralFill) { onDismiss() }
-                    styleBtn(tBtn, null, neutralFill, null)
+                    styleBtn(pBtn, "打开会话", palette.accentColor, Color.TRANSPARENT, palette.primaryBtnText, 7f) {
+                        onOpenConversation(state); setExpanded(false)
+                    }
+                    styleBtn(sBtn, "结束预览", DynamicIslandDesign.GLASS_BTN_FILL, DynamicIslandDesign.GLASS_BTN_STROKE, DynamicIslandDesign.TEXT_PRIMARY, 0f) {
+                        onDismiss()
+                    }
+                    styleBtn(tBtn, null, 0, 0, 0, 0f, null)
                 }
             }
             IslandPhase.QUESTION -> {
-                styleBtn(pBtn, "立即回答", accent) { onOpenConversation(state); setExpanded(false) }
-                styleBtn(sBtn, "收起", neutralFill) { setExpanded(false) }
-                styleBtn(tBtn, null, neutralFill, null)
+                styleBtn(pBtn, "立即回答", palette.accentColor, Color.TRANSPARENT, palette.primaryBtnText, 7f) {
+                    onOpenConversation(state); setExpanded(false)
+                }
+                styleBtn(sBtn, "稍后", DynamicIslandDesign.GLASS_BTN_FILL, DynamicIslandDesign.GLASS_BTN_STROKE, DynamicIslandDesign.TEXT_PRIMARY, 0f) {
+                    setExpanded(false)
+                }
+                styleBtn(tBtn, null, 0, 0, 0, 0f, null)
             }
             IslandPhase.THINKING, IslandPhase.TOOL_RUNNING, IslandPhase.RESPONDING -> {
-                styleBtn(pBtn, "打开会话", accent) { onOpenConversation(state); setExpanded(false) }
-                if (!state.isPreview && state.conversationKey != null) {
-                    styleBtn(sBtn, "中止任务", dangerFill) { onInterrupt(state); setExpanded(false) }
-                } else {
-                    styleBtn(sBtn, "关闭预览", neutralFill) { onDismiss() }
+                styleBtn(pBtn, "查看会话", palette.accentColor, Color.TRANSPARENT, palette.primaryBtnText, 7f) {
+                    onOpenConversation(state); setExpanded(false)
                 }
-                styleBtn(tBtn, null, neutralFill, null)
+                if (!state.isPreview && state.conversationKey != null) {
+                    styleBtn(
+                        sBtn,
+                        "中止任务",
+                        DynamicIslandDesign.DANGER_BTN_FILL,
+                        DynamicIslandDesign.DANGER_BTN_STROKE,
+                        DynamicIslandDesign.DANGER_BTN_TEXT,
+                        0f,
+                    ) {
+                        onInterrupt(state); setExpanded(false)
+                    }
+                } else {
+                    styleBtn(sBtn, "结束预览", DynamicIslandDesign.GLASS_BTN_FILL, DynamicIslandDesign.GLASS_BTN_STROKE, DynamicIslandDesign.TEXT_PRIMARY, 0f) {
+                        onDismiss()
+                    }
+                }
+                styleBtn(tBtn, null, 0, 0, 0, 0f, null)
             }
             IslandPhase.COMPLETED, IslandPhase.FAILED -> {
-                styleBtn(pBtn, "查看结果", accent) { onOpenConversation(state); setExpanded(false) }
-                styleBtn(sBtn, "关闭", neutralFill) { onDismiss() }
-                styleBtn(tBtn, null, neutralFill, null)
+                styleBtn(pBtn, "查看结果", palette.accentColor, Color.TRANSPARENT, palette.primaryBtnText, 7f) {
+                    onOpenConversation(state); setExpanded(false)
+                }
+                styleBtn(sBtn, "关闭", DynamicIslandDesign.GLASS_BTN_FILL, DynamicIslandDesign.GLASS_BTN_STROKE, DynamicIslandDesign.TEXT_PRIMARY, 0f) {
+                    onDismiss()
+                }
+                styleBtn(tBtn, null, 0, 0, 0, 0f, null)
             }
             IslandPhase.IDLE -> {
-                styleBtn(pBtn, null, neutralFill, null)
-                styleBtn(sBtn, null, neutralFill, null)
-                styleBtn(tBtn, null, neutralFill, null)
+                styleBtn(pBtn, null, 0, 0, 0, 0f, null)
+                styleBtn(sBtn, null, 0, 0, 0, 0f, null)
+                styleBtn(tBtn, null, 0, 0, 0, 0f, null)
             }
         }
     }
@@ -588,12 +825,13 @@ internal class DynamicIslandOverlayController(
         val state = currentState
         val timerStr = if (state.isOngoing && state.startedAtMs > 0L) {
             val sec = ((System.currentTimeMillis() - state.startedAtMs).coerceAtLeast(0L)) / 1000L
-            String.format("%02d:%02d", sec / 60L, sec % 60L)
+            DynamicIslandDesign.formatCompactClock(sec)
         } else {
             ""
         }
+        // 左翼等宽空间展示紧凑等宽计时或进度（如 0:18 / 3/5），右翼展示精简状态词，视觉左右完全均衡
         val pillSub = when {
-            state.stepSummary != null -> state.stepSummary
+            state.stepSummary != null -> state.stepSummary.replace(" 步", "").replace(" ", "")
             timerStr.isNotEmpty() -> timerStr
             else -> ""
         }

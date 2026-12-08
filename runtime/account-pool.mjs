@@ -610,18 +610,47 @@ export class AccountPoolStore {
     return this.reconcileAgent(id);
   }
 
-  saveQuotaSnapshot(agentId, quotaSnapshot, accountKey = null) {
+  saveQuotaSnapshot(agentId, quotaSnapshot, accountKey = null, {expectedCredHash = null} = {}) {
     const id = String(agentId || "").trim().toLowerCase();
     const state = this._loadState();
     const pool = state.agents[id];
     if (!pool) return null;
     const key = accountKey || pool.activeKey;
     if (key && pool.accounts[key]) {
-      pool.accounts[key].quota = quotaSnapshot;
+      const acc = pool.accounts[key];
+      // 若并发切换导致该槽位或当前活跃凭据已变更，拒绝将旧账号配额写入新账号槽位
+      if (expectedCredHash && acc.credHash && acc.credHash !== expectedCredHash) {
+        return null;
+      }
+      const stamped = quotaSnapshot && typeof quotaSnapshot === "object"
+        ? {
+            ...quotaSnapshot,
+            accountKey: key,
+            email: acc.email || quotaSnapshot.email || null,
+            credHash: acc.credHash || expectedCredHash || quotaSnapshot.credHash || null,
+          }
+        : quotaSnapshot;
+      acc.quota = stamped;
       this._saveState(state);
+      return stamped;
     }
     return quotaSnapshot;
   }
+}
+
+export function isQuotaSnapshotValidForAccount(quota, {accountKey = "", credHash = "", email = "", requireCredMatch = false} = {}) {
+  if (!quota || typeof quota !== "object") return false;
+  const qKey = String(quota.accountKey || "").trim().toLowerCase();
+  const wantKey = String(accountKey || "").trim().toLowerCase();
+  if (qKey && wantKey && qKey !== wantKey) return false;
+  const qHash = String(quota.credHash || "").trim();
+  const wantHash = String(credHash || "").trim();
+  if (requireCredMatch && wantHash && qHash !== wantHash) return false;
+  if (qHash && wantHash && qHash !== wantHash) return false;
+  const qEmail = String(quota.email || "").trim().toLowerCase();
+  const wantEmail = String(email || "").trim().toLowerCase();
+  if (qEmail && wantEmail && qEmail !== wantEmail) return false;
+  return true;
 }
 
 function normalizeAgyResetTime(raw) {

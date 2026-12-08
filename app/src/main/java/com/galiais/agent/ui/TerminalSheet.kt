@@ -89,7 +89,10 @@ import com.galiais.agent.engine.ssh.LiveTerminalSession
 import com.galiais.agent.engine.ssh.StickyModifierManager
 import com.galiais.agent.engine.ssh.TermSessionStatus
 import com.galiais.agent.engine.terminal.PsReadLinePredictor
+import com.galiais.agent.engine.terminal.TerminalChromePalette
 import com.galiais.agent.engine.terminal.TerminalDangerWarning
+import com.galiais.agent.engine.terminal.TerminalLayoutCalculator
+import com.galiais.agent.engine.terminal.TerminalLayoutMode
 import com.galiais.agent.engine.terminal.TerminalLinkSpan
 import com.galiais.agent.engine.terminal.TerminalMediaRequest
 import com.galiais.agent.engine.terminal.TerminalProgressState
@@ -133,6 +136,9 @@ fun TerminalSheet(
     val cursorStyle by manager.cursorStyle.collectAsState()
     val boxDrawingEnabled by manager.boxDrawingEnabled.collectAsState()
     val minContrastEnabled by manager.minContrastEnabled.collectAsState()
+    val semanticHighlightEnabled by manager.semanticHighlightEnabled.collectAsState()
+    val layoutMode by manager.layoutMode.collectAsState()
+    val preferredFontSizeSp by manager.preferredFontSizeSp.collectAsState()
     val secretRedactionMode by manager.secretRedactionMode.collectAsState()
     val safeGuardEnabled by manager.safeGuardEnabled.collectAsState()
     val bellHapticEnabled by manager.bellHapticEnabled.collectAsState()
@@ -149,6 +155,7 @@ fun TerminalSheet(
     val isImeOpen = WindowInsets.ime.getBottom(density) > 0
     val appWasDark = G.dark
     val termPrefs = remember(app) { app.getSharedPreferences("galiais_terminal", Context.MODE_PRIVATE) }
+    val chromePalette = remember(scheme) { TerminalChromePalette.from(scheme) }
 
     var selectedId by rememberSaveable(cwd, sshHost?.id, initialSessionId) { mutableStateOf(initialSessionId) }
     var splitSecondId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -159,9 +166,8 @@ fun TerminalSheet(
     var focusedPaneIndex by rememberSaveable { mutableIntStateOf(0) }
     var zoomedPaneIndex by rememberSaveable { mutableIntStateOf(-1) }
     var broadcastInput by rememberSaveable { mutableStateOf(false) }
-    var fontSize by rememberSaveable { mutableIntStateOf(termPrefs.getInt("font_size_v2", 11).coerceIn(8, 28)) }
-    var showSecondRow by rememberSaveable { mutableStateOf(termPrefs.getBoolean("show_second_row", true)) }
-    var showFnRow by rememberSaveable { mutableStateOf(termPrefs.getBoolean("show_fn_row", false)) }
+    var deckExpanded by rememberSaveable { mutableStateOf(termPrefs.getBoolean("extra_deck_expanded_v3", false)) }
+    var deckSubPage by remember { mutableStateOf(ExtraKeysSubPage.SYMBOLS_NAV) }
     var keepScreenOn by rememberSaveable { mutableStateOf(termPrefs.getBoolean("keep_screen_on", true)) }
     var showCommandBar by rememberSaveable { mutableStateOf(false) }
     var showSearchBar by rememberSaveable { mutableStateOf(false) }
@@ -348,10 +354,24 @@ fun TerminalSheet(
         }
     }
 
+    fun initialPtyDims(): Pair<Int, Int> {
+        val estW = with(density) { configuration.screenWidthDp.dp.toPx() }
+        val estH = with(density) { (configuration.screenHeightDp - 110).coerceAtLeast(240).dp.toPx() }
+        return TerminalLayoutCalculator.estimateInitialDimensions(
+            viewportWidthPx = estW,
+            viewportHeightPx = estH,
+            density = density.density,
+            fontScale = density.fontScale,
+            preferredFontSizeSp = preferredFontSizeSp,
+            mode = layoutMode,
+        )
+    }
+
     fun openNewLocal(targetCwd: String, attachToSplit: Boolean = false) {
         errorBanner = null
         try {
-            val s = manager.openLocal(targetCwd)
+            val (initCols, initRows) = initialPtyDims()
+            val s = manager.openLocal(targetCwd, cols = initCols, rows = initRows)
             if (attachToSplit && primarySession != null) {
                 splitSecondId = s.id
                 focusedPaneIndex = 1
@@ -367,7 +387,8 @@ fun TerminalSheet(
     fun openNewSsh(host: SshHostConfig, attachToSplit: Boolean = false) {
         errorBanner = null
         try {
-            val s = manager.openSsh(host, cwd)
+            val (initCols, initRows) = initialPtyDims()
+            val s = manager.openSsh(host, cwd, cols = initCols, rows = initRows)
             if (attachToSplit && primarySession != null) {
                 splitSecondId = s.id
                 focusedPaneIndex = 1
@@ -383,9 +404,10 @@ fun TerminalSheet(
     LaunchedEffect(runtime.ready, cwd, initialSessionId, sshHost?.id, conversation) {
         if (autoBootDone) return@LaunchedEffect
         val list = manager.sessions.value
+        val (initCols, initRows) = initialPtyDims()
         if (conversation != null) {
             if (!runtime.ready) return@LaunchedEffect
-            val fresh = runCatching { manager.openConversation(cwd, conversation) }
+            val fresh = runCatching { manager.openConversation(cwd, conversation, cols = initCols, rows = initRows) }
                 .onFailure { errorBanner = it.message }.getOrNull()
             if (fresh != null) {
                 selectedId = fresh.id
@@ -400,7 +422,7 @@ fun TerminalSheet(
         }
         if (sshHost != null) {
             val existing = manager.findReusableSession(cwd, sshHost)
-            selectedId = existing?.id ?: runCatching { manager.openSsh(sshHost, cwd).id }
+            selectedId = existing?.id ?: runCatching { manager.openSsh(sshHost, cwd, cols = initCols, rows = initRows).id }
                 .onFailure { errorBanner = it.message }.getOrNull()
             autoBootDone = true
             return@LaunchedEffect
@@ -412,7 +434,7 @@ fun TerminalSheet(
             return@LaunchedEffect
         }
         if (runtime.ready) {
-            selectedId = runCatching { manager.openLocal(cwd).id }
+            selectedId = runCatching { manager.openLocal(cwd, cols = initCols, rows = initRows).id }
                 .onFailure { errorBanner = it.message }.getOrNull()
             autoBootDone = true
         } else if (list.isNotEmpty()) {
@@ -578,13 +600,26 @@ fun TerminalSheet(
         }
     }
 
-    fun updateFontSize(nextVal: Int) {
-        val clamped = nextVal.coerceIn(8, 28)
-        fontSize = clamped
-        termPrefs.edit().putInt("font_size_v2", clamped).apply()
+    fun updateFontSize(nextVal: Float, fromPinch: Boolean = false) {
+        val snapped = (Math.round(nextVal * 2f) / 2f)
+            .coerceIn(TerminalLayoutCalculator.MIN_FONT_SIZE_SP, TerminalLayoutCalculator.MAX_FONT_SIZE_SP)
+        if (fromPinch && layoutMode == TerminalLayoutMode.AUTO_FIT) {
+            manager.setLayoutMode(TerminalLayoutMode.MANUAL)
+        }
+        manager.setPreferredFontSizeSp(snapped)
     }
 
-    CompositionLocalProvider(LocalGaliaisColors provides darkTerminalGaliaisColors()) {
+    val sheetColors = remember(scheme.id, scheme.isLight, scheme.accent) {
+        galiaisColors(
+            com.galiais.agent.engine.ThemeConfig(
+                darkTone = "obsidian",
+                accent = scheme.accent.toLong() and 0xFFFFFFFFL,
+            ),
+            dark = !scheme.isLight,
+        )
+    }
+
+    CompositionLocalProvider(LocalGaliaisColors provides sheetColors) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -592,18 +627,18 @@ fun TerminalSheet(
                 .statusBarsPadding()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
-            // 1. 44dp 单排 Windows Terminal 风格标签顶栏
+            // 1. 42dp 极简自适应标签顶栏（单会话铺满不裁切、多会话横向切换、图标色系统一克制）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .height(42.dp)
                     .background(scheme.chromeColor)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                IconButton(onClick = ::returnToChatOrDismiss, modifier = Modifier.size(38.dp)) {
-                    Icon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = scheme.fgColor, modifier = Modifier.size(18.dp))
+                IconButton(onClick = ::returnToChatOrDismiss, modifier = Modifier.size(34.dp)) {
+                    Icon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
                 }
 
                 val tabListState = rememberLazyListState()
@@ -613,12 +648,75 @@ fun TerminalSheet(
                 }
                 if (sessions.isEmpty()) {
                     Text(
-                        "PowerShell 终端",
+                        "Solbraid 终端",
                         style = MaterialTheme.typography.titleSmall,
                         color = scheme.fgColor,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                     )
+                } else if (sessions.size == 1) {
+                    val session = sessions.first()
+                    val sStatus by session.status.collectAsState()
+                    val dynTitle by session.dynamicTitle.collectAsState()
+                    val dotColor = when (sStatus) {
+                        TermSessionStatus.CONNECTING -> chromePalette.warning
+                        TermSessionStatus.RUNNING -> chromePalette.success
+                        else -> chromePalette.danger
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(scheme.keyColor)
+                            .border(0.6.dp, chromePalette.divider, RoundedCornerShape(8.dp))
+                            .padding(start = 8.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
+                        if (session.isSsh) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(chromePalette.accentSurface)
+                                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                            ) {
+                                Text("SSH", fontFamily = Mono, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = chromePalette.accentFgOnSurface)
+                            }
+                        }
+                        Text(
+                            dynTitle.ifBlank { session.title },
+                            fontFamily = Mono,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(scheme.barColor)
+                                .clickable { manager.setLayoutMode(layoutMode.next()) }
+                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "${focusedDims.first}×${focusedDims.second}",
+                                fontFamily = Mono,
+                                fontSize = 9.5.sp,
+                                color = chromePalette.mutedFg,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.size(24.dp).clip(CircleShape).clickable { requestCloseSession(session) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = chromePalette.mutedFg, modifier = Modifier.size(12.dp))
+                        }
+                    }
                 } else {
                     LazyRow(
                         state = tabListState,
@@ -632,18 +730,19 @@ fun TerminalSheet(
                             val active = session.id == focusedSession?.id
                             val inSplit = session.id == splitSecondId
                             val dotColor = when (sStatus) {
-                                TermSessionStatus.CONNECTING -> TermAmber
-                                TermSessionStatus.RUNNING -> TermGreen
-                                else -> TermRed
+                                TermSessionStatus.CONNECTING -> chromePalette.warning
+                                TermSessionStatus.RUNNING -> chromePalette.success
+                                else -> chromePalette.danger
                             }
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(7.dp))
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(if (active) scheme.keyColor else scheme.barColor)
                                     .border(
-                                        if (active) 1.dp else 0.75.dp,
-                                        if (active) scheme.accentColor.copy(alpha = 0.75f) else scheme.borderColor,
-                                        RoundedCornerShape(7.dp),
+                                        if (active) 0.85.dp else 0.6.dp,
+                                        if (active) scheme.accentColor.copy(alpha = 0.52f) else chromePalette.divider,
+                                        RoundedCornerShape(8.dp),
                                     )
                                     .selectable(selected = active, role = Role.Tab) {
                                         if (inSplit) {
@@ -656,34 +755,29 @@ fun TerminalSheet(
                                         errorBanner = null
                                         stickyModifiers.resetAll()
                                     }
-                                    .padding(start = 7.dp, end = 3.dp, top = 4.dp, bottom = 4.dp),
+                                    .padding(start = 7.dp, end = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
-                                val tabVisual = when (sStatus) {
-                                    TermSessionStatus.CONNECTING -> StatusVisual.RUNNING
-                                    TermSessionStatus.RUNNING -> StatusVisual.SUCCESS
-                                    else -> StatusVisual.DANGER
-                                }
-                                StatusGlyph(visual = tabVisual, color = dotColor, size = 12.dp)
+                                Box(Modifier.size(6.5.dp).clip(CircleShape).background(dotColor))
                                 if (session.isSsh) {
-                                    Text("SSH", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = scheme.accentColor)
+                                    Text("SSH", fontFamily = Mono, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = chromePalette.accentFgOnSurface)
                                 }
                                 Text(
                                     dynTitle.ifBlank { session.title },
                                     fontFamily = Mono,
                                     fontSize = 11.sp,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) scheme.fgColor else TermMuted,
+                                    color = if (active) scheme.fgColor else chromePalette.mutedFg,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 104.dp),
+                                    modifier = Modifier.widthIn(max = 98.dp),
                                 )
                                 Box(
-                                    modifier = Modifier.size(28.dp).clip(CircleShape).clickable { requestCloseSession(session) },
+                                    modifier = Modifier.size(22.dp).clip(CircleShape).clickable { requestCloseSession(session) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = TermMuted, modifier = Modifier.size(13.dp))
+                                    Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = chromePalette.mutedFg, modifier = Modifier.size(12.dp))
                                 }
                             }
                         }
@@ -694,7 +788,7 @@ fun TerminalSheet(
                     app = app,
                     slotName = "terminal.toolbar",
                     cwd = focusedSession?.cwd ?: cwd,
-                    darkStyle = true,
+                    darkStyle = !scheme.isLight,
                     onOpenSurface = { pid, sid -> openingPluginSurface = pid to sid },
                     onOpenPanel = { pid, art -> openingPluginPanel = pid to art },
                 )
@@ -704,23 +798,23 @@ fun TerminalSheet(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
-                            .background(DarkOverlayTokens.danger.copy(alpha = 0.2f))
-                            .border(0.75.dp, TermRed, RoundedCornerShape(6.dp))
+                            .background(chromePalette.dangerSurface)
+                            .border(0.75.dp, chromePalette.danger.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
                             .clickable {
                                 val saved = focusedSession.stopTranscript()
                                 if (saved != null) app.conversations.notify("会话日志已保存：${saved.substringAfterLast('/')}")
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        Text("REC", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = TermRed)
+                        Text("REC", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = chromePalette.danger)
                     }
                 }
 
                 // PowerShell OSC 9;4 实时进度百分比徽标
                 if (focusedProgress.mode in listOf(1, 2, 4)) {
                     val pctColor = when (focusedProgress.mode) {
-                        2 -> TermRed
-                        4 -> TermAmber
+                        2 -> chromePalette.danger
+                        4 -> chromePalette.warning
                         else -> scheme.accentColor
                     }
                     Text(
@@ -733,25 +827,25 @@ fun TerminalSheet(
                     )
                 }
 
-                // 全文搜索快捷按钮（全顶栏按钮统一 34dp / 18dp 矢量图标对齐）
+                // 全文搜索快捷按钮（全顶栏操作统一 32dp / 17dp 克制前景图标）
                 IconButton(
                     enabled = focusedSession != null,
                     onClick = { showSearchBar = !showSearchBar; if (!showSearchBar) searchQuery = "" },
-                    modifier = Modifier.size(34.dp),
+                    modifier = Modifier.size(32.dp),
                 ) {
-                    Icon(GaliaisIcons.Search, contentDescription = "搜索输出", tint = if (showSearchBar) scheme.accentColor else scheme.fgColor, modifier = Modifier.size(18.dp))
+                    Icon(GaliaisIcons.Search, contentDescription = "搜索输出", tint = if (showSearchBar) scheme.accentColor else chromePalette.iconFg, modifier = Modifier.size(17.dp))
                 }
 
-                // 当前为 SSH 会话时提供一键同主机 SFTP 按钮（联动 OSC 7/9;9 实时工作目录）
+                // 当前为 SSH 会话时提供一键同主机 SFTP 按钮（与其余顶栏图标统一色阶，不再突兀亮蓝）
                 focusedSession?.sshHost?.let { activeSshHost ->
                     IconButton(
                         onClick = {
                             val dir = focusedLiveCwd.takeIf { it.startsWith("/") } ?: activeSshHost.defaultPath
                             sftpHost = activeSshHost.copy(defaultPath = dir)
                         },
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(32.dp),
                     ) {
-                        Icon(GaliaisIcons.Folder, contentDescription = "打开 SFTP", tint = scheme.accentColor, modifier = Modifier.size(18.dp))
+                        Icon(GaliaisIcons.Folder, contentDescription = "打开 SFTP", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
                     }
                 }
 
@@ -759,8 +853,8 @@ fun TerminalSheet(
                 val activeLocalDir = focusedLiveCwd.takeIf { focusedSession != null && !focusedSession.isSsh && it.startsWith("/") } ?: cwd
                 val extraProjects = remember(appSettings.projects, cwd) { appSettings.projects.filter { it != cwd } }
                 Box {
-                    IconButton(enabled = sessions.size < 8, onClick = { showNewMenu = true }, modifier = Modifier.size(38.dp)) {
-                        Icon(GaliaisIcons.Add, contentDescription = "新建终端", tint = if (sessions.size < 8) scheme.fgColor else TermMuted, modifier = Modifier.size(18.dp))
+                    IconButton(enabled = sessions.size < 8, onClick = { showNewMenu = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(GaliaisIcons.Add, contentDescription = "新建终端", tint = if (sessions.size < 8) chromePalette.iconFg else chromePalette.disabledFg, modifier = Modifier.size(17.dp))
                     }
                     GaliaisDropdownMenu(expanded = showNewMenu, onDismissRequest = { showNewMenu = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -813,14 +907,20 @@ fun TerminalSheet(
                     }
                 }
 
-                // 更多选项菜单（主题/光标、分屏控制、广播输入、导出日志、复制粘贴、URL、清屏与重置）
+                // 更多选项菜单（主题/排版、分屏控制、广播输入、导出日志、复制粘贴、URL、清屏与重置）
                 Box {
-                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(38.dp)) {
-                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "终端选项", tint = scheme.fgColor, modifier = Modifier.size(18.dp))
+                    IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(32.dp)) {
+                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "终端选项", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
                     }
                     GaliaisDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            GaliaisMenuRow("PowerShell 主题与光标", subtitle = "${scheme.label} · ${cursorStyle.label}", icon = GaliaisIcons.Palette, onClick = { showMoreMenu = false; showAppearance = true })
+                            GaliaisMenuRow("外观、配色与自适应排版", subtitle = "${scheme.label} · ${layoutMode.label}", icon = GaliaisIcons.Palette, onClick = { showMoreMenu = false; showAppearance = true })
+                            GaliaisMenuRow(
+                                title = "切换排版模式：${layoutMode.label}",
+                                subtitle = "点击切换「自适应 80 列 / 宽屏横滑 / 自由字号」",
+                                icon = GaliaisIcons.Code,
+                                onClick = { showMoreMenu = false; manager.setLayoutMode(layoutMode.next()) },
+                            )
                             GaliaisMenuRow("播放视频 / 渲染媒体…", subtitle = "支持本地或网络 MP4/HLS、PDF、MD、图片与 Sixel/动图", icon = GaliaisIcons.Play, onClick = { showMoreMenu = false; showMediaUrlDialog = true })
                             GaliaisMenuRow("命令历史模糊检索", subtitle = "支持通配符 * / ? 与智能大小写", icon = GaliaisIcons.History, enabled = usable, onClick = { showMoreMenu = false; showHistorySheet = true })
                             if (focusedSession != null) {
@@ -903,15 +1003,10 @@ fun TerminalSheet(
                             })
                             Hairline(Modifier.padding(vertical = 2.dp))
                             GaliaisMenuRow(if (showCommandBar) "隐藏命令输入栏" else "显示命令输入栏", icon = GaliaisIcons.Edit, onClick = { showMoreMenu = false; showCommandBar = !showCommandBar })
-                            GaliaisMenuRow(if (showSecondRow) "收起方向/翻页键排" else "展开方向/翻页键排", icon = GaliaisIcons.Keyboard, onClick = {
+                            GaliaisMenuRow(if (deckExpanded) "收起底部扩展副栏" else "展开符号 / F1–F12 扩展副栏", icon = GaliaisIcons.Keyboard, onClick = {
                                 showMoreMenu = false
-                                showSecondRow = !showSecondRow
-                                termPrefs.edit().putBoolean("show_second_row", showSecondRow).apply()
-                            })
-                            GaliaisMenuRow(if (showFnRow) "收起 Shift / F1–F12 功能排" else "展开 Shift / F1–F12 功能排", icon = GaliaisIcons.Code, onClick = {
-                                showMoreMenu = false
-                                showFnRow = !showFnRow
-                                termPrefs.edit().putBoolean("show_fn_row", showFnRow).apply()
+                                deckExpanded = !deckExpanded
+                                termPrefs.edit().putBoolean("extra_deck_expanded_v3", deckExpanded).apply()
                             })
                             GaliaisMenuRow(if (keepScreenOn) "关闭屏幕常亮" else "开启屏幕常亮", icon = GaliaisIcons.Sun, onClick = {
                                 showMoreMenu = false
@@ -933,6 +1028,8 @@ fun TerminalSheet(
                 }
             }
 
+            Box(Modifier.fillMaxWidth().height(0.5.dp).background(chromePalette.divider))
+
             if (showSearchBar) {
                 TerminalSearchBar(
                     scheme = scheme,
@@ -949,34 +1046,36 @@ fun TerminalSheet(
             }
 
             // PowerShell 7 / Windows Terminal OSC 9;4 原生进度指示条（兼连接态不确定进度）
-            Box(Modifier.fillMaxWidth().height(2.5.dp).background(scheme.bgColor)) {
-                when {
-                    focusedStatus == TermSessionStatus.CONNECTING || focusedProgress.mode == 3 -> {
-                        GaliaisProgressBar(modifier = Modifier.fillMaxSize())
-                    }
-                    focusedProgress.mode in 1..4 -> {
-                        val barColor = when (focusedProgress.mode) {
-                            2 -> TermRed
-                            4 -> TermAmber
-                            else -> scheme.accentColor
+            if (focusedStatus == TermSessionStatus.CONNECTING || focusedProgress.mode in 1..4) {
+                Box(Modifier.fillMaxWidth().height(2.dp).background(scheme.bgColor)) {
+                    when {
+                        focusedStatus == TermSessionStatus.CONNECTING || focusedProgress.mode == 3 -> {
+                            GaliaisProgressBar(modifier = Modifier.fillMaxSize())
                         }
-                        Box(
-                            Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth((focusedProgress.percent.coerceIn(0, 100) / 100f).coerceAtLeast(0.02f))
-                                .background(barColor),
-                        )
+                        focusedProgress.mode in 1..4 -> {
+                            val barColor = when (focusedProgress.mode) {
+                                2 -> chromePalette.danger
+                                4 -> chromePalette.warning
+                                else -> scheme.accentColor
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth((focusedProgress.percent.coerceIn(0, 100) / 100f).coerceAtLeast(0.02f))
+                                    .background(barColor),
+                            )
+                        }
                     }
                 }
             }
 
             errorBanner?.let { msg ->
                 Row(
-                    Modifier.fillMaxWidth().background(G.dangerTint).padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().background(chromePalette.dangerSurface).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(msg, Modifier.weight(1f), color = TermRed, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(msg, Modifier.weight(1f), color = chromePalette.danger, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     CompactActionButton(text = "关闭", ghost = true, onClick = { errorBanner = null })
                 }
             }
@@ -991,7 +1090,7 @@ fun TerminalSheet(
                         focusedError ?: "会话已退出（退出码 ${focusedExitCode ?: 0}）",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (focusedStatus == TermSessionStatus.ERROR) TermRed else TermMuted,
+                        color = if (focusedStatus == TermSessionStatus.ERROR) chromePalette.danger else chromePalette.mutedFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1056,9 +1155,12 @@ fun TerminalSheet(
                                 "paste" -> triggerPaste()
                                 "search" -> { showSearchBar = !showSearchBar; if (!showSearchBar) searchQuery = "" }
                                 "history" -> showHistorySheet = true
-                                "zoom_in" -> updateFontSize(fontSize + 1)
-                                "zoom_out" -> updateFontSize(fontSize - 1)
-                                "zoom_reset" -> updateFontSize(11)
+                                "zoom_in" -> updateFontSize(preferredFontSizeSp + 0.5f, fromPinch = true)
+                                "zoom_out" -> updateFontSize(preferredFontSizeSp - 0.5f, fromPinch = true)
+                                "zoom_reset" -> {
+                                    manager.setLayoutMode(TerminalLayoutMode.AUTO_FIT)
+                                    manager.setPreferredFontSizeSp(TerminalLayoutCalculator.DEFAULT_FONT_SIZE_SP)
+                                }
                             }
                         }
                     },
@@ -1104,9 +1206,11 @@ fun TerminalSheet(
                                 fonts = manager.fonts,
                                 scheme = scheme,
                                 cursorStyle = cursorStyle,
-                                fontSizeSp = fontSize,
+                                fontSizeSp = preferredFontSizeSp,
+                                layoutMode = layoutMode,
                                 boxDrawingEnabled = boxDrawingEnabled,
                                 minContrastEnabled = minContrastEnabled,
+                                semanticHighlightEnabled = semanticHighlightEnabled,
                                 secretRedactionMode = secretRedactionMode,
                                 visualBellPulse = if (isFocused) visualBellPulse else 0,
                                 inputEnabled = st == TermSessionStatus.RUNNING,
@@ -1116,7 +1220,7 @@ fun TerminalSheet(
                                 scrollOffsetLines = scrollOffsets[sess.id] ?: 0,
                                 composingText = if (isFocused) composingText else "",
                                 onScrollOffsetChange = { scrollOffsets[sess.id] = it },
-                                onFontSizePinch = ::updateFontSize,
+                                onFontSizePinch = { nextSp -> updateFontSize(nextSp, fromPinch = true) },
                                 onCopyText = { copyToClipboard(it) },
                                 onOpenUrl = ::openExternalUrl,
                                 onOpenFileLink = ::openSmartFileLink,
@@ -1204,7 +1308,7 @@ fun TerminalSheet(
                                 if (runtime.ready) "可新建本地 Linux 终端，或原生直连任意 SSH 主机。"
                                 else "本地 Linux 运行环境未启动，你仍可直接原生连接 SSH 主机，或先启动本地环境。",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TermMuted,
+                                color = chromePalette.mutedFg,
                             )
                             Spacer(Modifier.height(14.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1242,13 +1346,13 @@ fun TerminalSheet(
                 }
             }
 
-            // 3. 固定高度双排粘滞/连发扩展键栏（采用精确矢量图标与真实 IME 状态）
+            // 3. 紧凑单排优先 + 可折叠单层扩展副栏底座
             TerminalExtraKeysDock(
                 scheme = scheme,
                 usable = usable,
                 imeOpen = isImeOpen,
-                showSecondRow = showSecondRow,
-                showFnRow = showFnRow,
+                deckExpanded = deckExpanded,
+                deckSubPage = deckSubPage,
                 showCommandBar = showCommandBar,
                 commandLine = commandLine,
                 onCommandLineChange = { commandLine = it },
@@ -1269,6 +1373,11 @@ fun TerminalSheet(
                     }
                 },
                 modifiers = stickyModifiers,
+                onToggleDeck = {
+                    deckExpanded = !deckExpanded
+                    termPrefs.edit().putBoolean("extra_deck_expanded_v3", deckExpanded).apply()
+                },
+                onSelectSubPage = { deckSubPage = it },
                 onDispatchKey = { key ->
                     val targets = inputTargets()
                     if (targets.isEmpty()) return@TerminalExtraKeysDock
@@ -1313,22 +1422,28 @@ fun TerminalSheet(
             TerminalAppearanceSheet(
                 currentTheme = scheme,
                 currentCursor = cursorStyle,
+                layoutMode = layoutMode,
+                currentDims = focusedDims,
                 boxDrawingEnabled = boxDrawingEnabled,
                 minContrastEnabled = minContrastEnabled,
+                semanticHighlightEnabled = semanticHighlightEnabled,
                 secretRedactionMode = secretRedactionMode,
                 safeGuardEnabled = safeGuardEnabled,
                 bellHapticEnabled = bellHapticEnabled,
                 visualBellEnabled = visualBellEnabled,
-                fontSize = fontSize,
+                fontSizeSp = preferredFontSizeSp,
                 onSelectTheme = manager::setTheme,
                 onSelectCursor = manager::setCursorStyle,
+                onSelectLayoutMode = manager::setLayoutMode,
                 onToggleBoxDrawing = manager::setBoxDrawingEnabled,
                 onToggleMinContrast = manager::setMinContrastEnabled,
+                onToggleSemanticHighlight = manager::setSemanticHighlightEnabled,
                 onSelectSecretMode = manager::setSecretRedactionMode,
                 onToggleSafeGuard = manager::setSafeGuardEnabled,
                 onToggleBellHaptic = manager::setBellHapticEnabled,
                 onToggleVisualBell = manager::setVisualBellEnabled,
-                onFontDelta = { d -> updateFontSize(fontSize + d) },
+                onFontDelta = { d -> updateFontSize(preferredFontSizeSp + d) },
+                onFontReset = { manager.setPreferredFontSizeSp(TerminalLayoutCalculator.DEFAULT_FONT_SIZE_SP) },
                 onDismiss = { showAppearance = false },
             )
         }

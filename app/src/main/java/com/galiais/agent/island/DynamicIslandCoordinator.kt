@@ -71,8 +71,14 @@ class DynamicIslandCoordinator(
     private val overlay = DynamicIslandOverlayController(
         app = app,
         onOpenConversation = { st -> openConversationFromIsland(st) },
-        onApprove = { act -> conversations.resolveFromNotification(act.engineId, act.requestId, allow = true) },
-        onDeny = { act -> conversations.resolveFromNotification(act.engineId, act.requestId, allow = false) },
+        onApprove = { act ->
+            if (act.requestId == "preview" || stateFlow.value.isPreview) stopPreview()
+            else conversations.resolveFromNotification(act.engineId, act.requestId, allow = true)
+        },
+        onDeny = { act ->
+            if (act.requestId == "preview" || stateFlow.value.isPreview) stopPreview()
+            else conversations.resolveFromNotification(act.engineId, act.requestId, allow = false)
+        },
         onInterrupt = { st ->
             st.conversationKey?.let { key -> conversations.interrupt(key) }
         },
@@ -114,10 +120,15 @@ class DynamicIslandCoordinator(
                 engineLabel = "Codex",
                 conversationTitle = "灵动岛审批预览",
                 chipText = "待审批",
-                title = "Codex · 执行命令（预览）",
+                title = "允许执行终端命令？",
                 subtitle = "./gradlew :app:testDebugUnitTest",
                 startedAtMs = now,
                 pendingRequestCount = 1,
+                approvalAction = IslandApprovalAction(
+                    engineId = "codex",
+                    requestId = "preview",
+                    allowOnceSupported = true,
+                ),
                 updatedAtMs = now,
                 isPreview = true,
             )
@@ -125,12 +136,12 @@ class DynamicIslandCoordinator(
             DynamicIslandState(
                 phase = IslandPhase.TOOL_RUNNING,
                 engineLabel = "Claude Code",
-                conversationTitle = "灵动岛实况预览",
-                chipText = "3/5步",
-                title = "Claude Code · 正在重构灵动岛适配",
-                subtitle = "[3/5 步] 正在运行单元测试与构建校验…",
+                conversationTitle = "重构灵动岛",
+                chipText = "3/5",
+                title = "重构灵动岛",
+                subtitle = "正在运行单元测试与构建校验",
                 startedAtMs = now - 18_000L,
-                progressPercent = 60,
+                progressPercent = 64,
                 stepSummary = "3/5 步",
                 activeTaskCount = 1,
                 updatedAtMs = now,
@@ -397,13 +408,13 @@ class DynamicIslandCoordinator(
         val phaseChanged = state.phase != lastNotifiedPhase
         val now = System.currentTimeMillis()
 
-        // 0. Android 11+ 系统悬浮气泡：先校验已显示状态与内容签名，再 750ms 节流，禁用态零 Binder cancel 抖动
+        // 0. Android 11+ 系统悬浮气泡：先校验已显示状态与内容签名，再 1500ms 流式节流（阶段/审批/完成 0ms 直通），禁用态零 Binder cancel 抖动
         val shouldShowBubble = config.bubblesEnabled && !appInForeground && (state.isOngoing || state.isUrgent)
         if (shouldShowBubble) {
             val bubbleSig = "$sig|${state.conversationKey?.route}|${state.conversationTitle}"
             if (forceImmediate || !bubbleActive || alertNow || bubbleSig != lastBubbleSignature) {
                 val elapsed = now - lastBubbleAtMs
-                val immediateBubble = forceImmediate || !bubbleActive || phaseChanged || alertNow || state.isPreview || elapsed >= 750L
+                val immediateBubble = forceImmediate || !bubbleActive || phaseChanged || alertNow || state.isPreview || elapsed >= 1500L
                 if (immediateBubble) {
                     throttledBubbleJob?.cancel()
                     throttledBubbleJob = null
@@ -414,7 +425,7 @@ class DynamicIslandCoordinator(
                     }
                 } else {
                     throttledBubbleJob?.cancel()
-                    val waitMs = (750L - elapsed).coerceIn(80L, 750L)
+                    val waitMs = (1500L - elapsed).coerceIn(100L, 1500L)
                     throttledBubbleJob = scope.launch {
                         delay(waitMs)
                         val latest = stateFlow.value
@@ -434,7 +445,7 @@ class DynamicIslandCoordinator(
             cancelBubbleIfShown()
         }
 
-        // 1. 悬浮灵动岛：同样先签名去重 + 750ms 节流，避免每个流式事件在主线程重绑视图与重建背景 Drawable
+        // 1. 悬浮灵动岛：同样先签名去重 + 1500ms 流式节流（阶段切换/审批 0ms 直通），降低主线程重绑与系统合成器唤醒
         val turnTag = "${state.conversationKey?.route}:${state.startedAtMs}"
         val suppressed = !state.isUrgent && !state.isPreview && suppressedOverlayTurnTag == turnTag
         val shouldShowOverlay = !suppressed && caps.shouldShowOverlay(config, appInForeground, state.isPreview)
@@ -442,7 +453,7 @@ class DynamicIslandCoordinator(
             val overlaySig = "$sig|${config.overlayOffsetYDp}|${state.stepSummary}|${state.activeTaskCount}"
             if (forceImmediate || !overlayShown || alertNow || overlaySig != lastOverlaySignature) {
                 val elapsed = now - lastOverlayAtMs
-                val immediateOverlay = forceImmediate || !overlayShown || phaseChanged || alertNow || state.isPreview || elapsed >= 750L
+                val immediateOverlay = forceImmediate || !overlayShown || phaseChanged || alertNow || state.isPreview || elapsed >= 1500L
                 if (immediateOverlay) {
                     throttledOverlayJob?.cancel()
                     throttledOverlayJob = null
@@ -452,7 +463,7 @@ class DynamicIslandCoordinator(
                     lastOverlayAtMs = now
                 } else {
                     throttledOverlayJob?.cancel()
-                    val waitMs = (750L - elapsed).coerceIn(80L, 750L)
+                    val waitMs = (1500L - elapsed).coerceIn(100L, 1500L)
                     throttledOverlayJob = scope.launch {
                         delay(waitMs)
                         val latest = stateFlow.value
@@ -483,7 +494,7 @@ class DynamicIslandCoordinator(
         if (!forceImmediate && nativeNotifActive && sig == lastNotifiedSignature && !alertNow) return
 
         val elapsedSinceLast = now - lastNotifiedAtMs
-        val immediate = forceImmediate || !nativeNotifActive || phaseChanged || alertNow || state.isPreview || elapsedSinceLast >= 750L
+        val immediate = forceImmediate || !nativeNotifActive || phaseChanged || alertNow || state.isPreview || elapsedSinceLast >= 1500L
 
         if (immediate) {
             throttledNotifyJob?.cancel()
@@ -496,7 +507,7 @@ class DynamicIslandCoordinator(
             DynamicIslandNotificationAdapter.post(app, state, caps, alertNow = alertNow)
         } else {
             throttledNotifyJob?.cancel()
-            val waitMs = (750L - elapsedSinceLast).coerceIn(80L, 750L)
+            val waitMs = (1500L - elapsedSinceLast).coerceIn(100L, 1500L)
             throttledNotifyJob = scope.launch {
                 delay(waitMs)
                 val latest = stateFlow.value

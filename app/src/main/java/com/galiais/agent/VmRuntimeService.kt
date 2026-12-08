@@ -43,6 +43,7 @@ class VmRuntimeService : Service() {
         const val STANDBY = "com.galiais.agent.STANDBY_RUNTIME"
         const val EXIT_STANDBY = "com.galiais.agent.EXIT_STANDBY"
         const val RESTART = "com.galiais.agent.RESTART_RUNTIME"
+        internal const val MAX_ACTIVE_TURN_WAKELOCK_MS = 2 * 60 * 60 * 1000L
         const val MAINTAIN = "com.galiais.agent.MAINTAIN_RUNTIME"
         const val APPROVE_REQ = "com.galiais.agent.APPROVE_REQ"
         const val DENY_REQ = "com.galiais.agent.DENY_REQ"
@@ -414,6 +415,7 @@ class VmRuntimeService : Service() {
         if (needsForeground) {
             runCatching {
                 val initText = when {
+                    state == "ready" -> if (activeTurnRunning) "Agent 任务执行中（熄屏防休眠）" else message
                     busy -> message
                     intent?.action == STANDBY -> "Agent 与耗电模块已停止，随时可启动"
                     else -> "正在准备本地运行环境"
@@ -1045,9 +1047,18 @@ class VmRuntimeService : Service() {
         return future
     }
 
+    @Volatile
+    private var turnWakeLockStartedAtMs: Long = 0L
+
     private val wakeLockRenewRunnable = object : Runnable {
         override fun run() {
             if (destroyed.get() || !activeTurnRunning || state != "ready") return
+            val elapsedMs = (android.os.SystemClock.elapsedRealtime() - turnWakeLockStartedAtMs).coerceAtLeast(0L)
+            // 单次回合连续续租设置 2 小时硬上限，避免异常断连或僵尸 running 状态整夜锁死 CPU 深睡
+            if (elapsedMs >= MAX_ACTIVE_TURN_WAKELOCK_MS) {
+                releaseTurnLocks()
+                return
+            }
             synchronized(lockSync) {
                 runCatching { turnWakeLock?.acquire(20 * 60 * 1000L) }
             }
@@ -1062,12 +1073,13 @@ class VmRuntimeService : Service() {
             activeTurnRunning = active
             main.removeCallbacks(wakeLockRenewRunnable)
             if (active && state == "ready") {
+                turnWakeLockStartedAtMs = android.os.SystemClock.elapsedRealtime()
                 synchronized(lockSync) {
                     runCatching {
                         val wl = turnWakeLock ?: getSystemService(PowerManager::class.java)
                             ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GALIAIS:active-turn")
                             ?.also { it.setReferenceCounted(false); turnWakeLock = it }
-                        // 单次租约 20 分钟并每 15 分钟自动续期，防止超长任务超过 25 分钟后掉锁被 Android Doze/netd 拦截（EPERM/EOF）；
+                        // 单次租约 20 分钟并每 15 分钟自动续期（总上限 2 小时），防止长任务被 Doze 拦截同时避免异常状态无限持锁；
                         // 不再申请 WIFI_MODE_FULL_LOW_LATENCY（会禁止高通 Wi-Fi 芯片进入 DTIM 省电休眠，HTTP/SSE 流式请求仅凭 Doze/Netpolicy 白名单即可保活）。
                         wl?.acquire(20 * 60 * 1000L)
                     }
@@ -1078,6 +1090,7 @@ class VmRuntimeService : Service() {
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("Agent 任务执行中（熄屏防休眠）"))
                 broadcastPowerStateToMux()
             } else {
+                turnWakeLockStartedAtMs = 0L
                 releaseTurnLocks()
                 broadcastPowerStateToMux()
                 if (state == "ready") {

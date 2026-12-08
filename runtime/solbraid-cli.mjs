@@ -7,16 +7,19 @@ import {fileURLToPath} from "node:url";
 import {callHostControl} from "./solbraid-ctl-client.mjs";
 import {assertNoSecretInArgv} from "./security-policy.mjs";
 
+const DELEGATE_READ_ACTIONS = new Set(["delegateList", "delegateStatus", "delegateWait"]);
+const DELEGATE_READ_SUBS = new Set(["list", "status", "wait"]);
+
 const USAGE = `Solbraid 原生宿主控制 CLI（零常驻进程 · 替代内置 stdio MCP）
 
 用法：
   solbraid health
   solbraid delegate <run|start|wait|status|list|cancel> [选项]
-      --agent <codex|claude|antigravity|inherit>  目标子代理
+      --agent <codex|claude|antigravity|inherit>  目标/筛选子代理
       --task <text> | --task-file <path> | --stdin  任务内容
       --model <id> --effort <low|medium|high|xhigh|max|ultra>
       --desc <标题> --resume <sessionId> --cwd <目录>
-      --job <jobId> --timeout <秒，0=无上限> --raw
+      --job <jobId> --timeout <秒，0=无上限> --mine --raw
   solbraid self-build <status|build|apply|build-and-apply|rollback> [--variant debug|release] [--apk <path>] [--skip-tests]
   solbraid plugin <list|read|scaffold|validate|apply|reload|test|logs|snapshots|rollback|install-deps|test-sdui|test-driver|studio-override> [--json '{...}'|--json-file <path>|--stdin]
   solbraid mobile <status|screenshot|ui-tree|tap|swipe|type|key|app|clipboard|device|intent|notification|files|host> [--json '{...}']
@@ -53,7 +56,7 @@ function parseFlags(argv) {
       continue;
     }
     const key = cur.slice(2);
-    const boolKeys = new Set(["stdin", "raw", "skip-tests", "confirm", "dry-run", "restore-builtin", "dev", "refresh", "help"]);
+    const boolKeys = new Set(["stdin", "raw", "skip-tests", "confirm", "dry-run", "restore-builtin", "dev", "refresh", "help", "mine"]);
     if (boolKeys.has(key)) {
       flags[key] = true;
       continue;
@@ -201,7 +204,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
     if (sub === "start") {
       const targetAction = String(positional[2] || flags.action || payload.action || "").trim();
       if (!targetAction) throw new Error("用法：solbraid job start <action> [--json '{...}']");
-      if (targetAction.startsWith("delegate") && env.SOLBRAID_DELEGATE_DISABLED === "1") {
+      if (targetAction.startsWith("delegate") && !DELEGATE_READ_ACTIONS.has(targetAction) && env.SOLBRAID_DELEGATE_DISABLED === "1") {
         return emitOutput({ok: false, error: "当前会话未开启跨 Agent 委派权限"}, rawMode);
       }
       let targetParams;
@@ -222,7 +225,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
   if (group === "call") {
     const action = String(positional[1] || "").trim();
     if (!action) throw new Error("用法：solbraid call <action> [--json '{...}']");
-    if (action.startsWith("delegate") && env.SOLBRAID_DELEGATE_DISABLED === "1") {
+    if (action.startsWith("delegate") && !DELEGATE_READ_ACTIONS.has(action) && env.SOLBRAID_DELEGATE_DISABLED === "1") {
       return emitOutput({ok: false, error: "当前会话未开启跨 Agent 委派权限"}, rawMode);
     }
     const payload = await parseJsonPayload(flags);
@@ -234,17 +237,24 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
   }
 
   if (group === "delegate") {
-    if (env.SOLBRAID_DELEGATE_DISABLED === "1") {
+    const sub = String(positional[1] || "run").trim().toLowerCase();
+    // 仅拦截发起/变更委派；允许任意会话与子代理跨会话只读查询（list / status / wait）
+    if (!DELEGATE_READ_SUBS.has(sub) && env.SOLBRAID_DELEGATE_DISABLED === "1") {
       return emitOutput({ok: false, error: "当前会话未开启跨 Agent 委派权限"}, rawMode);
     }
-    const sub = String(positional[1] || "run").trim().toLowerCase();
     const isTaskSub = sub === "start" || sub === "run";
     const basePayload = await parseJsonPayload(flags, {allowStdin: !isTaskSub});
     if (!basePayload.delegateToken && env.SOLBRAID_DELEGATE_TOKEN) {
       basePayload.delegateToken = env.SOLBRAID_DELEGATE_TOKEN;
     }
     if (sub === "list") {
-      const reply = await callHostControl("delegateList", basePayload, callOpts);
+      const listParams = {
+        ...basePayload,
+        ...(flags.mine === true ? {onlyCurrentSession: true} : {}),
+        ...(typeof flags.agent === "string" && flags.agent.trim() ? {agent: flags.agent.trim()} : {}),
+        ...(typeof flags.status === "string" && flags.status.trim() ? {status: flags.status.trim()} : {}),
+      };
+      const reply = await callHostControl("delegateList", listParams, callOpts);
       return emitOutput(reply, rawMode);
     }
     if (sub === "status" || sub === "wait" || sub === "cancel") {

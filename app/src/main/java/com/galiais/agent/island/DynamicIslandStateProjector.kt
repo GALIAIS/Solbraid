@@ -221,7 +221,7 @@ internal object DynamicIslandStateProjector {
             is TimelineItem.FileEdit -> {
                 val file = activeItem.changes.firstOrNull()?.path?.substringAfterLast('/').orEmpty()
                 val detail = if (file.isNotEmpty()) "正在编辑 $file" else "正在编辑文件"
-                Triple(IslandPhase.TOOL_RUNNING, "编辑文件", detail)
+                Triple(IslandPhase.TOOL_RUNNING, "编辑中", detail)
             }
             is TimelineItem.ToolCall -> {
                 val meta = describeToolCall(activeItem.name, activeItem.input, activeItem.kind)
@@ -232,12 +232,12 @@ internal object DynamicIslandStateProjector {
             is TimelineItem.Delegation -> {
                 val sub = activeItem.liveActivity?.takeIf { it.isNotBlank() }
                     ?: "子代理 ${activeItem.target.label} 执行中"
-                Triple(IslandPhase.TOOL_RUNNING, "子代理中", sub)
+                Triple(IslandPhase.TOOL_RUNNING, "子代理", sub)
             }
-            is TimelineItem.Plan -> Triple(IslandPhase.THINKING, "制定计划", "正在整理实施计划…")
+            is TimelineItem.Plan -> Triple(IslandPhase.THINKING, "规划中", "正在整理实施计划…")
             is TimelineItem.AgentMessage -> {
                 val snippet = compactLine(activeItem.text.takeLast(120), 68)
-                Triple(IslandPhase.RESPONDING, "回复中", snippet.ifBlank { "正在生成回复…" })
+                Triple(IslandPhase.RESPONDING, "生成中", snippet.ifBlank { "正在生成回复…" })
             }
             is TimelineItem.Reasoning -> {
                 val label = reasoningActivityLabel(activeItem.summaryText)
@@ -252,20 +252,20 @@ internal object DynamicIslandStateProjector {
     }
 
     private fun shortVerbForTool(kind: ToolCallKind): String = when (kind) {
-        ToolCallKind.READ_FILE -> "读文件"
-        ToolCallKind.LIST_DIR -> "看目录"
-        ToolCallKind.SEARCH_CODE -> "搜代码"
-        ToolCallKind.FIND_FILES -> "找文件"
-        ToolCallKind.EDIT_FILE -> "改文件"
-        ToolCallKind.DELETE_FILE -> "删文件"
-        ToolCallKind.WEB_SEARCH -> "搜网页"
-        ToolCallKind.WEB_FETCH -> "读网页"
-        ToolCallKind.TERMINAL -> "跑命令"
+        ToolCallKind.READ_FILE -> "读取中"
+        ToolCallKind.LIST_DIR -> "浏览中"
+        ToolCallKind.SEARCH_CODE -> "检索中"
+        ToolCallKind.FIND_FILES -> "检索中"
+        ToolCallKind.EDIT_FILE -> "编辑中"
+        ToolCallKind.DELETE_FILE -> "清理中"
+        ToolCallKind.WEB_SEARCH -> "联网中"
+        ToolCallKind.WEB_FETCH -> "联网中"
+        ToolCallKind.TERMINAL -> "执行中"
         ToolCallKind.SUBAGENT -> "子代理"
-        ToolCallKind.SKILL -> "用技能"
-        ToolCallKind.PLAN_TODO -> "更计划"
-        ToolCallKind.IMAGE -> "看图片"
-        else -> "用工具"
+        ToolCallKind.SKILL -> "技能中"
+        ToolCallKind.PLAN_TODO -> "规划中"
+        ToolCallKind.IMAGE -> "识图中"
+        else -> "处理中"
     }
 
     internal fun requestDetail(req: PendingRequest): String = when (req) {

@@ -383,12 +383,23 @@ export class AgyHiddenModelRouter {
     return bound;
   }
 
-  async fetchLiveQuotaFromLs() {
+  clearSavedLsEndpoints() {
+    try {
+      const p = this._lsEndpointsPath();
+      if (fs.existsSync(p)) fs.unlinkSync(p);
+    } catch {}
+  }
+
+  async fetchLiveQuotaFromLs({expectedEmail = ""} = {}) {
+    const wantEmail = String(expectedEmail || "").trim().toLowerCase();
     const eps = this._readSavedLsEndpoints();
     for (const ep of eps) {
       try {
         const res = await this._invokeLsRpc(ep, "GetUserStatus", {}, 3000);
         const status = res?.userStatus || res || {};
+        const lsEmail = String(status?.email || status?.user?.email || "").trim().toLowerCase();
+        // 切换账号后若残留旧 LanguageServer 实例返回原账号邮箱，必须跳过防止跨账号串额度
+        if (wantEmail && lsEmail && lsEmail !== wantEmail) continue;
         const groups = status?.quotaData?.quotaGroups || status?.userTier?.quotaGroups || status?.quotaGroups || [];
         if (Array.isArray(groups) && groups.length > 0) {
           const windows = groups.map((g) => {
@@ -405,7 +416,7 @@ export class AgyHiddenModelRouter {
           return {
             source: "agy-ls-live",
             updatedAt: new Date().toISOString(),
-            email: status?.email || status?.user?.email || null,
+            email: lsEmail || wantEmail || null,
             tier: status?.userTier?.name || status?.planStatus?.planInfo?.planName || null,
             fiveHourUsedPercent: Math.round((1 - minRem) * 100),
             weeklyUsedPercent: null,

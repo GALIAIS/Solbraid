@@ -10,6 +10,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedContent
@@ -354,11 +355,11 @@ fun ChatScreen(
         if (!attachmentScreenActive || attachmentRouteMigrated) return
         // Preserve picker/removal changes made while IO was suspended, including during hydration.
         val local = editableAttachments()
-        val previousIds = baseline.images.mapTo(hashSetOf()) { it.id }
-        val localIds = local.images.mapTo(hashSetOf()) { it.id }
-        val removedIds = previousIds - localIds
-        val images = (local.images.filter { it.id !in previousIds } + saved.attachments.images.filterNot { it.id in removedIds })
-            .distinctBy { it.id }.take(4)
+        val images = mergeDraftAttachmentImages(
+            localImages = local.images,
+            savedImages = saved.attachments.images,
+            baselineImages = baseline.images,
+        )
         val document = if (local.document != baseline.document) local.document else saved.attachments.document
         if (editingTarget != null) {
             stashedAttachmentsBeforeEdit = images
@@ -470,13 +471,68 @@ fun ChatScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        if (attachments.size >= 4) { app.conversations.notify("单条消息最多附带 4 张图片"); return@rememberLauncherForActivityResult }
+    fun importSelectedImageUris(uris: List<android.net.Uri>) {
+        if (uris.isEmpty()) return
+        val maxImages = DraftAttachmentStore.MAX_IMAGES
+        val initialRemaining = (maxImages - attachments.size).coerceAtLeast(0)
+        if (initialRemaining <= 0) {
+            app.conversations.notify("单条消息最多附带 $maxImages 张图片")
+            return
+        }
+        val toLoad = uris.take(initialRemaining)
+        val overflowCount = (uris.size - toLoad.size).coerceAtLeast(0)
         scope.launch {
-            val loaded = try { loadScaledImageAttachment(context, uri) } catch (_: Exception) { null }
-            if (loaded == null) app.conversations.notify("无法读取图片，或处理后的图片超过 3 MB")
-            else if (attachments.size < 4) attachments.add(loaded)
+            var failedCount = 0
+            var sizeSkippedCount = 0
+            var addedCount = 0
+            for (uri in toLoad) {
+                if (attachments.size >= maxImages) break
+                val loaded = try { loadScaledImageAttachment(context, uri) } catch (_: Exception) { null }
+                if (loaded == null) {
+                    failedCount++
+                    continue
+                }
+                val currentBase64Chars = attachments.sumOf { it.base64.length.toLong() }
+                if (currentBase64Chars + loaded.base64.length.toLong() >= 6_800_000L) {
+                    sizeSkippedCount++
+                    continue
+                }
+                if (attachments.size < maxImages) {
+                    attachments.add(loaded)
+                    addedCount++
+                }
+            }
+            val notice = formatMultiImageImportNotice(
+                addedCount = addedCount,
+                overflowCount = overflowCount,
+                failedCount = failedCount,
+                sizeSkippedCount = sizeSkippedCount,
+                maxImages = maxImages,
+            )
+            if (notice != null) app.conversations.notify(notice)
+        }
+    }
+
+    val multiImagePicker = rememberLauncherForActivityResult(
+        contract = remember {
+            DynamicPickMultipleImagesContract {
+                (DraftAttachmentStore.MAX_IMAGES - attachments.size).coerceIn(2, DraftAttachmentStore.MAX_IMAGES)
+            }
+        },
+    ) { uris ->
+        importSelectedImageUris(uris)
+    }
+
+    val singleImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) importSelectedImageUris(listOf(uri))
+    }
+
+    fun launchImagePicker() {
+        val remaining = (DraftAttachmentStore.MAX_IMAGES - attachments.size).coerceAtLeast(0)
+        when {
+            remaining <= 0 -> app.conversations.notify("单条消息最多附带 ${DraftAttachmentStore.MAX_IMAGES} 张图片")
+            remaining == 1 -> singleImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            else -> multiImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
     }
 
@@ -619,10 +675,10 @@ fun ChatScreen(
         val failed = state?.unsentMessage ?: return@LaunchedEffect
         recoverSubmittedText(TextFieldValue(failed.text))
         if (editingTarget != null) {
-            stashedAttachmentsBeforeEdit = (stashedAttachmentsBeforeEdit + failed.attachments).distinctBy { it.id }.take(4)
+            stashedAttachmentsBeforeEdit = (stashedAttachmentsBeforeEdit + failed.attachments).distinctBy { it.id }.take(DraftAttachmentStore.MAX_IMAGES)
         } else {
             val existingIds = attachments.map { it.id }.toSet()
-            attachments.addAll(failed.attachments.filter { it.id !in existingIds }.take((4 - attachments.size).coerceAtLeast(0)))
+            attachments.addAll(failed.attachments.filter { it.id !in existingIds }.take((DraftAttachmentStore.MAX_IMAGES - attachments.size).coerceAtLeast(0)))
         }
         try {
             persistDraftAttachments()
@@ -2078,9 +2134,15 @@ fun ChatScreen(
                 val timelineCaptureLayer = androidx.compose.ui.graphics.rememberGraphicsLayer()
                 val progressiveGlassEnabled = settings.progressiveGlassChrome && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 val isTurnRunning = state?.running == true
+                LaunchedEffect(state?.items, isTurnRunning) {
+                    if (isTurnRunning) {
+                        SmartRefreshRateController.notifyStreamingBurst(SmartRefreshRateController.CONTENT_ACTIVITY_COOLDOWN_MS)
+                    }
+                }
                 val hasTopGlassOverlap by remember(list) { derivedStateOf { list.canScrollBackward } }
                 val hasBottomGlassOverlap by remember(list) { derivedStateOf { list.canScrollForward } }
                 val listScrolling by remember(list) { derivedStateOf { list.isScrollInProgress } }
+                KeepHighRefreshWhile(listScrolling)
                 // 仅在边缘确实有滚入内容且（静态停留或正在滚动）时才录制离屏层与执行 AGSL 模糊；
                 // 流式/思考期未滚动时自动切回零开销柔光渐变，杜绝微动效每帧触发整屏重录与 190dp 模糊风暴。
                 val liveGlassBlurActive = progressiveGlassEnabled &&
@@ -2839,9 +2901,9 @@ fun ChatScreen(
                                             ) {
                                                 GaliaisMenuRow(
                                                     title = "添加图片",
-                                                    subtitle = "从相册附加截图或参考图",
+                                                    subtitle = if (attachments.isEmpty()) "支持相册多选，最多 ${DraftAttachmentStore.MAX_IMAGES} 张" else "支持多选（已选 ${attachments.size}/${DraftAttachmentStore.MAX_IMAGES} 张）",
                                                     icon = GaliaisIcons.Image,
-                                                    onClick = { attachMenu = false; imagePicker.launch("image/*") },
+                                                    onClick = { attachMenu = false; launchImagePicker() },
                                                 )
                                                 if (cwd != null && idle) {
                                                     GaliaisMenuRow(
@@ -4659,4 +4721,49 @@ private suspend fun scrollToTrueBottom(list: androidx.compose.foundation.lazy.La
             list.animateScrollBy(overflow.toFloat(), tween(160, easing = FastOutSlowInEasing))
         }
     }
+}
+
+/** 支持动态剩余张数上限的系统多图选择器（Android 11+/HyperOS 原生多选相册，旧版自动回退多选文档库）。 */
+private class DynamicPickMultipleImagesContract(
+    private val maxItemsProvider: () -> Int,
+) : ActivityResultContracts.PickMultipleVisualMedia(DraftAttachmentStore.MAX_IMAGES) {
+    override fun createIntent(context: android.content.Context, input: PickVisualMediaRequest): android.content.Intent {
+        val intent = super.createIntent(context, input)
+        val remaining = maxItemsProvider().coerceIn(2, DraftAttachmentStore.MAX_IMAGES)
+        val extraKey = "android.provider.extra.PICK_IMAGES_MAX"
+        if (intent.hasExtra(extraKey)) {
+            intent.putExtra(extraKey, remaining)
+        }
+        return intent
+    }
+}
+
+internal fun mergeDraftAttachmentImages(
+    localImages: List<ImageAttachment>,
+    savedImages: List<ImageAttachment>,
+    baselineImages: List<ImageAttachment>,
+    maxImages: Int = DraftAttachmentStore.MAX_IMAGES,
+): List<ImageAttachment> {
+    val previousIds = baselineImages.mapTo(hashSetOf()) { it.id }
+    val localIds = localImages.mapTo(hashSetOf()) { it.id }
+    val removedIds = previousIds - localIds
+    return (localImages.filter { it.id !in previousIds } + savedImages.filterNot { it.id in removedIds })
+        .distinctBy { it.id }
+        .take(maxImages.coerceAtLeast(1))
+}
+
+internal fun formatMultiImageImportNotice(
+    addedCount: Int,
+    overflowCount: Int,
+    failedCount: Int,
+    sizeSkippedCount: Int,
+    maxImages: Int = DraftAttachmentStore.MAX_IMAGES,
+): String? {
+    if (overflowCount == 0 && failedCount == 0 && sizeSkippedCount == 0) return null
+    val issues = buildList {
+        if (overflowCount > 0) add("超出 $maxImages 张上限已忽略 $overflowCount 张")
+        if (sizeSkippedCount > 0) add("超出单条消息总大小上限跳过 $sizeSkippedCount 张")
+        if (failedCount > 0) add("$failedCount 张读取失败或单张超过 3 MB")
+    }.joinToString("，")
+    return if (addedCount > 0) "已添加 $addedCount 张图片（$issues）" else issues
 }

@@ -72,16 +72,21 @@ import com.galiais.agent.engine.ssh.TerminalFontPack
 import com.galiais.agent.engine.terminal.SecretRedactionMode
 import com.galiais.agent.engine.terminal.SolbraidTerminalEngine
 import com.galiais.agent.engine.terminal.TerminalBoxDrawing
+import com.galiais.agent.engine.terminal.TerminalChromePalette
 import com.galiais.agent.engine.terminal.TerminalColorScheme
 import com.galiais.agent.engine.terminal.TerminalCursorStyle
 import com.galiais.agent.engine.terminal.TerminalKey
+import com.galiais.agent.engine.terminal.TerminalLayoutCalculator
+import com.galiais.agent.engine.terminal.TerminalLayoutMode
 import com.galiais.agent.engine.terminal.TerminalLinkKind
 import com.galiais.agent.engine.terminal.TerminalLinkSpan
-import com.galiais.agent.engine.terminal.TerminalRow
 import com.galiais.agent.engine.terminal.TerminalRenderSnapshot
+import com.galiais.agent.engine.terminal.TerminalRow
 import com.galiais.agent.engine.terminal.TerminalSearchMatch
 import com.galiais.agent.engine.terminal.TerminalSecretRedactor
 import com.galiais.agent.engine.terminal.TerminalSecretSpan
+import com.galiais.agent.engine.terminal.TerminalSemanticHighlighter
+import com.galiais.agent.engine.terminal.TerminalSemanticSpan
 import com.galiais.agent.engine.terminal.TerminalStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -135,9 +140,11 @@ internal fun PowerShellTerminalCanvas(
     fonts: TerminalFontPack,
     scheme: TerminalColorScheme,
     cursorStyle: TerminalCursorStyle,
-    fontSizeSp: Int,
+    fontSizeSp: Float,
+    layoutMode: TerminalLayoutMode,
     boxDrawingEnabled: Boolean,
     minContrastEnabled: Boolean,
+    semanticHighlightEnabled: Boolean,
     secretRedactionMode: SecretRedactionMode,
     visualBellPulse: Int,
     inputEnabled: Boolean,
@@ -147,7 +154,7 @@ internal fun PowerShellTerminalCanvas(
     scrollOffsetLines: Int,
     composingText: String = "",
     onScrollOffsetChange: (Int) -> Unit,
-    onFontSizePinch: (Int) -> Unit,
+    onFontSizePinch: (Float) -> Unit,
     onCopyText: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
     onOpenFileLink: (TerminalLinkSpan) -> Unit,
@@ -156,27 +163,66 @@ internal fun PowerShellTerminalCanvas(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val textSizePx = with(density) { fontSizeSp.sp.toPx() }
+    val chromePalette = remember(scheme) { TerminalChromePalette.from(scheme) }
     val padLeftPx = with(density) { 6.dp.toPx() }
-    val padTopPx = with(density) { 3.dp.toPx() }
-    val padRightGutterPx = with(density) { 14.dp.toPx() }
-    val padBottomPx = with(density) { 3.dp.toPx() }
+    val padTopPx = with(density) { 4.dp.toPx() }
+    val padRightPx = with(density) { 6.dp.toPx() }
+    val padBottomPx = with(density) { 4.dp.toPx() }
     val touchSlopPx = with(density) { 10.dp.toPx() }
     val doubleTapDistPx = with(density) { 28.dp.toPx() }
     val handleHitRadiusPx = with(density) { 26.dp.toPx() }
 
-    val textPaint = remember(fonts, textSizePx) {
+    // 实测当前字体真实字宽比与行高比，供自适应 80 列精确计算（零估算误差）
+    val fontRatios = remember(fonts) {
+        val probe = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            typeface = fonts.regular
+            textSize = 100f
+        }
+        val advRatio = (probe.measureText("M") / 100f).coerceIn(0.45f, 0.80f)
+        val fm = probe.fontMetrics
+        val lhRatio = (((fm.descent - fm.ascent + fm.leading) * 1.15f) / 100f).coerceIn(1.10f, 1.85f)
+        advRatio to lhRatio
+    }
+
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val layoutMetrics = remember(viewportSize, density.density, density.fontScale, fontSizeSp, layoutMode, fontRatios) {
+        TerminalLayoutCalculator.compute(
+            viewportWidthPx = if (viewportSize.width > 0) viewportSize.width.toFloat() else with(density) { 392.dp.toPx() },
+            viewportHeightPx = if (viewportSize.height > 0) viewportSize.height.toFloat() else with(density) { 640.dp.toPx() },
+            density = density.density,
+            fontScale = density.fontScale,
+            preferredFontSizeSp = fontSizeSp,
+            mode = layoutMode,
+            padHorizontalPx = padLeftPx + padRightPx,
+            padVerticalPx = padTopPx + padBottomPx,
+            advanceRatio = fontRatios.first,
+            lineHeightRatio = fontRatios.second,
+        )
+    }
+
+    val textPaint = remember(fonts, layoutMetrics.effectiveTextSizePx, viewportSize.width, layoutMode) {
+        val usableW = (viewportSize.width - padLeftPx - padRightPx).coerceAtLeast(60f)
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = fonts.regular
-            textSize = textSizePx
+            textSize = layoutMetrics.effectiveTextSizePx
+            if (layoutMode == TerminalLayoutMode.AUTO_FIT && viewportSize.width > 0) {
+                val measured = measureText("M")
+                val targetW = measured * TerminalLayoutCalculator.AUTO_FIT_TARGET_COLS
+                if (targetW > usableW && measured > 4f) {
+                    val floorPx = 7.2f * density.density
+                    val adjusted = (textSize * ((usableW - 0.8f) / targetW)).coerceAtLeast(floorPx)
+                    textSize = adjusted
+                }
+            }
         }
     }
-    val cellWidth = remember(fonts, textSizePx) {
-        max(textPaint.measureText("M"), 6f)
+    val textSizePx = textPaint.textSize
+    val cellWidth = remember(textPaint, textSizePx) {
+        max(textPaint.measureText("M"), 4.5f)
     }
-    val fontMetrics = remember(fonts, textSizePx) { textPaint.fontMetrics }
+    val fontMetrics = remember(textPaint, textSizePx) { textPaint.fontMetrics }
     val lineHeight = remember(fontMetrics) {
-        max((fontMetrics.descent - fontMetrics.ascent + fontMetrics.leading) * 1.12f, 12f)
+        max((fontMetrics.descent - fontMetrics.ascent + fontMetrics.leading) * 1.15f, 11f)
     }
     val baselineOffset = remember(fontMetrics, lineHeight) {
         val textH = fontMetrics.descent - fontMetrics.ascent
@@ -214,18 +260,23 @@ internal fun PowerShellTerminalCanvas(
     val secretRowCache = remember {
         object : LruCache<Long, List<TerminalSecretSpan>>(128) {}
     }
+    val semanticRowCache = remember {
+        object : LruCache<Long, List<TerminalSemanticSpan>>(256) {}
+    }
     val imgSrcRect = remember { Rect() }
     val imgDstRect = remember { RectF() }
     val scrollScope = rememberCoroutineScope()
     val scrollAnim = remember(engine) { Animatable(scrollOffsetLines.toFloat()) }
+    val panXAnim = remember(engine) { Animatable(0f) }
 
-    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var selection by remember { mutableStateOf<TerminalSelection?>(null) }
     var revealedSecretKeys by remember(engine) { mutableStateOf<Set<String>>(emptySet()) }
     var cursorBlinkOn by remember { mutableStateOf(true) }
     var visualBellFlash by remember { mutableStateOf(false) }
     var animFrameTick by remember { mutableIntStateOf(0) }
     var hasAppliedInitialSize by remember(engine) { mutableStateOf(false) }
+    var hudBadgeText by remember(engine) { mutableStateOf<String?>(null) }
+    var prevHudKey by remember(engine) { mutableStateOf<Pair<TerminalLayoutMode, Float>?>(null) }
 
     val currentOffset by rememberUpdatedState(scrollOffsetLines)
     var frame by remember(engine) { mutableStateOf<TerminalRenderSnapshot?>(null) }
@@ -298,6 +349,42 @@ internal fun PowerShellTerminalCanvas(
         }
     }
 
+    val semanticByRow = remember(snapshot, semanticHighlightEnabled) {
+        if (!semanticHighlightEnabled || snapshot.useAltScreen) {
+            emptyMap<Int, List<TerminalSemanticSpan>>()
+        } else {
+            val map = HashMap<Int, List<TerminalSemanticSpan>>()
+            fun scanSemantic(absRow: Int, row: TerminalRow) {
+                var h = row.cols.toLong() * 31L
+                val ch = row.chars
+                val fgArr = row.fg
+                val bgArr = row.bg
+                val limit = row.cols.coerceAtMost(ch.size)
+                var hasDefaultVisible = false
+                for (i in 0 until limit) {
+                    val cp = ch[i]
+                    if (cp > 32 && fgArr[i] == TerminalStyle.COLOR_DEFAULT && bgArr[i] == TerminalStyle.COLOR_DEFAULT) {
+                        hasDefaultVisible = true
+                    }
+                    h = h * 31L + cp
+                }
+                if (!hasDefaultVisible) return
+                val spans = semanticRowCache.get(h) ?: TerminalSemanticHighlighter.analyzeRow(row).also {
+                    semanticRowCache.put(h, it)
+                }
+                if (spans.isNotEmpty()) map[absRow] = spans
+            }
+            snapshot.preTopRow?.let { scanSemantic(snapshot.firstAbsRow - 1, it) }
+            for (r in 0 until snapshot.rows) {
+                scanSemantic(snapshot.firstAbsRow + r, snapshot.visibleRows[r])
+            }
+            map
+        }
+    }
+
+    val usableWidthPx = (viewportSize.width - padLeftPx - padRightPx).coerceAtLeast(cellWidth * 10f)
+    val maxPanXPx = max(0f, snapshot.cols * cellWidth - usableWidthPx)
+
     // 全部手势与异步回调实时读取最新状态，彻底消除首帧冻结快照问题
     val latestEngine by rememberUpdatedState(engine)
     val latestSnapshot by rememberUpdatedState(snapshot)
@@ -305,10 +392,13 @@ internal fun PowerShellTerminalCanvas(
     val latestLineHeight by rememberUpdatedState(lineHeight)
     val latestScrollOffset by rememberUpdatedState(scrollOffsetLines)
     val latestScrollAnim by rememberUpdatedState(scrollAnim)
+    val latestPanXAnim by rememberUpdatedState(panXAnim)
+    val latestMaxPanX by rememberUpdatedState(maxPanXPx)
     val latestFontSize by rememberUpdatedState(fontSizeSp)
     val latestScheme by rememberUpdatedState(scheme)
     val latestBoxDrawing by rememberUpdatedState(boxDrawingEnabled)
     val latestMinContrast by rememberUpdatedState(minContrastEnabled)
+    val latestSemanticByRow by rememberUpdatedState(semanticByRow)
     val latestSecretMode by rememberUpdatedState(secretRedactionMode)
     val latestSecretsByRow by rememberUpdatedState(secretsByRow)
     val latestOnScrollOffset by rememberUpdatedState(onScrollOffsetChange)
@@ -319,6 +409,7 @@ internal fun PowerShellTerminalCanvas(
     val latestOnRequestIme by rememberUpdatedState(onRequestImeFocus)
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    KeepHighRefreshWhile(scrollAnim.isRunning || panXAnim.isRunning)
 
     // 外部代码跳转回滚位置时（如搜索/提示符跳转/回到底部按钮），无缝同步浮点平滑偏移
     LaunchedEffect(scrollOffsetLines, engine) {
@@ -357,6 +448,9 @@ internal fun PowerShellTerminalCanvas(
     LaunchedEffect(snapshot.useAltScreen, snapshot.scrollbackSize, snapshot.scrollbackSequence) {
         val prevSeq = lastSeq
         lastSeq = snapshot.scrollbackSequence
+        if (snapshot.scrollbackSequence > prevSeq) {
+            SmartRefreshRateController.notifyStreamingBurst()
+        }
         if (snapshot.useAltScreen || snapshot.scrollbackSize == 0) {
             if (latestScrollOffset != 0) latestOnScrollOffset(0)
         } else if (latestScrollOffset > 0 && snapshot.scrollbackSequence > prevSeq) {
@@ -387,12 +481,16 @@ internal fun PowerShellTerminalCanvas(
         }
     }
 
-    // 4. 视口尺寸防抖重算（首帧立即下发，键盘弹出/分屏拖拽期间 90ms 合并防抖，杜绝 SIGWINCH 风暴）
-    LaunchedEffect(viewportSize, cellWidth, lineHeight, engine) {
+    // 4. 视口尺寸防抖重算（首帧立即下发，自适应 80 列 / 宽屏横滑 / 自由字号统一走精确几何）
+    LaunchedEffect(viewportSize, cellWidth, lineHeight, layoutMode, engine) {
         if (viewportSize.width <= 0 || viewportSize.height <= 0) return@LaunchedEffect
-        val usableW = (viewportSize.width - padLeftPx - padRightGutterPx).coerceAtLeast(cellWidth * 10f)
+        val usableW = (viewportSize.width - padLeftPx - padRightPx).coerceAtLeast(cellWidth * 10f)
         val usableH = (viewportSize.height - padTopPx - padBottomPx).coerceAtLeast(lineHeight * 2f)
-        val cols = floor((usableW / cellWidth).toDouble()).toInt().coerceIn(10, 500)
+        val viewportCols = floor((usableW / cellWidth).toDouble()).toInt().coerceIn(10, 500)
+        val cols = when (layoutMode) {
+            TerminalLayoutMode.WIDE_PAN -> max(viewportCols, TerminalLayoutCalculator.WIDE_PAN_TARGET_COLS).coerceIn(10, 500)
+            TerminalLayoutMode.AUTO_FIT, TerminalLayoutMode.MANUAL -> viewportCols
+        }
         val rows = floor((usableH / lineHeight).toDouble()).toInt().coerceIn(2, 300)
         if (hasAppliedInitialSize) {
             delay(90L)
@@ -400,6 +498,42 @@ internal fun PowerShellTerminalCanvas(
             hasAppliedInitialSize = true
         }
         withContext(Dispatchers.Default) { engine.resize(cols, rows) }
+    }
+
+    // 4b. 宽屏横滑边界收敛 + 键入时光标自动入镜跟随
+    LaunchedEffect(maxPanXPx) {
+        if (maxPanXPx <= 0.5f && panXAnim.value != 0f) {
+            panXAnim.snapTo(0f)
+        } else if (panXAnim.value > maxPanXPx) {
+            panXAnim.snapTo(maxPanXPx)
+        }
+    }
+    LaunchedEffect(snapshot.cursorCol, snapshot.cursorRow, maxPanXPx, focusedPane) {
+        if (!focusedPane || maxPanXPx <= 0.5f || scrollOffsetLines != 0) return@LaunchedEffect
+        val cursorLeft = snapshot.cursorCol * cellWidth
+        val cursorRight = cursorLeft + cellWidth * 2f
+        val curPan = panXAnim.value
+        val desired = when {
+            cursorRight > curPan + usableWidthPx -> (cursorRight - usableWidthPx + cellWidth * 2f).coerceIn(0f, maxPanXPx)
+            cursorLeft < curPan -> (cursorLeft - cellWidth * 2f).coerceIn(0f, maxPanXPx)
+            else -> curPan
+        }
+        if (abs(desired - curPan) > 1f) {
+            panXAnim.animateTo(desired)
+        }
+    }
+
+    // 4c. 切换布局模式或双指缩放时短暂展示轻柔 HUD 胶囊（1.3 秒自动消退）
+    LaunchedEffect(layoutMode, fontSizeSp, snapshot.cols, snapshot.rows) {
+        val key = layoutMode to fontSizeSp
+        val prev = prevHudKey
+        prevHudKey = key
+        if (prev != null && prev != key) {
+            val effSp = String.format(java.util.Locale.US, "%.1f", layoutMetrics.effectiveFontSizeSp)
+            hudBadgeText = "${layoutMode.shortLabel} · ${snapshot.cols}×${snapshot.rows} · ${effSp}sp"
+            delay(1350L)
+            hudBadgeText = null
+        }
     }
 
     var lastTapMs by remember { mutableLongStateOf(0L) }
@@ -431,6 +565,8 @@ internal fun PowerShellTerminalCanvas(
                         var multiTouch = false
                         var longPressed = false
                         var didSmoothScroll = false
+                        var didHorizontalPan = false
+                        var dragAxis = 0 // 0=undecided, 1=vertical, 2=horizontal
                         var scrollAccumPx = 0f
                         var mousePressedSent = false
                         var dragHandleMode = 0 // 0=none, 1=dragStartHandle, 2=dragEndHandle
@@ -438,7 +574,8 @@ internal fun PowerShellTerminalCanvas(
 
                         fun posToCol(x: Float): Int {
                             val snap = latestSnapshot
-                            return ((x - padLeftPx) / latestCellWidth).toInt().coerceIn(0, (snap.cols - 1).coerceAtLeast(0))
+                            val pan = latestPanXAnim.value
+                            return ((x + pan - padLeftPx) / latestCellWidth).toInt().coerceIn(0, (snap.cols - 1).coerceAtLeast(0))
                         }
 
                         fun posToRow(y: Float): Int {
@@ -456,15 +593,16 @@ internal fun PowerShellTerminalCanvas(
                             val snap = latestSnapshot
                             val sr = norm[0] - snap.firstAbsRow
                             val er = norm[2] - snap.firstAbsRow
+                            val pan = latestPanXAnim.value
                             if (sr in 0 until snap.rows) {
-                                val hx = padLeftPx + norm[1] * latestCellWidth
+                                val hx = padLeftPx + norm[1] * latestCellWidth - pan
                                 val hy = padTopPx + sr * latestLineHeight
                                 if (hypot((downPos.x - hx).toDouble(), (downPos.y - hy).toDouble()) <= handleHitRadiusPx) {
                                     dragHandleMode = 1
                                 }
                             }
                             if (dragHandleMode == 0 && er in 0 until snap.rows) {
-                                val hx = padLeftPx + (norm[3] + 1) * latestCellWidth
+                                val hx = padLeftPx + (norm[3] + 1) * latestCellWidth - pan
                                 val hy = padTopPx + (er + 1) * latestLineHeight
                                 if (hypot((downPos.x - hx).toDouble(), (downPos.y - hy).toDouble()) <= handleHitRadiusPx) {
                                     dragHandleMode = 2
@@ -477,17 +615,17 @@ internal fun PowerShellTerminalCanvas(
                             val activeChanges = event.changes.filter { it.pressed }
                             if (activeChanges.isEmpty()) break
 
-                            // 1. 双指捏合缩放字号（累积比例，永不被单指滚动拦截）
+                            // 1. 双指捏合缩放字号（0.5sp 精细步进，永不被单指滚动拦截）
                             if (activeChanges.size >= 2) {
                                 multiTouch = true
                                 val z = event.calculateZoom()
                                 if (z != 1f) {
                                     zoomAccum *= z
-                                    if (zoomAccum >= 1.10f) {
-                                        latestOnFontPinch((latestFontSize + 1).coerceAtMost(28))
+                                    if (zoomAccum >= 1.07f) {
+                                        latestOnFontPinch((latestFontSize + 0.5f).coerceAtMost(TerminalLayoutCalculator.MAX_FONT_SIZE_SP))
                                         zoomAccum = 1f
-                                    } else if (zoomAccum <= 0.90f) {
-                                        latestOnFontPinch((latestFontSize - 1).coerceAtLeast(8))
+                                    } else if (zoomAccum <= 0.93f) {
+                                        latestOnFontPinch((latestFontSize - 0.5f).coerceAtLeast(TerminalLayoutCalculator.MIN_FONT_SIZE_SP))
                                         zoomAccum = 1f
                                     }
                                 }
@@ -519,6 +657,7 @@ internal fun PowerShellTerminalCanvas(
                             }
 
                             if (moved || longPressed || dragHandleMode != 0) {
+                                val deltaX = change.position.x - change.previousPosition.x
                                 val deltaY = change.position.y - change.previousPosition.y
                                 if (change.positionChanged()) change.consume()
                                 val curSel = selection
@@ -541,35 +680,49 @@ internal fun PowerShellTerminalCanvas(
                                     // SGR 1002/1003 左键拖拽事件（button = 32 表示运动+左键）
                                     latestEngine.sendMouse(32, posToCol(change.position.x) + 1, posToRow(change.position.y) + 1, pressed = true)
                                 } else {
-                                    val eng = latestEngine
-                                    val lh = latestLineHeight
-                                    if (!latestSnapshot.useAltScreen) {
-                                        // 120fps 亚像素平滑回滚 + 惯性速度追踪
+                                    if (dragAxis == 0) {
+                                        val totalDx = abs(change.position.x - downPos.x)
+                                        val totalDy = abs(change.position.y - downPos.y)
+                                        dragAxis = if (latestMaxPanX > 1f && totalDx > totalDy * 1.15f) 2 else 1
+                                    }
+                                    if (dragAxis == 2 && latestMaxPanX > 1f) {
                                         velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                        val maxSb = eng.scrollbackSize.toFloat()
-                                        if (maxSb > 0f && deltaY != 0f) {
-                                            didSmoothScroll = true
-                                            val nextFloat = (latestScrollAnim.value + deltaY / lh).coerceIn(0f, maxSb)
-                                            scrollScope.launch { latestScrollAnim.snapTo(nextFloat) }
-                                            val nextInt = floor(nextFloat).toInt().coerceIn(0, eng.scrollbackSize)
-                                            if (nextInt != latestScrollOffset) latestOnScrollOffset(nextInt)
+                                        if (deltaX != 0f) {
+                                            didHorizontalPan = true
+                                            val nextPan = (latestPanXAnim.value - deltaX).coerceIn(0f, latestMaxPanX)
+                                            scrollScope.launch { latestPanXAnim.snapTo(nextPan) }
                                         }
                                     } else {
-                                        scrollAccumPx += deltaY
-                                        val lineDelta = (scrollAccumPx / lh).toInt()
-                                        if (lineDelta != 0) {
-                                            scrollAccumPx -= lineDelta * lh
-                                            if (eng.isMouseTrackingEnabled) {
-                                                val btn = if (lineDelta > 0) 64 else 65
-                                                val c1 = posToCol(change.position.x) + 1
-                                                val r1 = posToRow(change.position.y) + 1
-                                                repeat(abs(lineDelta).coerceAtMost(5)) {
-                                                    eng.sendMouse(btn, c1, r1, pressed = true)
+                                        val eng = latestEngine
+                                        val lh = latestLineHeight
+                                        if (!latestSnapshot.useAltScreen) {
+                                            // 120fps 亚像素平滑回滚 + 惯性速度追踪
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            val maxSb = eng.scrollbackSize.toFloat()
+                                            if (maxSb > 0f && deltaY != 0f) {
+                                                didSmoothScroll = true
+                                                val nextFloat = (latestScrollAnim.value + deltaY / lh).coerceIn(0f, maxSb)
+                                                scrollScope.launch { latestScrollAnim.snapTo(nextFloat) }
+                                                val nextInt = floor(nextFloat).toInt().coerceIn(0, eng.scrollbackSize)
+                                                if (nextInt != latestScrollOffset) latestOnScrollOffset(nextInt)
+                                            }
+                                        } else {
+                                            scrollAccumPx += deltaY
+                                            val lineDelta = (scrollAccumPx / lh).toInt()
+                                            if (lineDelta != 0) {
+                                                scrollAccumPx -= lineDelta * lh
+                                                if (eng.isMouseTrackingEnabled) {
+                                                    val btn = if (lineDelta > 0) 64 else 65
+                                                    val c1 = posToCol(change.position.x) + 1
+                                                    val r1 = posToRow(change.position.y) + 1
+                                                    repeat(abs(lineDelta).coerceAtMost(5)) {
+                                                        eng.sendMouse(btn, c1, r1, pressed = true)
+                                                    }
+                                                } else if (eng.isAlternateScrollEnabled) {
+                                                    // Warp ALTERNATE_SCROLL (CSI ? 1007): 备用屏（less/man/git log/vim）滑动自动映射上下方向键
+                                                    val key = if (lineDelta > 0) TerminalKey.UP else TerminalKey.DOWN
+                                                    repeat(abs(lineDelta).coerceAtMost(5)) { eng.sendKey(key) }
                                                 }
-                                            } else if (eng.isAlternateScrollEnabled) {
-                                                // Warp ALTERNATE_SCROLL (CSI ? 1007): 备用屏（less/man/git log/vim）滑动自动映射上下方向键
-                                                val key = if (lineDelta > 0) TerminalKey.UP else TerminalKey.DOWN
-                                                repeat(abs(lineDelta).coerceAtMost(5)) { eng.sendKey(key) }
                                             }
                                         }
                                     }
@@ -579,6 +732,20 @@ internal fun PowerShellTerminalCanvas(
 
                         if (mousePressedSent) {
                             latestEngine.sendMouse(0, posToCol(downPos.x) + 1, posToRow(downPos.y) + 1, pressed = false)
+                            return@awaitEachGesture
+                        }
+
+                        // 宽屏横滑惯性衰减
+                        if (didHorizontalPan && latestMaxPanX > 1f && !multiTouch && !longPressed && dragHandleMode == 0) {
+                            val velX = -velocityTracker.calculateVelocity().x
+                            val animX = latestPanXAnim
+                            val boundMax = latestMaxPanX
+                            if (abs(velX) > 120f) {
+                                scrollScope.launch {
+                                    animX.updateBounds(lowerBound = 0f, upperBound = boundMax)
+                                    animX.animateDecay(velX, exponentialDecay(frictionMultiplier = 1.6f))
+                                }
+                            }
                             return@awaitEachGesture
                         }
 
@@ -695,9 +862,11 @@ internal fun PowerShellTerminalCanvas(
             val activeMatch = searchMatches.getOrNull(activeSearchIndex)
             val currentFloatScroll = if (snapshot.useAltScreen) 0f else scrollAnim.value
             val fracPx = if (snapshot.useAltScreen) 0f else ((currentFloatScroll - floor(currentFloatScroll)) * lineHeight).coerceIn(0f, lineHeight)
+            val panPx = panXAnim.value
 
             native.save()
             native.clipRect(0f, 0f, size.width, size.height)
+            if (panPx > 0.5f) native.translate(-panPx, 0f)
 
             // 1. 内联图形与动态视频帧（iTerm2 OSC 1337 含动态 GIF/WebP、Kitty Graphics PNG/RGB/RGBA+zlib、DEC Sixel）
             if (snapshot.inlineImages.isNotEmpty()) {
@@ -740,6 +909,8 @@ internal fun PowerShellTerminalCanvas(
                 val baseY = topY + baselineOffset
                 val rowMatches = matchesByRow[absRow]
                 val rowSecrets = if (activeSecretMode != SecretRedactionMode.OFF) latestSecretsByRow[absRow] else null
+                val rowSemantics = if (!snapshot.useAltScreen) latestSemanticByRow[absRow] else null
+                var semIdx = 0
 
                 var c = 0
                 while (c < row.cols) {
@@ -750,11 +921,27 @@ internal fun PowerShellTerminalCanvas(
                     val cellW = cellSpan * cellWidth
                     val leftX = padLeftPx + c * cellWidth
                     val rightX = leftX + cellW
+                    if (rightX - panPx < 0f || leftX - panPx > size.width) {
+                        c += cellSpan
+                        continue
+                    }
 
                     val inverse = (fl and TerminalStyle.FLAG_INVERSE) != 0
-                    val bold = (fl and TerminalStyle.FLAG_BOLD) != 0
+                    val isDefaultColors = row.fg[c] == TerminalStyle.COLOR_DEFAULT && row.bg[c] == TerminalStyle.COLOR_DEFAULT
+                    var semSpan: TerminalSemanticSpan? = null
+                    if (isDefaultColors && !inverse && rowSemantics != null) {
+                        while (semIdx < rowSemantics.size && rowSemantics[semIdx].endCol < c) semIdx++
+                        val cand = rowSemantics.getOrNull(semIdx)
+                        if (cand != null && c in cand.startCol..cand.endCol) semSpan = cand
+                    }
+
+                    val bold = (fl and TerminalStyle.FLAG_BOLD) != 0 || (semSpan?.bold == true)
                     val italic = (fl and TerminalStyle.FLAG_ITALIC) != 0
-                    val rawFg = TerminalStyle.resolveColor(row.fg[c], isFg = true, bold = bold, scheme = activeScheme, paletteOverrides = palOverrides, fgOverride = activeFgInt, bgOverride = activeBgInt)
+                    val rawFg = if (semSpan != null) {
+                        TerminalSemanticHighlighter.resolveRoleArgb(semSpan.role, activeScheme)
+                    } else {
+                        TerminalStyle.resolveColor(row.fg[c], isFg = true, bold = bold, scheme = activeScheme, paletteOverrides = palOverrides, fgOverride = activeFgInt, bgOverride = activeBgInt)
+                    }
                     val rawBg = TerminalStyle.resolveColor(row.bg[c], isFg = false, bold = false, scheme = activeScheme, paletteOverrides = palOverrides, fgOverride = activeFgInt, bgOverride = activeBgInt)
                     val fgColor = if (inverse) rawBg else rawFg
                     val bgColor = if (inverse) rawFg else rawBg
@@ -786,12 +973,14 @@ internal fun PowerShellTerminalCanvas(
                     val secretSpan = rowSecrets?.firstOrNull { c in it.startCol..it.endCol && it.key !in revealedSecretKeys }
                     val cp = row.chars[c]
                     val visibleGlyph = cp > 32 && (fl and TerminalStyle.FLAG_HIDDEN) == 0
+                    val isDim = (fl and TerminalStyle.FLAG_DIM) != 0
+                    val dimAdjustedFg = if (isDim) TerminalStyle.blendArgb(fgColor, bgColor, 0.66f) else fgColor
                     val effectiveFg = if (visibleGlyph && useMinContrast) {
-                        TerminalStyle.ensureReadableContrast(fgColor, bgColor)
+                        TerminalStyle.ensureReadableContrast(dimAdjustedFg, bgColor, if (isDim) 3.1f else 4.2f)
                     } else {
-                        fgColor
+                        dimAdjustedFg
                     }
-                    val baseAlpha = if ((fl and TerminalStyle.FLAG_DIM) != 0) 145 else 255
+                    val baseAlpha = 255
 
                     if (visibleGlyph) {
                         if (secretSpan != null && activeSecretMode == SecretRedactionMode.ASTERISKS) {
@@ -909,17 +1098,18 @@ internal fun PowerShellTerminalCanvas(
                         }
                     }
 
-                    // 彩色下划线 (SGR 58) / 实线 / 双线 / 波浪 / 点状 (4:4) / 虚线 (4:5) / 删除线 / 密钥删除线 / OSC 8 轻底线
+                    // 彩色下划线 (SGR 58) / 实线 / 双线 / 波浪 / 点状 (4:4) / 虚线 (4:5) / 删除线 / 密钥删除线 / OSC 8 / URL 轻底线
                     val hasOsc8 = row.hyperlinkIds?.containsKey(c) == true
+                    val hasSemanticUl = semSpan?.underline == true
                     val secretStrike = secretSpan != null && activeSecretMode == SecretRedactionMode.STRIKETHROUGH
-                    val hasDeco = hasOsc8 || secretStrike || (fl and (TerminalStyle.ALL_UNDERLINE_FLAGS or TerminalStyle.FLAG_STRIKETHROUGH)) != 0
+                    val hasDeco = hasOsc8 || hasSemanticUl || secretStrike || (fl and (TerminalStyle.ALL_UNDERLINE_FLAGS or TerminalStyle.FLAG_STRIKETHROUGH)) != 0
                     if (hasDeco) {
                         val customUl = row.underlineColors?.get(c)?.let {
                             TerminalStyle.resolveColor(it, isFg = true, bold = false, scheme = activeScheme, paletteOverrides = palOverrides)
                         }
                         decoPaint.color = customUl ?: if (hasOsc8 && (fl and TerminalStyle.ALL_UNDERLINE_FLAGS) == 0) activeScheme.accent else effectiveFg
-                        decoPaint.alpha = baseAlpha
-                        decoPaint.strokeWidth = max(1.2f, textSizePx * 0.07f)
+                        decoPaint.alpha = if (hasSemanticUl && !hasOsc8 && (fl and TerminalStyle.ALL_UNDERLINE_FLAGS) == 0) 128 else baseAlpha
+                        decoPaint.strokeWidth = max(1.0f, textSizePx * 0.065f)
                         val uy = baseY + max(2f, fontMetrics.descent * 0.45f)
                         when {
                             (fl and TerminalStyle.FLAG_DOUBLE_UNDERLINE) != 0 -> {
@@ -944,7 +1134,7 @@ internal fun PowerShellTerminalCanvas(
                                 native.drawLine(leftX, uy, rightX, uy, decoPaint)
                                 decoPaint.pathEffect = null
                             }
-                            (fl and TerminalStyle.FLAG_UNDERLINE) != 0 || hasOsc8 -> {
+                            (fl and TerminalStyle.FLAG_UNDERLINE) != 0 || hasOsc8 || hasSemanticUl -> {
                                 native.drawLine(leftX, uy, rightX, uy, decoPaint)
                             }
                         }
@@ -1041,19 +1231,34 @@ internal fun PowerShellTerminalCanvas(
             if (visualBellFlash) {
                 bgPaint.color = activeScheme.accent
                 bgPaint.alpha = 46
-                native.drawRect(0f, 0f, size.width, size.height, bgPaint)
+                native.drawRect(panPx, 0f, panPx + size.width, size.height, bgPaint)
                 bgPaint.alpha = 255
             }
             native.restore()
+
+            // 6. 宽屏横滑模式底部细线进度条（仅超宽可横滑时轻柔显现）
+            if (maxPanXPx > 1f) {
+                val trackW = (size.width - 16.dp.toPx()).coerceAtLeast(24f)
+                val visibleFrac = (usableWidthPx / (snapshot.cols * cellWidth).coerceAtLeast(1f)).coerceIn(0.12f, 0.92f)
+                val thumbW = trackW * visibleFrac
+                val travelX = max(1f, trackW - thumbW)
+                val thumbX = 8.dp.toPx() + (panPx / maxPanXPx).coerceIn(0f, 1f) * travelX
+                drawRoundRect(
+                    color = scheme.accentColor.copy(alpha = if (panPx > 1f) 0.58f else 0.24f),
+                    topLeft = Offset(thumbX, size.height - 4.5.dp.toPx()),
+                    size = Size(thumbW, 2.5.dp.toPx()),
+                    cornerRadius = CornerRadius(4f, 4f),
+                )
+            }
         }
 
-        // 4. Windows Terminal 风格右侧可拖拽回滚滚动槽（同步 120fps 浮点滑行位置，流式输出不断触）
+        // 4. 贴边叠加回滚滚动槽（不占文本列宽，静止低透明，拖动即时高亮）
         if (snapshot.scrollbackSize > 0 && !snapshot.useAltScreen) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .width(16.dp)
+                    .width(14.dp)
                     .pointerInput(Unit) {
                         detectDragGestures { change, _ ->
                             change.consume()
@@ -1075,12 +1280,27 @@ internal fun PowerShellTerminalCanvas(
                     val fromTopFrac = 1f - (scrollAnim.value / snapshot.scrollbackSize.coerceAtLeast(1))
                     val thumbY = fromTopFrac.coerceIn(0f, 1f) * travel
                     drawRoundRect(
-                        color = scheme.accentColor.copy(alpha = if (scrollAnim.value > 0.2f) 0.72f else 0.34f),
-                        topLeft = Offset(size.width - 7.dp.toPx(), thumbY),
-                        size = Size(3.5.dp.toPx(), thumbH),
+                        color = scheme.accentColor.copy(alpha = if (scrollAnim.value > 0.2f) 0.68f else 0.22f),
+                        topLeft = Offset(size.width - 5.dp.toPx(), thumbY),
+                        size = Size(3.dp.toPx(), thumbH),
                         cornerRadius = CornerRadius(4f, 4f),
                     )
                 }
+            }
+        }
+
+        // 4b. 布局模式/字号缩放短暂反馈 HUD 胶囊
+        hudBadgeText?.let { badge ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .clip(CircleShape)
+                    .background(scheme.chromeColor.copy(alpha = 0.92f))
+                    .border(0.75.dp, chromePalette.divider, CircleShape)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            ) {
+                Text(badge, fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = scheme.fgColor)
             }
         }
 
@@ -1127,7 +1347,7 @@ internal fun PowerShellTerminalCanvas(
                 Text(
                     "取消",
                     fontSize = 12.sp,
-                    color = DarkOverlayTokens.inkSubtle,
+                    color = chromePalette.mutedFg,
                     modifier = Modifier.clickable { selection = null },
                 )
             }

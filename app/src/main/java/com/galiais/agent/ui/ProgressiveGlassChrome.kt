@@ -20,12 +20,16 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.ceil
 
 /**
  * Android 13+ AGSL GPU 渐进磨砂边缘引擎（两遍可分离高斯模糊 + 微胶片噪点 + 柔和背景溶出）。
@@ -260,6 +264,7 @@ internal fun ProgressiveGlassEdgeOverlay(
 internal object AnalyticalShadowShaders {
     const val OUTER_SHADOW_AGSL = """
 uniform float4 uBoxBounds;
+uniform float4 uMaskBounds;
 uniform float  uCornerRadius;
 uniform float  uBlurRadius;
 uniform float4 uShadowColor;
@@ -292,20 +297,70 @@ half4 main(float2 p) {
     float r = clamp(uCornerRadius, 0.0, min(halfSize.x, halfSize.y));
     float d = sdRoundBox(p - center, halfSize, r);
     float sigma = uBlurRadius > 0.0 ? (0.57735 * uBlurRadius + 0.5) : 0.0;
-    float hardMask = 1.0 - step(0.0, d);
+    float2 maskCenter = float2(0.5 * (uMaskBounds.x + uMaskBounds.z), 0.5 * (uMaskBounds.y + uMaskBounds.w));
+    float2 maskHalfSize = float2(0.5 * (uMaskBounds.z - uMaskBounds.x), 0.5 * (uMaskBounds.w - uMaskBounds.y));
+    float maskR = clamp(uCornerRadius, 0.0, min(maskHalfSize.x, maskHalfSize.y));
+    float md = sdRoundBox(p - maskCenter, maskHalfSize, maskR);
+    float hardMask = 1.0 - smoothstep(-0.75, 0.75, md);
     float covX = clamp(cdfGauss(p.x - left, sigma) - cdfGauss(p.x - right, sigma), 0.0, 1.0);
     float covY = clamp(cdfGauss(p.y - top, sigma) - cdfGauss(p.y - bottom, sigma), 0.0, 1.0);
     float rectBlur = covX * covY;
     float blurredRR = sigma > 0.0 ? cdfGauss(-d, sigma) : step(-d, 0.0);
-    float alpha = max(min(blurredRR, rectBlur) - hardMask, 0.0);
+    float alpha = min(blurredRR, rectBlur) * (1.0 - hardMask);
     float outA = alpha * uShadowColor.a;
     return half4(uShadowColor.rgb * outA, outA);
 }
 """
 }
 
+/** 离屏高斯阴影缓存图层的精确几何边界（避免 `shadowLayer.record` 内 `DrawScope.size` 遮蔽宿主尺寸）。 */
+internal data class AnalyticalShadowGeometry(
+    val layerWidth: Int,
+    val layerHeight: Int,
+    val padLeft: Float,
+    val padTop: Float,
+    val maskLeft: Float,
+    val maskTop: Float,
+    val maskRight: Float,
+    val maskBottom: Float,
+    val shadowLeft: Float,
+    val shadowTop: Float,
+    val shadowRight: Float,
+    val shadowBottom: Float,
+)
+
+internal fun computeAnalyticalShadowGeometry(
+    boxWidthPx: Float,
+    boxHeightPx: Float,
+    blurPx: Float,
+    offsetYPx: Float,
+): AnalyticalShadowGeometry {
+    val spreadPx = ceil(blurPx * 2.2f)
+    val padLeft = spreadPx
+    val padTop = spreadPx + (-offsetYPx).coerceAtLeast(0f)
+    val padBottom = spreadPx + offsetYPx.coerceAtLeast(0f)
+    val layerWidth = ceil(boxWidthPx + padLeft * 2f).toInt().coerceAtLeast(1)
+    val layerHeight = ceil(boxHeightPx + padTop + padBottom).toInt().coerceAtLeast(1)
+    return AnalyticalShadowGeometry(
+        layerWidth = layerWidth,
+        layerHeight = layerHeight,
+        padLeft = padLeft,
+        padTop = padTop,
+        maskLeft = padLeft,
+        maskTop = padTop,
+        maskRight = padLeft + boxWidthPx,
+        maskBottom = padTop + boxHeightPx,
+        shadowLeft = padLeft,
+        shadowTop = padTop + offsetYPx,
+        shadowRight = padLeft + boxWidthPx,
+        shadowBottom = padTop + offsetYPx + boxHeightPx,
+    )
+}
+
 /**
- * 为悬浮输入卡、弹窗或药丸浮层绘制纯外晕解析高斯阴影（Android 13+ AGSL 零离屏缓冲，低版本无感回退跳过）。
+ * 为悬浮输入卡、弹窗或药丸浮层绘制纯外晕解析高斯阴影（Android 13+ AGSL + 离屏 GPU 纹理缓存，低版本无感回退跳过）：
+ * 仅在卡片尺寸、圆角、模糊半径、垂直偏移或阴影色变化时执行一次 AGSL `fastErf/exp` 着色器录制到缓存图层，
+ * 后续动画或滚屏帧直接做纹理贴图合成（0 次重复 AGSL 像素着色）。
  */
 @Composable
 internal fun Modifier.analyticalGlassShadow(
@@ -322,24 +377,79 @@ internal fun Modifier.analyticalGlassShadow(
     val paint = remember(shader) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
     }
+    val shadowLayer = rememberGraphicsLayer()
+    val cache = remember {
+        object {
+            var w = -1f
+            var h = -1f
+            var blur = -1f
+            var dy = Float.NaN
+            var radius = -1f
+            var color = Color.Unspecified
+            var geometry: AnalyticalShadowGeometry? = null
+        }
+    }
     return this.drawBehind {
-        if (size.width <= 2f || size.height <= 2f) return@drawBehind
+        val boxW = size.width
+        val boxH = size.height
+        if (boxW <= 2f || boxH <= 2f) return@drawBehind
         val blurPx = blurRadius.toPx().coerceAtLeast(1f)
         val dy = offsetY.toPx()
         val rPx = cornerRadius.toPx().coerceAtLeast(0f)
-        val spread = blurPx * 2.2f
-        shader.setFloatUniform("uBoxBounds", 0f, dy, size.width, size.height + dy)
-        shader.setFloatUniform("uCornerRadius", rPx)
-        shader.setFloatUniform("uBlurRadius", blurPx)
-        shader.setFloatUniform("uShadowColor", color.red, color.green, color.blue, color.alpha)
-        drawIntoCanvas { canvas ->
-            canvas.nativeCanvas.drawRect(
-                -spread,
-                dy - spread,
-                size.width + spread,
-                size.height + dy + spread,
-                paint,
+        var geom = cache.geometry
+        if (geom == null ||
+            cache.w != boxW ||
+            cache.h != boxH ||
+            cache.blur != blurPx ||
+            cache.dy != dy ||
+            cache.radius != rPx ||
+            cache.color != color
+        ) {
+            geom = computeAnalyticalShadowGeometry(
+                boxWidthPx = boxW,
+                boxHeightPx = boxH,
+                blurPx = blurPx,
+                offsetYPx = dy,
             )
+            shadowLayer.compositingStrategy = LayerCompositingStrategy.Offscreen
+            shadowLayer.record(size = IntSize(geom.layerWidth, geom.layerHeight)) {
+                shader.setFloatUniform(
+                    "uBoxBounds",
+                    geom.shadowLeft,
+                    geom.shadowTop,
+                    geom.shadowRight,
+                    geom.shadowBottom,
+                )
+                shader.setFloatUniform(
+                    "uMaskBounds",
+                    geom.maskLeft,
+                    geom.maskTop,
+                    geom.maskRight,
+                    geom.maskBottom,
+                )
+                shader.setFloatUniform("uCornerRadius", rPx)
+                shader.setFloatUniform("uBlurRadius", blurPx)
+                shader.setFloatUniform("uShadowColor", color.red, color.green, color.blue, color.alpha)
+                drawIntoCanvas { canvas ->
+                    canvas.nativeCanvas.drawRect(
+                        0f,
+                        0f,
+                        geom.layerWidth.toFloat(),
+                        geom.layerHeight.toFloat(),
+                        paint,
+                    )
+                }
+            }
+            cache.w = boxW
+            cache.h = boxH
+            cache.blur = blurPx
+            cache.dy = dy
+            cache.radius = rPx
+            cache.color = color
+            cache.geometry = geom
+        }
+        translate(left = -geom.padLeft, top = -geom.padTop) {
+            drawLayer(shadowLayer)
         }
     }
 }

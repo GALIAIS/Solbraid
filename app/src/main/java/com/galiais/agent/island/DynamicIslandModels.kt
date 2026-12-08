@@ -18,7 +18,8 @@ data class DynamicIslandConfig(
     val showAgentProgress: Boolean = true,
     val showApprovalsAndQuestions: Boolean = true,
     val showCompletionToast: Boolean = true,
-    val overlayOffsetYDp: Int = 6,
+    /** 0 表示自动贴合顶部挖孔居中对齐，>0 表示手动指定距屏顶 dp 偏移。 */
+    val overlayOffsetYDp: Int = 0,
     /** Android 11+ 系统悬浮气泡（Bubbles）：后台任务/审批可随时以系统气泡展开迷你工作窗。 */
     val bubblesEnabled: Boolean = false,
 ) {

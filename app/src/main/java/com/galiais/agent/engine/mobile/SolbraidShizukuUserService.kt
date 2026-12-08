@@ -32,7 +32,13 @@ internal fun parseShizukuSentinelExitCode(line: String, marker: String): Int? {
  */
 @Keep
 class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
-    private val currentFdProcess = AtomicReference<java.lang.Process?>(null)
+    private data class ActiveFdExec(
+        val proc: java.lang.Process,
+        val wrapperPid: Int,
+        val useSetsid: Boolean,
+    )
+
+    private val currentFdProcess = AtomicReference<ActiveFdExec?>(null)
     private val shellLock = Any()
     @Volatile private var shellProcess: java.lang.Process? = null
     @Volatile private var shellPgid: Int = 0
@@ -59,8 +65,85 @@ class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
         runCatching { writer?.close() }
     }
 
+    private fun extractProcessPid(proc: java.lang.Process): Int {
+        runCatching {
+            val f = proc.javaClass.getDeclaredField("pid").apply { isAccessible = true }
+            val v = (f.get(proc) as? Number)?.toInt() ?: 0
+            if (v > 1) return v
+        }
+        val m = Regex("pid=(\\d+)").find(proc.toString())
+        return m?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 1 } ?: 0
+    }
+
+    private data class ProcNode(val pid: Int, val ppid: Int, val pgid: Int, val sid: Int, val startTime: String)
+
+    private fun readProcNodes(): Map<Int, ProcNode> {
+        val out = HashMap<Int, ProcNode>()
+        java.io.File("/proc").listFiles()?.forEach { entry ->
+            val pid = entry.name.toIntOrNull() ?: return@forEach
+            val stat = runCatching { java.io.File(entry, "stat").readText(Charsets.US_ASCII) }.getOrNull() ?: return@forEach
+            val closeParen = stat.lastIndexOf(')')
+            if (closeParen <= 0 || closeParen + 2 >= stat.length) return@forEach
+            val fields = stat.substring(closeParen + 2).trim().split(' ')
+            val state = fields.getOrNull(0) ?: return@forEach
+            if (state == "Z" || state == "X" || state == "x") return@forEach
+            val ppid = fields.getOrNull(1)?.toIntOrNull() ?: return@forEach
+            val pgid = fields.getOrNull(2)?.toIntOrNull() ?: return@forEach
+            val sid = fields.getOrNull(3)?.toIntOrNull() ?: return@forEach
+            val st = fields.getOrNull(19) ?: "0"
+            out[pid] = ProcNode(pid, ppid, pgid, sid, st)
+        }
+        return out
+    }
+
+    private fun terminateFdExecTree(exec: ActiveFdExec) {
+        val rootPid = exec.wrapperPid
+        val nodes = if (rootPid > 1) readProcNodes() else emptyMap()
+        val myPgid = nodes[Process.myPid()]?.pgid ?: 0
+        val exclusivePgids = LinkedHashSet<Int>()
+        val targetNodes = LinkedHashMap<Int, ProcNode>()
+        if (rootPid > 1) {
+            nodes[rootPid]?.let { targetNodes[rootPid] = it }
+            // setsid -w 的直接子进程为其独占会话/进程组组长（pgid == pid && sid == pid）
+            var added = true
+            while (added) {
+                added = false
+                for (n in nodes.values) {
+                    if (n.pid in targetNodes) continue
+                    if (n.ppid in targetNodes || n.pgid in exclusivePgids) {
+                        targetNodes[n.pid] = n
+                        added = true
+                        if (exec.useSetsid && n.pgid == n.pid && n.sid == n.pid && n.pgid != myPgid && n.pgid > 1) {
+                            exclusivePgids += n.pgid
+                        }
+                    }
+                }
+            }
+        }
+        for (pg in exclusivePgids) {
+            runCatching { android.system.Os.kill(-pg, android.system.OsConstants.SIGTERM) }
+        }
+        for (n in targetNodes.values.toList().asReversed()) {
+            runCatching { android.system.Os.kill(n.pid, android.system.OsConstants.SIGTERM) }
+        }
+        if (exclusivePgids.isNotEmpty() || targetNodes.isNotEmpty()) {
+            runCatching { exec.proc.waitFor(250, TimeUnit.MILLISECONDS) }
+            val latest = readProcNodes()
+            for (pg in exclusivePgids) {
+                runCatching { android.system.Os.kill(-pg, android.system.OsConstants.SIGKILL) }
+            }
+            for (n in targetNodes.values.toList().asReversed()) {
+                val cur = latest[n.pid]
+                if (cur != null && (n.startTime == "0" || cur.startTime == n.startTime)) {
+                    runCatching { android.system.Os.kill(n.pid, android.system.OsConstants.SIGKILL) }
+                }
+            }
+        }
+        runCatching { exec.proc.destroyForcibly() }
+    }
+
     override fun cancelCurrent() {
-        currentFdProcess.getAndSet(null)?.destroyForcibly()
+        currentFdProcess.getAndSet(null)?.let { terminateFdExecTree(it) }
         // 中断可能正在阻塞执行的持久化 Shell 与其整个进程组，并关闭流确保 readLine() 立刻解阻
         killShellProcessGroup(shellPgid, shellProcess, shellReader, shellWriter)
     }
@@ -114,10 +197,15 @@ class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
         }
         val sec = timeoutSec.coerceIn(1, 120)
         return try {
-            val proc = ProcessBuilder("/system/bin/sh", "-c", cmd)
-                .redirectErrorStream(false)
-                .start()
-            currentFdProcess.set(proc)
+            val useSetsid = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+            val pb = if (useSetsid) {
+                ProcessBuilder("/system/bin/setsid", "-w", "/system/bin/sh", "-c", cmd)
+            } else {
+                ProcessBuilder("/system/bin/sh", "-c", cmd)
+            }
+            val proc = pb.redirectErrorStream(false).start()
+            val exec = ActiveFdExec(proc = proc, wrapperPid = extractProcessPid(proc), useSetsid = useSetsid)
+            currentFdProcess.set(exec)
             val errDrain = Thread {
                 runCatching {
                     proc.errorStream.use { es ->
@@ -144,18 +232,20 @@ class SolbraidShizukuUserService : ISolbraidShizukuService.Stub() {
             try {
                 val finished = proc.waitFor(sec.toLong(), TimeUnit.SECONDS)
                 if (!finished) {
-                    proc.destroyForcibly()
+                    terminateFdExecTree(exec)
                     runCatching { pumpThread.join(1000) }
                     runCatching { errDrain.join(500) }
                     124
                 } else {
                     runCatching { pumpThread.join(3000) }
                     runCatching { errDrain.join(500) }
+                    // 若后台派生子进程仍持有输出管道/进程组，退出前确保一并回收
+                    terminateFdExecTree(exec)
                     proc.exitValue()
                 }
             } finally {
-                currentFdProcess.compareAndSet(proc, null)
-                if (proc.isAlive) proc.destroyForcibly()
+                currentFdProcess.compareAndSet(exec, null)
+                if (proc.isAlive) terminateFdExecTree(exec)
                 runCatching { outFd.close() }
             }
         } catch (_: Exception) {

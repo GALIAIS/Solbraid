@@ -782,6 +782,7 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
         }
         active[itemId] = entry
         publishActive()
+        syncCodexDelegationToHub(entry, status = "running", ok = false)
         // 先登记 Job，再启动；避免同步完成时留下没有归属的任务。
         entry.job = repo.scope.launch(start = CoroutineStart.LAZY) { run(parent, entry) }
         entry.job!!.start()
@@ -1174,7 +1175,51 @@ class DelegationCoordinator(private val repo: ConversationRepository) {
     private fun finish(entry: ActiveRun, text: String, success: Boolean) {
         if (entry.responded) return
         entry.responded = true
+        syncCodexDelegationToHub(
+            entry = entry,
+            status = if (success) "completed" else "failed",
+            ok = success,
+            text = text,
+            finishedAtMs = System.currentTimeMillis(),
+        )
         respond(entry.request.engine, entry.request.requestId, text, success)
+    }
+
+    /** 将 Codex 原生动态工具触发的委派同步到 Agent Hub 统一委派账本，便于 Antigravity/Claude/其他会话跨会话只读查询。 */
+    private fun syncCodexDelegationToHub(
+        entry: ActiveRun,
+        status: String,
+        ok: Boolean,
+        text: String = "",
+        finishedAtMs: Long? = null,
+    ) {
+        if (entry.request.engine != EngineKind.CODEX) return
+        val safeJobId = entry.itemId.replace(Regex("[^a-zA-Z0-9._:-]"), "_").take(128)
+        val params = jsonOf(
+            "jobId" to safeJobId,
+            "sourceAgent" to entry.request.engine.id,
+            "sourceSessionId" to entry.parent.id,
+            "parentKey" to "${entry.request.engine.id}:${entry.parent.id}",
+            "targetAgent" to entry.launchConfig.target.id,
+            "description" to (entry.request.description ?: ""),
+            "model" to (entry.effectiveModel ?: entry.launchConfig.model ?: ""),
+            "effort" to (entry.effectiveEffort ?: entry.launchConfig.effort ?: ""),
+            "status" to status,
+            "startedAt" to entry.startedAtMs,
+            "ok" to ok,
+            "text" to text.take(MAX_DELEGATION_RESULT_CHARS),
+        ).apply {
+            if (finishedAtMs != null) put("finishedAt", finishedAtMs)
+        }
+        repo.scope.launch {
+            runCatching {
+                repo.runtime.hubRequest(
+                    "hostControl/call",
+                    jsonOf("action" to "delegateRecord", "params" to params, "engine" to "codex"),
+                    timeoutMs = 10_000,
+                )
+            }
+        }
     }
 
     private fun respond(from: EngineKind, requestId: Any, text: String, success: Boolean) {

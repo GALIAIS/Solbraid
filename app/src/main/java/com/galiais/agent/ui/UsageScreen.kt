@@ -430,11 +430,30 @@ private object UsageScreenCache {
     }
     @Volatile var codexLimits: List<RateLimitSummary> = emptyList()
     @Volatile var agentQuotasJson: JSONObject? = null
+    @Volatile var lastAccountVersion: Long = -1L
 
     @Synchronized fun get(key: List<Any?>): UsageViewData? = byQuery[key]
     @Synchronized fun put(key: List<Any?>, data: UsageViewData) { byQuery[key] = data }
     @Synchronized fun clearSummaries() { byQuery.clear() }
+    @Synchronized fun clearQuotas() {
+        codexLimits = emptyList()
+        agentQuotasJson = null
+        lastAccountVersion = -1L
+    }
 }
+
+/** 切换、新增、回滚或移除任意 Agent 账号后清空全局额度快照，防止用量中心闪现旧账号额度。 */
+internal fun invalidateUsageQuotaCache() {
+    UsageScreenCache.clearQuotas()
+}
+
+internal fun seedUsageQuotaCacheForTest(quotas: JSONObject?, accountVersion: Long) {
+    UsageScreenCache.agentQuotasJson = quotas
+    UsageScreenCache.lastAccountVersion = accountVersion
+}
+
+internal fun readUsageQuotaCacheForTest(): Pair<JSONObject?, Long> =
+    UsageScreenCache.agentQuotasJson to UsageScreenCache.lastAccountVersion
 
 @Composable
 fun UsageScreen(
@@ -464,6 +483,7 @@ fun UsageScreen(
     var searchInput by remember { mutableStateOf("") }
     var debouncedSearch by remember { mutableStateOf("") }
 
+    val accountVersion by app.conversations.hub.accountSwitchVersion.collectAsState()
     var tick by remember { mutableIntStateOf(0) }
     var manualRefresh by remember { mutableIntStateOf(0) }
     val query = listOf(mainTab, period, filterAgent, filterProviderId, filterModel, filterDay,
@@ -472,8 +492,8 @@ fun UsageScreen(
     var result by remember { mutableStateOf(initialCached) }
     var error by remember(query) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(runtime.ready && initialCached == null) }
-    var codexLimits by remember { mutableStateOf(UsageScreenCache.codexLimits) }
-    var agentQuotasJson by remember { mutableStateOf(UsageScreenCache.agentQuotasJson) }
+    var codexLimits by remember { mutableStateOf(if (UsageScreenCache.lastAccountVersion == accountVersion) UsageScreenCache.codexLimits else emptyList()) }
+    var agentQuotasJson by remember { mutableStateOf(if (UsageScreenCache.lastAccountVersion == accountVersion) UsageScreenCache.agentQuotasJson else null) }
     var confirmClear by remember { mutableStateOf(false) }
     var inspectRow by remember { mutableStateOf<UsageRequestRow?>(null) }
     var topMenuOpen by remember { mutableStateOf(false) }
@@ -535,9 +555,15 @@ fun UsageScreen(
             loading = false
         }
     }
-    // 额度双阶段刷新：先毫秒级读取本地缓存与内存账本 5h/7d 统计，再并行异步刷新 Codex 与 Antigravity 云端配额，绝不卡住首屏
-    LaunchedEffect(runtime.ready, mainTab, tick, manualRefresh) {
+    // 额度双阶段刷新：先毫秒级读取本地缓存与内存账本 5h/7d 统计，再并行异步刷新 Codex 与 Antigravity 云端配额，绝不卡住首屏；
+    // 一旦检测到账号切换（accountVersion 变化），立即清掉旧账号快照并强制拉取云端实时配额。
+    LaunchedEffect(runtime.ready, mainTab, tick, manualRefresh, accountVersion) {
         if (!runtime.ready || mainTab != "overview") return@LaunchedEffect
+        if (UsageScreenCache.lastAccountVersion != accountVersion) {
+            UsageScreenCache.clearQuotas()
+            agentQuotasJson = null
+            codexLimits = emptyList()
+        }
         runCatching {
             app.conversations.hub.refreshAccountQuotas(fast = true).optJSONObject("quotas")
         }.getOrNull()?.let { fastQuotas ->
@@ -545,8 +571,10 @@ fun UsageScreen(
             agentQuotasJson = fastQuotas
         }
     }
-    LaunchedEffect(runtime.ready, mainTab, manualRefresh) {
+    LaunchedEffect(runtime.ready, mainTab, manualRefresh, accountVersion) {
         if (!runtime.ready || mainTab != "overview") return@LaunchedEffect
+        val accountChanged = UsageScreenCache.lastAccountVersion != accountVersion
+        val forceLive = manualRefresh > 0 || accountChanged
         kotlinx.coroutines.coroutineScope {
             launch {
                 try {
@@ -561,10 +589,11 @@ fun UsageScreen(
                 try {
                     val liveQuotas = app.conversations.hub.refreshAccountQuotas(
                         fast = false,
-                        force = manualRefresh > 0,
+                        force = forceLive,
                     ).optJSONObject("quotas")
                     if (liveQuotas != null) {
                         UsageScreenCache.agentQuotasJson = liveQuotas
+                        UsageScreenCache.lastAccountVersion = accountVersion
                         agentQuotasJson = liveQuotas
                     }
                 } catch (cancel: CancellationException) {
@@ -999,9 +1028,18 @@ private fun LazyListScope.usageOverview(
                         val fiveReq = q?.optInt("fiveHourRequests", 0) ?: 0
                         val weekTok = q?.optLong("weeklyTokens", 0L) ?: 0L
                         val weekReq = q?.optInt("weeklyRequests", 0) ?: 0
+                        val qEmail = q?.optString("email").orEmpty().takeIf { it.isNotBlank() && it != "null" }
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(agLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (qEmail != null) "$agLabel · $qEmail" else agLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = G.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Text(
                                     "5h: ${fmtCompactTokens(fiveTok)} ($fiveReq 次) | 7d: ${fmtCompactTokens(weekTok)} ($weekReq 次)",
                                     fontFamily = Mono,

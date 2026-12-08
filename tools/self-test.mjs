@@ -4658,7 +4658,7 @@ async function testThreeAgentProtocolParity() {
 }
 
 async function testAccountPoolHiddenRouterAndSessionTelemetry() {
-  const {AccountPoolStore, normalizeRateLimitWindow} = await import(pathToFileURL(path.join(rootDir, "runtime", "account-pool.mjs")).href);
+  const {AccountPoolStore, isQuotaSnapshotValidForAccount, normalizeRateLimitWindow} = await import(pathToFileURL(path.join(rootDir, "runtime", "account-pool.mjs")).href);
   const {AgyHiddenModelRouter, resolveHiddenModelSpec} = await import(pathToFileURL(path.join(rootDir, "runtime", "agy-hidden-router.mjs")).href);
   const {readCodexSessionTelemetry, readClaudeSessionTelemetry, reconcileSessionTelemetryToLedger} = await import(pathToFileURL(path.join(rootDir, "runtime", "session-telemetry.mjs")).href);
 
@@ -4708,10 +4708,53 @@ async function testAccountPoolHiddenRouterAndSessionTelemetry() {
     assert.equal(switchedAlice.ok, true);
     assert.equal(switchedAlice.pool.live.email, "alice@example.com");
 
+    // 1b. Cross-account quota snapshot isolation: saveQuotaSnapshot stamps credHash/accountKey & blocks mismatched writes
+    const aliceHash = switchedAlice.pool.live.credHash;
+    const aliceQuota = store.saveQuotaSnapshot("antigravity", {source: "agy-cli-live", fiveHourUsedPercent: 12, weeklyUsedPercent: 34}, "alice@example.com", {expectedCredHash: aliceHash});
+    assert.equal(aliceQuota.accountKey, "alice@example.com");
+    assert.equal(aliceQuota.credHash, aliceHash);
+    assert.equal(aliceQuota.email, "alice@example.com");
+
+    const switchedBob = store.switchAccount("antigravity", "bob@example.com");
+    const bobHash = switchedBob.pool.live.credHash;
+    assert.notEqual(bobHash, aliceHash);
+    // Mid-flight race: Alice's stale expectedCredHash must NOT overwrite Bob's slot
+    const blockedWrite = store.saveQuotaSnapshot("antigravity", {source: "agy-cli-live", fiveHourUsedPercent: 12}, "bob@example.com", {expectedCredHash: aliceHash});
+    assert.equal(blockedWrite, null);
+    // Cross-account validation must reject Alice's snapshot for Bob, and reject legacy unstamped snapshots when requireCredMatch=true
+    assert.equal(isQuotaSnapshotValidForAccount(aliceQuota, {accountKey: "bob@example.com", credHash: bobHash, email: "bob@example.com", requireCredMatch: true}), false);
+    assert.equal(isQuotaSnapshotValidForAccount({source: "agy-cli-live", fiveHourUsedPercent: 9}, {accountKey: "bob@example.com", credHash: bobHash, email: "bob@example.com", requireCredMatch: true}), false);
+    assert.equal(isQuotaSnapshotValidForAccount(aliceQuota, {accountKey: "alice@example.com", credHash: aliceHash, email: "alice@example.com", requireCredMatch: true}), true);
+
+    // 1c. AgyHiddenModelRouter LS quota must filter mismatched email & clearSavedLsEndpoints must purge stale endpoints
+    const router = new AgyHiddenModelRouter({home: tmpHome});
+    fs.mkdirSync(path.dirname(router._lsEndpointsPath()), {recursive: true});
+    fs.writeFileSync(router._lsEndpointsPath(), JSON.stringify({
+      endpoints: [{serverUrl: "http://127.0.0.1:19999", csrfToken: "tok"}],
+    }), "utf8");
+    const origInvoke = router._invokeLsRpc.bind(router);
+    router._invokeLsRpc = async () => ({
+      userStatus: {
+        email: "alice@example.com",
+        quotaData: {quotaGroups: [{groupId: "gemini-5h", groupName: "Gemini", remainingFraction: 0.4}]},
+      },
+    });
+    const skippedWrongAccount = await router.fetchLiveQuotaFromLs({expectedEmail: "bob@example.com"});
+    assert.equal(skippedWrongAccount, null, "LS quota for Alice must be rejected when Bob is active");
+    const matchedAlice = await router.fetchLiveQuotaFromLs({expectedEmail: "alice@example.com"});
+    assert.equal(matchedAlice?.fiveHourUsedPercent, 60);
+    router._invokeLsRpc = origInvoke;
+    router.clearSavedLsEndpoints();
+    assert.equal(fs.existsSync(router._lsEndpointsPath()), false, "clearSavedLsEndpoints must remove stale LS endpoint cache");
+
+    // 1d. agent-hub.mjs contract: invalidateAgyQuotaCache on switch & account-bound cache key
+    const hubSrc = fs.readFileSync(path.join(rootDir, "runtime", "agent-hub.mjs"), "utf8");
+    assert.ok(hubSrc.includes("function invalidateAgyQuotaCache(") && hubSrc.includes("agyQuotaCache.credHash === curCredHash"), "agent-hub must isolate agyQuotaCache by accountKey/credHash and expose invalidateAgyQuotaCache");
+    assert.ok(hubSrc.includes('notify("accounts/changed"'), "agent-hub must broadcast accounts/changed on account mutations");
+
     // 2. AgyHiddenModelRouter spec resolution & body adaptation
     assert.equal(resolveHiddenModelSpec("gemini-4-argon")?.placeholderId, "MODEL_PLACEHOLDER_M29");
     assert.equal(resolveHiddenModelSpec("claude-opus-5-5-thinking")?.placeholderId, "MODEL_PLACEHOLDER_M47");
-    const router = new AgyHiddenModelRouter({home: tmpHome});
     const adapted = router._adaptGenerateBody(Buffer.from(JSON.stringify({
       model: "gemini-4-argon",
       request: {model: "gemini-4-argon", generationConfig: {thinkingConfig: {thinkingBudget: 16384}}},

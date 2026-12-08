@@ -341,12 +341,16 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             }
         }
         scope.launch {
-            // 仅在有活跃 Agent 推理/执行回合时持有 CPU 唤醒锁与高性能 Wi-Fi 锁，避免空开终端或空闲 SSH 隧道 24/7 阻止设备深睡；
-            // 同时监听 runtime.ready 变迁，确保运行环境刚就绪或重连时立即同步锁状态。
+            // 仅在存在真正执行/推理中的活跃回合（排除正在阻塞等待用户审批/提问的会话）时持有 CPU 唤醒锁，
+            // 避免审批长等待、空开终端或空闲 SSH 隧道长时间阻止设备深睡；同时监听 runtime.ready 变迁确保重连时同步锁状态。
             kotlinx.coroutines.flow.combine(
-                conversationsFlow.map { all -> all.values.any { it.running } }.distinctUntilChanged(),
+                conversationsFlow,
+                requestsFlow.map { reqs -> reqs.map { it.conversation }.toSet() }.distinctUntilChanged(),
                 runtime.snapshot.map { it.ready }.distinctUntilChanged(),
-            ) { anyTurn, ready -> anyTurn to ready }
+            ) { all, awaitingKeys, ready ->
+                val anyExecutingTurn = all.values.any { state -> state.running && state.summary.key !in awaitingKeys }
+                anyExecutingTurn to ready
+            }
                 .distinctUntilChanged()
                 .collect { (anyTurn, ready) ->
                     if (ready) runtime.setActiveTurnRunning(anyTurn)
@@ -1033,7 +1037,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     ) {
         try {
             withSend(key, waitForPrevious = followUp) {
-                require(attachments.size <= 4 && attachments.sumOf { it.base64.length.toLong() } + text.toByteArray(Charsets.UTF_8).size < 7 * 1024 * 1024) { "消息附件过大，请减少图片或降低图片大小" }
+                require(attachments.size <= DraftAttachmentStore.MAX_IMAGES && attachments.sumOf { it.base64.length.toLong() } + text.toByteArray(Charsets.UTF_8).size < 7 * 1024 * 1024) { "消息附件过大，请减少图片或降低图片大小" }
                 submit()
             }
         } catch (cancel: CancellationException) { throw cancel }

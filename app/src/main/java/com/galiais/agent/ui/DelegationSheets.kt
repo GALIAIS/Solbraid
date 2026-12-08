@@ -275,9 +275,7 @@ fun DelegationsSheet(
     }
         .sortedByDescending { it.summary.updatedAt }
     var edit by remember(parentKey) { mutableStateOf(false) }
-    val now by produceState(System.currentTimeMillis(), runs.isNotEmpty()) {
-        while (runs.isNotEmpty()) { value = System.currentTimeMillis(); delay(1000) }
-    }
+    val now by rememberSharedSecondClockMs(active = runs.isNotEmpty())
     if (edit) {
         DelegationConfigSheet(app, "本会话子代理配置", overrides[parentKey] ?: settings.delegationDefaults(), parent,
             onDismiss = { edit = false }, onSave = { override, _ ->

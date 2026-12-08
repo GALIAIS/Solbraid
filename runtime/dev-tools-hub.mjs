@@ -75,12 +75,19 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
     clones.add(child);
     let timedOut = false;
     const stopClone = () => {
-      try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
-        else child.kill("SIGTERM");
-      } catch {
-        try { child.kill("SIGTERM"); } catch {}
-      }
+      const send = sig => {
+        try {
+          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, sig);
+          else if (child.exitCode === null && child.signalCode === null) child.kill(sig);
+        } catch (err) {
+          if (err?.code === "ESRCH") return;
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill(sig); } catch {}
+          }
+        }
+      };
+      send("SIGTERM");
+      setTimeout(() => send("SIGKILL"), 2500).unref?.();
     };
     const timer = setTimeout(() => { timedOut = true; stopClone(); }, 5 * 60 * 1000);
     const forward = (stream) => {
@@ -335,12 +342,19 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
     for (const s of tcpConns.values()) { try { s.destroy(); } catch {} }
     tcpConns.clear();
     for (const child of clones) {
-      try {
-        if (process.platform !== "win32" && child.pid) process.kill(-child.pid, "SIGTERM");
-        else child.kill("SIGTERM");
-      } catch {
-        try { child.kill("SIGTERM"); } catch {}
-      }
+      const send = sig => {
+        try {
+          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, sig);
+          else if (child.exitCode === null && child.signalCode === null) child.kill(sig);
+        } catch (err) {
+          if (err?.code === "ESRCH") return;
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill(sig); } catch {}
+          }
+        }
+      };
+      send("SIGTERM");
+      setTimeout(() => send("SIGKILL"), 2500).unref?.();
     }
     clones.clear();
     await terminals.closeAll();

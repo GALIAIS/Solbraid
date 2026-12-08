@@ -74,6 +74,7 @@ export const ACTION_TIMEOUT_MS = Object.freeze({
   delegateWait: 0,
   delegateRun: 0,
   delegateCancel: 15_000,
+  delegateRecord: 10_000,
   jobStart: 20_000,
   jobStatus: 15_000,
   jobList: 15_000,

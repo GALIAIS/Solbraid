@@ -66,6 +66,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -81,6 +82,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.ConversationKey
@@ -1484,16 +1488,9 @@ private fun ThinkingHeaderText(
     doneElapsed: String?,
     modifier: Modifier = Modifier,
 ) {
-    var liveElapsedMs by remember(streaming, startedAtMs) {
-        mutableStateOf(startedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) } ?: 0L)
-    }
-    LaunchedEffect(streaming, awaitingApproval, startedAtMs) {
-        if (!streaming || awaitingApproval || startedAtMs == null) return@LaunchedEffect
-        while (true) {
-            liveElapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
-            delay(1000)
-        }
-    }
+    val ticking = streaming && !awaitingApproval && startedAtMs != null
+    val sharedNowMs by rememberSharedSecondClockMs(active = ticking)
+    val liveElapsedMs = if (startedAtMs != null) (sharedNowMs - startedAtMs).coerceAtLeast(0L) else 0L
     val title = if (streaming && awaitingApproval) "等待确认" else previewTitle ?: if (streaming) "正在思考" else "推理摘要"
     val elapsed = if (streaming) liveElapsedMs.takeIf { !awaitingApproval && it >= 1000L }?.let(::formatTurnDuration) else doneElapsed
     val label = if (elapsed != null) "$title · $elapsed" else title
@@ -1770,20 +1767,13 @@ private fun DelegationCard(
 ) {
     val accent = agentAccent(item.target)
     val tint = agentTint(item.target)
-    val liveDurationMs by produceState<Long?>(
-        initialValue = item.durationMs ?: item.startedAtMs?.let { (System.currentTimeMillis() - it).coerceAtLeast(0L) },
-        key1 = item.id,
-        key2 = item.status,
-        key3 = item.startedAtMs to item.durationMs,
-    ) {
-        if (item.status == ItemStatus.RUNNING && item.startedAtMs != null) {
-            while (true) {
-                value = (System.currentTimeMillis() - item.startedAtMs).coerceAtLeast(0L)
-                delay(1000L)
-            }
-        } else {
-            value = item.durationMs
-        }
+    val startedAt = item.startedAtMs
+    val ticking = item.status == ItemStatus.RUNNING && startedAt != null
+    val sharedNowMs by rememberSharedSecondClockMs(active = ticking)
+    val liveDurationMs: Long? = if (ticking && startedAt != null) {
+        (sharedNowMs - startedAt).coerceAtLeast(0L)
+    } else {
+        item.durationMs
     }
     val heading = item.description?.takeIf { it.isNotBlank() } ?: "子代理 · ${item.target.label}"
     val borderColor = when {

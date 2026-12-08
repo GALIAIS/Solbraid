@@ -3293,7 +3293,8 @@ export async function startPluginControlServer(kernel, options = {}) {
       case "delegateStatus":
       case "delegateList":
       case "delegateRun":
-      case "delegateCancel": {
+      case "delegateCancel":
+      case "delegateRecord": {
         if (typeof options.onDelegate !== "function") {
           throw new Error("跨 Agent 委派控制通道未就绪，请确认 agent-hub 已初始化");
         }

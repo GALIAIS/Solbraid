@@ -740,7 +740,7 @@ description: Solbraid 零子进程原生控制命令（\`solbraid\` CLI）。用
 - **异步句柄（适合同时并行派发多个子代理）**：
   - 启动（<5ms 返回 \`jobId\`）：\`solbraid delegate start --agent codex --model gpt-6-astra --effort xhigh --task "..."\`
   - 等待结果（可设 \`--timeout 0\` 无上限或分段等待）：\`solbraid delegate wait --job <jobId> --timeout 0\`
-  - 查询状态 / 列表：\`solbraid delegate status --job <jobId>\` / \`solbraid delegate list\`
+  - 查询状态 / 列表（支持跨会话、跨 Agent 读取，\`--mine\` 仅看当前会话）：\`solbraid delegate status --job <jobId>\` / \`solbraid delegate list\`
 - 提示：长文本提示词请用 \`--task-file <path>\` 或 \`--stdin\`，避免 shell 转义问题。
 
 ## 2. 本机构建 APK 与回滚

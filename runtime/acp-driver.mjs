@@ -717,7 +717,7 @@ export class AcpDriver {
     }
     if (method === "terminal/kill") {
       const term = this.terminals.get(String(params.terminalId || ""));
-      if (term && !term.exited) { try { term.child.kill("SIGTERM"); } catch {} }
+      if (term) this.terminateTerminal(term);
       this.respond(id, {});
       return;
     }
@@ -726,12 +726,40 @@ export class AcpDriver {
       const term = this.terminals.get(tid);
       if (term) {
         this.terminals.delete(tid);
-        if (!term.exited) { try { term.child.kill("SIGTERM"); } catch {} }
+        this.terminateTerminal(term);
       }
       this.respond(id, {});
       return;
     }
     this.respondError(id, -32601, `Unsupported ACP client method: ${method}`);
+  }
+
+  terminateTerminal(term) {
+    if (!term?.child) return;
+    const child = term.child;
+    const pid = child.pid;
+    const send = sig => {
+      try {
+        if (process.platform === "linux" && pid) {
+          process.kill(-pid, sig);
+          return;
+        }
+        if (child.exitCode === null && child.signalCode === null) child.kill(sig);
+      } catch (err) {
+        if (err?.code === "ESRCH") return;
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill(sig); } catch {}
+        }
+      }
+    };
+    send("SIGTERM");
+    if (!term.killTimer) {
+      term.killTimer = setTimeout(() => {
+        term.killTimer = null;
+        send("SIGKILL");
+      }, 2500);
+      term.killTimer.unref?.();
+    }
   }
 
   async createTerminal(params = {}) {
@@ -751,9 +779,10 @@ export class AcpDriver {
     const child = spawn(command, args, {
       cwd,
       env: {...this.env, ...extraEnv},
+      detached: process.platform === "linux",
       stdio: ["ignore", "pipe", "pipe"],
     });
-    const entry = {id, child, output: "", outputBytes: 0, truncated: false, exited: false, exitCode: null, signal: null, exitPromise: null};
+    const entry = {id, child, killTimer: null, output: "", outputBytes: 0, truncated: false, exited: false, exitCode: null, signal: null, exitPromise: null};
     const append = chunk => {
       const str = chunk.toString("utf8");
       entry.output += str;
@@ -1022,17 +1051,20 @@ export class AcpDriver {
   close() {
     this.closed = true;
     for (const term of this.terminals.values()) {
-      if (!term.exited) { try { term.child.kill("SIGTERM"); } catch {} }
+      this.terminateTerminal(term);
     }
     this.terminals.clear();
     const c = this.child;
     this.child = null;
     if (c) {
       const signal = value => {
-        if (c.exitCode !== null || c.signalCode !== null) return;
         try {
-          if (process.platform === "linux" && c.pid) process.kill(-c.pid, value);
-          else c.kill(value);
+          // 无论组长是否已退出，均向独立进程组发送信号，确保抗 TERM 后代被 SIGKILL 回收（无成员时 ESRCH 自动忽略）
+          if (process.platform === "linux" && c.pid) {
+            process.kill(-c.pid, value);
+            return;
+          }
+          if (c.exitCode === null && c.signalCode === null) c.kill(value);
         } catch (error) { if (error.code !== "ESRCH") this.failAll(error); }
       };
       signal("SIGTERM");
