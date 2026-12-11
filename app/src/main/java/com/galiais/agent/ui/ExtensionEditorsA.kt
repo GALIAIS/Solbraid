@@ -57,7 +57,7 @@ internal fun TargetAgentsPicker(
     Text("生效 Agent", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SelectableChip("全部 Agent", selected = targetAll, onClick = { onChange(true, selectedTargets) })
-        listOf("codex" to "Codex", "claude" to "Claude Code", "antigravity" to "Antigravity").forEach { (id, label) ->
+        listOf("codex" to "Codex", "claude" to "Claude Code", "antigravity" to "Antigravity", "pi" to "Pi").forEach { (id, label) ->
             val picked = !targetAll && id in selectedTargets
             SelectableChip(label, selected = picked, onClick = {
                 val next = if (id in selectedTargets) selectedTargets - id else selectedTargets + id
@@ -186,7 +186,7 @@ internal fun McpEditorSheet(
     }
     var scopeVal by remember { mutableStateOf(initial?.scope ?: "global") }
     var targetAll by remember { mutableStateOf(initial == null || "all" in initial.targets) }
-    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity")).filterNot { it == "all" }.toSet()) }
+    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity", "pi")).filterNot { it == "all" }.toSet()) }
     var error by remember { mutableStateOf<String?>(null) }
 
     GaliaisSheetScaffold(
@@ -411,7 +411,7 @@ internal fun SkillEditorSheet(
     var body by remember { mutableStateOf(initial?.body ?: "") }
     var scopeVal by remember { mutableStateOf(initial?.scope ?: "global") }
     var targetAll by remember { mutableStateOf(initial == null || "all" in initial.targets) }
-    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity")).filterNot { it == "all" }.toSet()) }
+    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity", "pi")).filterNot { it == "all" }.toSet()) }
     var previewMode by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }

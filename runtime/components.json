@@ -153,6 +153,7 @@
   "runtimeFiles": [
     "tool-details.mjs",
     "claude-turn-lifecycle.mjs",
+    "claude-subagents.mjs",
     "prepare-vm-runtime.sh",
     "prepare-proot-runtime.sh",
     "prepare-installer-tools.sh",
@@ -190,6 +191,7 @@
     "agent-hub.mjs",
     "safe-file-io.mjs",
     "acp-driver.mjs",
+    "pi-rpc-driver.mjs",
     "cli-bridge-driver.mjs",
     "dev-tools-hub.mjs",
     "debug-hub.mjs",

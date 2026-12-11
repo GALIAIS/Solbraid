@@ -51,7 +51,7 @@ internal fun InstructionEditorSheet(
     var content by remember { mutableStateOf(initial?.content ?: "") }
     var scopeVal by remember { mutableStateOf(initial?.scope ?: "global") }
     var targetAll by remember { mutableStateOf(initial == null || "all" in initial.targets) }
-    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity")).filterNot { it == "all" }.toSet()) }
+    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity", "pi")).filterNot { it == "all" }.toSet()) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val estTokens = remember(content) { ManagedInstruction(id = "_", title = "", content = content).estimatedTokens }
@@ -135,6 +135,7 @@ internal fun InstructionsMergedPreviewDialog(
     val targetFile = when (target) {
         "codex" -> "~/.codex/AGENTS.md"
         "antigravity" -> "~/.gemini/config/GEMINI.md"
+        "pi" -> "~/.pi/agent/AGENTS.md"
         else -> "~/.claude/CLAUDE.md"
     }
     GaliaisSheetScaffold(
@@ -151,7 +152,7 @@ internal fun InstructionsMergedPreviewDialog(
         },
     ) {
         SegmentedPillBar(
-            options = listOf("claude" to "CLAUDE.md", "codex" to "AGENTS.md", "antigravity" to "GEMINI.md"),
+            options = listOf("claude" to "CLAUDE.md", "codex" to "Codex AGENTS.md", "antigravity" to "GEMINI.md", "pi" to "Pi AGENTS.md"),
             selected = target,
             onSelect = { target = it },
         )
@@ -182,7 +183,7 @@ internal fun SubagentEditorSheet(
     var maxTurnsText by remember { mutableStateOf(if ((initial?.maxTurns ?: 0) > 0) initial!!.maxTurns.toString() else "") }
     var scopeVal by remember { mutableStateOf(initial?.scope ?: "global") }
     var targetAll by remember { mutableStateOf(initial == null || "all" in initial.targets) }
-    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity")).filterNot { it == "all" }.toSet()) }
+    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity", "pi")).filterNot { it == "all" }.toSet()) }
     var previewMd by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -352,7 +353,7 @@ internal fun HookEditorSheet(
     var timeoutText by remember { mutableStateOf((initial?.timeoutSec ?: 30).toString()) }
     var scopeVal by remember { mutableStateOf(initial?.scope ?: "global") }
     var targetAll by remember { mutableStateOf(initial == null || "all" in initial.targets) }
-    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity")).filterNot { it == "all" }.toSet()) }
+    var selectedTargets by remember { mutableStateOf((initial?.targets ?: listOf("codex", "claude", "antigravity", "pi")).filterNot { it == "all" }.toSet()) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<HookTestResult?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -587,9 +588,10 @@ internal fun PluginPackEditorSheet(
 @Composable
 internal fun ExtensionSyncTargetsDialog(onDismiss: () -> Unit) {
     val rows = listOf(
-        Triple("Codex", "MCP / 指令 / 技能 / 子代理 / 钩子", "~/.codex/config.toml\n~/.codex/AGENTS.md\n~/.agents/skills/solbraid-*\n~/.codex/agents/solbraid-*.md\n~/.codex/hooks.json"),
+        Triple("Codex", "MCP / 指令 / 技能 / 子代理 / 钩子", "~/.codex/config.toml\n~/.codex/AGENTS.md\n~/.agents/skills/solbraid-*\n~/.codex/agents/solbraid-*.toml\n~/.codex/hooks.json"),
         Triple("Claude Code", "MCP / 指令 / 技能 / 子代理 / 钩子", "SDK 运行时动态注入 mcpServers\n~/.claude/CLAUDE.md\n~/.claude/skills/solbraid-*\n~/.claude/agents/solbraid-*.md\n~/.claude/settings.json"),
-        Triple("Antigravity", "MCP / 指令 / 技能 / 子代理 / 钩子", "~/.gemini/config/mcp_config.json\n~/.gemini/config/GEMINI.md\n~/.gemini/antigravity/skills/solbraid-*\n~/.agents/agents/solbraid-*.md\n~/.agents/hooks.json"),
+        Triple("Antigravity", "MCP / 指令 / 技能 / 子代理 / 钩子", "~/.gemini/config/mcp_config.json\n~/.gemini/config/GEMINI.md\n~/.gemini/config/skills/solbraid-*\n~/.agents/agents/solbraid-*.md\n~/.gemini/config/hooks.json"),
+        Triple("Pi", "MCP / 指令 / 技能 / 扩展包", "~/.pi/agent/mcp.json\n~/.pi/agent/AGENTS.md\n~/.pi/agent/skills/solbraid-*\n~/.pi/agent/settings.json (packages)"),
         Triple("本地插件", "本地源码与快照", "~/.galiais/plugins/<plugin-id>/\n~/.galiais/plugin-snapshots/"),
     )
     GaliaisSheetScaffold(

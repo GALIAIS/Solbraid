@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.galiais.agent.BuildConfig
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.AgentCatalog
+import com.galiais.agent.ui.ds.solVerticalScrollFade
 import com.galiais.agent.engine.AgentManifest
 import com.galiais.agent.engine.AgentRuntimeStatus
 import kotlinx.coroutines.launch
@@ -109,7 +110,7 @@ fun AgentsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("本地运行环境未就绪", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("启动后可使用 Codex、Claude Code 与 Antigravity。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("启动后可使用 Codex、Claude Code、Antigravity 与 Pi。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     PrimaryPillButton("启动", onClick = app.runtime::start, enabled = runtime.bound && !runtime.busy)
                 }
@@ -175,6 +176,7 @@ fun AgentsScreen(
                             "codex" -> "OpenAI 官方"
                             "claude" -> "Anthropic 官方"
                             "antigravity" -> "Google 官方"
+                            "pi" -> "Pi / 多服务商"
                             else -> "Agent 自带配置"
                         })
                         if (!modelName.isNullOrBlank()) append(" · $modelName")
@@ -203,14 +205,16 @@ fun AgentsScreen(
         Column(modifier.fillMaxSize().galiaisCanvasBackground()) {
             GaliaisTopBar(
                 title = "Agent 管理",
-                subtitle = "内置三大原生编码 Agent",
+                subtitle = "内置编码 Agent 与外部协议接入",
                 loading = refreshing,
                 actions = headerActions,
             )
+            val scrollState = rememberScrollState()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .solVerticalScrollFade(scrollState)
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
                 content = bodyContent,
@@ -235,13 +239,27 @@ private fun InstalledAgentRow(
 ) {
     val accent = agentAccent(manifest.engineKind)
     val tint = agentTint(manifest.engineKind)
+    val isReady = manifest.protocol.isNative || manifest.preinstalled || status?.installed == true
     val stateLabel = when {
         !runtimeReady -> "待启动"
         status?.installing == true -> "安装中…"
         status?.error != null -> "启动失败"
+        !isReady -> "未安装"
         manifest.protocol.isNative || manifest.id == "antigravity" -> if (status?.running == true) "运行中" else "已连接"
         status?.running == true -> "运行中"
         else -> "就绪"
+    }
+    val stateFg = when {
+        status?.error != null -> G.danger
+        status?.installing == true -> G.warning
+        runtimeReady && isReady -> G.success
+        else -> G.inkMuted
+    }
+    val stateBg = when {
+        status?.error != null -> G.dangerTint
+        status?.installing == true -> G.warningTint
+        runtimeReady && isReady -> G.successTint
+        else -> G.surfaceSubtle
     }
     val versionStr = (status?.version?.takeIf { it.isNotBlank() } ?: versionFallback)?.take(28)
     Column(
@@ -266,8 +284,8 @@ private fun InstalledAgentRow(
                     )
                     TagPill(
                         stateLabel,
-                        fg = if (status?.error != null) G.danger else if (runtimeReady) G.success else G.inkMuted,
-                        bg = if (status?.error != null) G.dangerTint else if (runtimeReady) G.successTint else G.surfaceSubtle,
+                        fg = stateFg,
+                        bg = stateBg,
                     )
                 }
                 Text(providerSummary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -282,7 +300,9 @@ private fun InstalledAgentRow(
         (status?.installError ?: status?.error)?.let {
             Text(it.lineSequence().first(), style = MaterialTheme.typography.bodySmall, color = G.danger)
         }
-        CliUpdateControls(app, manifest.id, showCheck = false, showVersionLine = false, onlyWhenActionable = true)
+        if (manifest.preinstalled) {
+            CliUpdateControls(app, manifest.id, showCheck = false, showVersionLine = false, onlyWhenActionable = true)
+        }
     }
 }
 

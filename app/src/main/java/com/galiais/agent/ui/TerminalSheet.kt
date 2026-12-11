@@ -396,7 +396,7 @@ fun TerminalSheet(
                 val (initCols, initRows) = initialPtyDims()
                 val envCfg = app.linuxEnvs.getEnv(envId)
                 val (port, token) = app.linuxEnvs.spawnEnvTerminalBridge(envId, targetCwd, initCols, initRows)
-                val s = manager.openLocalEnv(targetCwd, envId, envCfg.distroLabel.ifBlank { envCfg.name }, port, token, initCols, initRows)
+                val s = manager.openLocalEnv(targetCwd, envId, envCfg.distroLabel.ifBlank { envCfg.name }, port, token, initCols, initRows, app.linuxEnvs::spawnEnvTerminalBridge)
                 if (attachToSplit && primarySession != null) {
                     splitSecondId = s.id
                     focusedPaneIndex = 1
@@ -501,6 +501,8 @@ fun TerminalSheet(
     fun requestCloseSession(session: LiveTerminalSession) {
         if (session.isActive) confirmEndTarget = session else closeSession(session.id)
     }
+
+    val maskCopies = secretRedactionMode != com.galiais.agent.engine.terminal.SecretRedactionMode.OFF
 
     fun copyToClipboard(text: String, notice: String = "已复制到剪贴板") {
         app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Solbraid Terminal", text))
@@ -624,10 +626,8 @@ fun TerminalSheet(
         runWithSafeGuard(line, targets.any { it.isSsh }) {
             commandLine = ""
             historyCursor = -1
-            manager.recordCommandHistory(line)
             targets.forEach { t ->
                 scrollOffsets[t.id] = 0
-                t.engine.notifyCommandSubmitted(line)
                 t.sendUserRaw(line + "\r")
             }
         }
@@ -925,7 +925,7 @@ fun TerminalSheet(
                                 )
                             }
                             if (runtime.ready && extraProjects.isNotEmpty()) {
-                                Hairline(Modifier.padding(vertical = 2.dp))
+                                MenuDivider()
                                 Text("项目目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
                                 extraProjects.take(4).forEach { dir ->
                                     GaliaisMenuRow(
@@ -937,7 +937,7 @@ fun TerminalSheet(
                                 }
                             }
                             if (sshHosts.isNotEmpty()) {
-                                Hairline(Modifier.padding(vertical = 2.dp))
+                                MenuDivider()
                                 Text("SSH 主机簿", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
                                 sshHosts.take(6).forEach { host ->
                                     GaliaisMenuRow(
@@ -1009,11 +1009,11 @@ fun TerminalSheet(
                                     GaliaisMenuRow("与「${other.title}」分屏", icon = GaliaisIcons.SplitVertical, onClick = { showMoreMenu = false; splitSecondId = other.id })
                                 }
                             }
-                            Hairline(Modifier.padding(vertical = 2.dp))
+                            MenuDivider()
                             GaliaisMenuRow("复制当前屏输出", icon = GaliaisIcons.Copy, enabled = focusedSession != null, onClick = {
                                 showMoreMenu = false
                                 focusedSession?.let { s ->
-                                    val txt = s.engine.extractAllVisible(scrollOffsets[s.id] ?: 0)
+                                    val txt = s.engine.extractAllVisible(scrollOffsets[s.id] ?: 0, manager.secretRedactionMode.value != com.galiais.agent.engine.terminal.SecretRedactionMode.OFF)
                                     if (txt.isNotEmpty()) copyToClipboard(txt, "已复制当前终端屏幕内容")
                                     else app.conversations.notify("当前屏幕没有可复制的内容")
                                 }
@@ -1021,11 +1021,21 @@ fun TerminalSheet(
                             GaliaisMenuRow("复制全部回滚日志", icon = GaliaisIcons.Download, enabled = focusedSession != null, onClick = {
                                 showMoreMenu = false
                                 focusedSession?.let { s ->
-                                    val full = s.engine.exportFullTranscript()
+                                    val full = s.engine.exportFullTranscript(maskCopies)
                                     if (full.isNotEmpty()) copyToClipboard(full, "已复制全部回滚输出（${full.length} 字符）")
                                     else app.conversations.notify("当前会话尚无输出记录")
                                 }
                             })
+                            if (maskCopies) {
+                                GaliaisMenuRow("复制当前屏原文", icon = GaliaisIcons.Copy, enabled = focusedSession != null, onClick = {
+                                    showMoreMenu = false
+                                    focusedSession?.let { copyToClipboard(it.engine.extractAllVisible(scrollOffsets[it.id] ?: 0)) }
+                                })
+                                GaliaisMenuRow("复制全部回滚原文", icon = GaliaisIcons.Download, enabled = focusedSession != null, onClick = {
+                                    showMoreMenu = false
+                                    focusedSession?.let { copyToClipboard(it.engine.exportFullTranscript()) }
+                                })
+                            }
                             GaliaisMenuRow("粘贴剪贴板", icon = GaliaisIcons.ClipboardPaste, enabled = usable, onClick = { showMoreMenu = false; triggerPaste() })
                             GaliaisMenuRow("提取终端链接 (URL)", icon = GaliaisIcons.Link, enabled = focusedSession != null, onClick = {
                                 showMoreMenu = false
@@ -1046,7 +1056,7 @@ fun TerminalSheet(
                                     app.conversations.notify("已重置终端画布与解析状态")
                                 }
                             })
-                            Hairline(Modifier.padding(vertical = 2.dp))
+                            MenuDivider()
                             GaliaisMenuRow(if (showCommandBar) "隐藏命令输入栏" else "显示命令输入栏", icon = GaliaisIcons.Edit, onClick = { showMoreMenu = false; showCommandBar = !showCommandBar })
                             GaliaisMenuRow(if (deckExpanded) "收起底部扩展副栏" else "展开符号 / F1–F12 扩展副栏", icon = GaliaisIcons.Keyboard, onClick = {
                                 showMoreMenu = false
@@ -1065,7 +1075,7 @@ fun TerminalSheet(
                                 })
                             }
                             if (sessions.isNotEmpty()) {
-                                Hairline(Modifier.padding(vertical = 2.dp))
+                                MenuDivider()
                                 GaliaisMenuRow("结束全部终端 (${sessions.size})", icon = GaliaisIcons.Trash, danger = true, onClick = { showMoreMenu = false; confirmEndAll = true })
                             }
                         }
@@ -1171,22 +1181,22 @@ fun TerminalSheet(
                         v.inputEnabled = usable && !showSearchBar
                         v.onComposingChanged = { composingText = it }
                         v.onDispatchKey = { key, ctrl, alt, shift ->
-                            inputTargets().forEach { t ->
+                            inputTargets().map { t ->
                                 scrollOffsets[t.id] = 0
                                 t.engine.sendKey(key, ctrl = ctrl, alt = alt, shift = shift)
-                            }
+                            }.let { results -> results.isNotEmpty() && results.all { it } }
                         }
                         v.onDispatchChar = { cp, ctrl, alt ->
-                            inputTargets().forEach { t ->
+                            inputTargets().map { t ->
                                 scrollOffsets[t.id] = 0
                                 t.engine.sendChar(cp, ctrl = ctrl, alt = alt)
-                            }
+                            }.let { results -> results.isNotEmpty() && results.all { it } }
                         }
                         v.onDispatchText = { txt ->
-                            inputTargets().forEach { t ->
+                            inputTargets().map { t ->
                                 scrollOffsets[t.id] = 0
                                 t.engine.sendText(txt)
-                            }
+                            }.let { results -> results.isNotEmpty() && results.all { it } }
                         }
                         v.onInputSent = {
                             latestFocused?.let { s -> if ((scrollOffsets[s.id] ?: 0) != 0) scrollOffsets[s.id] = 0 }
@@ -1194,7 +1204,7 @@ fun TerminalSheet(
                         v.onShortcut = { action ->
                             when (action) {
                                 "copy" -> latestFocused?.let { s ->
-                                    val txt = s.engine.extractAllVisible(scrollOffsets[s.id] ?: 0)
+                                    val txt = s.engine.extractAllVisible(scrollOffsets[s.id] ?: 0, manager.secretRedactionMode.value != com.galiais.agent.engine.terminal.SecretRedactionMode.OFF)
                                     if (txt.isNotEmpty()) copyToClipboard(txt, "已复制当前屏幕内容")
                                 }
                                 "paste" -> triggerPaste()
@@ -1508,10 +1518,8 @@ fun TerminalSheet(
                     val targets = inputTargets()
                     if (targets.isNotEmpty()) {
                         runWithSafeGuard(cmd, targets.any { it.isSsh }) {
-                            manager.recordCommandHistory(cmd)
                             targets.forEach { t ->
                                 scrollOffsets[t.id] = 0
-                                t.engine.notifyCommandSubmitted(cmd)
                                 t.sendUserRaw(cmd + "\r")
                             }
                         }
@@ -1662,10 +1670,8 @@ fun TerminalSheet(
                     val targets = inputTargets()
                     if (targets.isNotEmpty()) {
                         runWithSafeGuard(sn.command, targets.any { it.isSsh }) {
-                            if (sn.autoEnter) manager.recordCommandHistory(sn.command)
                             targets.forEach { t ->
                                 scrollOffsets[t.id] = 0
-                                if (sn.autoEnter) t.engine.notifyCommandSubmitted(sn.command)
                                 t.sendUserRaw(payload)
                             }
                         }

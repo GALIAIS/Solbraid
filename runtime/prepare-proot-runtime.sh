@@ -25,9 +25,7 @@ ln -sf /opt/galiais-native/libbin_codex_code_mode_host.so "$resources/codex-code
 ln -sf /opt/galiais-native/libbin_node.so "$resources/node"
 ln -sf /opt/galiais-native/libbin_rg.so "$resources/rg"
 ln -sf /opt/galiais-native/libbin_antigravity.so "$resources/agy"
-if ! test -f "$resources/lib/node_modules/npm/bin/npm-cli.js"; then
-    tar -xzf "$nlib/libpayload_npm.so" -C "$resources"
-fi
+/system/bin/sh "$source/prepare-vm-runtime.sh" --prepare-npm "$root" "$nlib/libpayload_npm.so"
 printf '%s\n' '#!/bin/sh' 'exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/usr/lib/chatgpt/resources/lib/node_modules/npm/bin/npm-cli.js "$@"' > "$resources/npm"
 chmod 755 "$resources/npm"
 printf '%s\n' '#!/bin/sh' 'exec /opt/galiais-codex/usr/lib/chatgpt/resources/node /opt/galiais-codex/android/solbraid-cli.mjs "$@"' > "$resources/solbraid"

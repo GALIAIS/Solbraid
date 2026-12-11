@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -121,6 +120,11 @@ import com.galiais.agent.ui.files.TransferDock
 import com.galiais.agent.ui.files.TwoFileDiffSheet
 import com.galiais.agent.ui.files.UniversalFileViewerDialog
 import com.galiais.agent.ui.files.buildPathBreadcrumbs
+import com.galiais.agent.ui.ds.SolActionStrip
+import com.galiais.agent.ui.ds.SolCallout
+import com.galiais.agent.ui.ds.SolTone
+import com.galiais.agent.ui.ds.solLazyGridEdgeFade
+import com.galiais.agent.ui.ds.solLazyListEdgeFade
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
@@ -662,7 +666,7 @@ fun FilesScreen(
                         onValueChange = { searchQuery = it },
                         placeholder = if (searchContentMode) "在当前目录全文 Grep 搜索代码/正文…" else "按文件名递归搜索当前目录…",
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SolActionStrip(spacing = 8.dp) {
                         SelectableChip("文件名", selected = !searchContentMode, onClick = { searchContentMode = false })
                         SelectableChip("全文 Grep", selected = searchContentMode, onClick = { searchContentMode = true })
                         SelectableChip("正则 .*", selected = searchRegex, onClick = { searchRegex = !searchRegex })
@@ -717,8 +721,10 @@ fun FilesScreen(
                     }
                 }
                 val floatingNavBottom = LocalFloatingNavBottomInset.current
+                val searchListState = rememberLazyListState()
                 LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    state = searchListState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().solLazyListEdgeFade(searchListState),
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 24.dp + floatingNavBottom),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -866,24 +872,17 @@ fun FilesScreen(
                 }
 
                 if (activeScope == FileScope.ANDROID_STORAGE && !LocalFsHelper.hasAllFilesAccess(context) && !hasRoot && !path.startsWith("saf://")) {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 3.dp),
-                        shape = D.shape(10.dp),
-                        color = G.accentContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(0.75.dp, G.accent.copy(alpha = 0.4f)),
-                    ) {
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                if (safTrees.isNotEmpty()) "已挂载 ${safTrees.size} 个外部目录可在上方切换；访问完整内部存储需授予所有文件权限"
-                                else "授予所有文件权限或挂载 SAF 目录即可免 Root 读写",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = G.ink,
-                                modifier = Modifier.weight(1f),
-                            )
+                    SolCallout(
+                        title = "访问外部存储需要授权",
+                        body = if (safTrees.isNotEmpty()) "已挂载 ${safTrees.size} 个外部目录可在上方切换；访问完整内部存储需授予所有文件权限"
+                        else "授予所有文件权限或挂载 SAF 目录即可免 Root 读写",
+                        tone = SolTone.Accent,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp),
+                        actions = {
                             CompactActionButton(text = "去授权", primary = true, onClick = { ExternalStorageBridge.openAllFilesPermissionSettings(context) })
-                            CompactActionButton(text = "SAF", tonal = true, onClick = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } })
-                        }
-                    }
+                            CompactActionButton(text = "挂载 SAF", tonal = true, onClick = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } })
+                        },
+                    )
                 }
 
                 if (activeScope == FileScope.LINUX_WORKSPACE && !runtime.ready && entries.isEmpty() && !loading && error != null) {
@@ -949,7 +948,7 @@ fun FilesScreen(
                     LazyVerticalGrid(
                         state = gridState,
                         columns = GridCells.Fixed(3),
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth().solLazyGridEdgeFade(gridState),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp + floatingNavBottom),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -986,7 +985,7 @@ fun FilesScreen(
                     val showSectionHeaders = dirEntries.isNotEmpty() && fileEntries.isNotEmpty()
                     LazyColumn(
                         state = listState,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth().solLazyListEdgeFade(listState),
                         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp + floatingNavBottom),
                     ) {
                         if (visibleEntries.isEmpty() && !loading && error == null) {
