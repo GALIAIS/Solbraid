@@ -47,6 +47,17 @@ class SelfBuildConfigTest {
     }
 
     @Test
+    fun fastDebugBuildIsOptInAndIndependentOfTestAndInstallSettings() {
+        assertFalse(SelfBuildConfig().fastDebugBuild)
+        assertFalse(SelfBuildConfig.fromJson("""{"enabled":true}""").fastDebugBuild)
+        val config = SelfBuildConfig(fastDebugBuild = true).validated()
+        val restored = SelfBuildConfig.fromJson(config.toJson().toString())
+        assertEquals(config, restored)
+        assertTrue(restored.runUnitTests)
+        assertFalse(restored.allowAgentApply)
+    }
+
+    @Test
     fun defaultsAndRoundTripsInstallConfirmMode() {
         val def = SelfBuildConfig()
         assertEquals(SELF_BUILD_CONFIRM_DIALOG, def.installConfirmMode)

@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {spawn, spawnSync} from "node:child_process";
+import {once} from "node:events";
+import {setTimeout as pause} from "node:timers/promises";
+import {fileURLToPath} from "node:url";
+import {PluginKernel} from "../runtime/plugin-kernel.mjs";
+
+// Run the actual kernel and build script. The fixture Gradle wrapper only records
+// its arguments and produces the ABI metadata the script expects.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "purrcat-build-"));
+const script = fileURLToPath(new URL("../runtime/self-build-apk.sh", import.meta.url));
+function write(file, data = "") {
+  const target = path.join(home, file);
+  fs.mkdirSync(path.dirname(target), {recursive: true});
+  fs.writeFileSync(target, data, {mode: 0o700});
+  return target;
+}
+try {
+  write("android-sdk/platforms/android-36/android.jar");
+  write("android-sdk/build-tools/36.0.0/aapt2", "#!/bin/sh\nexit 0\n");
+  write("jdk/bin/java", '#!/bin/sh\necho \'openjdk version "17"\'\n');
+  write(".galiais/self-build-signing.properties");
+  write(".galiais/release-signing.properties");
+  write("app/build.gradle.kts");
+  write("gradlew", `set -eu
+printf '%s\\n' "$@" > args
+case "$*" in
+  *:app:assembleDebug*) variant=debug ;;
+  *:app:assembleRelease*) variant=release ;;
+  *) exit 9 ;;
+esac
+dir=app/build/outputs/apk/$variant
+mkdir -p "$dir"
+echo '{"elements":[{"filters":[{"filterType":"ABI","value":"arm64-v8a"}],"outputFile":"app.apk"}]}' > "$dir/output-metadata.json"
+head -c 2048 /dev/zero > "$dir/app.apk"
+`);
+  const kernel = new PluginKernel({home});
+  const defaults = await kernel.getSelfBuildConfig();
+  assert.equal(defaults.fastDebugBuild, false);
+  await kernel.saveSelfBuildConfig({
+    enabled: true, repoDir: home, javaHome: path.join(home, "jdk"),
+    androidHome: path.join(home, "android-sdk"), allowAgentBuild: true,
+    signingPropertiesPath: path.join(home, ".galiais/self-build-signing.properties"),
+  });
+  async function build(variant) {
+    const result = await kernel.manageSelfBuild({action: "build", source: "agent", variant, skipTests: true});
+    assert.equal(result.variant, variant);
+    assert.equal(result.size, 2048);
+    assert.ok(Number.isInteger(result.elapsedSeconds));
+    assert.equal(result.applied, undefined);
+    return fs.readFileSync(path.join(home, "args"), "utf8").trim().split("\n");
+  }
+  const normal = await build("debug");
+  assert.ok(normal.includes(":app:testDebugUnitTest"));
+  assert.ok(!normal.includes("-PsolbraidR8=false"));
+  const props = path.join(home, "local.properties");
+  fs.utimesSync(props, 1, 1);
+  await kernel.saveSelfBuildConfig({fastDebugBuild: true});
+  assert.equal((await new PluginKernel({home}).getSelfBuildConfig()).fastDebugBuild, true);
+  const fast = await build("debug");
+  assert.ok(fast.includes("-PsolbraidR8=false"));
+  assert.ok(fast.includes(":app:testDebugUnitTest"));
+  assert.ok(fast.includes("-Pkotlin.compiler.execution.strategy=in-process"));
+  assert.equal(fs.statSync(props).mtimeMs, 1000);
+  const release = await build("release");
+  assert.ok(release.includes(":app:testReleaseUnitTest"));
+  assert.ok(release.includes("-Pandroid.onlyEnableUnitTestForTheTestedBuildType=false"));
+  assert.ok(!release.includes(":app:testDebugUnitTest"));
+  assert.ok(!release.includes("-PsolbraidR8=false"));
+  const rejected = spawnSync("bash", [script, "build", "--variant", "release", "--fast", "--repo", home], {cwd: home, encoding: "utf8"});
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /快速构建仅适用于 Debug/);
+
+  // A cancelled build must forward the signal to its wrapper, never stop all Gradle clients.
+  write("gradlew", `trap 'touch stopped; exit 143' TERM
+touch running
+for n in {1..200}; do sleep 0.05; done
+`);
+  const child = spawn("bash", [script, "build", "--repo", home, "--abi", "arm64-v8a"], {
+    cwd: home, env: {PATH: process.env.PATH, HOME: home, JAVA_HOME: path.join(home, "jdk")},
+  });
+  const result = once(child, "exit");
+  try {
+    for (let n = 0; n < 100 && !fs.existsSync(path.join(home, "running")); n++) await pause(50);
+    assert.ok(fs.existsSync(path.join(home, "running")));
+    child.kill("SIGTERM");
+    assert.deepEqual(await result, [130, null]);
+    assert.ok(fs.existsSync(path.join(home, "stopped")));
+  } finally {
+    if (child.exitCode === null && !child.signalCode) child.kill("SIGTERM");
+  }
+  console.log("SELF_BUILD_TESTS_PASSED");
+} finally {
+  fs.rmSync(home, {recursive: true, force: true});
+}

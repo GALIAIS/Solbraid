@@ -51,6 +51,7 @@ update_sdk_dir() (
     if [[ -s "$input" && -n "$(tail -c 1 "$input")" ]]; then
         truncate -s -1 "$tmp"
     fi
+    if [[ -f "$properties" ]] && cmp -s "$tmp" "$properties"; then return 0; fi
     if [[ -e "$properties" ]]; then chmod --reference="$properties" "$tmp"; fi
     mv -f "$tmp" "$properties"
 )
@@ -146,8 +147,10 @@ detect_repo_dir() {
 
 hydrate_offline_assets() {
     local repo="$1"
-    local abi="${2:-arm64-v8a}"
-    local native_src=""
+    local requested="${2:-arm64-v8a}" abi
+    local -a requested_abis
+    IFS=, read -r -a requested_abis <<< "$requested"
+    local native_src="" native_abi d
     for d in "/opt/galiais-native" "${SOLBRAID_NATIVE_LIB_DIR:-}"; do
         if [ -n "$d" ] && [ -f "$d/libbin_node.so" ]; then
             native_src="$d"
@@ -155,46 +158,62 @@ hydrate_offline_assets() {
         fi
     done
     if [ -n "$native_src" ]; then
-        mkdir -p "$repo/downloads/offline/$abi"
-        local manifest="$repo/runtime/components.json"
-        local so_list=""
-        if [ -f "$manifest" ] && command -v node >/dev/null 2>&1; then
-            so_list="$(node -e '
-                const fs = require("fs");
-                const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-                const abi = process.argv[2];
-                const entries = (m.native && m.native[abi]) || {};
-                for (const name of Object.keys(entries)) process.stdout.write(name + "\n");
-            ' "$manifest" "$abi" 2>/dev/null || true)"
-        fi
-        if [ -n "$so_list" ]; then
-            local so
-            while IFS= read -r so; do
-                [ -n "$so" ] || continue
-                if [ ! -f "$repo/downloads/offline/$abi/$so" ] && [ -f "$native_src/$so" ]; then
-                    ln -sf "$native_src/$so" "$repo/downloads/offline/$abi/$so"
-                fi
-            done <<< "$so_list"
-        elif [ "$abi" = "arm64-v8a" ]; then
-            local src_so base_so
-            for src_so in "$native_src"/libbin_*.so "$native_src"/libpayload_*.so "$native_src"/libproot*.so "$native_src"/libtalloc.so "$native_src"/libandroid-shmem.so; do
-                [ -f "$src_so" ] || continue
-                base_so="$(basename "$src_so")"
-                if [ ! -f "$repo/downloads/offline/arm64-v8a/$base_so" ]; then
-                    ln -sf "$src_so" "$repo/downloads/offline/arm64-v8a/$base_so"
-                fi
-            done
-        fi
+        native_abi="$(host_abi "$(detect_arch)")"
+        for abi in "${requested_abis[@]}"; do
+            [ "$abi" = "$native_abi" ] || continue
+            hydrate_native_assets "$repo" "$native_src" "$abi"
+            break
+        done
     fi
-    # 若宿主或容器内只读 vm-runtime 缓存目录可读，顺带复用已落盘的 Claude SDK、Official Plan 与 xterm 终端运行包（Root / PRoot 双模式通用）
-    local rt_src
+    hydrate_runtime_assets "$repo"
+}
+
+hydrate_native_assets() {
+    local repo="$1" native_src="$2" abi="$3"
+    mkdir -p "$repo/downloads/offline/$abi"
+    local manifest="$repo/runtime/components.json"
+    local so_list=""
+    if [ -f "$manifest" ] && command -v node >/dev/null 2>&1; then
+        so_list="$(node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const abi = process.argv[2];
+            for (const entry of m.native?.[abi] || []) {
+                if (entry.source === "offline" && /^lib[a-zA-Z0-9_-]+\.so$/.test(entry.name)) {
+                    process.stdout.write(entry.name + "\n");
+                }
+            }
+        ' "$manifest" "$abi" 2>/dev/null || true)"
+    fi
+    if [ -n "$so_list" ]; then
+        local so
+        while IFS= read -r so; do
+            [ -n "$so" ] || continue
+            if [ ! -f "$repo/downloads/offline/$abi/$so" ] && [ -f "$native_src/$so" ]; then
+                ln -sf "$native_src/$so" "$repo/downloads/offline/$abi/$so"
+            fi
+        done <<< "$so_list"
+    elif [ "$abi" = "arm64-v8a" ]; then
+        local src_so base_so
+        for src_so in "$native_src"/libbin_*.so "$native_src"/libpayload_*.so "$native_src"/libproot*.so "$native_src"/libtalloc.so "$native_src"/libandroid-shmem.so; do
+            [ -f "$src_so" ] || continue
+            base_so="$(basename "$src_so")"
+            if [ ! -f "$repo/downloads/offline/arm64-v8a/$base_so" ]; then
+                ln -sf "$src_so" "$repo/downloads/offline/arm64-v8a/$base_so"
+            fi
+        done
+    fi
+}
+
+hydrate_runtime_assets() {
+    local repo="$1"
+    local rt_src tgz base
+    mkdir -p "$repo/downloads/runtime"
     for rt_src in "/opt/galiais-codex/vm-runtime" "/data/user/0/com.galiais.agent/files/vm-runtime" "$SCRIPT_DIR"; do
         [ -d "$rt_src" ] || continue
-        mkdir -p "$repo/downloads/runtime"
-        local tgz base
         for tgz in "$rt_src"/claude-agent-sdk-*.tgz "$rt_src"/official-plan-*.tgz "$rt_src"/xterm-*.tgz "$rt_src"/*-terminal-*.tgz; do
             [ -f "$tgz" ] || continue
-            base="$(basename "$tgz")"
+            base="${tgz##*/}"
             [ -f "$repo/downloads/runtime/$base" ] || cp -f "$tgz" "$repo/downloads/runtime/$base"
         done
     done
@@ -443,45 +462,6 @@ cmd_bootstrap() {
     cmd_status "$repo_arg"
 }
 
-_SOLBRAID_BUILD_REPO_DIR=""
-
-stop_build_daemons() {
-    local repo_dir="${1:-$_SOLBRAID_BUILD_REPO_DIR}"
-    if [ "${SOLBRAID_KEEP_GRADLE_DAEMON:-0}" = "1" ]; then
-        return 0
-    fi
-    if [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" != "1" ] && [ -n "$repo_dir" ] && [ -x "$repo_dir/gradlew" ]; then
-        (cd "$repo_dir" && ./gradlew --stop >/dev/null 2>&1 || true)
-    fi
-    # Gradle `--stop` 仅关闭 GradleDaemon，构建完成或中途被取消时常遗留孤儿 KotlinCompileDaemon 空转占满 CPU，需按当前 UID 精准清扫
-    local my_uid orphan_pids pid uid cmd
-    my_uid="$(id -u)"
-    orphan_pids=""
-    while read -r pid uid cmd; do
-        [ -n "$pid" ] || continue
-        [ "$pid" != "$$" ] || continue
-        [ "$uid" = "$my_uid" ] || continue
-        case "$cmd" in
-            *java*KotlinCompileDaemon*|*java*kotlin-build-tools-compat*)
-                orphan_pids="$orphan_pids $pid"
-                ;;
-        esac
-    done < <(ps -eo pid=,uid=,args= 2>/dev/null || true)
-    if [ -n "$orphan_pids" ]; then
-        kill -TERM $orphan_pids 2>/dev/null || true
-        sleep 1
-        local alive=""
-        for pid in $orphan_pids; do
-            if kill -0 "$pid" 2>/dev/null; then
-                alive="$alive $pid"
-            fi
-        done
-        if [ -n "$alive" ]; then
-            kill -KILL $alive 2>/dev/null || true
-        fi
-    fi
-}
-
 host_abi() {
     case "$1" in
         aarch64|arm64) echo arm64-v8a ;;
@@ -508,13 +488,14 @@ NODE
 
 cmd_build() {
     local repo_arg=""
-    local skip_tests="false"
+    local skip_tests="false" fast="false" started=$SECONDS
     local variant="debug"
     local abis="" target_abi=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --repo) repo_arg="${2:-}"; shift 2 ;;
             --skip-tests) skip_tests="true"; shift ;;
+            --fast) fast="true"; shift ;;
             --variant) variant="${2:-debug}"; shift 2 ;;
             --abi) target_abi="${2:?}"; shift 2 ;;
             --abis) abis="${2:?}"; shift 2 ;;
@@ -522,6 +503,11 @@ cmd_build() {
         esac
     done
 
+    case "$variant" in
+        debug) ;;
+        release) [ "$fast" = false ] || { echo "ERROR: 快速构建仅适用于 Debug" >&2; return 1; } ;;
+        *) echo "ERROR: 未知构建类型 $variant" >&2; return 1 ;;
+    esac
     local arch java_home android_home aapt2_bin repo_dir
     arch="$(detect_arch)"
     java_home="$(detect_java_home || true)"
@@ -569,22 +555,26 @@ cmd_build() {
     if [ "$heap_mb" -gt 8192 ]; then heap_mb=8192; fi
 
     local gradle_args=(
-        "--parallel"
+        "--max-workers=3"
         "--build-cache"
+        "-Pkotlin.compiler.execution.strategy=in-process"
         "-PsolbraidAbis=$abis"
-        "-Dorg.gradle.jvmargs=-Xmx${heap_mb}m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+        "-Dorg.gradle.jvmargs=-Xmx${heap_mb}m -Dfile.encoding=UTF-8"
     )
+    if [ "$fast" = true ]; then
+        gradle_args+=("-PsolbraidR8=false" "-PsolbraidAot=true")
+    fi
     if [ -r "$SIGNING_PROPERTIES" ]; then
         gradle_args+=("-PsolbraidSigningProperties=$SIGNING_PROPERTIES")
     fi
     if [ "$variant" = "release" ] && [ -n "$release_signing" ]; then
         gradle_args+=("-PsolbraidReleaseSigningProperties=$release_signing")
     fi
-    if [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" = "1" ]; then
-        gradle_args=("--no-daemon" "${gradle_args[@]}")
+    if [ "${SOLBRAID_GRADLE_NO_DAEMON:-0}" = "1" ] || [ "${SOLBRAID_KEEP_GRADLE_DAEMON:-1}" = "0" ]; then
+        gradle_args+=("--no-daemon")
     else
-        # 构建期复用并行热构建并在 2 分钟空闲后自动退出；完整 APK 产物产出后默认主动停止守护以释放 2~3GB 内存与后台功耗
-        gradle_args+=("--daemon" "-Dorg.gradle.daemon.idletimeout=120000")
+        # 复用当前工具链的守护进程，空闲五分钟后由 Gradle 回收。
+        gradle_args+=("--daemon" "-Dorg.gradle.daemon.idletimeout=300000")
     fi
     if [ -n "$aapt2_bin" ]; then
         gradle_args+=("-Pandroid.aapt2FromMavenOverride=$aapt2_bin")
@@ -601,7 +591,12 @@ cmd_build() {
 
     local tasks=()
     if [ "$skip_tests" != "true" ]; then
-        tasks+=(":app:testDebugUnitTest")
+        if [ "$variant" = release ]; then
+            gradle_args+=("-Pandroid.onlyEnableUnitTestForTheTestedBuildType=false")
+            tasks+=(":app:testReleaseUnitTest")
+        else
+            tasks+=(":app:testDebugUnitTest")
+        fi
     fi
     if [ "$variant" = "release" ]; then
         tasks+=(":app:assembleRelease")
@@ -610,11 +605,12 @@ cmd_build() {
     fi
 
     echo "[self-build] repo=$repo_dir arch=$arch abis=$abis heap=${heap_mb}m tasks=${tasks[*]}"
-    _SOLBRAID_BUILD_REPO_DIR="$repo_dir"
-    trap 'stop_build_daemons "$_SOLBRAID_BUILD_REPO_DIR"' EXIT INT TERM
-    (cd "$repo_dir" && chmod +x ./gradlew && ./gradlew "${tasks[@]}" "${gradle_args[@]}")
-    stop_build_daemons "$repo_dir"
-    trap - EXIT INT TERM
+    # Kotlin 使用同一个 Gradle 进程。取消时只通知本次构建的客户端。
+    (cd "$repo_dir" && exec bash ./gradlew "${tasks[@]}" "${gradle_args[@]}") &
+    local client=$!
+    trap 'kill -TERM "$client" 2>/dev/null || true; wait "$client" 2>/dev/null || true; exit 130' INT TERM
+    wait "$client"
+    trap - INT TERM
 
     local apk_dir="$repo_dir/app/build/outputs/apk/$variant"
     local out_apk
@@ -624,8 +620,8 @@ cmd_build() {
     size="$(stat -c %s "$out_apk" 2>/dev/null || wc -c < "$out_apk")"
     [ "${size:-0}" -gt 1024 ] || { echo "ERROR: APK 大小异常 · ${size:-0} B · $out_apk" >&2; exit 1; }
     sha="$(sha256sum "$out_apk" | awk '{print $1}')"
-    printf 'SOLBRAID_SELF_BUILD_RESULT:{"ok":true,"apkPath":"%s","size":%s,"sha256":"%s","variant":"%s","abis":"%s"}\n' \
-        "$(json_escape "$out_apk")" "$size" "$sha" "$variant" "$abis"
+    printf 'SOLBRAID_SELF_BUILD_RESULT:{"ok":true,"apkPath":"%s","size":%s,"sha256":"%s","variant":"%s","abis":"%s","elapsedSeconds":%s}\n' \
+        "$(json_escape "$out_apk")" "$size" "$sha" "$variant" "$abis" "$((SECONDS - started))"
 }
 
 cmd_apply() {
@@ -666,7 +662,7 @@ case "$sub" in
     apply) cmd_apply "$@" ;;
     rollback) cmd_rollback "$@" ;;
     *)
-        echo "Usage: $0 {status [repo] | init-signing [--keystore path] | bootstrap [repo] | build [--repo dir] [--skip-tests] [--variant debug|release] [--abis arm64-v8a] | apply <apk> --yes | rollback --yes}" >&2
+        echo "Usage: $0 {status [repo] | init-signing [--keystore path] | bootstrap [repo] | build [--repo dir] [--fast] [--skip-tests] [--variant debug|release] [--abis arm64-v8a] | apply <apk> --yes | rollback --yes}" >&2
         exit 1
         ;;
 esac

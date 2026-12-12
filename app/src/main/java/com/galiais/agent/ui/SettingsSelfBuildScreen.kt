@@ -215,6 +215,14 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             selected = saved.variant,
                             onSelect = { persistAndSync(saved.copy(variant = it)) },
                         )
+                        AnimatedExpandable(expanded = saved.variant == "debug") {
+                            SettingsToggleRow(
+                                title = "快速构建",
+                                subtitle = "跳过 R8 和资源裁剪，保留签名与校验。仅用于开发，安装包较大。",
+                                checked = saved.fastDebugBuild,
+                                onCheckedChange = { persistAndSync(saved.copy(fastDebugBuild = it)) },
+                            )
+                        }
                         Hairline()
                         Text("Gradle JVM 堆内存上限", style = SolTheme.typography.labelMedium, color = G.ink)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

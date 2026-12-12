@@ -52,16 +52,42 @@ mechanically converted into nested lazy lists.
 - progressive history publication, ordering, overlapping pages, version numbering,
   retry after failure/cancellation, cursor cycles, and equal-hash source strings.
 
-The completed Android unit suite contains 139 passing tests. The latest stress
+The original responsiveness audit passed 139 Android unit tests. Its stress
 run reported 5 ms for grouping 1500 files, 151 ms for uncached statistics over
 600,000 lines, 1 ms for cached statistics, 34 ms for indexing a 100,000-line
 patch, and 61 ms for indexing the mixed large-text sample. These are worker
 computation timings, not UI frame measurements.
 
-Run `:app:testDebugUnitTest :app:assembleRelease` with the project's local SDK,
-ABI, and signing options. Release packaging also verifies bundled runtime and
-native files. Timings printed by the tests are diagnostic; correctness assertions
-and generous timeouts avoid tying tests to one phone's CPU speed.
+## APK build times
+
+Local ARM64 measurements on 2026-12-12 used one ABI, a 4 GiB Gradle heap,
+three workers and downloaded dependencies. The timer covers the build script
+through signing, package verification and SHA-256 calculation. Both variants
+passed the same 929 unit tests. Unchanged tasks may reuse verified outputs.
+
+| Build | Change | Elapsed |
+| --- | --- | ---: |
+| Fast Debug | Fresh checkout, fresh JVM, all 56 tasks forced to run | 428.4 s |
+| Fast Debug | One Kotlin UI string per run, build script | 49.0 s and 46.8 s |
+| Fast Debug | One Kotlin UI string, local build API | 102.3 s |
+| Fast Debug | Build configuration, settings, UI and scripts | 92.4 s |
+| Fast Debug | No changes | 1.7 s |
+| Standard Debug | R8 reran with compiled Kotlin available | 164.2 s |
+| Release | Runtime script only | 31.3 s |
+| Release | No changes | 3.2 s |
+| Release | Full Kotlin compilation and R8 | 424.8 s |
+
+All runs above kept the offline tools compressed. Standard Debug and Release
+produced 520 MiB APKs. Fast Debug produced a 553 MiB APK. The 60-second
+target was reached in some incremental runs and missed in others.
+
+To repeat the test, warm up [Fast Debug](building.md#快速构建),
+edit a visible string in a Kotlin source file and rebuild with the same flags.
+Check that Kotlin compilation, unit tests, packaging and verification ran.
+Record unchanged builds separately. Use the [Release command](building.md#正式签名与构建)
+to share one compilation between testing and packaging. For the full Release
+build, Kotlin took 181.5 s and R8 took 206.2 s. The independent fresh Debug
+run spent 281.1 s compiling Kotlin. Machine load varied between runs.
 
 ## Device checks
 

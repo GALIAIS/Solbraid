@@ -363,6 +363,7 @@ data class SelfBuildConfig(
     val signingPropertiesPath: String = "/home/agent/.galiais/self-build-signing.properties",
     val targetAbis: String = "arm64-v8a",
     val variant: String = "debug",
+    val fastDebugBuild: Boolean = false,
     val gradleHeapMb: Int = 4096,
     val customGradleArgs: String = "",
 ) {
@@ -418,6 +419,7 @@ data class SelfBuildConfig(
         .put("signingPropertiesPath", signingPropertiesPath)
         .put("targetAbis", targetAbis)
         .put("variant", variant)
+        .put("fastDebugBuild", fastDebugBuild)
         .put("gradleHeapMb", gradleHeapMb)
         .put("customGradleArgs", customGradleArgs)
 
@@ -442,6 +444,7 @@ data class SelfBuildConfig(
                     signingPropertiesPath = obj.optString("signingPropertiesPath", "/home/agent/.galiais/self-build-signing.properties"),
                     targetAbis = obj.optString("targetAbis", "arm64-v8a").takeIf { it in SELF_BUILD_ABIS } ?: "arm64-v8a",
                     variant = obj.optString("variant", "debug").takeIf { it in SELF_BUILD_VARIANTS } ?: "debug",
+                    fastDebugBuild = obj.optBoolean("fastDebugBuild", false),
                     gradleHeapMb = obj.optInt("gradleHeapMb", 4096).takeIf { it in SELF_BUILD_HEAP_OPTIONS } ?: 4096,
                     customGradleArgs = obj.optString("customGradleArgs", ""),
                 )

@@ -332,7 +332,9 @@ class RuntimeKeepAliveTest {
 
         assertFalse("DynamicIslandDesign must not spin 120Hz ValueAnimator.INFINITE", islandDesign.contains("ValueAnimator.INFINITE"))
         assertTrue("DynamicIslandNotificationAdapter must cache agent brand icons", islandNotif.contains("brandIconCache"))
-        assertTrue("self-build-apk.sh must clean orphaned KotlinCompileDaemon on exit/cancel", selfBuild.contains("KotlinCompileDaemon"))
+        assertTrue("Self-build must not spawn a separate Kotlin daemon", selfBuild.contains("-Pkotlin.compiler.execution.strategy=in-process"))
+        assertTrue("An idle Gradle daemon must exit", selfBuild.contains("-Dorg.gradle.daemon.idletimeout=300000"))
+        assertFalse("Self-build must not stop other projects' daemons", selfBuild.contains("gradlew --stop"))
 
         val mainActivity = readCode("app/src/main/java/com/galiais/agent/MainActivity.kt")
         val smartRefresh = readCode("app/src/main/java/com/galiais/agent/ui/SmartRefreshRate.kt")

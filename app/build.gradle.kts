@@ -42,7 +42,8 @@ abstract class OfflineBundleTask : DefaultTask() {
     @get:InputFile abstract val generator: RegularFileProperty
     @get:InputFile abstract val helper: RegularFileProperty
     @get:InputFile abstract val manifest: RegularFileProperty
-    @get:InputDirectory abstract val offlineSource: DirectoryProperty
+    @get:Internal abstract val offlineSource: DirectoryProperty
+    @get:InputFiles abstract val nativeInputs: ConfigurableFileCollection
     @get:Input abstract val abis: Property<String>
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
     @get:Inject abstract val operations: ExecOperations
@@ -102,6 +103,17 @@ val prepareOfflineBundle by tasks.registering(OfflineBundleTask::class) {
     helper.set(rootProject.layout.projectDirectory.file("tools/component-manifest.cjs"))
     manifest.set(componentManifest)
     offlineSource.set(rootProject.layout.projectDirectory.dir("downloads/offline"))
+    val native = componentConfig["native"] as Map<*, *>
+    for (abi in requestedAbis) {
+        val entries = native[abi] as? List<*> ?: error("Unsupported ABI: $abi")
+        for (entry in entries.filterIsInstance<Map<*, *>>()) {
+            if (entry["source"] == "offline") {
+                val name = entry["name"] as String
+                require(name.matches(Regex("lib[a-zA-Z0-9_-]+\\.so")))
+                nativeInputs.from(offlineSource.file("$abi/$name"))
+            }
+        }
+    }
     abis.set(requestedAbis.joinToString(","))
     outputDirectory.set(layout.buildDirectory.dir("generated/offlineJniLibs"))
 }
@@ -280,16 +292,33 @@ android {
     }
 }
 
-// Contract tests inspect component declarations, compatibility entry points and the public catalog.
+// Older callers still request both variants. Keep the two full Kotlin compilations
+// out of the same heap at the same time without adding Debug work to Release.
+tasks.matching { it.name == "compileReleaseKotlin" }.configureEach {
+    mustRunAfter("compileDebugKotlin", "compileDebugUnitTestKotlin")
+}
+
+// Contract tests also read files that do not appear on the test classpath.
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     inputs.files(
-        fileTree("src/main/res/drawable") { include("sol_yarn_*.xml") },
+        rootProject.file("app/build.gradle.kts"),
+        rootProject.file("runtime/components.json"),
+        rootProject.file("runtime/claude-host.mjs"),
+        rootProject.file("runtime/chroot-keepalive.sh"),
+        rootProject.file("runtime/run-linux.sh"),
+        rootProject.file("runtime/run-proot.sh"),
+        rootProject.file("runtime/self-build-apk.sh"),
+        rootProject.file("runtime/self-update-watchdog.sh"),
+        rootProject.file("tools/verify-runtime-package.cjs"),
         rootProject.file("docs/design/component-registry.json"),
         rootProject.file("docs/design/SOLBRAID_UI_SPEC.md"),
-        fileTree("src/main/java/com/galiais/agent/ui") {
-            include("**/*.kt")
+        rootProject.file("docs/design/UI_ECOSYSTEM_BENCHMARK.md"),
+        fileTree("src") {
+            include("main/java/**/*.kt", "androidTest/java/**/*.kt")
+            include("main/AndroidManifest.xml", "main/assets/themes/*.jpg")
+            include("main/res/drawable/*.xml", "main/res/mipmap-*/ic_launcher*")
         },
-    )
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
 androidComponents.onVariants { variant ->
@@ -312,7 +341,7 @@ dependencies {
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    if (!debugR8) debugImplementation("androidx.compose.ui:ui-tooling")
+    if (!debugR8 && (designTools || debuggable)) debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")

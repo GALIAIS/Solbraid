@@ -2448,6 +2448,7 @@ export class PluginKernel {
       allowAgentApply: false,
       installConfirmMode: "dialog",
       runUnitTests: true,
+      fastDebugBuild: false,
       watchdogEnabled: true,
       watchdogTimeoutSec: 20,
       repoDir: "/home/agent/workspace/PurrCat",
@@ -2495,6 +2496,7 @@ export class PluginKernel {
       allowAgentApply: merged.allowAgentApply === true,
       installConfirmMode,
       runUnitTests: merged.runUnitTests !== false,
+      fastDebugBuild: merged.fastDebugBuild === true,
       watchdogEnabled: merged.watchdogEnabled !== false,
       watchdogTimeoutSec,
       repoDir: cleanPath(merged.repoDir, defaults.repoDir) || defaults.repoDir,
@@ -2651,6 +2653,7 @@ export class PluginKernel {
     const runLocalBuild = async () => {
       if (process.platform === "win32") throw new Error("self-build-apk.sh 仅在 Android 端 Linux 容器内执行");
       const args = [scriptPath, "build", "--variant", effectiveVariant, "--abis", effectiveAbis];
+      if (effectiveVariant === "debug" && cfg.fastDebugBuild) args.push("--fast");
       if (effectiveRepo) args.push("--repo", effectiveRepo);
       if (effectiveSkipTests) args.push("--skip-tests");
       const started = Date.now();

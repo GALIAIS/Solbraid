@@ -206,10 +206,11 @@ jobs:
             files=("$apk" "$apk.sha256")
           fi
 
-          if ! metadata=$(gh release view "$tag" --json isDraft,assets); then
+          # 标签已核对。补建历史版本时只更新发布内容，不请求修改标签目标。
+          if ! metadata=$(gh release view "$tag" --json isDraft,assets,name,body); then
             note_options=(--generate-notes)
             if [[ -f "$notes" ]]; then note_options=(--notes-file "$notes"); fi
-            gh release create "$tag" --verify-tag --title "$BRAND $tag" --target "$target" "${note_options[@]}" "${options[@]}" "${files[@]}"
+            gh release create "$tag" --verify-tag --title "$BRAND $tag" "${note_options[@]}" "${options[@]}" "${files[@]}"
             exit 0
           fi
 
@@ -221,9 +222,10 @@ jobs:
               fi
             done
           fi
+          if [[ -f "$notes" ]] && ! jq -e --arg title "$BRAND $tag" --rawfile text "$notes" \
+            '.name == $title and (.body | rtrimstr("\n")) == ($text | rtrimstr("\n"))' <<< "$metadata" >/dev/null; then
+            gh release edit "$tag" --title "$BRAND $tag" --notes-file "$notes"
+          fi
           if jq -e '.isDraft' <<< "$metadata" >/dev/null; then
             gh release edit "$tag" --draft=false "${options[@]}"
-          fi
-          if [[ -f "$notes" ]]; then
-            gh release edit "$tag" --title "$BRAND $tag" --target "$target" --notes-file "$notes"
           fi

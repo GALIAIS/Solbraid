@@ -66,6 +66,20 @@ app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
 
 默认 Debug 和 Release 均启用 R8 与资源裁剪。普通包保留业务页面、插件和主题使用的组件与图标。若组件目录、示例、注册表、图鉴或验收代码未被移除，R8 检查会使构建失败。
 
+## 快速构建
+
+在「设置 → 本机构建 APK」选择 Debug，开启「快速构建」。此选项默认关闭，只对本机 Debug 生效。快速包沿用调试签名和应用 ID，保留单元测试设置及 APK 内容校验。它跳过 R8 和资源裁剪，可能包含未使用的开发代码与图标。分发前请关闭快速构建或使用 Release。
+
+已配置本机签名的 Linux 环境可以在仓库根目录运行同一流程。
+
+```sh
+bash runtime/self-build-apk.sh build --repo "$PWD" --abi arm64-v8a --fast
+```
+
+首次编译会生成缓存。反复修改界面时，保持构建参数一致并保留 `.gradle` 和 `app/build`。脚本的 `elapsedSeconds` 从启动构建计至 APK 摘要计算完成。无改动重建、修改源码后的增量构建和首次构建应分别计时。
+
+本机构建复用 Gradle 进程，空闲五分钟后自动退出。需要立即释放进程时，可在本次命令前设置 `SOLBRAID_GRADLE_NO_DAEMON=1`。
+
 ## 界面开发与验收
 
 组件源码与图标共用一份。按需选择构建参数，无须搬移文件或维护打包清单。
@@ -103,6 +117,13 @@ Release 构建需要独立的签名密钥库和 Java properties 配置文件。�
 | --- | --- |
 | Linux / macOS | `bash gradlew :app:assembleRelease -PsolbraidAbis=arm64-v8a` |
 | Windows PowerShell | `.\gradlew.bat :app:assembleRelease -PsolbraidAbis=arm64-v8a` |
+
+同时执行单元测试和打包时，使用与发布工作流一致的命令，避免额外编译 Debug。
+
+```sh
+bash gradlew :app:testReleaseUnitTest :app:assembleRelease \
+  -Pandroid.onlyEnableUnitTestForTheTestedBuildType=false -PsolbraidAbis=arm64-v8a --max-workers=2
+```
 
 输出文件：
 
