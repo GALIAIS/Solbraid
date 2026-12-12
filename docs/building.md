@@ -112,7 +112,7 @@ app/build/outputs/apk/release/app-arm64-v8a-release.apk
 
 ## GitHub Actions 发布
 
-[Android 工作流](../.github/workflows/android.yml)在推送以 `v` 开头的 SemVer 标签时运行，例如 `v1.0.0`。工作流执行单元测试和 Release 构建，检查安装包签名与打包内容，并向对应 GitHub Release 上传以下文件：
+[Android 工作流](../.github/workflows/android.yml)在推送以 `v` 开头的 SemVer 标签时运行，例如 `v1.0.0`。单元测试和打包共用 Release 编译结果。跨任务缓存只保存 Gradle 发行包和依赖。工作流校验签名和包内容后，上传两个文件。
 
 - `PurrCat-<tag>-arm64-v8a.apk`
 - `PurrCat-<tag>-arm64-v8a.apk.sha256`
@@ -130,9 +130,13 @@ app/build/outputs/apk/release/app-arm64-v8a-release.apk
 
 组件默认取自 `ci-components` Release 草稿。使用镜像时，在 Actions Variables 中设置 `SOLBRAID_COMPONENTS_URL`；工作流会将其传给下载脚本的 `COMPONENTS_URL` 环境变量。
 
-### 重新构建已发布版本
+### 按标签重新构建
 
-在 Actions 中手动运行 Android 工作流，选择 `main` 分支并填写已发布版本的标签。工作流使用该标签的应用源码和组件清单，以及 `main` 上此次工作流对应的组件下载脚本。构建成功后，同名 Release 中内容不同的 APK 和校验文件会被替换。补建更名前的标签时，工作流读取 APK 应用名，沿用原有的 Solbraid 文件名和发布标题。
+在 Actions 中手动运行 Android 工作流，选择 `main` 分支并填写版本标签。工作流从标签读取应用源码和组件清单，从 `main` 读取组件下载脚本。构建期间标签指向发生变化时，工作流会停止发布。
+
+首次发布失败时，只有已合入 `main` 的提交可以补建。工作流会核对原标签、提交和自动构建失败记录。补建成功后创建 Release，无需重新打标签。草稿版本不支持补建。
+
+对于已发布版本，工作流只替换内容有变化的 APK 和校验文件。更名前的版本沿用 Solbraid 文件名和发布标题。
 
 ### 发布说明
 
