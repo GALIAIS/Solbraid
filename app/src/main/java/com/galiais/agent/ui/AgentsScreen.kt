@@ -19,12 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -100,7 +94,7 @@ fun AgentsScreen(
                 }
             },
         ) {
-            Icon(GaliaisIcons.Refresh, contentDescription = "刷新 Agent 状态", tint = if (runtime.ready && !refreshing) G.inkMuted else G.inkSubtle, modifier = Modifier.size(19.dp))
+            SolIcon(GaliaisIcons.Refresh, contentDescription = "刷新 Agent 状态", tint = if (runtime.ready && !refreshing) G.inkMuted else G.inkSubtle, modifier = Modifier.size(19.dp))
         }
     }
 
@@ -109,8 +103,8 @@ fun AgentsScreen(
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("本地运行环境未就绪", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("启动后可使用 Codex、Claude Code、Antigravity 与 Pi。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("本地运行环境未就绪", style = SolTheme.typography.titleSmall, color = G.ink)
+                        Text("启动后可使用 Codex、Claude Code、Antigravity 与 Pi。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     PrimaryPillButton("启动", onClick = app.runtime::start, enabled = runtime.bound && !runtime.busy)
                 }
@@ -128,7 +122,7 @@ fun AgentsScreen(
                             .background(if (activeCnt > 0) G.successTint else G.accentContainer),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        SolIcon(
                             GaliaisIcons.QrCode,
                             contentDescription = null,
                             tint = if (activeCnt > 0) G.success else G.accent,
@@ -137,20 +131,20 @@ fun AgentsScreen(
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("连接电脑桌面端", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text("连接电脑桌面端", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                             if (activeCnt > 0) {
                                 TagPill("已连 $activeCnt 台", fg = G.success, bg = G.successTint)
                             }
                         }
-                        Text("扫码或同账号直连电脑版 Codex / Claude / Antigravity", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("扫码或同账号直连电脑版 Codex / Claude / Antigravity", style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
+                    SolIcon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
                 }
             }
         }
 
         SectionHeader(
-            title = "内置编码 Agent（${installedAgents.size}）",
+            title = "内置编码 Agent · ${installedAgents.size}",
             trailing = { CompactActionButton("镜像与代理", onClick = { showAcceleration = true }) },
         )
         CrispCard(padding = PaddingValues(0.dp)) {
@@ -275,7 +269,7 @@ private fun InstalledAgentRow(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         manifest.name,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         color = G.ink,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -288,9 +282,9 @@ private fun InstalledAgentRow(
                         bg = stateBg,
                     )
                 }
-                Text(providerSummary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(providerSummary, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
+            SolIcon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             TagPill(if (manifest.id == "antigravity") "Antigravity 原生" else manifest.protocol.badge, fg = accent, bg = tint)
@@ -298,7 +292,7 @@ private fun InstalledAgentRow(
         }
         status?.let { AgentInstallProgressView(it) }
         (status?.installError ?: status?.error)?.let {
-            Text(it.lineSequence().first(), style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(it.lineSequence().first(), style = SolTheme.typography.bodySmall, color = G.danger)
         }
         if (manifest.preinstalled) {
             CliUpdateControls(app, manifest.id, showCheck = false, showVersionLine = false, onlyWhenActionable = true)

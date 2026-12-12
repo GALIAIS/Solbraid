@@ -59,8 +59,8 @@ func ensureSelfSignedTLS(cfgDir string) (certPath, keyPath, fingerprint string, 
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:   "Solbraid Desktop Agent (" + host + ")",
-			Organization: []string{"Solbraid"},
+			CommonName:   "PurrCat Desktop Agent (" + host + ")",
+			Organization: []string{"PurrCat"},
 		},
 		NotBefore:             time.Now().Add(-10 * time.Minute),
 		NotAfter:              time.Now().Add(3650 * 24 * time.Hour),

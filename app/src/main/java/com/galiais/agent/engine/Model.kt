@@ -137,9 +137,17 @@ data class ConversationSummary(
         parentKind?.let { return it }
         if (p.engine != key.engine) return ConversationParentKind.DELEGATION
         if (title.startsWith("子代理：")) return ConversationParentKind.DELEGATION
-        if (title.endsWith("（分支）") || title == "分支会话") return ConversationParentKind.FORK
         return ConversationParentKind.FORK
     }
+}
+
+internal fun defaultForkTitle(source: String?, limit: Int): String? {
+    val suffix = " · 分支"
+    val base = source.orEmpty().trim().removeSuffix("（分支）").removeSuffix(suffix).trimEnd()
+    if (base.isEmpty() || base == "新会话") return null
+    if (base == "分支会话") return base
+    val prefix = base.take(limit - suffix.length).trimEnd().dropLastWhile { it.isHighSurrogate() }
+    return prefix + suffix
 }
 
 enum class ItemStatus { RUNNING, COMPLETED, FAILED, DECLINED }
@@ -786,7 +794,10 @@ sealed interface TimelineItem {
         val completedAtMs: Long? = null,
     ) : TimelineItem {
         val summaryText: String by lazy(LazyThreadSafetyMode.NONE) {
-            summaryParts?.toSortedMap()?.values?.joinToString("\n\n") ?: text
+            val fromParts = summaryParts?.toSortedMap()?.values
+                ?.filter { it.isNotBlank() }
+                ?.joinToString("\n\n")
+            if (!fromParts.isNullOrBlank()) fromParts else text
         }
         val durationMs: Long? get() = startedAtMs?.let { start -> completedAtMs?.let { end -> (end - start).coerceAtLeast(0L) } }
     }
@@ -1308,7 +1319,7 @@ val REASONING_EFFORT_VALUES = listOf("none", "minimal", "low", "medium", "high",
 
 val BUILTIN_SERVICE_TIERS = listOf(
     ServiceTierOption("priority", "Fast", "加速响应档位"),
-    ServiceTierOption("ultrafast", "Ultrafast", "极速响应档位"),
+    ServiceTierOption("ultrafast", "Ultrafast", "高吞吐服务档位"),
     ServiceTierOption("flex", "Flex", "弹性低成本档位"),
 )
 
@@ -1394,7 +1405,7 @@ internal data class ConversationOptions(
             state.collaborationMode, state.fastMode, state.webSearch, state.summary.parent,
             state.summary.parent?.let { state.summary.parentKind })
 
-        fun fromJson(data: JSONObject): ConversationOptions {
+        fun fromJson(data: JSONObject, engine: EngineKind? = null): ConversationOptions {
             require(data.optInt("version") in 1..2) { "会话设置版本不受支持" }
             fun text(name: String, limit: Int = 256): String? {
                 val value = data.opt(name)
@@ -1404,7 +1415,9 @@ internal data class ConversationOptions(
             }
             val policy = text("approvalPolicy")?.also { require(it in CODEX_APPROVAL_POLICIES) }
             val reviewer = text("approvalsReviewer")?.also { require(it in CODEX_APPROVAL_REVIEWERS) }
-            val summary = text("reasoningSummary")?.also { require(it in REASONING_SUMMARIES) }
+            val summary = text("reasoningSummary")?.also {
+                require(it in REASONING_SUMMARIES || (engine?.isClaudeFamily != false && it in CLAUDE_DISPLAY_TO_SUMMARY.values))
+            }
             val mode = text("collaborationMode", 64)?.takeIf { it.isNotBlank() }
             val search = text("webSearch")?.also { require(it in CODEX_WEB_SEARCH_MODES) }
             val fast = data.opt("fastMode").takeUnless { it == JSONObject.NULL }

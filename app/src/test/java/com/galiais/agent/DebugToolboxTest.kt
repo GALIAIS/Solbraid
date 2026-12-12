@@ -151,7 +151,7 @@ class DebugToolboxTest {
             recentLogs = emptyList(),
             wiretap = emptyList(),
         )
-        assertTrue(md.contains("Solbraid 调试诊断报告"))
+        assertTrue(md.contains("PurrCat 调试诊断报告"))
         assertTrue(md.contains("[正常]"))
 
         for (q in listOf("调试", "logcat", "Windows", "抓包", "电池")) {

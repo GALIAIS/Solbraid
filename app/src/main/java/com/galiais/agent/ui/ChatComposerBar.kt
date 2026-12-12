@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -8,12 +9,15 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,16 +27,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -66,8 +71,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.galiais.agent.engine.QueuedSubmission
+import com.galiais.agent.ui.ds.SolButton
+import com.galiais.agent.ui.ds.SolButtonVariant
 import com.galiais.agent.ui.ds.SolMotionTokens
+import com.galiais.agent.ui.ds.SolSize
+import com.galiais.agent.ui.ds.SolTone
 import com.galiais.agent.ui.ds.solPressScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -125,7 +134,7 @@ internal fun ComposerBorderlessIconButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        SolIcon(
             icon,
             contentDescription = null,
             tint = if (enabled) tint else G.inkSubtle.copy(alpha = 0.55f),
@@ -199,8 +208,7 @@ internal fun ComposerModelTextTrigger(
     ) {
         Text(
             modelLabel,
-            style = MaterialTheme.typography.labelLarge,
-            fontSize = 13.5.sp,
+            style = SolTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
             color = primaryFg,
             maxLines = 1,
@@ -211,8 +219,7 @@ internal fun ComposerModelTextTrigger(
         if (!effortLabel.isNullOrBlank()) {
             Text(
                 effortLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontSize = 13.sp,
+                style = SolTheme.typography.labelMedium,
                 fontWeight = FontWeight.Medium,
                 color = secondaryFg,
                 maxLines = 1,
@@ -222,8 +229,7 @@ internal fun ComposerModelTextTrigger(
         if (fastTierActive) {
             Text(
                 "快",
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 11.5.sp,
+                style = SolTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = G.warning,
                 maxLines = 1,
@@ -340,7 +346,7 @@ internal fun ComposerPrimaryActionSlot(
     onResume: (() -> Unit)? = null,
     onHoldStopProgress: ((Float) -> Unit)? = null,
 ) {
-    val sizeDp = if (D.material) 38.dp else 36.dp
+    val sizeDp = 36.dp
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -487,7 +493,7 @@ internal fun ComposerPrimaryActionSlot(
                             )
                         }
                     }
-                    Icon(
+                    SolIcon(
                         imageVector = if (holdProgress >= 0.14f) GaliaisIcons.Stop else GaliaisIcons.Pause,
                         contentDescription = null,
                         tint = iconTint,
@@ -520,10 +526,10 @@ internal fun ComposerPrimaryActionSlot(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(GaliaisIcons.Play, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
+                    SolIcon(GaliaisIcons.Play, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
                     Text(
                         "继续",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = G.onAccent,
                         maxLines = 1,
@@ -554,7 +560,7 @@ internal fun ComposerPrimaryActionSlot(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(
+                    SolIcon(
                         GaliaisIcons.ArrowUp,
                         contentDescription = null,
                         tint = if (canSend) G.onAccent else G.inkSubtle,
@@ -562,7 +568,7 @@ internal fun ComposerPrimaryActionSlot(
                     )
                     Text(
                         "重发",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (canSend) G.onAccent else G.inkSubtle,
                         maxLines = 1,
@@ -591,7 +597,7 @@ internal fun ComposerPrimaryActionSlot(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
+                    SolIcon(
                         GaliaisIcons.ArrowUp,
                         contentDescription = null,
                         tint = if (canSend) G.onAccent else G.inkSubtle,
@@ -599,6 +605,275 @@ internal fun ComposerPrimaryActionSlot(
                     )
                 }
             }
+        }
+    }
+}
+
+internal fun queueDockAccent(colors: GaliaisColors, background: Color): Color =
+    ColorEngine.ensureTextContrast(colors.accent, background, minRatio = 4.55, preferDarker = !colors.dark)
+
+@Composable
+internal fun ChatQueueAndSteerDock(
+    queuedSubmissions: List<QueuedSubmission>,
+    isRunning: Boolean,
+    canSteerMode: Boolean,
+    canSteer: Boolean,
+    canQueue: Boolean,
+    onQueue: () -> Unit,
+    onSteer: () -> Unit,
+    onRecallQueued: (QueuedSubmission) -> Unit,
+    onSteerQueued: (String) -> Unit,
+    onStartQueued: (String) -> Unit,
+    onDeleteQueued: (String) -> Unit,
+    onOpenQueueManager: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val visible = shouldShowExternalQueueSteerDock(
+        queuedCount = queuedSubmissions.size,
+        canSteer = canSteer,
+        canQueue = canQueue,
+    )
+    val reducedMotion = LocalReducedMotion.current
+    val enterDur = SolMotionTokens.resolveDuration(SolMotionTokens.POPOVER_MS, reducedMotion)
+    val exitDur = SolMotionTokens.resolveDuration(SolMotionTokens.MICRO_MS, reducedMotion)
+
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier.fillMaxWidth(),
+        enter = expandVertically(tween(enterDur, easing = GaliaisMotion.SnappyEaseOut), expandFrom = Alignment.Bottom) +
+            fadeIn(tween(enterDur)),
+        exit = shrinkVertically(tween(exitDur, easing = GaliaisMotion.SnappyEaseExit), shrinkTowards = Alignment.Bottom) +
+            fadeOut(tween(exitDur)),
+    ) {
+        val colors = G
+        val dockShape = D.shape(12.dp)
+        val dockBg = if (colors.dark) colors.surfaceElevated else colors.surfaceSubtle
+        val dockAccent = remember(colors, dockBg) { queueDockAccent(colors, dockBg) }
+        val dockBorder = BorderStroke(D.borderWidth, colors.border)
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 3.dp)
+                .testTag("chat-queue-steer-dock"),
+            shape = dockShape,
+            color = dockBg,
+            border = dockBorder,
+            shadowElevation = 0.dp,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                val showQueued = queuedSubmissions.isNotEmpty()
+                val showDeliveryBar = canSteer || canQueue
+
+                if (showQueued) {
+                    val previewItems = queuedSubmissions.take(2)
+                    previewItems.forEachIndexed { idx, item ->
+                        if (idx > 0) Hairline(Modifier.padding(horizontal = 10.dp))
+                        QueuedFollowUpRow(
+                            item = item,
+                            accent = dockAccent,
+                            index = idx,
+                            showIndexNumber = queuedSubmissions.size > 1,
+                            isRunning = isRunning,
+                            canSteerMode = canSteerMode,
+                            onRecall = { onRecallQueued(item) },
+                            onSteerNow = { onSteerQueued(item.id) },
+                            onStartNow = { onStartQueued(item.id) },
+                            onDelete = { onDeleteQueued(item.id) },
+                        )
+                    }
+                    if (queuedSubmissions.size > 1) {
+                        Hairline(Modifier.padding(horizontal = 10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button, onClick = onOpenQueueManager)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = if (queuedSubmissions.size > 2) {
+                                    "共 ${queuedSubmissions.size} 条排队 · 还有 ${queuedSubmissions.size - 2} 条"
+                                } else {
+                                    "共 2 条排队 · 点击文本可回填编辑"
+                                },
+                                style = SolTheme.typography.labelSmall,
+                                color = G.inkMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "管理队列",
+                                style = SolTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = dockAccent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                if (showDeliveryBar) {
+                    if (showQueued) Hairline()
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            SolIcon(
+                                imageVector = GaliaisIcons.Send,
+                                contentDescription = null,
+                                tint = dockAccent,
+                                modifier = Modifier.size(16.dp).testTag("chat-delivery-icon"),
+                            )
+                            Text(
+                                text = resolveRunningDeliveryHint(canQueue = canQueue, canSteer = canSteer),
+                                style = SolTheme.typography.labelSmall,
+                                color = G.inkMuted,
+                            )
+                        }
+                        // Keep the actions together whenever they fit on a line of their own.
+                        FlowRow(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        ) {
+                            if (canQueue) {
+                                SolButton(
+                                    text = "排队",
+                                    onClick = onQueue,
+                                    variant = if (canSteer) SolButtonVariant.Tonal else SolButtonVariant.Solid,
+                                    tone = if (canSteer) SolTone.Neutral else SolTone.Accent,
+                                    size = SolSize.Sm,
+                                    leadingIcon = GaliaisIcons.Clock,
+                                )
+                            }
+                            if (canSteer) {
+                                SolButton(
+                                    text = "引导",
+                                    onClick = onSteer,
+                                    variant = SolButtonVariant.Solid,
+                                    tone = SolTone.Accent,
+                                    size = SolSize.Sm,
+                                    leadingIcon = GaliaisIcons.ArrowUp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QueuedFollowUpRow(
+    item: QueuedSubmission,
+    accent: Color,
+    index: Int,
+    showIndexNumber: Boolean,
+    isRunning: Boolean,
+    canSteerMode: Boolean,
+    onRecall: () -> Unit,
+    onSteerNow: () -> Unit,
+    onStartNow: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val haptics = rememberSolbraidHaptics()
+    val deleteInteraction = remember { MutableInteractionSource() }
+    val preview = remember(item.text) { item.text.replace('\n', ' ').trim() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 36.dp)
+            .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .clip(D.shape(6.dp))
+                .clickable(role = Role.Button, onClick = onRecall)
+                .padding(vertical = 3.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (showIndexNumber) {
+                Text(
+                    text = "#${index + 1}",
+                    style = SolTextRole.CodeCaption.style(),
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            } else {
+                SolIcon(
+                    imageVector = GaliaisIcons.Clock,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(12.5.dp),
+                )
+            }
+            Text(
+                text = preview,
+                style = SolTheme.typography.bodySmall,
+                color = G.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        if (isRunning && canSteerMode) {
+            SolButton(
+                text = "引导",
+                onClick = onSteerNow,
+                variant = SolButtonVariant.Tonal,
+                tone = SolTone.Accent,
+                size = SolSize.Xs,
+            )
+        } else if (!isRunning) {
+            SolButton(
+                text = "发送",
+                onClick = onStartNow,
+                variant = SolButtonVariant.Tonal,
+                tone = SolTone.Accent,
+                size = SolSize.Xs,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .solPressScale(deleteInteraction, pressedScale = 0.88f)
+                .clip(CircleShape)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "移除排队消息"
+                }
+                .clickable(
+                    interactionSource = deleteInteraction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = {
+                        haptics.segmentTick()
+                        onDelete()
+                    },
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            SolIcon(
+                imageVector = GaliaisIcons.Close,
+                contentDescription = null,
+                tint = G.inkMuted,
+                modifier = Modifier.size(13.dp),
+            )
         }
     }
 }

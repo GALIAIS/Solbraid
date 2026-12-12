@@ -34,7 +34,7 @@ internal fun flattenJsonTree(
             is JSONArray -> "[ ${node.length()} 项 ]"
             else -> node?.toString() ?: "null"
         }
-        val row = JsonTreeRow(path, depth, key, preview.take(240) + if (container && atDepthLimit) "（层级过深，请查看源码）" else "", container && !atDepthLimit)
+        val row = JsonTreeRow(path, depth, key, preview.take(240) + if (container && atDepthLimit) "层级过深，请查看源码" else "", container && !atDepthLimit)
         if (q.isEmpty()) emit(row)
         else if (key.contains(q, true) || (!container && preview.contains(q, true))) {
             for (ancestor in stack) ancestor.parent?.let(::emit)

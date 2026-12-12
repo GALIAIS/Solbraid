@@ -1,5 +1,20 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
+import kotlin.math.roundToLong
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -22,7 +37,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,15 +48,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -63,6 +75,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+import com.galiais.agent.R
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.yarnStamp
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisIcons
@@ -91,7 +106,8 @@ fun resolveSolBreadcrumbEntries(segments: List<String>, maxVisible: Int = 4): Li
     }
     val limit = maxVisible.coerceAtLeast(2)
     if (clean.size <= limit) return clean
-    val tailCount = (limit - 2).coerceAtLeast(1)
+    if (limit == 2) return listOf(clean.first(), clean.last())
+    val tailCount = limit - 2
     return buildList {
         add(clean.first())
         add(SolBreadcrumbEntry(originalIndex = -1, label = "…", isEllipsis = true))
@@ -129,12 +145,13 @@ fun snapSolSliderValue(
     if (!start.isFinite() || !end.isFinite()) return 0f
     val lo = minOf(start, end)
     val hi = maxOf(start, end)
-    if (hi - lo <= 1e-9f) return lo
+    if (lo == hi) return lo
     val clamped = (if (value.isFinite()) value else lo).coerceIn(lo, hi)
-    if (steps <= 0) return clamped
-    val intervals = steps + 1
-    val stepIndex = (((clamped - lo) / (hi - lo)) * intervals).roundToInt().coerceIn(0, intervals)
-    return (lo + (hi - lo) * (stepIndex.toFloat() / intervals.toFloat())).coerceIn(lo, hi)
+    if (steps <= 0 || clamped == lo || clamped == hi) return clamped
+    val intervals = steps.toLong() + 1L
+    val span = hi.toDouble() - lo
+    val index = ((clamped.toDouble() - lo) / span * intervals).roundToLong().coerceIn(0L, intervals)
+    return (lo + span * (index.toDouble() / intervals)).toFloat().coerceIn(lo, hi)
 }
 
 /**
@@ -160,15 +177,18 @@ fun SolSlider(
     val haptics = rememberSolbraidHaptics()
     val isHardware = d.cardStyle == "hardware_tactile"
 
-    val lo = minOf(valueRange.start, valueRange.endInclusive)
-    val hi = maxOf(valueRange.start, valueRange.endInclusive)
-    val span = (hi - lo).coerceAtLeast(1e-6f)
-    val safeValue = (if (value.isFinite()) value else lo).coerceIn(lo, hi)
-    val fraction = ((safeValue - lo) / span).coerceIn(0f, 1f)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val valid = valueRange.start.isFinite() && valueRange.endInclusive.isFinite()
+    val lo = if (valid) minOf(valueRange.start, valueRange.endInclusive) else 0f
+    val hi = if (valid) maxOf(valueRange.start, valueRange.endInclusive) else 0f
+    val active = enabled && lo < hi
+    val span = hi.toDouble() - lo
+    val safeValue = snapSolSliderValue(value, lo..hi, steps)
+    val fraction = if (span > 0.0) ((safeValue.toDouble() - lo) / span).toFloat() else 0f
 
     var dragging by remember { mutableStateOf(false) }
     val thumbScaleState = animateFloatAsState(
-        targetValue = if (dragging && enabled) 1.15f else 1f,
+        targetValue = if (dragging && active && !reducedMotion) 1.15f else 1f,
         animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.80f, stiffness = 780f),
         label = "solSliderThumbScale",
     )
@@ -180,66 +200,88 @@ fun SolSlider(
     val latestValue by rememberUpdatedState(safeValue)
 
     val trackBorderColor = g.borderStrong.copy(alpha = if (g.dark) 0.32f else 0.28f)
+    val ball = yarnStamp(R.drawable.sol_yarn_ball, activeColor)
     val thumbCoreColor = if (g.dark) g.surfaceElevated else Color.White
     val activeTickColor = Color.White.copy(alpha = 0.60f)
     val inactiveTickColor = g.inkSubtle.copy(alpha = 0.50f)
 
+    fun setValueAndFinish(target: Float): Boolean {
+        if (!active || !target.isFinite()) return false
+        val next = snapSolSliderValue(target, latestRange, latestSteps)
+        if (next == latestValue) return false
+        latestOnChange(next)
+        latestOnFinished?.invoke()
+        return true
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 32.dp)
-            .alpha(if (enabled) 1f else 0.44f)
-            .progressSemantics(safeValue, lo..hi, steps.coerceAtLeast(0))
+            .defaultMinSize(minHeight = SolControlSpec.SliderMinHeight)
+            .alpha(if (active) 1f else 0.52f)
+            .progressSemantics(safeValue, lo..hi, steps.coerceIn(0, Int.MAX_VALUE - 1))
             .semantics {
-                if (!enabled) disabled()
-                setProgress { target ->
-                    if (!enabled) return@setProgress false
-                    val next = snapSolSliderValue(target, latestRange, latestSteps)
-                    if (next != latestValue) {
-                        latestOnChange(next)
-                        latestOnFinished?.invoke()
-                        true
-                    } else {
-                        false
-                    }
-                }
+                if (!active) disabled()
+                else setProgress { setValueAndFinish(it) }
             }
-            .pointerInput(enabled) {
-                if (!enabled) return@pointerInput
-                val thumbPadPx = 10.dp.toPx()
+            .onKeyEvent { event ->
+                if (!active || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                val delta = span / (if (steps > 0) steps.toLong() + 1L else 100L)
+                val target = when (event.key) {
+                    Key.DirectionLeft -> safeValue + if (rtl) delta else -delta
+                    Key.DirectionRight -> safeValue + if (rtl) -delta else delta
+                    Key.DirectionUp -> safeValue + delta
+                    Key.DirectionDown -> safeValue - delta
+                    Key.MoveHome -> lo.toDouble()
+                    Key.MoveEnd -> hi.toDouble()
+                    else -> return@onKeyEvent false
+                }
+                setValueAndFinish(target.coerceIn(lo.toDouble(), hi.toDouble()).toFloat())
+                true
+            }
+            .focusable(enabled = active)
+            .pointerInput(active, rtl, lo, hi, steps) {
+                if (!active) return@pointerInput
+                val pad = (SolControlSpec.SliderThumbRadius + 2.dp).toPx()
                 awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    dragging = true
+                    val down = awaitFirstDown()
                     var lastEmitted = latestValue
-                    fun dispatchAt(xPx: Float, allowHaptic: Boolean) {
-                        val frac = resolveSolSliderFraction(xPx, size.width.toFloat(), thumbPadPx)
-                        val r = latestRange
-                        val raw = r.start + (r.endInclusive - r.start) * frac
-                        val next = snapSolSliderValue(raw, r, latestSteps)
-                        if (kotlin.math.abs(next - lastEmitted) > 1e-5f) {
+                    fun dispatchAt(xPx: Float) {
+                        val width = size.width.toFloat()
+                        val x = if (rtl) width - xPx else xPx
+                        val frac = resolveSolSliderFraction(x, width, pad.coerceAtMost(width * 0.4f))
+                        val raw = if (frac >= 1f) hi else (lo + span * frac).toFloat()
+                        val next = snapSolSliderValue(raw, latestRange, latestSteps)
+                        if (next != lastEmitted) {
                             lastEmitted = next
-                            if (allowHaptic && latestSteps > 0) haptics.segmentTick()
+                            if (latestSteps > 0) haptics.segmentTick()
                             latestOnChange(next)
                         }
                     }
-                    dispatchAt(down.position.x, allowHaptic = true)
-                    down.consume()
+                    // Wait for a tap or horizontal intent so vertical scrolling never adjusts a setting.
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                            val change = event.changes.singleOrNull()?.takeIf { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            val delta = change.position - down.position
+                            if (!dragging && delta.getDistance() > viewConfiguration.touchSlop) {
+                                if (kotlin.math.abs(delta.y) >= kotlin.math.abs(delta.x)) break
+                                dragging = true
+                            }
                             if (!change.pressed) {
                                 change.consume()
+                                dispatchAt(change.position.x)
+                                latestOnFinished?.invoke()
                                 break
                             }
-                            if (change.position != change.previousPosition) {
-                                dispatchAt(change.position.x, allowHaptic = true)
+                            if (dragging) {
                                 change.consume()
+                                dispatchAt(change.position.x)
                             }
                         }
                     } finally {
                         dragging = false
-                        latestOnFinished?.invoke()
                     }
                 }
             },
@@ -273,7 +315,7 @@ fun SolSlider(
             if (activeW > 0.5f) {
                 drawRoundRect(
                     color = activeColor,
-                    topLeft = Offset(trackLeft, trackTop),
+                    topLeft = Offset(if (rtl) trackRight - activeW else trackLeft, trackTop),
                     size = Size(activeW, trackH),
                     cornerRadius = trackCorner,
                 )
@@ -283,7 +325,7 @@ fun SolSlider(
                 val dotR = 1.25.dp.toPx()
                 for (i in 1 until intervals) {
                     val f = i.toFloat() / intervals.toFloat()
-                    val tx = trackLeft + trackW * f
+                    val tx = trackLeft + trackW * if (rtl) 1f - f else f
                     drawCircle(
                         color = if (f <= fraction) activeTickColor else inactiveTickColor,
                         radius = dotR,
@@ -292,7 +334,7 @@ fun SolSlider(
                 }
             }
 
-            val thumbX = trackLeft + activeW
+            val thumbX = if (rtl) trackRight - activeW else trackLeft + activeW
             val thumbScale = thumbScaleState.value
             val scaledR = thumbBaseR * thumbScale
             if (dragging) {
@@ -302,7 +344,11 @@ fun SolSlider(
                     center = Offset(thumbX, centerY),
                 )
             }
-            if (isHardware) {
+            if (ball != null) {
+                val middle = Offset(thumbX, centerY)
+                drawCircle(thumbCoreColor, scaledR, middle)
+                ball.draw(this, middle, scaledR * 2.4f)
+            } else if (isHardware) {
                 val w = 13.dp.toPx() * thumbScale
                 val h = 17.dp.toPx() * thumbScale
                 val r = CornerRadius(3.dp.toPx(), 3.dp.toPx())
@@ -353,7 +399,6 @@ fun SolSwitchVisual(
     val trackBgState = animateColorAsState(
         targetValue = when {
             checked -> solid.container
-            d.material -> g.surfaceFilled
             g.dark -> g.surfaceElevated
             else -> lerp(g.surfaceSubtle, g.borderStrong, 0.34f)
         },
@@ -384,6 +429,10 @@ fun SolSwitchVisual(
     val trackRadiusDp = if (isHardware) d.radius(5.dp) else SolControlSpec.SwitchHeight / 2f
     val thumbRadiusDp = if (isHardware) d.radius(3.dp) else SolControlSpec.SwitchThumbSize / 2f
     val borderWidthDp = if (isHardware) 1.dp else 0.75.dp
+    val eyes = yarnStamp(
+        if (checked) R.drawable.sol_yarn_awake else R.drawable.sol_yarn_sleep,
+        if (checked) solid.container else Color(0xFF333333),
+    )
     val thumbEdgeColor = if (!checked && !g.dark) Color.Black.copy(alpha = 0.10f) else Color.Transparent
 
     Canvas(
@@ -413,7 +462,8 @@ fun SolSwitchVisual(
         val thumbH = SolControlSpec.SwitchThumbSize.toPx()
         val thumbW = thumbWDpState.value.dp.toPx()
         val maxTravel = (size.width - insetPx * 2f - thumbW).coerceAtLeast(0f)
-        val thumbX = insetPx + maxTravel * checkedFractionState.value
+        val travelFraction = checkedFractionState.value.coerceIn(0f, 1f)
+        val thumbX = insetPx + maxTravel * if (layoutDirection == LayoutDirection.Rtl) 1f - travelFraction else travelFraction
         val thumbY = (size.height - thumbH) / 2f
         val thumbCorner = CornerRadius(thumbRadiusDp.toPx(), thumbRadiusDp.toPx())
         drawRoundRect(
@@ -422,6 +472,7 @@ fun SolSwitchVisual(
             size = Size(thumbW, thumbH),
             cornerRadius = thumbCorner,
         )
+        eyes?.draw(this, Offset(thumbX + thumbW / 2f, thumbY + thumbH / 2f), thumbH * 0.8f)
         if (thumbEdgeColor.alpha > 0f) {
             val eb = 0.5.dp.toPx()
             drawRoundRect(
@@ -462,8 +513,10 @@ fun SolSwitch(
                 interactionSource = interaction,
                 indication = null,
                 onValueChange = { next ->
-                    haptics.segmentTick()
-                    onCheckedChange(next)
+                    if (enabled) {
+                        haptics.segmentTick()
+                        onCheckedChange(next)
+                    }
                 },
             ),
         contentAlignment = Alignment.Center,
@@ -507,7 +560,7 @@ fun SolCheckboxVisual(
             .solAnimatedSurface(shape = d.microShape, backgroundColor = bgState, borderColor = borderState, borderWidth = 1.5.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        SolIcon(
             imageVector = GaliaisIcons.Check,
             contentDescription = null,
             tint = solid.content,
@@ -534,49 +587,42 @@ fun SolCheckbox(
     enabled: Boolean = true,
     tone: SolTone = SolTone.Accent,
 ) {
-    val g = G
     val d = D
     val haptics = rememberSolbraidHaptics()
     val interaction = remember { MutableInteractionSource() }
 
-    Row(
-        modifier = modifier
-            .alpha(if (enabled) 1f else 0.50f)
-            .solPressScale(interaction, enabled = enabled, pressedScale = 0.97f)
-            .clip(d.controlShape)
-            .semantics { if (!enabled) disabled() }
-            .toggleable(
-                value = checked,
-                enabled = enabled,
-                role = Role.Checkbox,
-                interactionSource = interaction,
-                indication = null,
-                onValueChange = { next ->
+    val standalone = label.isNullOrBlank()
+    val area = modifier
+        .defaultMinSize(minWidth = SolControlSpec.ChoiceTouchSize, minHeight = SolControlSpec.ChoiceTouchSize)
+        .solPressScale(interaction, enabled = enabled, pressedScale = if (standalone) 0.90f else 0.97f)
+        .clip(d.controlShape)
+        .semantics { if (!enabled) disabled() }
+        .toggleable(
+            value = checked, enabled = enabled, role = Role.Checkbox,
+            interactionSource = interaction, indication = null,
+            onValueChange = { next ->
+                if (enabled) {
                     haptics.clockTick()
                     onCheckedChange(next)
-                },
-            )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
-    ) {
-        SolCheckboxVisual(checked = checked, enabled = enabled, tone = tone)
-        if (!label.isNullOrBlank()) {
-            Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                SolSingleLineText(
-                    text = label,
-                    color = g.ink,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (!description.isNullOrBlank()) {
-                    SolSingleLineText(
-                        text = description,
-                        color = g.inkMuted,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
                 }
-            }
+            },
+        )
+    if (standalone) {
+        Box(area, contentAlignment = Alignment.Center) {
+            SolCheckboxVisual(checked = checked, enabled = enabled, tone = tone)
+        }
+    } else {
+        Row(
+            modifier = area.padding(vertical = 4.dp, horizontal = 2.dp).solNaturalRowWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
+        ) {
+            SolCheckboxVisual(checked = checked, enabled = enabled, tone = tone)
+            SolLabelBlock(
+                label.orEmpty(), Modifier.weight(1f, fill = false), description,
+                titleRole = SolTextRole.Body, subtitleRole = SolTextRole.Caption,
+                titleWeight = FontWeight.Medium, subtitleLines = 1, gap = 1.dp, enabled = enabled,
+            )
         }
     }
 }
@@ -603,6 +649,7 @@ fun SolRadioVisual(
         animationSpec = tween(dur),
         label = "solRadioBorder",
     )
+    val paw = yarnStamp(R.drawable.sol_yarn_paw, solid.content)
     val dotScaleState = animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
         animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.82f, stiffness = 860f),
@@ -628,7 +675,9 @@ fun SolRadioVisual(
             )
         }
         val dotScale = dotScaleState.value
-        if (dotScale > 0.02f) {
+        if (dotScale > 0.02f && paw != null) {
+            paw.draw(this, center, radius * 1.35f * dotScale)
+        } else if (dotScale > 0.02f) {
             drawCircle(
                 color = solid.content,
                 radius = (SolControlSpec.RadioInnerDotSize.toPx() / 2f) * dotScale,
@@ -652,37 +701,40 @@ fun SolRadio(
     val haptics = rememberSolbraidHaptics()
     val interaction = remember { MutableInteractionSource() }
 
-    Row(
-        modifier = modifier
-            .alpha(if (enabled) 1f else 0.50f)
-            .solPressScale(interaction, enabled = enabled, pressedScale = 0.97f)
-            .clip(d.controlShape)
-            .semantics {
-                this.selected = selected
-                if (!enabled) disabled()
-            }
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                role = Role.RadioButton,
-                interactionSource = interaction,
-                indication = null,
-                onClick = {
+    val standalone = label.isNullOrBlank()
+    val area = modifier
+        .defaultMinSize(minWidth = SolControlSpec.ChoiceTouchSize, minHeight = SolControlSpec.ChoiceTouchSize)
+        .solPressScale(interaction, enabled = enabled, pressedScale = if (standalone) 0.90f else 0.97f)
+        .clip(d.controlShape)
+        .semantics {
+            this.selected = selected
+            if (!enabled) disabled()
+        }
+        .selectable(
+            selected = selected, enabled = enabled, role = Role.RadioButton,
+            interactionSource = interaction, indication = null,
+            onClick = {
+                if (enabled) {
                     haptics.segmentTick()
                     onClick()
-                },
-            )
-            .padding(vertical = 4.dp, horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
-    ) {
-        SolRadioVisual(selected = selected, enabled = enabled, tone = tone)
-        if (!label.isNullOrBlank()) {
-            SolSingleLineText(
-                text = label,
-                color = g.ink,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                }
+            },
+        )
+    if (standalone) {
+        Box(area, contentAlignment = Alignment.Center) {
+            SolRadioVisual(selected = selected, enabled = enabled, tone = tone)
+        }
+    } else {
+        Row(
+            modifier = area.padding(vertical = 4.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
+        ) {
+            SolRadioVisual(selected = selected, enabled = enabled, tone = tone)
+            SolText(
+                label.orEmpty(), SolTextRole.Body, maxLines = 1,
+                color = if (enabled) g.ink else g.inkSubtle,
+                weight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             )
         }
     }
@@ -721,14 +773,11 @@ fun <T> SolSegmentedControl(
 
     if (!scrollable) {
         val selectedIndex = items.indexOfFirst { it.value == selected }
-        val animatedIndexState = animateFloatAsState(
-            targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
-            animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.92f, stiffness = 780f),
-            label = "solSegIdx",
-        )
+        val animatedIndexState = rememberTabIndicator(selectedIndex, items.size, reducedMotion)
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .selectableGroup()
                 .clip(outerShape)
                 .background(segTokens.trackBg)
                 .border(d.hairline, segTokens.trackBorder, outerShape)
@@ -744,7 +793,7 @@ fun <T> SolSegmentedControl(
                         if (slotW > 0f) {
                             val rPx = innerRadius.toPx().coerceAtMost(minOf(slotW, size.height) / 2f)
                             val cr = CornerRadius(rPx, rPx)
-                            val tl = Offset(leftPx, 0f)
+                            val tl = Offset(tabSlotLeft(leftPx, slotW, size.width, layoutDirection), 0f)
                             val sz = Size(slotW, size.height)
                             drawRoundRect(color = activeBg, topLeft = tl, size = sz, cornerRadius = cr)
                             if (activeBorder.alpha > 0f) {
@@ -783,19 +832,19 @@ fun <T> SolSegmentedControl(
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 ) {
                     if (item.icon != null) {
-                        Icon(item.icon, contentDescription = null, tint = fgState.value, modifier = Modifier.size(14.dp))
+                        SolIcon(item.icon, contentDescription = null, tint = fgState.value, modifier = Modifier.size(14.dp))
                     }
                     SolAnimatedSingleLineText(
                         text = item.label,
                         colorState = fgState,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     if (!item.badge.isNullOrBlank()) {
                         SolAnimatedSingleLineText(
                             text = item.badge,
                             colorState = badgeFgState,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             tabularNumbers = true,
                         )
@@ -807,12 +856,9 @@ fun <T> SolSegmentedControl(
     }
 
     val scrollSelectedIndex = items.indexOfFirst { it.value == selected }
-    val scrollAnimatedIndex = animateFloatAsState(
-        targetValue = scrollSelectedIndex.coerceAtLeast(0).toFloat(),
-        animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.92f, stiffness = 780f),
-        label = "solSegScrollIdx",
-    )
+    val scrollAnimatedIndex = rememberTabIndicator(scrollSelectedIndex, items.size, reducedMotion)
     val scrollGeom = remember { SolVariableTabGeometry() }
+    val scrollState = rememberTabScroll(scrollGeom, reducedMotion)
 
     Layout(
         modifier = modifier
@@ -820,7 +866,8 @@ fun <T> SolSegmentedControl(
             .background(segTokens.trackBg)
             .border(d.hairline, segTokens.trackBorder, outerShape)
             .padding(SolControlSpec.SegmentedTrackPadding)
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
+            .selectableGroup()
             .drawBehind {
                 if (scrollSelectedIndex >= 0 && size.width > 0f && size.height > 0f) {
                     val (leftPx, slotW) = computeVariableSlidingIndicatorBoundsPx(
@@ -831,7 +878,7 @@ fun <T> SolSegmentedControl(
                     if (slotW > 0f) {
                         val rPx = innerRadius.toPx().coerceAtMost(minOf(slotW, size.height) / 2f)
                         val cr = CornerRadius(rPx, rPx)
-                        val tl = Offset(leftPx, 0f)
+                        val tl = Offset(tabSlotLeft(leftPx, slotW, size.width, layoutDirection), 0f)
                         val sz = Size(slotW, size.height)
                         drawRoundRect(color = activeBg, topLeft = tl, size = sz, cornerRadius = cr)
                         if (activeBorder.alpha > 0f) {
@@ -867,19 +914,19 @@ fun <T> SolSegmentedControl(
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                 ) {
                     if (item.icon != null) {
-                        Icon(item.icon, contentDescription = null, tint = fgState.value, modifier = Modifier.size(14.dp))
+                        SolIcon(item.icon, contentDescription = null, tint = fgState.value, modifier = Modifier.size(14.dp))
                     }
                     SolAnimatedSingleLineText(
                         text = item.label,
                         colorState = fgState,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                     )
                     if (!item.badge.isNullOrBlank()) {
                         SolAnimatedSingleLineText(
                             text = item.badge,
                             colorState = badgeFgState,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             tabularNumbers = true,
                         )
@@ -902,6 +949,7 @@ fun <T> SolSegmentedControl(
             x += placeables[i].width
             if (i < count - 1) x += gapPx
         }
+        scrollGeom.updateSelection(scrollSelectedIndex)
         layout(x.coerceAtLeast(constraints.minWidth), rowH) {
             for (i in 0 until count) {
                 val p = placeables[i]
@@ -911,18 +959,14 @@ fun <T> SolSegmentedControl(
     }
 }
 
-private class SolVariableTabGeometry {
-    var lefts = FloatArray(0)
-    var widths = FloatArray(0)
-}
-
-/** 轻量横向滚动底线标签栏（对标 shadcn `Tabs` / Base UI `Tabs`）：固定字重 + 单一弹簧滑动底线，切换零残影零跳动。 */
+/** 滚动标签仅在选中项被遮挡时移动。 */
 @Composable
 fun <T> SolTabs(
     items: List<SolSegmentItem<T>>,
     selected: T,
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
+    minTabWidth: Dp = SolControlSpec.TabMinWidth,
 ) {
     if (items.isEmpty()) return
     val g = G
@@ -930,19 +974,17 @@ fun <T> SolTabs(
     val haptics = rememberSolbraidHaptics()
     val dur = SolMotionTokens.resolveDuration(SolMotionTokens.PRESS_MS, reducedMotion)
     val selectedIndex = items.indexOfFirst { it.value == selected }
-    val animatedIndex = animateFloatAsState(
-        targetValue = selectedIndex.coerceAtLeast(0).toFloat(),
-        animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.92f, stiffness = 780f),
-        label = "solTabSliderIdx",
-    )
+    val animatedIndex = rememberTabIndicator(selectedIndex, items.size, reducedMotion)
     val tabGeom = remember { SolVariableTabGeometry() }
-    val gap = 4.dp
+    val scrollState = rememberTabScroll(tabGeom, reducedMotion)
+    val gap = SolSpacing.Xxs
 
     Column(modifier = modifier.fillMaxWidth()) {
         Layout(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
+                .horizontalScroll(scrollState)
+                .selectableGroup()
                 .drawBehind {
                     if (selectedIndex >= 0 && size.width > 0f && size.height > 0f) {
                         val (leftPx, slotW) = computeVariableSlidingIndicatorBoundsPx(
@@ -953,7 +995,7 @@ fun <T> SolTabs(
                         if (slotW > 0f) {
                             val barH = 2.dp.toPx()
                             val barW = (slotW - 16.dp.toPx()).coerceIn(20.dp.toPx().coerceAtMost(slotW), slotW)
-                            val barX = leftPx + (slotW - barW) / 2f
+                            val barX = tabSlotLeft(leftPx, slotW, size.width, layoutDirection) + (slotW - barW) / 2f
                             drawRoundRect(
                                 color = g.accent,
                                 topLeft = Offset(barX, size.height - barH),
@@ -983,17 +1025,18 @@ fun <T> SolTabs(
                                     }
                                 },
                             )
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .defaultMinSize(minWidth = minTabWidth.coerceAtLeast(SolControlSpec.TabMinWidth), minHeight = SolControlSpec.TabMinHeight)
+                            .padding(horizontal = SolLayoutSpec.RowGap, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     ) {
                         if (item.icon != null) {
-                            Icon(item.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(14.dp))
+                            SolIcon(item.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(14.dp))
                         }
                         SolSingleLineText(
                             text = item.label,
                             color = fg,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = SolTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium,
                         )
                         if (!item.badge.isNullOrBlank()) {
@@ -1021,6 +1064,7 @@ fun <T> SolTabs(
                 x += placeables[i].width
                 if (i < count - 1) x += gapPx
             }
+            tabGeom.updateSelection(selectedIndex)
             layout(x.coerceAtLeast(constraints.minWidth), rowH) {
                 for (i in 0 until count) {
                     val p = placeables[i]
@@ -1063,6 +1107,7 @@ fun SolStepper(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(d.shape(10.dp))
+                    .semantics(mergeDescendants = true) { stateDescription = status.accessibleLabel }
                     .let { if (onStepClick != null) it.clickable(role = Role.Button) { onStepClick(idx, step) } else it }
                     .padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1077,14 +1122,14 @@ fun SolStepper(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (status == SolStatusKind.Completed) {
-                        Icon(GaliaisIcons.Check, contentDescription = null, tint = colors.content, modifier = Modifier.size(12.dp))
+                        SolIcon(GaliaisIcons.Check, contentDescription = null, tint = colors.content, modifier = Modifier.size(12.dp))
                     } else if (status == SolStatusKind.Failed) {
-                        Icon(GaliaisIcons.Close, contentDescription = null, tint = colors.content, modifier = Modifier.size(12.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = null, tint = colors.content, modifier = Modifier.size(12.dp))
                     } else {
                         SolSingleLineText(
                             text = "${idx + 1}",
                             color = colors.content,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
                             tabularNumbers = true,
                         )
@@ -1094,14 +1139,14 @@ fun SolStepper(
                     SolSingleLineText(
                         text = step.title,
                         color = if (status == SolStatusKind.Pending) g.inkMuted else g.ink,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = if (idx == activeIndex) FontWeight.SemiBold else FontWeight.Medium,
                     )
                     if (step.subtitle.isNotBlank()) {
                         SolSingleLineText(
                             text = step.subtitle,
                             color = g.inkSubtle,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                         )
                     }
                 }
@@ -1141,12 +1186,12 @@ fun SolBreadcrumb(
                 SolSingleLineText(
                     text = entry.label,
                     color = if (isLast) g.ink else g.inkMuted,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Medium,
                 )
             }
             if (!isLast) {
-                Icon(
+                SolIcon(
                     imageVector = GaliaisIcons.ChevronRight,
                     contentDescription = null,
                     tint = g.inkSubtle,
@@ -1193,6 +1238,8 @@ fun SolMenu(
         Column(
             Modifier
                 .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(SolControlSpec.MenuContainerPadding),
             verticalArrangement = Arrangement.spacedBy(SolControlSpec.MenuItemGap),
         ) {
@@ -1218,7 +1265,8 @@ fun SolMenu(
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = SolControlSpec.MenuRowMinHeight)
-                        .alpha(if (item.enabled) 1f else 0.50f)
+                        .alpha(if (item.enabled) 1f else 0.52f)
+                        .semantics { if (item.checked) selected = true }
                         .solAnimatedSurface(shape = d.menuRowShape, backgroundColor = rowBgState)
                         .clickable(
                             enabled = item.enabled,
@@ -1236,13 +1284,13 @@ fun SolMenu(
                 ) {
                     if (item.icon != null) {
                         Box(Modifier.size(SolControlSpec.MenuIconSlotSize), contentAlignment = Alignment.Center) {
-                            Icon(item.icon, contentDescription = null, tint = if (item.tone == SolTone.Neutral && !item.checked) g.inkMuted else fg, modifier = Modifier.size(SolControlSpec.MenuIconSize))
+                            SolIcon(item.icon, contentDescription = null, tint = if (item.tone == SolTone.Neutral && !item.checked) g.inkMuted else fg, modifier = Modifier.size(SolControlSpec.MenuIconSize))
                         }
                     }
                     SolSingleLineText(
                         text = item.label,
                         color = fg,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = SolTheme.typography.bodyMedium,
                         fontWeight = if (item.checked) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
@@ -1250,7 +1298,7 @@ fun SolMenu(
                         SolKbd(keys = item.shortcut)
                     }
                     if (item.checked) {
-                        Icon(GaliaisIcons.Check, contentDescription = "已选中", tint = g.accent, modifier = Modifier.size(15.dp))
+                        SolIcon(GaliaisIcons.Check, contentDescription = null, tint = g.accent, modifier = Modifier.size(15.dp))
                     }
                 }
             }

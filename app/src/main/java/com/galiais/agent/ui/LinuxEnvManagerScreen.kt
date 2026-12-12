@@ -12,11 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,10 +56,10 @@ fun LinuxEnvManagerScreen(
         contentPadding = PaddingValues(0.dp),
         actions = {
             IconButton(onClick = { app.linuxEnvs.refreshAllStates() }) {
-                Icon(GaliaisIcons.Refresh, contentDescription = "刷新状态", tint = G.ink, modifier = Modifier.size(19.dp))
+                SolIcon(GaliaisIcons.Refresh, contentDescription = "刷新状态", tint = G.ink, modifier = Modifier.size(19.dp))
             }
             IconButton(onClick = { showCreate = true }) {
-                Icon(GaliaisIcons.Add, contentDescription = "新建环境", tint = G.ink, modifier = Modifier.size(20.dp))
+                SolIcon(GaliaisIcons.Add, contentDescription = "新建环境", tint = G.ink, modifier = Modifier.size(20.dp))
             }
         },
     ) {
@@ -79,7 +74,7 @@ fun LinuxEnvManagerScreen(
                 item(key = "active-task") {
                     CrispCard(background = G.accentContainer.copy(alpha = 0.45f), borderColor = G.accent.copy(alpha = 0.5f)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(activeTask!!, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                            Text(activeTask!!, style = SolTheme.typography.titleSmall, color = G.ink)
                             GaliaisProgressBar(thin = false)
                         }
                     }
@@ -134,7 +129,7 @@ fun LinuxEnvManagerScreen(
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         env.name,
-                                        style = MaterialTheme.typography.titleSmall,
+                                        style = SolTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = G.ink,
                                         maxLines = 1,
@@ -146,7 +141,7 @@ fun LinuxEnvManagerScreen(
                                 }
                                 Text(
                                     "${env.distroLabel} · $backendLabel · ${formatEnvSize(st?.diskBytes ?: 0L)}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -162,10 +157,10 @@ fun LinuxEnvManagerScreen(
                         }
 
                         st?.progressMessage?.takeIf { it.isNotBlank() }?.let { msg ->
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = G.accent)
+                            Text(msg, style = SolTheme.typography.bodySmall, color = G.accent)
                         }
                         st?.lastError?.takeIf { it.isNotBlank() }?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                            Text(err, style = SolTheme.typography.bodySmall, color = G.danger)
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

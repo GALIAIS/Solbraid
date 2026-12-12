@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 
 import kotlinx.coroutines.withContext
@@ -105,11 +106,11 @@ class WorkspaceFiles(private val runtime: RuntimeClient, private val environment
             val ref = refFor(path)
             val node = fm.stat(ref)
             require(!node.isDirectory) { "无法按文件读取目录" }
-            require(node.size <= maxBytes.toLong()) { "文件超过大小上限（${maxBytes / (1024 * 1024)} MB）" }
+            require(node.size <= maxBytes.toLong()) { "文件大小不能超过 ${maxBytes / (1024 * 1024)} MB" }
             return fm.stageReadableFile(ref, maxBytes = maxBytes.toLong()).readBytes()
         }
         val raw = Base64.decode(runtime.requestObject(EngineKind.CODEX, "fs/readFile", jsonOf("path" to path)).optString("dataBase64"), Base64.DEFAULT)
-        require(raw.size <= maxBytes) { "文件超过大小上限（${maxBytes / (1024 * 1024)} MB）" }
+        require(raw.size <= maxBytes) { "文件大小不能超过 ${maxBytes / (1024 * 1024)} MB" }
         return raw
     }
 
@@ -239,7 +240,7 @@ class WorkspaceFiles(private val runtime: RuntimeClient, private val environment
                     val body = buildString {
                         append("@@ -0,0 +1,${lines.size} @@\n")
                         lines.take(200).forEach { append('+').append(it).append('\n') }
-                        if (lines.size > 200) append("... (${lines.size - 200} lines omitted)\n")
+                        if (lines.size > 200) append("已省略 ${lines.size - 200} 行\n")
                     }
                     diffs += FileDiff(path = rel, kind = "add", diff = body)
                 }
@@ -306,7 +307,7 @@ class WorkspaceFiles(private val runtime: RuntimeClient, private val environment
         require(msg.isNotBlank()) { "提交说明不能为空" }
         val checkEmail = exec(listOf("git", "config", "user.email"), cwd, timeoutMs = 8_000)
         if (checkEmail.exitCode != 0 || checkEmail.stdout.isBlank()) {
-            exec(listOf("git", "config", "user.name", "Solbraid Developer"), cwd, timeoutMs = 8_000)
+            exec(listOf("git", "config", "user.name", "$APP_NAME Developer"), cwd, timeoutMs = 8_000)
             exec(listOf("git", "config", "user.email", "agent@solbraid.local"), cwd, timeoutMs = 8_000)
         }
         val addRes = exec(listOf("git", "add", "-A"), cwd, timeoutMs = 20_000)

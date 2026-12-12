@@ -196,7 +196,7 @@ class MainActivity : ComponentActivity() {
             incoming.removeExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ENGINE)
             incoming.removeExtra(com.galiais.agent.island.DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ID)
         }
-        if (incoming.action == Intent.ACTION_VIEW) {
+        if (incoming.action == Intent.ACTION_VIEW || incoming.action == Intent.ACTION_EDIT) {
             val rawUri = incoming.dataString?.trim().orEmpty()
             if (rawUri.startsWith("solbraid://provider/", true)) {
                 val draft = com.galiais.agent.engine.parseProviderImportUri(rawUri)
@@ -206,6 +206,13 @@ class MainActivity : ComponentActivity() {
                     app.conversations.notify("无效的服务商导入链接")
                 }
                 incoming.data = null
+                return
+            }
+            val dataUri = incoming.data
+            if (dataUri != null && dataUri.scheme in setOf("content", "file")) {
+                app.fileManager.enqueueSharedUris(listOf(dataUri))
+                incoming.data = null
+                incoming.action = null
                 return
             }
         }

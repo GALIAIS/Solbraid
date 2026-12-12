@@ -12,11 +12,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -118,21 +113,21 @@ internal fun WorkspaceScopeSelectorBar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(GaliaisIcons.Layers, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                        SolIcon(GaliaisIcons.Layers, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "当前环境：${activeOpt.label}",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = SolTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = G.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             if (activeOpt.subtitle.isNotBlank()) {
-                                Text(activeOpt.subtitle, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(activeOpt.subtitle, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        Icon(GaliaisIcons.ChevronDown, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(16.dp))
+                        SolIcon(GaliaisIcons.ChevronDown, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(16.dp))
                     }
                 }
                 GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, matchAnchorWidth = true) {
@@ -156,7 +151,7 @@ internal fun WorkspaceScopeSelectorBar(
                 onClick = { appSettings.setWorkspaceUiMode(WORKSPACE_UI_MODE_PILLS) },
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(GaliaisIcons.Filter, contentDescription = "切到筛选胶囊模式", tint = G.inkMuted, modifier = Modifier.size(17.dp))
+                SolIcon(GaliaisIcons.Filter, contentDescription = "切到筛选胶囊模式", tint = G.inkMuted, modifier = Modifier.size(17.dp))
             }
         }
     } else {
@@ -181,7 +176,7 @@ internal fun WorkspaceScopeSelectorBar(
                 onClick = { appSettings.setWorkspaceUiMode(WORKSPACE_UI_MODE_SWITCHER) },
                 modifier = Modifier.padding(end = 6.dp).size(32.dp),
             ) {
-                Icon(GaliaisIcons.Layers, contentDescription = "切到顶部全局环境切换器模式", tint = G.inkMuted, modifier = Modifier.size(16.dp))
+                SolIcon(GaliaisIcons.Layers, contentDescription = "切到顶部全局环境切换器模式", tint = G.inkMuted, modifier = Modifier.size(16.dp))
             }
         }
     }

@@ -232,7 +232,7 @@ func (b *windowsBackend) CaptureScreen(params map[string]any) (*ScreenCaptureRes
 
 	hdcScreen, _, _ := pGetDC.Call(0)
 	if hdcScreen == 0 {
-		return nil, fmt.Errorf("无法获取屏幕 DC（当前会话可能锁屏或处于非交互桌面）")
+		return nil, fmt.Errorf("无法获取屏幕 DC，请解锁电脑并切换到交互式桌面")
 	}
 	defer pReleaseDC.Call(0, hdcScreen)
 
@@ -254,7 +254,7 @@ func (b *windowsBackend) CaptureScreen(params map[string]any) (*ScreenCaptureRes
 	// SRCCOPY | CAPTUREBLT = 0x00CC0020 | 0x40000000
 	okBlt, _, bltErr := pBitBlt.Call(hdcMem, 0, 0, uintptr(rw), uintptr(rh), hdcScreen, uintptr(rx), uintptr(ry), 0x40CC0020)
 	if okBlt == 0 {
-		return nil, fmt.Errorf("无法截取 Windows 桌面（BitBlt 失败: %v）：当前电脑处于锁屏/安全桌面，或进程运行在非交互会话中，请在已解锁的交互桌面终端启动", bltErr)
+		return nil, fmt.Errorf("Windows 截屏失败，请解锁电脑并在交互式桌面启动代理。BitBlt 错误 · %v", bltErr)
 	}
 
 	var bih bitmapInfoHeader

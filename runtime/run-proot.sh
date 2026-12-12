@@ -98,6 +98,8 @@ else
 fi
 
 # 挂载统一托管的克隆 Agent 分身目录、OCI 暂存目录、运行脚本及可选 musl glibc 兼容层与用户自定义挂载
+test ! -L "$base/ap" && test -w "$base/ap" || { echo "应用分身目录不可写，请先修复目录权限" >&2; exit 126; }
+chmod 0700 "$base/ap"
 set -- -b "$base/ap:/opt/solbraid-profiles" "$@"
 if test "$env_id" = "default"; then
     mkdir -p "$base/lx-stage" "$root/opt/solbraid-oci-stage" "$root/opt/galiais-codex/vm-runtime"

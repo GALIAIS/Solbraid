@@ -3,8 +3,6 @@ package com.galiais.agent.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -43,18 +41,19 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
     ) {
         Text(
             "留空沿用默认值，显式设置优先。",
-            style = MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             color = G.inkSubtle,
         )
-        Text("输出传输模式", style = MaterialTheme.typography.labelMedium, color = G.ink)
+        Text("输出传输模式", style = SolTheme.typography.labelMedium, color = G.ink)
         SegmentedPillBar(
             options = listOf("auto" to "跟随 Agent", "stream" to "流式", "non_stream" to "非流式"),
             selected = draft.streamMode,
+            enabled = enabled,
             onSelect = { if (enabled) draft.streamMode = it },
         )
         Text(
             "流式逐段返回，非流式完整返回。",
-            style = MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             color = G.inkSubtle,
         )
         for (field in providerParameterFields) {
@@ -63,9 +62,10 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
                     title = field.label,
                     options = listOf("" to "跟随 Agent") + field.choices,
                     selected = draft.fields[field.key].orEmpty(),
+                    enabled = enabled,
                     onSelect = { if (enabled) draft.fields[field.key] = it.orEmpty() },
                 )
-                Text(field.hint, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                Text(field.hint, style = SolTheme.typography.labelSmall, color = G.inkSubtle)
             } else {
                 val value = draft.fields[field.key].orEmpty()
                 val error = remember(value) {
@@ -82,7 +82,7 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
                     singleLine = field.key != "stop",
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -113,7 +113,7 @@ internal fun ProviderRequestOptionsEditor(draft: ProviderRequestOptionsDraft, in
                         maxLines = 8,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

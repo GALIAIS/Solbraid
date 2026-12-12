@@ -253,6 +253,16 @@ class DelegationConfigurationTest {
         assertTrue(results.all { it == "instance-1" })
     }
 
+    @Test fun forkTitlesPreserveOneSuffixWithinTheEngineLimit() {
+        for (title in listOf("项目", "项目（分支）", "项目 · 分支")) {
+            assertEquals("项目 · 分支", defaultForkTitle(title, 100))
+        }
+        assertNull(defaultForkTitle("新会话", 100))
+        assertEquals("分支会话", defaultForkTitle("分支会话", 120))
+        assertEquals("项目 · 分支", defaultForkTitle("项目🌱说明", 8))
+        assertEquals("甲".repeat(95) + " · 分支", defaultForkTitle("甲".repeat(110), 100))
+    }
+
     @Test fun parentKindDistinguishesDelegationFromForkAndRoundTrips() {
         val crossChild = parent.copy(
             summary = parent.summary.copy(

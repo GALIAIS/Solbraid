@@ -1,5 +1,9 @@
 package com.galiais.agent.island
 
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -24,10 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.collectAsState
@@ -50,6 +50,7 @@ import com.galiais.agent.engine.Decision
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.PendingRequest
 import com.galiais.agent.engine.TimelineItem
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.CompactActionButton
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
@@ -62,7 +63,7 @@ import com.galiais.agent.ui.rememberSolbraidHaptics
 
 /**
  * Android 系统悬浮气泡内嵌迷你工作窗（对标 ChatGPT `CodexRemoteBubbleActivity`）：
- * 切出 Solbraid 浏览文档或调试真机时，可随时展开气泡查看最新回复、一键通过/拒绝审批或追加指令。
+ * 切出 PurrCat 浏览文档或调试真机时，可随时展开气泡查看最新回复、一键通过/拒绝审批或追加指令。
  */
 class AgentBubbleActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -169,8 +170,8 @@ private fun AgentBubbleWorkbench(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    conv?.summary?.title?.ifBlank { "Solbraid Agent" } ?: targetKey?.id ?: "Solbraid 气泡工作台",
-                    style = MaterialTheme.typography.titleSmall,
+                    conv?.summary?.title?.ifBlank { "$APP_NAME Agent" } ?: targetKey?.id ?: "$APP_NAME 气泡工作台",
+                    style = SolTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = G.ink,
                     maxLines = 1,
@@ -182,7 +183,7 @@ private fun AgentBubbleWorkbench(
                         if (conv?.running == true) append(" · 运行中")
                         else if (pendingForConv != null) append(" · 等待审批")
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = if (pendingForConv != null) G.warning else G.inkMuted,
                     maxLines = 1,
                 )
@@ -225,14 +226,14 @@ private fun AgentBubbleWorkbench(
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "待确认操作（${pendingForConv.engine.label}）",
-                            style = MaterialTheme.typography.labelLarge,
+                            "待确认操作 · ${pendingForConv.engine.label}",
+                            style = SolTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = G.warning,
                         )
                         Text(
                             pendingForConv.summaryText(),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.ink,
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
@@ -275,7 +276,7 @@ private fun AgentBubbleWorkbench(
             } else {
                 Text(
                     islandState.subtitle.takeIf { islandState.conversationKey == targetKey }.orEmpty().ifBlank { "当前暂无进行中的回复，可在下方直接向 Agent 发送追问，或点击右上角回到主界面。" },
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = SolTheme.typography.bodyMedium,
                     color = G.inkMuted,
                 )
             }
@@ -301,7 +302,7 @@ private fun AgentBubbleWorkbench(
                 if (draft.isEmpty()) {
                     Text(
                         if (targetKey == null) "请先在主界面打开会话" else "向 Agent 追问或补充指示…",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = SolTheme.typography.bodyMedium,
                         color = G.inkSubtle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -312,7 +313,7 @@ private fun AgentBubbleWorkbench(
                         value = draft,
                         onValueChange = { text -> if (targetKey != null) drafts = drafts.edit(targetKey, text) },
                         enabled = targetKey != null,
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = G.ink),
+                        textStyle = SolTheme.typography.bodyMedium.copy(color = G.ink),
                         cursorBrush = SolidColor(G.accent),
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth().onFocusChanged { focus ->
@@ -335,7 +336,7 @@ private fun AgentBubbleWorkbench(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(GaliaisIcons.Stop, contentDescription = "中断", tint = G.onDanger, modifier = Modifier.size(14.dp))
+                    SolIcon(GaliaisIcons.Stop, contentDescription = "中断", tint = G.onDanger, modifier = Modifier.size(14.dp))
                 }
             } else if (targetKey != null && canSend) {
                 Box(
@@ -357,7 +358,7 @@ private fun AgentBubbleWorkbench(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(GaliaisIcons.ArrowUp, contentDescription = "发送", tint = G.onAccent, modifier = Modifier.size(16.dp))
+                    SolIcon(GaliaisIcons.ArrowUp, contentDescription = "发送", tint = G.onAccent, modifier = Modifier.size(16.dp))
                 }
             }
         }

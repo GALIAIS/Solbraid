@@ -1,5 +1,11 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -17,13 +23,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,8 +46,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.GaliaisModalHostDispatch
 import com.galiais.agent.ui.G
@@ -75,24 +78,21 @@ data class SolToastItem(
 /** Headless Toast 通知栈控制器（有界最大可见条数 + 自动去重与定时消失）。 */
 @Stable
 class SolToastController(val maxVisible: Int = 3) {
-    private val _items = mutableStateListOf<SolToastItem>()
-    val items: List<SolToastItem> get() = _items
+    // Each show has its own lifetime, even when id, duration and text are unchanged.
+    internal class Entry(val item: SolToastItem)
+    private val visible = mutableStateListOf<Entry>()
+    internal val entries: List<Entry> get() = visible
+    val items: List<SolToastItem> get() = visible.map { it.item }
 
     fun show(item: SolToastItem) {
-        _items.removeAll { it.id == item.id }
-        _items.add(0, item)
-        while (_items.size > maxVisible.coerceAtLeast(1)) {
-            _items.removeAt(_items.lastIndex)
-        }
+        dismiss(item.id)
+        visible.add(0, Entry(item))
+        while (visible.size > maxVisible.coerceAtLeast(1)) visible.removeAt(visible.lastIndex)
     }
 
-    fun dismiss(id: String) {
-        _items.removeAll { it.id == id }
-    }
-
-    fun clear() {
-        _items.clear()
-    }
+    internal fun dismiss(entry: Entry) { visible.remove(entry) }
+    fun dismiss(id: String) { visible.removeAll { it.item.id == id } }
+    fun clear() = visible.clear()
 }
 
 @Composable
@@ -107,19 +107,24 @@ fun SolToastStack(
 ) {
     val reducedMotion = LocalReducedMotion.current
     val haptics = rememberSolbraidHaptics()
-    val items = controller.items
+    val items = controller.entries
+    val accessibility = LocalAccessibilityManager.current
     if (items.isEmpty()) return
 
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = D.space(SolSpacing.Md)),
         verticalArrangement = Arrangement.spacedBy(D.space(SolSpacing.Xs)),
     ) {
-        items.forEachIndexed { index, item ->
-            key(item.id) {
-                LaunchedEffect(item.id, item.durationMs) {
+        items.forEachIndexed { index, entry ->
+            val item = entry.item
+            key(entry) {
+                LaunchedEffect(entry, accessibility) {
                     if (item.durationMs > 0L) {
-                        delay(item.durationMs)
-                        controller.dismiss(item.id)
+                        val timeout = accessibility?.calculateRecommendedTimeoutMillis(
+                            item.durationMs, containsIcons = true, containsText = true, containsControls = true,
+                        ) ?: item.durationMs
+                        delay(timeout)
+                        controller.dismiss(entry)
                     }
                 }
                 var dragX by remember(item.id) { mutableFloatStateOf(0f) }
@@ -143,11 +148,12 @@ fun SolToastStack(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .offset { IntOffset(dragX.roundToInt(), 0) }
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                             .graphicsLayer {
                                 scaleX = scale
                                 scaleY = scale
-                                alpha = (1f - abs(dragX) / 420f).coerceIn(0.35f, 1f)
+                                translationX = dragX
+                                alpha = (1f - abs(dragX) / size.width.coerceAtLeast(1f)).coerceIn(0.35f, 1f)
                             }
                             .clip(D.shape(14.dp))
                             .background(G.surfaceElevated)
@@ -155,9 +161,9 @@ fun SolToastStack(
                             .pointerInput(item.id) {
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
-                                        if (abs(dragX) > 130f) {
+                                        if (abs(dragX) > size.width * 0.35f) {
                                             haptics.threshold()
-                                            controller.dismiss(item.id)
+                                            controller.dismiss(entry)
                                         }
                                         dragX = 0f
                                     },
@@ -169,7 +175,7 @@ fun SolToastStack(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
                     ) {
-                        Icon(
+                        SolIcon(
                             imageVector = icon,
                             contentDescription = null,
                             tint = resolved.content,
@@ -179,23 +185,24 @@ fun SolToastStack(
                             SolSingleLineText(
                                 text = item.title,
                                 color = G.ink,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = SolTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                             )
                             if (item.description.isNotBlank()) {
                                 SolSingleLineText(
                                     text = item.description,
                                     color = G.inkMuted,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                 )
                             }
                         }
                         if (!item.actionLabel.isNullOrBlank() && item.onAction != null) {
                             SolButton(
                                 text = item.actionLabel,
+                                modifier = Modifier.widthIn(max = 108.dp),
                                 onClick = {
+                                    controller.dismiss(entry)
                                     item.onAction.invoke()
-                                    controller.dismiss(item.id)
                                 },
                                 variant = SolButtonVariant.Tonal,
                                 tone = item.tone,
@@ -205,7 +212,7 @@ fun SolToastStack(
                         SolIconButton(
                             icon = GaliaisIcons.Close,
                             contentDescription = "关闭通知",
-                            onClick = { controller.dismiss(item.id) },
+                            onClick = { controller.dismiss(entry) },
                             size = SolSize.Xs,
                             variant = SolButtonVariant.Ghost,
                         )
@@ -304,7 +311,7 @@ fun SolCommandPalette(
                     if (grouped.isEmpty()) {
                         SolEmptyState(
                             title = "没有匹配的命令",
-                            description = "尝试换个关键字，例如“主题”、“终端”或“新建”。",
+                            description = "尝试换个关键词，例如“主题”、“终端”或“新建”。",
                             icon = GaliaisIcons.Search,
                         )
                     } else {
@@ -319,7 +326,7 @@ fun SolCommandPalette(
                                 SolSingleLineText(
                                     text = groupName,
                                     color = g.inkSubtle,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(
                                         horizontal = d.space(14.dp),
@@ -340,7 +347,7 @@ fun SolCommandPalette(
                                         horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
                                     ) {
                                         if (cmd.icon != null) {
-                                            Icon(
+                                            SolIcon(
                                                 imageVector = cmd.icon,
                                                 contentDescription = null,
                                                 tint = g.inkMuted,
@@ -351,14 +358,14 @@ fun SolCommandPalette(
                                             SolSingleLineText(
                                                 text = cmd.title,
                                                 color = g.ink,
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = SolTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Medium,
                                             )
                                             if (cmd.subtitle.isNotBlank()) {
                                                 SolSingleLineText(
                                                     text = cmd.subtitle,
                                                     color = g.inkMuted,
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = SolTheme.typography.labelSmall,
                                                 )
                                             }
                                         }

@@ -15,10 +15,10 @@ private data class CuratedCodexFeatureMeta(
 )
 
 private val CURATED_CODEX_FEATURES: Map<String, CuratedCodexFeatureMeta> = linkedMapOf(
-    "memories" to CuratedCodexFeatureMeta("长期记忆（Memories）", "跨会话沉淀项目经验与偏好，并在新会话中自动参考"),
+    "memories" to CuratedCodexFeatureMeta("长期记忆", "跨会话沉淀项目经验与偏好，并在新会话中自动参考"),
     "multi_agent_v2" to CuratedCodexFeatureMeta("多代理协作 v2", "允许 Codex 派生并协同多个子代理并行处理复杂任务"),
     "guardian_approval" to CuratedCodexFeatureMeta("Guardian 自动审校", "由专用安全模型自动评估高风险命令与权限请求"),
-    "ultrafast_mode" to CuratedCodexFeatureMeta("极速模式", "在支持的模型上启用更高吞吐的服务档位"),
+    "ultrafast_mode" to CuratedCodexFeatureMeta("Ultrafast 模式", "在支持的模型上启用更高吞吐的服务档位"),
     "fast_mode" to CuratedCodexFeatureMeta("快速模式", "允许在支持的模型上启用低延迟快速服务档位"),
     "unified_exec" to CuratedCodexFeatureMeta("统一终端执行", "使用持久化 PTY 终端会话执行命令，支持交互与后台任务"),
     "shell_snapshot" to CuratedCodexFeatureMeta("Shell 环境快照", "缓存工作区 Shell 环境变量以加速重复命令执行"),
@@ -101,7 +101,7 @@ internal fun parseCodexRateLimits(
             mins >= 60 && mins % 60 == 0 -> "${mins / 60} 小时窗口"
             else -> "${mins} 分钟窗口"
         }
-        return if (prefix.isNullOrBlank()) winName else "$prefix（$winName）"
+        return if (prefix.isNullOrBlank()) winName else "$prefix · $winName"
     }
 
     val rl = rlRes.optJSONObject("rateLimits")
@@ -190,7 +190,7 @@ internal fun parseCodexUsageSummary(usageRes: JSONObject?, rlRes: JSONObject? = 
             }
             s.optLong("currentStreakDays", -1L).takeIf { it > 0L }?.let {
                 val longest = s.optLong("longestStreakDays", -1L)
-                val valText = if (longest > it) "${it} 天（最高 ${longest} 天）" else "${it} 天"
+                val valText = if (longest > it) "${it} 天 · 最高 ${longest} 天" else "${it} 天"
                 breakdown += "连续活跃" to valText
             }
         }
@@ -210,7 +210,7 @@ internal fun parseCodexUsageSummary(usageRes: JSONObject?, rlRes: JSONObject? = 
             tu.optJSONArray("groups")?.objects()?.forEach { g ->
                 val model = g.str("model") ?: "未知模型"
                 val effort = g.str("reasoningEffort")?.takeIf { it.isNotBlank() }
-                val label = if (effort != null) "$model ($effort)" else model
+                val label = if (effort != null) "$model · $effort" else model
                 val total = g.optLong("totalTokens", -1L).takeIf { it >= 0L }
                     ?: ((g.optLong("inputTokens", 0L) + g.optLong("outputTokens", 0L)).takeIf { it > 0L })
                 if (total != null) {
@@ -636,7 +636,7 @@ internal fun formatCodexAutoApprovalStartedFocus(params: JSONObject): String {
 /** 解析 Codex `modelProvider/authRecoveryStarted|Completed`（及兼容旧版 `account/authRecovery` 通知）认证自愈事件提示。 */
 internal fun formatCodexAuthRecoveryNotice(method: String, params: JSONObject): Pair<String, Boolean>? {
     val provider = (params.str("provider") ?: params.str("providerId"))?.takeIf { it.isNotBlank() }
-    val prefix = if (provider != null) "Codex（$provider）" else "Codex"
+    val prefix = if (provider != null) "Codex · $provider" else "Codex"
     val msg = params.str("message") ?: params.str("reason") ?: params.str("error") ?: ""
     val suffix = if (msg.isNotBlank()) "：${msg.take(140)}" else ""
     val status = params.str("status")?.lowercase().orEmpty()

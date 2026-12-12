@@ -1,10 +1,19 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.IconButton
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolActionStrip
+import com.galiais.agent.ui.ds.SolChip
+import com.galiais.agent.ui.ds.SolWorkspaceFrame
 import com.galiais.agent.ui.GaliaisTextField
 
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
-import com.galiais.agent.ui.CodeContent
+import com.galiais.agent.ui.LinePairDiffBox
 import com.galiais.agent.ui.rememberBackgroundValue
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -34,11 +43,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,7 +76,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.galiais.agent.GaliaisApplication
@@ -143,7 +146,7 @@ internal data class EditorSearchResult(
     val regexError: String? = null,
 )
 
-/** Keep regex backtracking bounded even when findAll cannot yield its first match. */
+/** Keep regex backtracking bounded even when the first search never finds a match. */
 private class EditorSearchText(private val text: CharSequence, private val check: () -> Unit) : CharSequence {
     override val length: Int get() = text.length
     override fun get(index: Int): Char { check(); return text[index] }
@@ -191,14 +194,21 @@ internal fun findEditorMatches(
     var reads = 0
     val source = EditorSearchText(text) { if (++reads % 1024 == 0) checkBudget() }
     return try {
-        for (match in regex.findAll(source)) {
-            checkBudget()
-            val range = match.range
-            // Kotlin's iterator advances after empty matches; they must never be editable hits.
-            if (range.isEmpty()) continue
+        checkBudget()
+        // Reuse one matcher. find() advances past empty matches without allocating a
+        // MatchResult and range for every position in a large document.
+        val matcher = regex.toPattern().matcher(source)
+        var candidates = 0
+        while (matcher.find()) {
+            if (++candidates % 1024 == 0) checkBudget()
+            val start = matcher.start()
+            val end = matcher.end()
+            if (start == end) continue
+            checkCancelled()
             if (matches.size == limit) return EditorSearchResult(matches, truncated = true)
-            matches += range
+            matches += start until end
         }
+        checkBudget()
         EditorSearchResult(matches)
     } catch (e: SearchBudgetExceeded) {
         EditorSearchResult(emptyList(), regexError = e.message)
@@ -217,6 +227,8 @@ private class CodeEditorVisualTransformation(
     private val activeMatchBg: androidx.compose.ui.graphics.Color,
     private val visibleStartChar: Int = 0,
     private val visibleEndChar: Int = 36_000,
+    private val highlightInvisible: Boolean = false,
+    private val invisibleBg: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color(0x55F59E0B),
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val raw = text.text
@@ -227,7 +239,10 @@ private class CodeEditorVisualTransformation(
             AnnotatedString(raw, SpanStyle(color = palette.ink))
         }
         val visibleMatches = visibleMatchRanges(matches, visibleStartChar, visibleEndChar)
-        if (visibleMatches.isEmpty()) return TransformedText(base, OffsetMapping.Identity)
+        val scanStart = visibleStartChar.coerceIn(0, raw.length)
+        val scanEnd = visibleEndChar.coerceIn(scanStart, raw.length)
+        val hasInvisible = highlightInvisible && (scanStart until scanEnd).any { INVISIBLE_UNICODE_LABELS.containsKey(raw[it]) }
+        if (visibleMatches.isEmpty() && !hasInvisible) return TransformedText(base, OffsetMapping.Identity)
         val activeMatch = matches.getOrNull(activeMatchIdx)
         val combined = buildAnnotatedString {
             append(base)
@@ -236,6 +251,13 @@ private class CodeEditorVisualTransformation(
                 val e = (r.last + 1).coerceIn(s, raw.length)
                 if (s < e) {
                     addStyle(SpanStyle(background = if (r == activeMatch) activeMatchBg else matchBg), s, e)
+                }
+            }
+            if (hasInvisible) {
+                for (i in scanStart until scanEnd) {
+                    if (INVISIBLE_UNICODE_LABELS.containsKey(raw[i])) {
+                        addStyle(SpanStyle(background = invisibleBg), i, i + 1)
+                    }
                 }
             }
         }
@@ -257,6 +279,7 @@ fun CodeEditorDialog(
     onSaved: () -> Unit = {},
     onSendToAgent: ((cwd: String, reference: String) -> Unit)? = null,
     onSaveExternal: ((FileRef) -> Unit)? = null,
+    onSwitchFile: ((FileRef) -> Unit)? = null,
 ) {
     val fm = app.fileManager
     val scope = rememberCoroutineScope()
@@ -334,6 +357,7 @@ fun CodeEditorDialog(
     var previewArtifact by remember { mutableStateOf<ChatArtifact?>(null) }
     var fontScale by remember { mutableStateOf(1.0f) }
     var showEditorMenu by remember { mutableStateOf(false) }
+    val editorPro = remember { EditorProUiState() }
 
     val vScroll = rememberScrollState()
     val hScroll = rememberScrollState()
@@ -371,8 +395,8 @@ fun CodeEditorDialog(
             when {
                 ok -> null
                 text.length > EditorDraftStore.MAX_SINGLE_DRAFT_BYTES ||
-                    text.toByteArray(Charsets.UTF_8).size > EditorDraftStore.MAX_SINGLE_DRAFT_BYTES -> "草稿超过 2 MiB，本次修改未落盘"
-                else -> "草稿写入失败，本次修改未落盘"
+                    text.toByteArray(Charsets.UTF_8).size > EditorDraftStore.MAX_SINGLE_DRAFT_BYTES -> "草稿超过 2 MiB，本次修改未保存"
+                else -> "草稿写入失败，本次修改未保存"
             }
         }
         if (draftFailure == null) lastDraftSaved = System.currentTimeMillis()
@@ -777,7 +801,7 @@ fun CodeEditorDialog(
                     TextCodec.readTextPage(refreshedStaged, chunk.pageIndex, encoding = pageEncoding, lineIndex = refreshedIdx)
                 }
                 editingLargePage = false
-                app.conversations.notify("已局部保存第 ${chunk.pageIndex + 1} 页（${formatFileSize(updatedNode.size)}）")
+                app.conversations.notify("已局部保存第 ${chunk.pageIndex + 1} 页 · ${formatFileSize(updatedNode.size)}")
                 onSaved()
             } catch (c: CancellationException) {
                 throw c
@@ -816,26 +840,25 @@ fun CodeEditorDialog(
     ) {
         SyncFullscreenDialogWindow()
         Surface(color = G.canvas, modifier = Modifier.fillMaxSize()) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
-            ) {
+            val editorLayout = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+            SolWorkspaceFrame(editorLayout, header = {
                 // 单层融合顶栏（56/64dp）：保留高频操作（撤销 / 查找 / 保存），其余收入「⋯」菜单，释放 40dp 编码区
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(horizontal = 6.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     IconButton(onClick = requestClose) {
-                        Icon(GaliaisIcons.ArrowBack, contentDescription = "关闭编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
+                        SolIcon(GaliaisIcons.ArrowBack, contentDescription = "关闭编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Text(
                                 (if (isDirty) "● " else "") + fileRef.name,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = SolTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (isDirty) G.accent else G.ink,
                                 maxLines = 1,
@@ -844,11 +867,11 @@ fun CodeEditorDialog(
                             )
                             if (fileRef.scope.isRootElevated) {
                                 Surface(shape = D.shape(4.dp), color = G.warningTint) {
-                                    Text("ROOT", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = G.warning, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                    Text("ROOT", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.warning, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
                                 }
                             }
                         }
-                        Text(fileRef.path, fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fileRef.path, style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!largeFileMode) {
                         IconButton(
@@ -860,10 +883,10 @@ fun CodeEditorDialog(
                             },
                             modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(GaliaisIcons.Undo, contentDescription = "撤销", tint = if (undoStack.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
+                            SolIcon(GaliaisIcons.Undo, contentDescription = "撤销", tint = if (undoStack.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
                         }
                         IconButton(onClick = { showFindBar = !showFindBar }, modifier = Modifier.size(36.dp)) {
-                            Icon(GaliaisIcons.Search, contentDescription = "查找替换", tint = if (showFindBar) G.accent else G.inkMuted, modifier = Modifier.size(18.dp))
+                            SolIcon(GaliaisIcons.Search, contentDescription = "查找替换", tint = if (showFindBar) G.accent else G.inkMuted, modifier = Modifier.size(18.dp))
                         }
                         CompactActionButton(
                             text = if (saving) "保存中" else "保存",
@@ -873,7 +896,7 @@ fun CodeEditorDialog(
                         )
                     } else {
                         IconButton(onClick = { showLargeSearch = !showLargeSearch }, modifier = Modifier.size(36.dp)) {
-                            Icon(GaliaisIcons.Search, contentDescription = "大文件流式搜索", tint = if (showLargeSearch) G.accent else G.inkMuted, modifier = Modifier.size(18.dp))
+                            SolIcon(GaliaisIcons.Search, contentDescription = "大文件流式搜索", tint = if (showLargeSearch) G.accent else G.inkMuted, modifier = Modifier.size(18.dp))
                         }
                         if (editingLargePage) {
                             CompactActionButton(
@@ -898,7 +921,7 @@ fun CodeEditorDialog(
                     }
                     Box {
                         IconButton(onClick = { showEditorMenu = true }, modifier = Modifier.size(36.dp)) {
-                            Icon(GaliaisIcons.MoreHoriz, contentDescription = "编辑器工具", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                            SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "编辑器工具", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                         }
                         GaliaisDropdownMenu(expanded = showEditorMenu, onDismissRequest = { showEditorMenu = false }) {
                             Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -914,12 +937,12 @@ fun CodeEditorDialog(
                                     GaliaisMenuRow("符号与标题大纲", icon = GaliaisIcons.ListCheck, onClick = { showEditorMenu = false; showOutline = true })
                                     GaliaisMenuRow("跳转至指定行", icon = GaliaisIcons.Search, onClick = { showEditorMenu = false; showGoToLine = true })
                                     GaliaisMenuRow(
-                                        title = if (prefs.fileEditorWordWrap) "关闭自动换行（显示行号）" else "开启自动换行",
+                                        title = if (prefs.fileEditorWordWrap) "关闭自动换行并显示行号" else "开启自动换行",
                                         icon = GaliaisIcons.WrapText,
                                         onClick = { showEditorMenu = false; app.settings.setFileEditorWordWrap(!prefs.fileEditorWordWrap) },
                                     )
                                     GaliaisMenuRow(
-                                        title = "切换字号（当前 ${(fontScale * 100).toInt()}%）",
+                                        title = "字号 · ${(fontScale * 100).toInt()}%",
                                         icon = GaliaisIcons.FontSize,
                                         onClick = {
                                             showEditorMenu = false
@@ -995,6 +1018,19 @@ fun CodeEditorDialog(
                                             onSendToAgent(fileRef.parentPath, refText)
                                         })
                                     }
+                                    EditorProMenuItems(
+                                        fileRef = fileRef,
+                                        lang = lang,
+                                        field = field,
+                                        showInvisibleChars = editorPro.showInvisibleChars,
+                                        showIndentGuides = editorPro.showIndentGuides,
+                                        onToggleInvisible = { editorPro.showInvisibleChars = !editorPro.showInvisibleChars },
+                                        onToggleIndentGuides = { editorPro.showIndentGuides = !editorPro.showIndentGuides },
+                                        onApplyEdit = { next -> applyEdit(next, forcePushUndo = true) },
+                                        onOpenRegexExtract = { editorPro.showRegexExtract = true },
+                                        onNotify = { app.conversations.notify(it) },
+                                        onCloseMenu = { showEditorMenu = false },
+                                    )
                                 } else {
                                     GaliaisMenuRow("跳转至指定行", icon = GaliaisIcons.Search, onClick = { showEditorMenu = false; showGoToLine = true })
                                     GaliaisMenuRow("跳至日志末尾", icon = GaliaisIcons.ArrowDown, onClick = {
@@ -1002,7 +1038,7 @@ fun CodeEditorDialog(
                                         val lastIdx = ((largePage?.totalPages ?: 1) - 1).coerceAtLeast(0)
                                         openLargePage(lastIdx)
                                     })
-                                    GaliaisMenuRow("切换为完整编辑（谨慎）", icon = GaliaisIcons.AlertTriangle, tintOverride = G.warning, onClick = {
+                                    GaliaisMenuRow("切换到完整编辑", icon = GaliaisIcons.AlertTriangle, tintOverride = G.warning, onClick = {
                                         showEditorMenu = false
                                         requestDiscardingEdits { loadDocument(encoding) }
                                     })
@@ -1016,6 +1052,15 @@ fun CodeEditorDialog(
                     }
                 }
                 HeaderProgressSlot(loading || saving)
+                EditorProTopStrips(
+                    fileRef = fileRef,
+                    largeFileMode = largeFileMode,
+                    field = field,
+                    proState = editorPro,
+                    onSwitchFile = onSwitchFile?.let { sw -> { target -> requestDiscardingEdits { sw(target) } } },
+                    onApplyEdit = { next -> applyEdit(next, forcePushUndo = true) },
+                    onNotify = { app.conversations.notify(it) },
+                )
 
                 // 查找与替换浮层（宽输入框 + 独立匹配控制条，窄屏清晰输入）
                 if (showFindBar && !largeFileMode) {
@@ -1030,12 +1075,12 @@ fun CodeEditorDialog(
                                 GaliaisTextField(
                                     value = findQuery,
                                     onValueChange = { findQuery = it },
-                                    placeholder = { Text("查找内容…", fontSize = 12.sp) },
+                                    placeholder = { Text("查找内容…", style = SolTextRole.Supporting.style()) },
                                     singleLine = true,
                                     isError = searchResult.regexError != null,
                                     shape = D.fieldShape,
                                     colors = galiaisTextFieldColors(),
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                     modifier = Modifier.weight(1f),
                                 )
                                 IconButton(
@@ -1049,7 +1094,7 @@ fun CodeEditorDialog(
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
-                                    Icon(GaliaisIcons.ArrowUp, contentDescription = "上一个匹配", tint = if (matches.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(16.dp))
+                                    SolIcon(GaliaisIcons.ArrowUp, contentDescription = "上一个匹配", tint = if (matches.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(16.dp))
                                 }
                                 IconButton(
                                     enabled = matches.isNotEmpty(),
@@ -1062,26 +1107,26 @@ fun CodeEditorDialog(
                                     },
                                     modifier = Modifier.size(32.dp),
                                 ) {
-                                    Icon(GaliaisIcons.ArrowDown, contentDescription = "下一个匹配", tint = if (matches.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(16.dp))
+                                    SolIcon(GaliaisIcons.ArrowDown, contentDescription = "下一个匹配", tint = if (matches.isNotEmpty()) G.ink else G.inkSubtle, modifier = Modifier.size(16.dp))
                                 }
-                                IconButton(onClick = { showFindBar = false }, modifier = Modifier.size(38.dp)) {
-                                    Icon(GaliaisIcons.Close, contentDescription = "关闭查找", tint = G.inkMuted, modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { showFindBar = false }, modifier = Modifier.size(32.dp)) {
+                                    SolIcon(GaliaisIcons.Close, contentDescription = "关闭查找", tint = G.inkMuted, modifier = Modifier.size(16.dp))
                                 }
                             }
                             searchResult.regexError?.let { message ->
                                 Surface(Modifier.fillMaxWidth(), shape = D.shape(6.dp), color = G.dangerTint) {
-                                    Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(8.dp))
+                                    Text(message, style = SolTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(8.dp))
                                 }
                             }
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 GaliaisTextField(
                                     value = replaceQuery,
                                     onValueChange = { replaceQuery = it },
-                                    placeholder = { Text("替换为…", fontSize = 12.sp) },
+                                    placeholder = { Text("替换为…", style = SolTextRole.Supporting.style()) },
                                     singleLine = true,
                                     shape = D.fieldShape,
                                     colors = galiaisTextFieldColors(),
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                     modifier = Modifier.weight(1f),
                                 )
                                 TagPill("替换", fg = G.accent, bg = G.accentContainer, onClick = if (matches.isNotEmpty()) ({
@@ -1122,13 +1167,12 @@ fun CodeEditorDialog(
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     if (matches.isEmpty()) "0/0 处匹配" else "${activeIdx + 1}/${matches.size}${if (searchResult.truncated) "+" else ""} 处匹配",
-                                    fontFamily = Mono,
-                                    fontSize = 11.sp,
+                                    style = SolTextRole.CodeCaption.style(),
                                     color = G.inkMuted,
                                 )
                             }
                             if (searchResult.truncated) {
-                                Text("仅显示前 5,000 处匹配；请缩小查找范围后全部替换。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text("仅显示前 5,000 处匹配；请缩小查找范围后全部替换。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                             }
                         }
                     }
@@ -1136,13 +1180,13 @@ fun CodeEditorDialog(
 
                 error?.let {
                     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = D.shape(8.dp), color = G.dangerTint) {
-                        Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+                        Text(it, color = G.danger, style = SolTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
                     }
                 }
 
                 // 自动草稿防崩溃恢复条
                 if (isDirty && !largeFileMode) {
-                    lastDraftSaved?.let { Text("最近草稿保存于 ${formatDraftAge(it)}", style = MaterialTheme.typography.bodySmall) }
+                    lastDraftSaved?.let { Text("最近草稿保存于 ${formatDraftAge(it)}", style = SolTheme.typography.bodySmall) }
                     draftFailure?.let { message ->
                         Text(message, color = G.danger)
                         CompactActionButton(text = "另存为副本", ghost = true, onClick = { performSaveAsCopy() })
@@ -1161,8 +1205,8 @@ fun CodeEditorDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                "检测到未保存草稿（${formatDraftAge(draft.updatedAtMs)}）",
-                                style = MaterialTheme.typography.labelSmall,
+                                "检测到未保存草稿 · ${formatDraftAge(draft.updatedAtMs)}",
+                                style = SolTheme.typography.labelSmall,
                                 color = G.ink,
                                 modifier = Modifier.weight(1f),
                             )
@@ -1202,8 +1246,7 @@ fun CodeEditorDialog(
                         }
                     }
                 }
-
-                // 主体编辑区（普通编辑态带行号、Gutter Diff 色条与窗口化高亮 / 超大文件对齐分页、流式搜索与局部窗口编辑）
+            }) {
                 val initialLoading = loading && savedText.isEmpty() && largePage == null && error == null
                 if (initialLoading) {
                     Surface(
@@ -1223,8 +1266,8 @@ fun CodeEditorDialog(
                                 Text(
                                     (if (editingLargePage) "局部编辑中 · " else "超大文件 · ") +
                                         "${formatFileSize(totalFileBytes)} · 第 ${(page?.pageIndex ?: 0) + 1}/${page?.totalPages ?: 1} 页" +
-                                        (if (lineRange.isNotEmpty()) " ($lineRange)" else ""),
-                                    style = MaterialTheme.typography.labelSmall,
+                                        (if (lineRange.isNotEmpty()) " · $lineRange" else ""),
+                                    style = SolTheme.typography.labelSmall,
                                     color = G.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -1253,16 +1296,16 @@ fun CodeEditorDialog(
                                         GaliaisTextField(
                                             value = largeSearchQuery,
                                             onValueChange = { largeSearchQuery = it },
-                                            placeholder = { Text("搜索整份文件…", fontSize = 12.sp) },
+                                            placeholder = { Text("搜索整份文件…", style = SolTextRole.Supporting.style()) },
                                             singleLine = true,
                                             isError = largeSearchError != null,
                                             shape = D.fieldShape,
                                             colors = galiaisTextFieldColors(),
-                                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                             modifier = Modifier.weight(1f),
                                         )
                                         IconButton(onClick = { showLargeSearch = false }, modifier = Modifier.size(38.dp)) {
-                                            Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(16.dp))
+                                            SolIcon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1271,14 +1314,13 @@ fun CodeEditorDialog(
                                         Spacer(Modifier.weight(1f))
                                         Text(
                                             if (largeSearchBusy) "流式扫描中…" else if (largeSearchError != null) "搜索失败" else "命中 ${largeSearchHits.size} 处",
-                                            fontFamily = Mono,
-                                            fontSize = 11.sp,
+                                            style = SolTextRole.CodeCaption.style(),
                                             color = G.inkMuted,
                                         )
                                     }
                                     largeSearchError?.let { message ->
                                         Surface(Modifier.fillMaxWidth(), shape = D.shape(6.dp), color = G.dangerTint) {
-                                            Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(8.dp))
+                                            Text(message, style = SolTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(8.dp))
                                         }
                                     }
                                     if (largeSearchHits.isNotEmpty()) {
@@ -1291,8 +1333,8 @@ fun CodeEditorDialog(
                                                     modifier = Modifier.fillMaxWidth(),
                                                 ) {
                                                     Row(Modifier.padding(horizontal = 8.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        Text("L${hit.lineNumber}", fontFamily = Mono, fontSize = 11.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
-                                                        Text(hit.previewLine, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                        Text("L${hit.lineNumber}", style = SolTextRole.CodeCaption.style(), color = G.accent, fontWeight = FontWeight.SemiBold)
+                                                        Text(hit.previewLine, style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                                     }
                                                 }
                                             }
@@ -1380,7 +1422,7 @@ fun CodeEditorDialog(
                             startChar to endChar
                         }
                     }
-                    val visualTransformation = remember(lang, palette, matches, activeIdx, matchBg, activeMatchBg, visibleCharWindow) {
+                    val visualTransformation = remember(lang, palette, matches, activeIdx, matchBg, activeMatchBg, visibleCharWindow, editorPro.showInvisibleChars) {
                         CodeEditorVisualTransformation(
                             lang = lang,
                             palette = palette,
@@ -1390,6 +1432,7 @@ fun CodeEditorDialog(
                             activeMatchBg = activeMatchBg,
                             visibleStartChar = visibleCharWindow.first,
                             visibleEndChar = visibleCharWindow.second,
+                            highlightInvisible = editorPro.showInvisibleChars,
                         )
                     }
                     val lineCount = remember(field.text) { field.text.count { it == '\n' } + 1 }
@@ -1445,6 +1488,13 @@ fun CodeEditorDialog(
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .let { m -> if (prefs.fileEditorWordWrap) m else m.horizontalScroll(hScroll) }
+                                    .editorIndentGuides(
+                                        enabled = editorPro.showIndentGuides,
+                                        wordWrap = prefs.fileEditorWordWrap,
+                                        fontSize = editorFontSize,
+                                        tabSize = prefs.editorTabSize,
+                                        guideColor = G.codeBorder.copy(alpha = 0.55f),
+                                    )
                                     .padding(start = 10.dp, end = 12.dp, top = 12.dp, bottom = 48.dp),
                             )
                         }
@@ -1470,7 +1520,7 @@ fun CodeEditorDialog(
                                 color = G.surfaceSubtle,
                                 border = BorderStroke(0.5.dp, G.border),
                             ) {
-                                Text(sym, fontFamily = Mono, fontSize = 13.sp, color = G.ink, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                                Text(sym, style = SolTextRole.Keycap.style(), color = G.ink, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
                             }
                         }
                     }
@@ -1486,55 +1536,30 @@ fun CodeEditorDialog(
                     val total = field.text.count { it == '\n' } + 1
                     "L$line:C$col · $total 行"
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth().background(G.surfaceSubtle).padding(horizontal = 12.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                SolActionStrip(
+                    modifier = Modifier.background(G.surfaceSubtle).padding(horizontal = 12.dp),
+                    spacing = 8.dp,
                 ) {
                     Text(
                         if (largeFileMode) {
                             val totalLines = largeLineIndex?.totalLines
                             if (totalLines != null) "${formatFileSize(totalFileBytes)} · 共 $totalLines 行" else formatFileSize(totalFileBytes)
                         } else cursorInfo,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkMuted,
                     )
-                    Spacer(Modifier.weight(1f))
                     if (mixedLineEndings && !largeFileMode) {
                         TagPill("混合换行", fg = G.warning, bg = G.warningTint, onClick = {
                             mixedLineEndings = false
                             app.conversations.notify("保存时将自动统一换行符为 ${lineEnding.label}")
                         })
                     }
-                    Text(
-                        encoding.label,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = G.accent,
-                        modifier = Modifier
-                            .clip(D.shape(6.dp))
-                            .background(G.surface)
-                            .clickable { showEncodingSheet = true }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                    Text(
-                        lineEnding.label,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = G.accent,
-                        modifier = Modifier
-                            .clip(D.shape(6.dp))
-                            .background(G.surface)
-                            .clickable {
-                                lineEnding = if (lineEnding == LineEnding.LF) LineEnding.CRLF else LineEnding.LF
-                                app.conversations.notify("换行符已切换为 ${lineEnding.label}（保存后生效）")
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                    Text((lang ?: "text").uppercase(), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    SolChip(encoding.label, { showEncodingSheet = true })
+                    SolChip(lineEnding.label, {
+                        lineEnding = if (lineEnding == LineEnding.LF) LineEnding.CRLF else LineEnding.LF
+                        app.conversations.notify("已切换为 ${lineEnding.label}，保存后生效")
+                    })
+                    Text((lang ?: "text").uppercase(), style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                 }
             }
         }
@@ -1544,7 +1569,7 @@ fun CodeEditorDialog(
         GaliaisAlertDialog(
             onDismissRequest = { confirmDiscard = false; pendingDiscardAction = null },
             title = "放弃未保存的修改？",
-            text = { Text("${fileRef.name} 有未保存的更改。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) },
+            text = { Text("${fileRef.name} 有未保存的更改。", style = SolTheme.typography.bodySmall, color = G.inkMuted) },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CompactActionButton(text = "不保存退出", danger = true, onClick = {
@@ -1574,19 +1599,13 @@ fun CodeEditorDialog(
             scrollable = false,
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("编辑期间磁盘文件已变化（红色 - 为磁盘最新，绿色 + 为你的修改）：", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    Surface(Modifier.fillMaxWidth().heightIn(max = 260.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
-                        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 260.dp), contentPadding = PaddingValues(8.dp)) {
-                            if (diffLines == null) item(key = "loading", contentType = "loading") { Text("正在计算差异…", color = G.codeMuted) }
-                            val resolved = diffLines.orEmpty()
-                            items(resolved.size, key = { it }, contentType = { "diff-line" }) { idx ->
-                                val (prefix, content) = resolved[idx]
-                                val col = when (prefix) { '+' -> G.diffAddedInk; '-' -> G.diffRemovedInk; else -> G.codeMuted }
-                                val bg = when (prefix) { '+' -> G.diffAddedBg; '-' -> G.diffRemovedBg; else -> androidx.compose.ui.graphics.Color.Transparent }
-                                CodeContent(AnnotatedString("$prefix $content", SpanStyle(color = col)), modifier = Modifier.background(bg), baseSize = 11f, contentPadding = 4.dp)
-                            }
-                        }
-                    }
+                    Text("磁盘文件已变化。红色减号表示磁盘版本，绿色加号表示你的修改", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                    LinePairDiffBox(
+                        lines = diffLines.orEmpty(),
+                        maxHeight = 280.dp,
+                        loading = diffLines == null,
+                        emptyText = "磁盘内容与当前缓冲区一致。",
+                    )
                 }
             },
             confirmButton = {
@@ -1620,11 +1639,11 @@ fun CodeEditorDialog(
         val symbols = symbolResult.orEmpty()
         GaliaisSheet(onDismissRequest = { showOutline = false }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("符号与标题大纲 (${symbols.size})", style = MaterialTheme.typography.titleMedium, color = G.ink)
+                Text("符号与标题大纲 · ${symbols.size}", style = SolTheme.typography.titleMedium, color = G.ink)
                 if (symbolResult == null) {
                     Text("正在提取大纲…", color = G.inkMuted)
                 } else if (symbols.isEmpty()) {
-                    Text("当前文件未提取到类、函数或标题符号。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("当前文件未提取到类、函数或标题符号。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 } else {
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         items(symbols.size, key = { idx -> "${symbols[idx].line}:${symbols[idx].label}:$idx" }, contentType = { "symbol" }) { idx ->
@@ -1637,8 +1656,8 @@ fun CodeEditorDialog(
                             ) {
                                 Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TagPill(sym.kind.uppercase(), fg = G.accent, bg = G.accentContainer)
-                                    Text(sym.label, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("L${sym.line}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                                    Text(sym.label, style = SolTextRole.Code.style(), color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("L${sym.line}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                                 }
                             }
                         }
@@ -1658,7 +1677,7 @@ fun CodeEditorDialog(
                 GaliaisTextField(
                     value = lineInput,
                     onValueChange = { lineInput = it.filter(Char::isDigit) },
-                    label = { Text("行号 (1..$maxLine)") },
+                    label = { Text("行号范围为 1 至 $maxLine") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
@@ -1692,8 +1711,8 @@ fun CodeEditorDialog(
     if (showEncodingSheet) {
         GaliaisSheet(onDismissRequest = { showEncodingSheet = false }) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("选择字符编码", style = MaterialTheme.typography.titleMedium, color = G.ink)
-                Text("可切换编码重新解码查看，或直接按新编码保存。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("选择字符编码", style = SolTheme.typography.titleMedium, color = G.ink)
+                Text("可切换编码重新解码查看，或直接按新编码保存。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 TextEncoding.entries.forEach { enc ->
                     Surface(
                         onClick = {
@@ -1706,13 +1725,22 @@ fun CodeEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(enc.label, style = MaterialTheme.typography.bodyMedium, color = if (enc == encoding) G.accent else G.ink, modifier = Modifier.weight(1f))
-                            if (enc == encoding) Text("当前", style = MaterialTheme.typography.labelSmall, color = G.accent)
+                            Text(enc.label, style = SolTheme.typography.bodyMedium, color = if (enc == encoding) G.accent else G.ink, modifier = Modifier.weight(1f))
+                            if (enc == encoding) Text("当前", style = SolTheme.typography.labelSmall, color = G.accent)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (editorPro.showRegexExtract) {
+        RegexExtractDialog(
+            sourceText = field.text,
+            initialPattern = findQuery,
+            onNotify = { app.conversations.notify(it) },
+            onDismiss = { editorPro.showRegexExtract = false },
+        )
     }
 
     previewArtifact?.let { art ->

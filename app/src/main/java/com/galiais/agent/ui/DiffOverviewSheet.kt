@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,11 +86,19 @@ fun DiffOverviewSheet(
     val selected = files?.firstOrNull { it.path == selectedPath }
 
     GaliaisSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 650.dp).navigationBarsPadding()
-            .padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        val viewingDetail = selected != null || selectedSummary
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 280.dp, max = 720.dp)
+                .navigationBarsPadding()
+                .padding(horizontal = if (viewingDetail) 12.dp else 16.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("文件改动", style = MaterialTheme.typography.titleLarge, color = G.ink)
+                    Text("文件改动", style = SolTheme.typography.titleLarge, color = G.ink)
                     files?.let { entries ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -99,7 +106,7 @@ fun DiffOverviewSheet(
                         ) {
                             SolSingleLineText(
                                 text = "${entries.size} 个文件",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.inkMuted,
                                 tabularNumbers = true,
                             )
@@ -109,7 +116,7 @@ fun DiffOverviewSheet(
                             } ?: SolSingleLineText(
                                 text = "统计中…",
                                 color = G.inkMuted,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                             )
                         }
                     }
@@ -120,26 +127,38 @@ fun DiffOverviewSheet(
                 SolSingleLineText(
                     text = "正在补充更早改动 · 已读取 $historyPages 页，可先查看下方文件",
                     color = G.inkMuted,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     tabularNumbers = true,
                 )
                 GaliaisProgressBar(Modifier.fillMaxWidth())
             }
             historyError?.let { error ->
-                Text(error, color = G.danger, style = MaterialTheme.typography.bodySmall)
+                Text(error, color = G.danger, style = SolTheme.typography.bodySmall)
                 CompactActionButton("重试读取更早改动", onClick = onRetryHistory)
             }
             if (selected != null || selectedSummary) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton("全部文件", onClick = { selectedPath = null; selectedSummary = false })
                     Text(if (selectedSummary) "本轮汇总改动" else stripCwdPrefix(selected!!.path, cwd),
-                        color = G.inkMuted, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = G.inkMuted, style = SolTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f))
                 }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (selectedSummary) item(key = "summary", contentType = "diff") {
-                        DiffView(FileDiff("本轮汇总改动", "update", turnDiff.orEmpty()))
-                    } else itemsIndexed(selected!!.changes, key = { idx, edit -> "${edit.path}:$idx" }, contentType = { _, _ -> "diff" }) { _, edit -> DiffView(edit) }
+                val singleEdit = if (selectedSummary) FileDiff("本轮汇总改动", "update", turnDiff.orEmpty())
+                    else selected?.changes?.singleOrNull()
+                if (singleEdit != null) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                        DiffView(
+                            change = singleEdit,
+                            initiallyExpanded = true,
+                            fillAvailableHeight = true,
+                        )
+                    }
+                } else {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        itemsIndexed(selected!!.changes, key = { idx, edit -> "${edit.path}:$idx" }, contentType = { _, _ -> "diff" }) { _, edit ->
+                            DiffView(edit)
+                        }
+                    }
                 }
             } else {
                 SearchBar(
@@ -164,13 +183,13 @@ fun DiffOverviewSheet(
                         }
                         Row(Modifier.fillMaxWidth().clickable { selectedPath = file.path }.padding(vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Icon(GaliaisIcons.FileDiff, null, tint = G.accent, modifier = Modifier.size(16.dp))
-                            Text(stripCwdPrefix(file.path, cwd), color = G.ink, style = MaterialTheme.typography.bodySmall,
+                            SolIcon(GaliaisIcons.FileDiff, null, tint = G.accent, modifier = Modifier.size(16.dp))
+                            Text(stripCwdPrefix(file.path, cwd), color = G.ink, style = SolTheme.typography.bodySmall,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                             AnimatedChevron(expanded = false, tint = G.inkMuted)
                             counts?.let { (added, removed) ->
-                                Text("+$added", color = G.success, style = MaterialTheme.typography.labelSmall)
-                                Text("-$removed", color = G.danger, style = MaterialTheme.typography.labelSmall)
+                                Text("+$added", color = G.success, style = SolTheme.typography.labelSmall)
+                                Text("-$removed", color = G.danger, style = SolTheme.typography.labelSmall)
                             }
                         }
                     }

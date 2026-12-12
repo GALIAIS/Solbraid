@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Solbraid · 审批与计划组件设计规范</title>
+<title>PurrCat · 审批与计划组件设计规范</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,500;9..144,700&family=Noto+Serif+SC:wght@600;900&family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
@@ -386,7 +386,7 @@ textarea.field:focus,input.field:focus,select.field:focus{border-color:var(--acc
 <div class="page">
 <header class="masthead">
   <div>
-    <div class="kicker">Solbraid · 交互设计规范 · v1</div>
+    <div class="kicker">PurrCat · 交互设计规范 · v1</div>
     <h1>审批<em>与</em>计划</h1>
     <p class="lede">在 Agent 需要你点头的那一刻，先讲清楚它要做什么、会影响什么、需要多大的授权，再让你一键做决定。这份规范重做现有的审批卡和计划卡，并补齐还没有的组件。</p>
     <div class="meta-row"><span>2026-11-29</span><span>对应 RequestCard.kt · TimelineItems.kt · CodexTurnTimeline.kt · ChatScreen.kt</span><span>所有组件均可交互</span></div>
@@ -593,7 +593,7 @@ textarea.field:focus,input.field:focus,select.field:focus{border-color:var(--acc
       <table class="rules">
         <tr><th>情形</th><th>通知内容</th><th>动作</th></tr>
         <tr><td>低 / 中风险</td><td>引擎、标题、命令摘要</td><td>允许本次 · 拒绝 · 打开</td></tr>
-        <tr><td>高风险</td><td>标题与风险原因</td><td>只有"打开 Solbraid 处理"</td></tr>
+        <tr><td>高风险</td><td>标题与风险原因</td><td>只有"打开 PurrCat 处理"</td></tr>
         <tr><td>锁屏</td><td>隐藏命令与路径</td><td>允许操作需先解锁</td></tr>
       </table>
     </div>
@@ -848,7 +848,7 @@ function bindHold(root = document) {
 new MutationObserver(() => bindHold()).observe(document.body, {childList:true, subtree:true});
 
 /* ───────────── 01.1–01.4 ───────────── */
-const cmd = (s) => `<div class="code"><div class="hd">${I('terminal','sm')} 命令 <span style="margin-left:auto">/home/agent/workspace/Solbraid</span></div><pre>${s}</pre></div>`;
+const cmd = (s) => `<div class="code"><div class="hd">${I('terminal','sm')} 命令 <span style="margin-left:auto">/home/agent/workspace/PurrCat</span></div><pre>${s}</pre></div>`;
 $('#anatomy').insertAdjacentHTML('beforeend', apprCard({
   id:'anat', tier:'mid', engine:'codex', icon:'terminal', queue:'2/3', title:'构建 arm64 正式安装包',
   reasons:['写入构建目录','联网下载依赖','约 4 分钟'], short:'构建 arm64 正式安装包',
@@ -886,7 +886,7 @@ const gallery = [
       <div class="l add">+  // 推理强度交给 agyModelOptions</div>
       <div class="f" style="border-top:1px solid var(--code-border);border-bottom:0">${I('file','sm')} engine/DiffHistoryCache.kt<span class="grow"></span><span class="plus">+2</span> <span class="minus">−1</span> ${I('down','sm')}</div></div>`})],
   ['工具 / MCP', 'ToolApproval', apprCard({id:'g3', tier:'mid', engine:'claude', icon:'tool', title:'创建 GitHub Pull Request', short:'创建 Pull Request',
-    reasons:['联网','对外发布'], kv:[['工具','mcp__github__create_pull_request'],['仓库','GALIAIS/Solbraid'],['分支','sync-upstream → main'],['标题','Sync upstream and migrate WIP']],
+    reasons:['联网','对外发布'], kv:[['工具','mcp__github__create_pull_request'],['仓库','GALIAIS/PurrCat'],['分支','sync-upstream → main'],['标题','Sync upstream and migrate WIP']],
     scopes:['once','rule'], rule:'应用 Claude 权限规则 <code>mcp__github__create_pull_request</code> · 仅本项目', ruleShort:'Claude 规则 mcp__github__create_pull_request'})],
   ['网络访问', 'CommandApproval · network', apprCard({id:'g4', tier:'mid', engine:'codex', icon:'globe', title:'下载运行时依赖', short:'访问 registry.npmjs.org',
     reasons:['联网','写入工作区'], evidence:cmd('<span class="tok-c">npm</span> ci <span class="tok-f">--prefix</span> runtime'), kv:[['主机','registry.npmjs.org:443'],['协议','HTTPS']],
@@ -895,7 +895,7 @@ const gallery = [
     evidence:`<div class="code"><pre>${I('file','sm')} 写入 <span class="tok-p">/home/agent/.gradle</span>（工作区外）\n${I('globe','sm')} 网络访问：全部主机\n${I('clock','sm')} 有效期：本轮结束后失效</pre></div>`, scopes:['once','session']})],
   ['委派', 'Delegation', apprCard({id:'g6', tier:'low', engine:'codex', icon:'fork', title:'委派给 Claude Code', allowLabel:'允许委派',
     evidence:`<div class="code"><pre><span class="eng codex"><i></i>Codex</span> ${I('arrow','sm')} <span class="eng claude"><i></i>Claude Code</span>\n审查 agent-hub.mjs 中 Antigravity 驱动的合并结果，重点看 settings 文件与推理强度路由。</pre></div>`,
-    kv:[['工作目录','~/workspace/Solbraid'],['超时','2 小时 · 结果回传上限 6 万字']], onAllow:() => receiptHTML('ok', '已允许委派 · Claude Code 子会话已启动', '完成后结果会回传到本会话')})],
+    kv:[['工作目录','~/workspace/PurrCat'],['超时','2 小时 · 结果回传上限 6 万字']], onAllow:() => receiptHTML('ok', '已允许委派 · Claude Code 子会话已启动', '完成后结果会回传到本会话')})],
   ['补充信息', 'Elicitation', apprCard({id:'g7', tier:'low', engine:'claude', icon:'form', title:'Linear 请求补充信息', session:'MCP · linear', allowLabel:'提交', denyLabel:'拒绝提供',
     evidence:`<div class="stack" style="gap:8px"><label class="tiny">团队<select class="field"><option>移动端</option><option>平台</option></select></label>
       <div class="tiny">优先级<div class="filters" style="margin-top:4px"><button aria-pressed="false">紧急</button><button aria-pressed="true">高</button><button aria-pressed="false">中</button><button aria-pressed="false">低</button></div></div>
@@ -1160,13 +1160,13 @@ $('#rulesPhone').addEventListener('click', e => {
 
 /* ───────────── 03.2 锁屏通知 ───────────── */
 $('#lockPhone').innerHTML = phone({bar:false, cls:'lock', body:`<div class="clock">22:18</div><div class="date">11月29日 星期日</div>
-  <div class="notif"><div class="nh"><span class="appi">${I('shield','sm')}</span>Solbraid · Codex · 现在</div>
+  <div class="notif"><div class="nh"><span class="appi">${I('shield','sm')}</span>PurrCat · Codex · 现在</div>
     <b>请求执行命令 · 中风险</b><div>构建 arm64 正式安装包</div><div style="font-size:12px;color:#9A9489">${I('lock','sm')} 命令内容已隐藏，解锁后查看</div>
     <div class="na"><span>允许本次</span><span class="d">拒绝</span><span style="color:#69655C">打开</span></div></div>
-  <div class="notif"><div class="nh"><span class="appi">${I('alert','sm')}</span>Solbraid · Codex · 1 分钟前</div>
+  <div class="notif"><div class="nh"><span class="appi">${I('alert','sm')}</span>PurrCat · Codex · 1 分钟前</div>
     <b>请求删除文件 · 高风险</b><div>删除文件 · 工作区外 · 不可撤销</div>
-    <div class="na"><span>打开 Solbraid 处理</span></div></div>
-  <div class="notif"><div class="nh"><span class="appi">${I('help','sm')}</span>Solbraid · Claude Code · 3 分钟前</div>
+    <div class="na"><span>打开 PurrCat 处理</span></div></div>
+  <div class="notif"><div class="nh"><span class="appi">${I('help','sm')}</span>PurrCat · Claude Code · 3 分钟前</div>
     <b>需要你的选择 · 2 个问题</b><div>合并冲突时，以哪一方为准？</div>
     <div class="na"><span>打开回答</span></div></div>`});
 

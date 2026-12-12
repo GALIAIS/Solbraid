@@ -1,17 +1,17 @@
 {
   "formatVersion": 1,
   "engines": {
-    "codex": "0.174.0",
-    "claude": "2.1.336",
-    "antigravity": "1.5.24"
+    "codex": "0.177.3",
+    "claude": "2.1.346",
+    "antigravity": "1.5.29"
   },
   "buildComponents": {
     "arm64-v8a": {
       "libbin_antigravity.so": {
         "engine": "antigravity",
-        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-5270640559783936/linux-arm/cli_linux_arm64.tar.gz",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-4984632496750592/linux-arm/cli_linux_arm64.tar.gz",
         "member": "antigravity",
-        "sha512hex": "5349ccec3d7bafc36cbdd06237a190717c24df57288cbcc26636fec4b9d2f366ff7337cc1c64c50e028ad251de2a48e1b83baaa0682fba7921e5e3149936186c"
+        "sha512hex": "040fbdca9f8baac95744e03d5861229745861d694ef59c5c52d24b9fc430e31f99f3a355debac8692dde8a9f260e2a85842c9611d0df4dc52cf92149b3ec1b3b"
       },
       "libbin_claude.so": {
         "engine": "claude",
@@ -52,21 +52,21 @@
         "engine": "codex",
         "url": "https://github.com/openai/codex/releases/download/rust-v{version}/codex-aarch64-unknown-linux-musl.tar.gz",
         "member": "codex-aarch64-unknown-linux-musl",
-        "sha256": "0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f"
+        "sha256": "88db59695c8cf9637ae9ac9978e037d969d11c1d862f7e26847af44803746080"
       },
       "libbin_codex_code_mode_host.so": {
         "engine": "codex",
         "url": "https://github.com/openai/codex/releases/download/rust-v{version}/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz",
         "member": "codex-code-mode-host-aarch64-unknown-linux-musl",
-        "sha256": "3aa036ef5704bd69b6a879a2cd660269fb34419423773fbbe0fe491109b25198"
+        "sha256": "2e90adae0a2d48c4527bb0d66a6cd7cf7d9597ec6c84141777370033cd014dbe"
       }
     },
     "x86_64": {
       "libbin_antigravity.so": {
         "engine": "antigravity",
-        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-5270640559783936/linux-x64/cli_linux_x64.tar.gz",
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/{version}-4984632496750592/linux-x64/cli_linux_x64.tar.gz",
         "member": "antigravity",
-        "sha512hex": "00366289579d1e30e65a8b98ffff59ede938f3c2faf0b216701e2c78f0e9b71406026a93fced86aec98746e52f4c509cf7f5a2a96831d0441de1f34da1e20fe4"
+        "sha512hex": "c1a8daa2fba8a7e03d2281c524bf48ff8f76d83d8f91b8dda24d9638b913eed3c98a83bc7b2d3e46ca285ce908bc363ac0d04332a37b53ffa24bab989f892c26"
       },
       "libpayload_tools.so": {
         "packages": {
@@ -101,9 +101,9 @@
     "claudeDeb": "claude-desktop_6.28899.2_amd64.deb"
   },
   "sdk": {
-    "version": "0.3.336",
-    "archive": "claude-agent-sdk-0.3.336.tgz",
-    "sha512": "nkxW7QZdNmMzfqGIHTtgR0j9kpge1FJbz6Uq8aVB7Ndtc62ET343m5OppsYGQrXsdB+BYzCHSmkwPavdYqZIGw=="
+    "version": "0.3.346",
+    "archive": "claude-agent-sdk-0.3.346.tgz",
+    "sha512": "WLrQu0V0WxareDXVlzk352Cv7Vmuri4GGyUIf1doTs9PfdIuk4zhbN6XzVbrNMJ0KIVIx6te/Fk0QcmPkCx0AQ=="
   },
   "plan": {
     "version": "0.41.0",
@@ -223,6 +223,7 @@
     "guest-mux.mjs",
     "agent-model-options.mjs",
     "agent-config.mjs",
+    "agent-control.mjs",
     "session-telemetry.mjs",
     "account-pool.mjs",
     "agy-hidden-router.mjs",
@@ -242,8 +243,8 @@
     "arm64-v8a": [
       {
         "name": "libbin_antigravity.so",
-        "size": 269898728,
-        "sha256": "0c313e59b08766591c8a4d08d5559a138091df92d129950c51e3bdfd55464701",
+        "size": 318395368,
+        "sha256": "7d562636369fb1106e2149c7dc20bfa63e4ef23a8e689acd3bd67aacc4a19e3b",
         "source": "offline"
       },
       {
@@ -254,20 +255,20 @@
       },
       {
         "name": "libbin_claude.so",
-        "size": 408675840,
-        "sha256": "5b207a0c4799f8bc968e43015ea783449df6467bd5b4e44b565d199afaad1267",
+        "size": 327739136,
+        "sha256": "da5e5a2b886c5d1322ceaeb7f187007f7fb43bed5420e570d8de7f136d2f9efb",
         "source": "offline"
       },
       {
         "name": "libbin_codex_code_mode_host.so",
-        "size": 61860184,
-        "sha256": "a3b6ddf0fd15f6d67ece389ff59d3f68813f7bb6d699c76c99cf9e297d6f7f03",
+        "size": 61925720,
+        "sha256": "0142e06abfe1f2d4003d8821794dadba9b02011253ba891b9e9760580e3760b5",
         "source": "offline"
       },
       {
         "name": "libbin_codex.so",
-        "size": 287978912,
-        "sha256": "33a9518a5c8a23bb9e6706f57dae81db0dd48c2f7defd024edb3e060411806f7",
+        "size": 296758304,
+        "sha256": "84ca8a7c07da3efff57c517d4e7936b73c6297d6be744c2281acebcd48de82f8",
         "source": "offline"
       },
       {
@@ -334,8 +335,8 @@
       },
       {
         "name": "libbin_antigravity.so",
-        "size": 288138216,
-        "sha256": "4ac9bb6eb4814e0e9ecaa24b0b053214274cf17913e0395b288ed787f7fb29b9",
+        "size": 338625512,
+        "sha256": "1cb441ddb6f4dd38e8c3a1e1bf1e11b9509da7a2deac5d1e9bba9de27111a608",
         "source": "offline"
       },
       {
@@ -346,20 +347,20 @@
       },
       {
         "name": "libbin_claude.so",
-        "size": 425918952,
-        "sha256": "5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da",
+        "size": 305488744,
+        "sha256": "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06",
         "source": "offline"
       },
       {
         "name": "libbin_codex_code_mode_host.so",
-        "size": 58882584,
-        "sha256": "97fccc459ee93f9592217edeb50b203165f7a30792d817afbe5759ce159c02b1",
+        "size": 58931736,
+        "sha256": "3ce2ec422fe8b673d2ca02e5248c317429c8366bd85fa7f279c89a6d4612412a",
         "source": "offline"
       },
       {
         "name": "libbin_codex.so",
-        "size": 292071096,
-        "sha256": "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
+        "size": 300445368,
+        "sha256": "09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e",
         "source": "offline"
       },
       {

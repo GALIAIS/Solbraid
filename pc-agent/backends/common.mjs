@@ -143,7 +143,7 @@ export async function runShellCommand(params = {}) {
     };
     const timer = setTimeout(() => {
       try { child.kill("SIGKILL"); } catch {}
-      finish(124, `命令执行超时 (${timeoutSec}s)`);
+      finish(124, `命令执行超时 · ${timeoutSec}s`);
     }, timeoutSec * 1000);
     child.on("error", err => finish(-1, err.message));
     child.stdout.on("data", d => {
@@ -199,7 +199,7 @@ export async function handleFilesAction(params = {}, act = normalizeFileAction(p
     : path.resolve(rawPath);
 
   if (isProtectedAgentConfigPath(target)) {
-    throw new Error("安全策略禁止通过文件接口读写或删除 PC Agent 受保护配置目录（~/.solbraid-pc-agent）");
+    throw new Error("文件接口禁止访问电脑代理的配置目录 ~/.solbraid-pc-agent");
   }
   if (act === "delete" && isDangerousDeleteRoot(target)) {
     throw new Error("安全策略禁止删除磁盘根目录或用户主目录");
@@ -252,7 +252,7 @@ export async function handleFilesAction(params = {}, act = normalizeFileAction(p
   if (act === "read_base64") {
     const st = await fs.stat(target);
     if (!st.isFile()) throw new Error(`目标不是普通文件：${target}`);
-    if (st.size > MAX_TRANSFER_BYTES) throw new Error(`文件过大 (${st.size}B)，单次传输上限 15MB`);
+    if (st.size > MAX_TRANSFER_BYTES) throw new Error(`文件大小为 ${st.size} B，超过单次传输上限 15 MB`);
     const buf = await fs.readFile(target);
     return {path: target, size: st.size, base64: buf.toString("base64")};
   }

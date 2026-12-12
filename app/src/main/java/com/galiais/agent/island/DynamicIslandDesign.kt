@@ -6,9 +6,12 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.os.SystemClock
 import android.util.TypedValue
 import android.view.View
+import com.galiais.agent.R
+import com.galiais.agent.usesYarnIcons
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -49,6 +52,15 @@ internal object DynamicIslandDesign {
 
     const val SLIM_BASE_HEIGHT_DP: Float = 25f
     const val SLIM_MAX_HEIGHT_DP: Float = 29f
+
+    /** 已知百分比时保留可读的进度弧。 */
+    fun yarnGlyph(phase: IslandPhase, progress: Int?): Int = when (phase) {
+        IslandPhase.COMPLETED -> R.drawable.sol_yarn_ic_check_circle
+        IslandPhase.FAILED -> R.drawable.sol_yarn_ic_x_circle
+        IslandPhase.APPROVAL -> R.drawable.sol_yarn_notif_approval
+        IslandPhase.QUESTION -> R.drawable.sol_yarn_chat
+        else -> if (progress == null) R.drawable.sol_yarn_ball else 0
+    }
 
     fun paletteFor(phase: IslandPhase): IslandVisualPalette = when (phase) {
         IslandPhase.APPROVAL, IslandPhase.QUESTION -> IslandVisualPalette(
@@ -187,6 +199,8 @@ internal class IslandGlyphView(context: Context) : View(context) {
 
     private val rect = RectF()
     private val checkPath = Path()
+    private var artworkId = 0
+    private var artwork: Drawable? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -209,7 +223,14 @@ internal class IslandGlyphView(context: Context) : View(context) {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, resources.displayMetrics)
 
     fun bind(nextPhase: IslandPhase, nextAccent: Int, nextProgress: Int?, animate: Boolean) {
-        val changed = phase != nextPhase || accentColor != nextAccent || progressPercent != nextProgress
+        val nextArt = if (context.usesYarnIcons) DynamicIslandDesign.yarnGlyph(nextPhase, nextProgress) else 0
+        val changed = phase != nextPhase || accentColor != nextAccent ||
+            progressPercent != nextProgress || artworkId != nextArt
+        if (artworkId != nextArt) {
+            artworkId = nextArt
+            artwork = if (nextArt == 0) null else context.getDrawable(nextArt)?.mutate()
+        }
+        if (changed) artwork?.setTint(nextAccent)
         phase = nextPhase
         accentColor = nextAccent
         progressPercent = nextProgress?.coerceIn(0, 100)
@@ -283,6 +304,18 @@ internal class IslandGlyphView(context: Context) : View(context) {
         if (size <= 0f) return
         val cx = w / 2f
         val cy = h / 2f
+        artwork?.let { icon ->
+            val left = ((w - size) / 2f).toInt()
+            val top = ((h - size) / 2f).toInt()
+            icon.setBounds(left, top, left + size.toInt(), top + size.toInt())
+            canvas.save()
+            if (artworkId == R.drawable.sol_yarn_ball && desiredAnimating) {
+                canvas.rotate(animFraction * 360f, cx, cy)
+            }
+            icon.draw(canvas)
+            canvas.restore()
+            return
+        }
         val stroke = (size * 0.115f).coerceIn(dp(1.3f), dp(2.1f))
         val radius = (size - stroke) / 2f - dp(0.6f)
         rect.set(cx - radius, cy - radius, cx + radius, cy + radius)

@@ -1,13 +1,12 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,7 +84,7 @@ internal fun AccountPoolSaveCurrentSheet(
 
     GaliaisSheetScaffold(
         title = "保存当前凭据",
-        subtitle = "将当前生效的登录凭据完整落盘到多账号保险库",
+        subtitle = "将当前登录凭据保存到账号保险库",
         onDismiss = { if (!busy) onDismiss() },
         footer = {
             SecondaryPillButton("取消", enabled = !busy, onClick = onDismiss)
@@ -137,7 +136,7 @@ internal fun AccountPoolSaveCurrentSheet(
             modifier = Modifier.fillMaxWidth(),
         )
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }
@@ -213,13 +212,13 @@ internal fun AccountPoolAddSheet(
         CrispCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
             SettingsToggleRow(
                 title = "先清空当前实时凭据",
-                subtitle = "确保 OAuth 流程重新拉起账号选择页，原账号已自动备份可随时回滚",
+                subtitle = "重新打开 OAuth 账号选择页。原账号已备份，可恢复",
                 checked = clearLive,
                 onCheckedChange = { clearLive = it },
             )
         }
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }
@@ -303,7 +302,7 @@ internal fun AccountPoolEditSheet(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsToggleRow(
                     title = "置顶优先轮换",
-                    subtitle = "在账号列表中靠前展示并在一键轮换时优先选中",
+                    subtitle = "在账号列表中靠前显示，轮换时优先使用",
                     checked = pinned,
                     onCheckedChange = { pinned = it },
                 )
@@ -317,7 +316,7 @@ internal fun AccountPoolEditSheet(
             }
         }
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }
@@ -373,7 +372,7 @@ internal fun AccountPoolBackupImportSheet(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         scope.launch {
-                            clipboard.setClipEntry(ClipData.newPlainText("solbraid-account-backup", exportJson).toClipEntry())
+                            clipboard.setClipEntry(ClipData.newPlainText("$APP_NAME-account-backup", exportJson).toClipEntry())
                             app.conversations.notify("已复制 $exportSlotCount 个账号凭据备份，请妥善保管")
                         }
                     },
@@ -417,76 +416,85 @@ internal fun AccountPoolBackupImportSheet(
             onSelect = { tab = it; errorText = null },
             enabled = !busy,
         )
-        if (tab == 0) {
-            CrispCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
-                SettingsToggleRow(
-                    title = "包含全部三 Agent 账号池",
-                    subtitle = "开启后同时打包 Antigravity、Claude 与 Codex 全部已保存槽位",
-                    checked = exportAllAgents,
-                    onCheckedChange = { exportAllAgents = it },
-                )
-            }
-            Text(
-                if (loadingExport) "正在打包已保存的账号凭据…"
-                else "共打包 $exportSlotCount 个账号槽位。备份包含登录令牌，请仅在可信设备间保存或传输。",
-                style = MaterialTheme.typography.bodySmall,
-                color = G.inkMuted,
-            )
-            if (exportJson.isNotBlank()) {
-                CrispCard(background = G.codeBg, borderColor = G.codeBorder, padding = PaddingValues(10.dp)) {
+        AnimatedTabContent(
+            targetState = tab,
+            tabOrder = listOf(0, 1),
+            modifier = Modifier.fillMaxWidth(),
+            label = "accountBackupTab",
+        ) { activeTab ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (activeTab == 0) {
+                    CrispCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                        SettingsToggleRow(
+                            title = "包含全部三 Agent 账号池",
+                            subtitle = "同时导出 Antigravity、Claude 和 Codex 的所有已保存账号",
+                            checked = exportAllAgents,
+                            onCheckedChange = { exportAllAgents = it },
+                        )
+                    }
                     Text(
-                        exportJson.take(1200) + if (exportJson.length > 1200) "\n…" else "",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                        color = G.codeInk,
+                        if (loadingExport) "正在打包已保存的账号凭据…"
+                        else "共打包 $exportSlotCount 个账号槽位。备份包含登录令牌，请仅在可信设备间保存或传输。",
+                        style = SolTheme.typography.bodySmall,
+                        color = G.inkMuted,
                     )
+                    if (exportJson.isNotBlank()) {
+                        CrispCard(background = G.codeBg, borderColor = G.codeBorder, padding = PaddingValues(10.dp)) {
+                            Text(
+                                exportJson.take(1200) + if (exportJson.length > 1200) "\n…" else "",
+                                style = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                color = G.codeInk,
+                            )
+                        }
+                    }
+                } else {
+                    GaliaisTextField(
+                        value = importRaw,
+                        onValueChange = { importRaw = it },
+                        label = { Text("备份或凭据内容") },
+                        placeholder = { Text("粘贴账号池备份 JSON、原始 oauth/auth.json 或 Codex API Key") },
+                        minLines = 5,
+                        maxLines = 10,
+                        shape = D.fieldShape,
+                        colors = galiaisTextFieldColors(),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GaliaisTextField(
+                            value = importAlias,
+                            onValueChange = { importAlias = it },
+                            label = { Text("别名") },
+                            placeholder = { Text("可选") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                        GaliaisTextField(
+                            value = importNote,
+                            onValueChange = { importNote = it },
+                            label = { Text("备注") },
+                            placeholder = { Text("可选") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    CrispCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                        SettingsToggleRow(
+                            title = "导入后立即切换启用",
+                            subtitle = "仅导入单个凭据时生效，导入后立即切换到该账号",
+                            checked = activateAfterImport,
+                            onCheckedChange = { activateAfterImport = it },
+                        )
+                    }
                 }
-            }
-        } else {
-            GaliaisTextField(
-                value = importRaw,
-                onValueChange = { importRaw = it },
-                label = { Text("备份或凭据内容") },
-                placeholder = { Text("粘贴账号池备份 JSON、原始 oauth/auth.json 或 Codex API Key") },
-                minLines = 5,
-                maxLines = 10,
-                shape = D.fieldShape,
-                colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GaliaisTextField(
-                    value = importAlias,
-                    onValueChange = { importAlias = it },
-                    label = { Text("别名") },
-                    placeholder = { Text("可选") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    modifier = Modifier.weight(1f),
-                )
-                GaliaisTextField(
-                    value = importNote,
-                    onValueChange = { importNote = it },
-                    label = { Text("备注") },
-                    placeholder = { Text("可选") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            CrispCard(padding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
-                SettingsToggleRow(
-                    title = "导入后立即切换启用",
-                    subtitle = "仅导入单个原始凭据时生效，立即写回为当前生效账号",
-                    checked = activateAfterImport,
-                    onCheckedChange = { activateAfterImport = it },
-                )
             }
         }
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }

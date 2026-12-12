@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Intent
 import android.util.Log
 import com.galiais.agent.MainActivity
+import com.galiais.agent.statusIcon
 import com.galiais.agent.VmRuntimeService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -574,7 +575,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                             catch (error: Exception) { Log.w("GALIAIS", "拉取 Host 插件快照失败", error) }
                             try { syncSelfBuildConfigNow() }
                             catch (cancel: CancellationException) { throw cancel }
-                            catch (error: Exception) { Log.w("GALIAIS", "同步本机自迭代配置失败", error) }
+                            catch (error: Exception) { Log.w("GALIAIS", "同步本机构建设置失败", error) }
                             try { superAgent.loadPersisted() }
                             catch (cancel: CancellationException) { throw cancel }
                             catch (error: Exception) { Log.w("GALIAIS", "恢复工单失败", error) }
@@ -672,12 +673,13 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             is PendingRequest.Elicitation -> first.message.take(120)
             is PendingRequest.PermissionGrant -> first.reason ?: "请求额外权限"
         }
+        val icon = ctx.statusIcon(approval = true)
         val builder = Notification.Builder(ctx, VmRuntimeService.APPROVAL_CHANNEL)
-            .setSmallIcon(com.galiais.agent.R.drawable.ic_notif_approval)
-            .setContentTitle("${first.engine.label} · ${first.title}" + if (list.size > 1) "（共 ${list.size} 项）" else "")
+            .setSmallIcon(icon)
+            .setContentTitle("${first.engine.label} · ${first.title}" + if (list.size > 1) " · 共 ${list.size} 项" else "")
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(Notification.Builder(ctx, VmRuntimeService.APPROVAL_CHANNEL)
-                .setSmallIcon(com.galiais.agent.R.drawable.ic_notif_approval)
+                .setSmallIcon(icon)
                 .setContentTitle("有待处理审批").build())
             .setContentText(detail)
             .setStyle(Notification.BigTextStyle().bigText(detail))
@@ -2095,7 +2097,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
         } catch (error: TurnFailedAfterDeliveryException) {
             restoreAttachments = false
             val reason = error.message ?: error.javaClass.simpleName
-            Log.w("GALIAIS", "编辑重发失败（消息已送达）", error)
+            Log.w("GALIAIS", "消息已送达，编辑重发失败", error)
             notify("编辑重发失败：$reason")
         } catch (error: Exception) {
             if (reverted && pendingClientId != null) rollbackOptimisticMessageIfStillPending(activeTargetKey, pendingClientId)
@@ -2264,9 +2266,9 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
     }
 
     fun setReasoningSummary(key: ConversationKey, summary: String) = launchOperation("切换推理摘要失败") {
-        require(summary in REASONING_SUMMARIES)
         if (key.engine.isClaudeFamily) claudeFor(key.engine).setReasoningSummary(key, summary)
         else {
+            require(summary in REASONING_SUMMARIES)
             update(key) { it.copy(reasoningSummary = summary) }
             if (key.engine.isCodexFamily && state(key)?.running == true) {
                 codexFor(key.engine).updateActiveTurnSettings(key, summary = summary)
@@ -2806,7 +2808,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             }
             if (nextKey != key) {
                 onMigrated(nextKey)
-                notify("已切换服务商为「$targetName」（已保留会话上下文）")
+                notify("已切换至「$targetName」，会话上下文已保留")
             } else {
                 notify("已切换服务商为「$targetName」")
             }
@@ -2902,7 +2904,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
             when (item) {
                 is TimelineItem.UserMessage -> {
                     sb.appendLine("## 用户")
-                    if (item.imageCount > 0) sb.appendLine("_（附带 ${item.imageCount} 张图片）_")
+                    if (item.imageCount > 0) sb.appendLine("_附带 ${item.imageCount} 张图片_")
                     sb.appendLine(item.text)
                     sb.appendLine()
                 }
@@ -2927,7 +2929,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                     sb.appendLine()
                 }
                 is TimelineItem.CommandRun -> {
-                    sb.appendLine("### 终端命令 `${item.command}`" + (item.exitCode?.let { " (exit $it)" } ?: ""))
+                    sb.appendLine("### 终端命令 `${item.command}`" + (item.exitCode?.let { " · 退出码 $it" } ?: ""))
                     if (item.output.isNotBlank()) {
                         sb.appendLine("```")
                         sb.appendLine(item.output.takeLast(8000))
@@ -2938,7 +2940,7 @@ class ConversationRepository(val runtime: RuntimeClient, val settings: AppSettin
                 is TimelineItem.FileEdit -> {
                     sb.appendLine("### 文件修改")
                     for (c in item.changes) {
-                        sb.appendLine("#### `${c.path}` (${c.kind})")
+                        sb.appendLine("#### `${c.path}` · ${c.kind}")
                         sb.appendLine("```diff")
                         sb.appendLine(c.diff)
                         sb.appendLine("```")

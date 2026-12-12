@@ -69,7 +69,7 @@ class AuditBatch1M3Test {
             IslandPhase.FAILED to "任务已结束，请解锁查看",
         )
         for (phase in IslandPhase.entries) {
-            assertEquals(expected[phase] ?: "Solbraid 正在运行任务", DynamicIslandStateProjector.publicStatus(phase))
+            assertEquals(expected[phase] ?: "PurrCat 正在运行任务", DynamicIslandStateProjector.publicStatus(phase))
         }
     }
 }

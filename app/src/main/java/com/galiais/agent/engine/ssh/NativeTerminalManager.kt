@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.ssh
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -499,7 +500,7 @@ class LiveTerminalSession(
         } else {
             status.value = TermSessionStatus.EXITED
             val codeText = code?.toString() ?: "0"
-            writeToScreen("\r\n\u001b[2m● 会话已结束（退出码 $codeText）\u001b[0m\r\n")
+            writeToScreen("\r\n\u001b[2m● 会话已结束 · 退出码 $codeText\u001b[0m\r\n")
         }
         stopTranscript()
         onStatusChanged()
@@ -537,7 +538,7 @@ class LiveTerminalSession(
 }
 
 /**
- * Solbraid 原生多会话终端管理器（零 JNI / 零第三方终端库）：
+ * PurrCat 原生多会话终端管理器（零 JNI / 零第三方终端库）：
  * - 统一管理最多 8 个并发原生 SSH / 本地 Linux 终端会话；
  * - 持久化 PowerShell 配色方案、光标样式、命令块开关、CascadiaMonoNF 字体包、片段库与 PSReadLine 命令历史。
  */
@@ -692,7 +693,7 @@ class NativeTerminalManager(
         mainHandler.post {
             runCatching {
                 app.getSystemService(ClipboardManager::class.java)
-                    ?.setPrimaryClip(ClipData.newPlainText("Solbraid Terminal", if (secretModeFlow.value == SecretRedactionMode.OFF) text
+                    ?.setPrimaryClip(ClipData.newPlainText("$APP_NAME Terminal", if (secretModeFlow.value == SecretRedactionMode.OFF) text
                         else com.galiais.agent.engine.terminal.TerminalSecretRedactor.redactPlainText(text)))
                 onNotify("终端已复制内容到剪贴板")
             }

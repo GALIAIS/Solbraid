@@ -14,8 +14,8 @@
 获取源码：
 
 ```sh
-git clone https://github.com/GALIAIS/Solbraid.git
-cd Solbraid
+git clone https://github.com/GALIAIS/PurrCat.git
+cd PurrCat
 ```
 
 ## 准备运行时组件
@@ -47,7 +47,7 @@ node .github/scripts/fetch-components.cjs
 
 将环境变量 `COMPONENTS_URL` 设为镜像根目录，再运行下载脚本。该地址须使用 HTTPS，且不得包含用户名、密码、查询参数或片段。脚本仍从上游获取具有官方来源的组件，并对下载结果进行摘要校验。
 
-## 调试构建
+## 普通构建
 
 准备好运行时组件后，执行对应平台的命令：
 
@@ -63,6 +63,26 @@ app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
 ```
 
 使用 `:app:testDebugUnitTest` 运行 Android 模块的本地单元测试。
+
+默认 Debug 和 Release 均启用 R8 与资源裁剪。普通包保留业务页面、插件和主题使用的组件与图标。若组件目录、示例、注册表、图鉴或验收代码未被移除，R8 检查会使构建失败。
+
+## 界面开发与验收
+
+组件源码与图标共用一份。按需选择构建参数，无须搬移文件或维护打包清单。
+
+| 用途 | Debug 构建参数 | 应用 ID |
+| --- | --- | --- |
+| 日常使用 | 无 | `com.galiais.agent` |
+| 查看组件库和图标图鉴 | `-PsolbraidDesignTools=true` | `com.galiais.agent.design` |
+| [设备验收](device-testing.md) | `-PsolbraidDeviceAcceptance=true` | `com.galiais.agent.acceptance` |
+
+开发版和验收版默认关闭裁剪。两者可以和普通版并存。Release 忽略设计工具与验收开关。
+
+```sh
+bash gradlew :app:assembleDebug -PsolbraidAbis=arm64-v8a -PsolbraidDesignTools=true
+```
+
+普通 Debug 默认不可附加调试器。传入 `-PsolbraidDebuggable=true` 可调试。显式关闭 R8 的调试包可能保留未调用的代码与图形，不能用于核对裁剪结果。
 
 ## 正式签名与构建
 
@@ -94,8 +114,8 @@ app/build/outputs/apk/release/app-arm64-v8a-release.apk
 
 [Android 工作流](../.github/workflows/android.yml)在推送以 `v` 开头的 SemVer 标签时运行，例如 `v1.0.0`。工作流执行单元测试和 Release 构建，检查安装包签名与打包内容，并向对应 GitHub Release 上传以下文件：
 
-- `Solbraid-<tag>-arm64-v8a.apk`
-- `Solbraid-<tag>-arm64-v8a.apk.sha256`
+- `PurrCat-<tag>-arm64-v8a.apk`
+- `PurrCat-<tag>-arm64-v8a.apk.sha256`
 
 `v1.1.0-rc.1` 等预发布标签会生成标记为预发布的 Release。
 
@@ -112,7 +132,7 @@ app/build/outputs/apk/release/app-arm64-v8a-release.apk
 
 ### 重新构建已发布版本
 
-在 Actions 中手动运行 Android 工作流，选择 `main` 分支并填写已发布版本的标签。工作流使用该标签的应用源码和组件清单，以及 `main` 上此次工作流对应的组件下载脚本。构建成功后，同名 Release 中内容不同的 APK 和校验文件会被替换。
+在 Actions 中手动运行 Android 工作流，选择 `main` 分支并填写已发布版本的标签。工作流使用该标签的应用源码和组件清单，以及 `main` 上此次工作流对应的组件下载脚本。构建成功后，同名 Release 中内容不同的 APK 和校验文件会被替换。补建更名前的标签时，工作流读取 APK 应用名，沿用原有的 Solbraid 文件名和发布标题。
 
 ### 发布说明
 

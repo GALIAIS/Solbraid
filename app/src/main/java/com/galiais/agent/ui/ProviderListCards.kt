@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,7 +16,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.*
 
 /** 精雕自定义服务商卡片：清晰信息层级（协议头像/名称/延迟/开关 → 主机与摘要 → 模型横向滚动条 → 三引擎绑定 → 紧凑操作栏）。 */
@@ -92,7 +91,7 @@ internal fun CustomProviderListCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             provider.name,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = if (provider.enabled) G.ink else G.inkSubtle,
                             maxLines = 1,
@@ -108,8 +107,7 @@ internal fun CustomProviderListCard(
                             }
                             Text(
                                 "${ms}ms",
-                                fontFamily = Mono,
-                                fontSize = 10.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = fg,
                                 modifier = Modifier.clip(D.chipShape).background(bg).padding(horizontal = 5.dp, vertical = 1.dp),
@@ -118,8 +116,7 @@ internal fun CustomProviderListCard(
                         balance?.takeIf { it.ok && it.display.isNotBlank() }?.let { bal ->
                             Text(
                                 bal.display,
-                                fontFamily = Mono,
-                                fontSize = 10.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 fontWeight = FontWeight.SemiBold,
                                 color = G.accent,
                                 modifier = Modifier
@@ -132,8 +129,7 @@ internal fun CustomProviderListCard(
                     }
                     Text(
                         hostLabel,
-                        fontFamily = Mono,
-                        fontSize = 12.sp,
+                        style = SolTextRole.Code.style(),
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -142,7 +138,7 @@ internal fun CustomProviderListCard(
                 GaliaisSwitch(checked = provider.enabled, onCheckedChange = onToggleEnabled)
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
-                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                     }
                     GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -179,7 +175,7 @@ internal fun CustomProviderListCard(
             ) {
                 Text(
                     provider.supportedProtocolsSummary(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                     color = G.inkMuted,
                     maxLines = 1,
@@ -190,37 +186,37 @@ internal fun CustomProviderListCard(
                         .background(G.surfaceSubtle)
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 )
-                Text("${provider.models.size} 模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
-                Text("·", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, softWrap = false)
-                Text(keyLabel, style = MaterialTheme.typography.labelSmall, color = keyColor, fontWeight = if (missingKey) FontWeight.Medium else FontWeight.Normal, maxLines = 1, softWrap = false)
+                Text("${provider.models.size} 模型", style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
+                Text("·", style = SolTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, softWrap = false)
+                Text(keyLabel, style = SolTheme.typography.labelSmall, color = keyColor, fontWeight = if (missingKey) FontWeight.Medium else FontWeight.Normal, maxLines = 1, softWrap = false)
                 val billingText = provider.billingLabel().takeIf { it.isNotBlank() }
                 if (billingText != null) {
-                    Text("·", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, softWrap = false)
-                    Text(billingText, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
+                    Text("·", style = SolTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, softWrap = false)
+                    Text(billingText, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
                 } else if (provider.billingKind !in setOf("plan", "free") && provider.priceRate != 1.0) {
-                    Text("· ${provider.priceRate}x", style = MaterialTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
+                    Text("· ${provider.priceRate}x", style = SolTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
                 }
                 if (provider.modelMap.isNotEmpty()) {
-                    Text("· 映射 ${provider.modelMap.size}", style = MaterialTheme.typography.labelSmall, color = G.claude, maxLines = 1, softWrap = false)
+                    Text("· 映射 ${provider.modelMap.size}", style = SolTheme.typography.labelSmall, color = G.claude, maxLines = 1, softWrap = false)
                 }
                 if (provider.proxyUrl.equals("direct", true)) {
-                    Text("· 直连", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
+                    Text("· 直连", style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
                 } else if (provider.proxyUrl.isNotBlank()) {
-                    Text("· 独立代理", style = MaterialTheme.typography.labelSmall, color = G.accent, maxLines = 1, softWrap = false)
+                    Text("· 独立代理", style = SolTheme.typography.labelSmall, color = G.accent, maxLines = 1, softWrap = false)
                 }
                 if (provider.insecureTls) {
-                    Text("· 自签TLS", style = MaterialTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
+                    Text("· 自签TLS", style = SolTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
                 }
                 if (provider.forceHttp1) {
-                    Text("· H1", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
+                    Text("· H1", style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, softWrap = false)
                 }
             }
 
             if (missingPluginProto) {
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
                     Text(
-                        "绑定的插件协议（${provider.customProtocolId}）未加载，请重新启用插件或切换协议",
-                        style = MaterialTheme.typography.labelSmall,
+                        "协议插件 ${provider.customProtocolId} 未加载，请启用插件或切换协议",
+                        style = SolTheme.typography.labelSmall,
                         color = G.warning,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                     )
@@ -235,8 +231,8 @@ internal fun CustomProviderListCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "${health.coolingCount}/${maxOf(1, health.keyCount)} 个密钥冷却中（约 ${health.maxCooldownSec}s）",
-                            style = MaterialTheme.typography.labelSmall,
+                            "${health.coolingCount}/${maxOf(1, health.keyCount)} 个密钥冷却中，约 ${health.maxCooldownSec} 秒",
+                            style = SolTheme.typography.labelSmall,
                             color = G.warning,
                             modifier = Modifier.weight(1f),
                         )
@@ -260,15 +256,14 @@ internal fun CustomProviderListCard(
                     ) {
                         Text(
                             "已选 ${provider.models.size} 个:",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkSubtle,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
                             provider.models.take(2).joinToString(" / ") +
                                 if (provider.models.size > 2) " 等 ${provider.models.size} 个模型" else "",
-                            fontFamily = Mono,
-                            fontSize = 11.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             color = G.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -301,7 +296,7 @@ internal fun CustomProviderListCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(res.message, style = MaterialTheme.typography.labelSmall, color = fg, modifier = Modifier.weight(1f))
+                        Text(res.message, style = SolTheme.typography.labelSmall, color = fg, modifier = Modifier.weight(1f))
                         Box(
                             modifier = Modifier
                                 .size(22.dp)
@@ -309,7 +304,7 @@ internal fun CustomProviderListCard(
                                 .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onDismissStatus),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(GaliaisIcons.Close, contentDescription = "关闭提示", tint = fg.copy(alpha = 0.75f), modifier = Modifier.size(11.dp))
+                            SolIcon(GaliaisIcons.Close, contentDescription = "关闭提示", tint = fg.copy(alpha = 0.75f), modifier = Modifier.size(11.dp))
                         }
                     }
                 }
@@ -377,13 +372,13 @@ internal fun RoutingGroupListCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ProviderBrandAvatar(protocol = ProviderProtocol.OPENAI_CHAT, isRoutingGroup = true)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(group.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${group.strategyLabel()} · ${group.targets.size} 个节点", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text(group.name, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${group.strategyLabel()} · ${group.targets.size} 个节点", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 TagPill(group.strategyLabel(), fg = G.accent, bg = G.accentContainer)
                 Box {
                     IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
-                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                     }
                     GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -412,12 +407,11 @@ internal fun RoutingGroupListCard(
                                 modifier = Modifier.size(18.dp).clip(CircleShape).background(G.surface),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("${idx + 1}", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = G.inkMuted)
+                                Text("${idx + 1}", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.inkMuted)
                             }
                             Text(
                                 "$pName / ${t.model}",
-                                fontFamily = Mono,
-                                fontSize = 12.sp,
+                                style = SolTextRole.Code.style(),
                                 color = if (p == null || !p.enabled) G.inkSubtle else G.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

@@ -9,8 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -59,8 +57,8 @@ fun ComputerUseBuildTab(
         CrispCard(background = G.accentContainer.copy(alpha = 0.45f), borderColor = G.accent.copy(alpha = 0.4f), padding = PaddingValues(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(p.message.ifBlank { p.stage }, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
-                    Text("${p.percent.coerceIn(0, 100)}%", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.accent)
+                    Text(p.message.ifBlank { p.stage }, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
+                    Text("${p.percent.coerceIn(0, 100)}%", fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.accent)
                 }
                 SolLinearProgress(
                     progress = p.percent.coerceIn(0, 100) / 100f,
@@ -77,7 +75,7 @@ fun ComputerUseBuildTab(
     CrispCard(padding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("本机跨平台编译引擎", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                Text("本机跨平台编译引擎", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                 val ready = buildStatus?.toolchainInstalled == true
                 TagPill(
                     text = if (ready) "已就绪" else "未安装 Go",
@@ -91,7 +89,7 @@ fun ComputerUseBuildTab(
                 } else {
                     "安装 Go 后，即可在手机上为 Windows、macOS 或 Linux 构建电脑代理。"
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -139,7 +137,7 @@ fun ComputerUseBuildTab(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 "选择 SSH 主机后，将为该电脑构建、安装并配对代理。",
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
             if (sshAliases.isNotEmpty()) {
@@ -159,12 +157,12 @@ fun ComputerUseBuildTab(
             GaliaisTextField(
                 value = deployName,
                 onValueChange = { deployName = it },
-                label = { Text("显示名称（可选，留空自动使用主机名）") },
+                label = { Text("显示名称，留空使用主机名") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("连接方式", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                Text("连接方式", style = SolTheme.typography.labelMedium, color = G.inkMuted)
                 SelectableChip("SSH 隧道", selected = deployTransport == "ssh", onClick = { deployTransport = "ssh" })
                 SelectableChip("局域网直连", selected = deployTransport == "lan", onClick = { deployTransport = "lan" })
             }
@@ -186,7 +184,7 @@ fun ComputerUseBuildTab(
                 onCheckedChange = { deployService = it },
             )
             lastDeploySummary?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.bodySmall, color = G.success, fontWeight = FontWeight.Medium)
+                Text(msg, style = SolTheme.typography.bodySmall, color = G.success, fontWeight = FontWeight.Medium)
             }
             PrimaryPillButton(
                 text = if (busyOp) "正在自动部署…" else "自动探测系统 · 编译 · 安装 · 配对",
@@ -205,7 +203,7 @@ fun ComputerUseBuildTab(
                                 installService = deployService,
                             )
                             val pingMs = res.optJSONObject("ping")?.optInt("latencyMs", 0) ?: 0
-                            lastDeploySummary = "已部署 ${res.optString("remoteOs")}/${res.optString("remoteArch")} 原生程序至 $selectedSsh" + if (pingMs > 0) "（在线 ${pingMs}ms）" else ""
+                            lastDeploySummary = "已部署 ${res.optString("remoteOs")}/${res.optString("remoteArch")} 原生程序至 $selectedSsh" + if (pingMs > 0) " · 在线 ${pingMs}ms" else ""
                             onDeployed()
                         } catch (e: Exception) {
                             app.conversations.notify("自动部署失败：${e.message}")
@@ -224,7 +222,7 @@ fun ComputerUseBuildTab(
     val targets = buildStatus?.targets.orEmpty()
     if (targets.isEmpty()) {
         CrispCard(background = G.surfaceSubtle) {
-            Text("运行环境就绪后展示 Windows / macOS / Linux 各架构产物状态。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text("运行环境就绪后展示 Windows / macOS / Linux 各架构产物状态。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
         }
     } else {
         CrispCard(padding = PaddingValues(0.dp)) {
@@ -236,7 +234,7 @@ fun ComputerUseBuildTab(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(t.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text(t.label, style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
                             if (t.built) {
                                 TagPill(if (t.upToDate) "最新" else "需更新", fg = if (t.upToDate) G.success else G.accent, bg = if (t.upToDate) G.successTint else G.accentContainer)
                             }
@@ -245,7 +243,7 @@ fun ComputerUseBuildTab(
                             if (t.built) "${t.filename} · ${String.format("%.2f MB", t.size / 1048576.0)} · ${t.sha256.take(10)}"
                             else "${t.os}/${t.arch} · 尚未编译",
                             fontFamily = Mono,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

@@ -8,6 +8,7 @@ import {
   DEFAULT_NETWORK_MAX_RETRIES,
   DEFAULT_NETWORK_RETRY_DELAYS_MS,
   computeRetryDelayMs,
+  isSyntheticNonUserMessageText,
 } from "../runtime/acp-driver.mjs";
 import {listAntigravitySubagents} from "../runtime/history-search.mjs";
 
@@ -32,10 +33,8 @@ for (let i = 0; i < 10; i++) {
 const agentHubSrc = fs.readFileSync(path.join(rootDir, "runtime/agent-hub.mjs"), "utf8");
 assert.ok(agentHubSrc.includes("const maxRetries = DEFAULT_NETWORK_MAX_RETRIES;"), "ACP maxRetries must use 10");
 assert.ok(agentHubSrc.includes("const cliMaxRetries = DEFAULT_NETWORK_MAX_RETRIES;"), "CLI maxRetries must use 10");
-assert.ok(
-  agentHubSrc.includes("任务已恢复，请直接从刚才暂停的位置继续执行并完成上一条用户请求"),
-  "agent-hub.mjs must filter synthetic pause-resume continuation prompt from visible history",
-);
+assert.equal(isSyntheticNonUserMessageText("任务已恢复，请直接从刚才暂停的位置继续执行并完成上一条用户请求，严禁重复已完成的推理、步骤或已输出的内容。"), true);
+assert.equal(isSyntheticNonUserMessageText("请从刚才暂停的位置继续"), false);
 
 const claudeHostSrc = fs.readFileSync(path.join(rootDir, "runtime/claude-host.mjs"), "utf8");
 assert.ok(claudeHostSrc.includes('env.CLAUDE_CODE_MAX_RETRIES = "10"'), "claude-host.mjs must default CLAUDE_CODE_MAX_RETRIES to 10");

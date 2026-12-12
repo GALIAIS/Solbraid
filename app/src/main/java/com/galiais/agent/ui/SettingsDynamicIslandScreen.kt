@@ -1,5 +1,10 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
@@ -20,10 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,7 +40,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.island.DynamicIslandDesign
 import com.galiais.agent.island.DynamicIslandRomSupport
@@ -82,12 +82,12 @@ fun DynamicIslandSettingsScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             "${caps.rom.displayName} · API ${caps.sdkInt}",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = G.ink,
                         )
                         if (caps.romVersion.isNotBlank()) {
-                            Text(caps.romVersion, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                            Text(caps.romVersion, style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                         }
                     }
                     val (badgeFg, badgeBg) = when (backend) {
@@ -104,7 +104,7 @@ fun DynamicIslandSettingsScreen(
 
                 Text(
                     caps.diagnosticSummary(cfg),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
 
@@ -127,7 +127,7 @@ fun DynamicIslandSettingsScreen(
                     }
                     if (caps.rom == IslandRomFlavor.XIAOMI_HYPEROS && caps.supportsHyperOsFocus) {
                         TagPill(
-                            text = if (caps.hasHyperOsFocusPermission) "小米超级岛/焦点通知 已授权" else "小米焦点通知 未获白名单",
+                            text = if (caps.hasHyperOsFocusPermission) "已授权小米超级岛和焦点通知" else "小米焦点通知 未获白名单",
                             fg = if (caps.hasHyperOsFocusPermission) G.success else G.warning,
                             bg = if (caps.hasHyperOsFocusPermission) G.successTint else G.warningTint,
                         )
@@ -197,6 +197,7 @@ fun DynamicIslandSettingsScreen(
         CrispCard {
             var samplePhase by remember { mutableStateOf(IslandPhase.TOOL_RUNNING) }
             val palette = DynamicIslandDesign.paletteFor(samplePhase)
+            val sampleGlyph = if (D.yarnCat) DynamicIslandDesign.yarnGlyph(samplePhase, null) else 0
             val accent = Color(palette.accentColor)
             val softAccent = Color(palette.softAccentText)
             val rimColor = Color(palette.rimStrokeColor)
@@ -253,7 +254,9 @@ fun DynamicIslandSettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Box(
+                            if (sampleGlyph != 0) {
+                                Image(painterResource(sampleGlyph), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(accent))
+                            } else Box(
                                 modifier = Modifier
                                     .size(12.dp)
                                     .clip(CircleShape)
@@ -262,7 +265,7 @@ fun DynamicIslandSettingsScreen(
                             ) {
                                 Box(Modifier.size(4.dp).clip(CircleShape).background(accent))
                             }
-                            Text(metaLabel, fontFamily = Mono, fontSize = 9.5.sp, color = Color(DynamicIslandDesign.TEXT_MUTED), maxLines = 1)
+                            Text(metaLabel, style = SolTextRole.CodeCaption.style(), color = Color(DynamicIslandDesign.TEXT_MUTED), maxLines = 1)
                         }
                         // 模拟物理前置挖孔（融入纯黑基底）
                         Box(
@@ -274,7 +277,7 @@ fun DynamicIslandSettingsScreen(
                                 .border(0.5.dp, Color.White.copy(alpha = 0.10f), CircleShape),
                         )
                         Box(modifier = Modifier.width(48.dp), contentAlignment = Alignment.CenterEnd) {
-                            Text(chipLabel, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color(DynamicIslandDesign.TEXT_PRIMARY), maxLines = 1)
+                            Text(chipLabel, style = SolTextRole.Metadata.style(), fontWeight = FontWeight.Medium, color = Color(DynamicIslandDesign.TEXT_PRIMARY), maxLines = 1)
                         }
                     }
 
@@ -297,23 +300,27 @@ fun DynamicIslandSettingsScreen(
                                     .border(0.6.dp, Color(palette.emblemStrokeColor), CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+                                if (sampleGlyph != 0) {
+                                    Image(painterResource(sampleGlyph), null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(accent))
+                                } else Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("Claude Code · $chipLabel", fontSize = 10.sp, fontWeight = FontWeight.Medium, color = softAccent, modifier = Modifier.weight(1f), maxLines = 1)
-                                    Text(metaLabel, fontFamily = Mono, fontSize = 10.sp, color = Color(DynamicIslandDesign.TEXT_MUTED))
+                                    Text("Claude Code · $chipLabel", style = SolTextRole.Metadata.style(), fontWeight = FontWeight.Medium, color = softAccent, modifier = Modifier.weight(1f), maxLines = 1)
+                                    Text(metaLabel, style = SolTextRole.CodeCaption.style(), color = Color(DynamicIslandDesign.TEXT_MUTED))
                                 }
-                                Text(cardTitle, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(DynamicIslandDesign.TEXT_PRIMARY), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(cardTitle, style = SolTextRole.ActionLarge.style(), fontWeight = FontWeight.SemiBold, color = Color(DynamicIslandDesign.TEXT_PRIMARY), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Box(
                                 modifier = Modifier.size(24.dp).clip(CircleShape).background(Color(DynamicIslandDesign.CLOSE_BG_COLOR)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("×", fontSize = 13.sp, color = Color(DynamicIslandDesign.TEXT_SECONDARY))
+                                if (D.yarnCat) {
+                                    SolIcon(GaliaisIcons.Close, null, Modifier.size(14.dp), Color(DynamicIslandDesign.TEXT_SECONDARY))
+                                } else Text("×", style = SolTextRole.ActionLarge.style(), color = Color(DynamicIslandDesign.TEXT_SECONDARY))
                             }
                         }
-                        Text(cardSub, fontSize = 11.sp, color = Color(DynamicIslandDesign.TEXT_SECONDARY), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(cardSub, style = SolTextRole.Caption.style(), color = Color(DynamicIslandDesign.TEXT_SECONDARY), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (samplePhase == IslandPhase.TOOL_RUNNING) {
                             Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(DarkOverlayTokens.trackInactive)) {
                                 Box(Modifier.fillMaxWidth(0.62f).height(3.dp).clip(CircleShape).background(accent))
@@ -324,7 +331,7 @@ fun DynamicIslandSettingsScreen(
                                 modifier = Modifier.weight(1f).height(29.dp).clip(CircleShape).background(accent),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(primaryLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(palette.primaryBtnText))
+                                Text(primaryLabel, style = SolTextRole.Caption.style(), fontWeight = FontWeight.SemiBold, color = Color(palette.primaryBtnText))
                             }
                             val isDanger = samplePhase == IslandPhase.APPROVAL || samplePhase == IslandPhase.TOOL_RUNNING
                             Box(
@@ -336,7 +343,7 @@ fun DynamicIslandSettingsScreen(
                                     .border(0.6.dp, Color(if (isDanger) DynamicIslandDesign.DANGER_BTN_STROKE else DynamicIslandDesign.GLASS_BTN_STROKE), CircleShape),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(secondaryLabel, fontSize = 11.sp, color = Color(if (isDanger) DynamicIslandDesign.DANGER_BTN_TEXT else DynamicIslandDesign.TEXT_PRIMARY))
+                                Text(secondaryLabel, style = SolTextRole.Caption.style(), color = Color(if (isDanger) DynamicIslandDesign.DANGER_BTN_TEXT else DynamicIslandDesign.TEXT_PRIMARY))
                             }
                         }
                         Box(Modifier.align(Alignment.CenterHorizontally).width(24.dp).height(2.5.dp).clip(CircleShape).background(Color(DynamicIslandDesign.HANDLE_COLOR)))
@@ -355,8 +362,8 @@ fun DynamicIslandSettingsScreen(
                 }
 
                 Text(
-                    "点击下方按钮发送 10 秒真实胶囊，实测当前设备的超级岛、实时更新或纤薄悬浮岛效果。",
-                    style = MaterialTheme.typography.bodySmall,
+                    "点击下方按钮，预览当前设备的通知效果。预览持续 10 秒。",
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
                 FlowRow(
@@ -405,7 +412,7 @@ fun DynamicIslandSettingsScreen(
                     ) {
                         Hairline()
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("呈现方式", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+                            Text("呈现方式", style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -429,11 +436,11 @@ fun DynamicIslandSettingsScreen(
                             }
                             Text(
                                 when (cfg.mode) {
-                                    ISLAND_MODE_NATIVE -> "严格使用 Android 16 实时更新及厂商实况通知协议，绝不创建应用悬浮窗。"
-                                    ISLAND_MODE_OVERLAY -> "在任意 Android 机型使用自绘顶部胶囊与展开卡片（需悬浮窗权限）。"
-                                    else -> "优先使用 Android 16 实时更新 / 小米超级岛 / Flyme 实况胶囊；不可用时可按下方开关自动降级为悬浮灵动岛。"
+                                    ISLAND_MODE_NATIVE -> "使用 Android 16 实时更新或厂商实况通知，无需应用悬浮窗。"
+                                    ISLAND_MODE_OVERLAY -> "在屏幕顶部显示悬浮胶囊和卡片，需要悬浮窗权限。"
+                                    else -> "优先使用 Android 16 实时更新、小米超级岛或 Flyme 实况胶囊。若不可用，可按下方设置改用悬浮窗。"
                                 },
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.inkSubtle,
                             )
                         }
@@ -441,8 +448,8 @@ fun DynamicIslandSettingsScreen(
                         if (cfg.mode == ISLAND_MODE_AUTO) {
                             Hairline()
                             SettingsToggleRow(
-                                title = "不支持原生时自动降级为悬浮灵动岛",
-                                subtitle = if (caps.canDrawOverlays) "系统原生未就绪时自动切换至顶部悬浮胶囊" else "需先在上方授予悬浮窗权限",
+                                title = "原生通知不可用时改用悬浮窗",
+                                subtitle = if (caps.canDrawOverlays) "在屏幕顶部显示悬浮胶囊" else "需先在上方授予悬浮窗权限",
                                 checked = cfg.overlayFallback,
                                 onCheckedChange = { checked ->
                                     app.settings.updateDynamicIsland { it.copy(overlayFallback = checked) }
@@ -457,7 +464,7 @@ fun DynamicIslandSettingsScreen(
                             Hairline()
                             SettingsToggleRow(
                                 title = "应用在前台时也显示悬浮灵动岛",
-                                subtitle = "默认仅切出 Solbraid 后自动浮出，避免遮挡对话页顶栏",
+                                subtitle = "默认仅切出 $APP_NAME 后自动浮出，避免遮挡对话页顶栏",
                                 checked = cfg.showInForeground,
                                 onCheckedChange = { checked ->
                                     app.settings.updateDynamicIsland { it.copy(showInForeground = checked) }
@@ -466,9 +473,9 @@ fun DynamicIslandSettingsScreen(
                             Hairline()
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    if (cfg.overlayOffsetYDp == 0) "悬浮胶囊顶部位置（自动贴合挖孔居中）"
-                                    else "悬浮胶囊顶部位置微调（当前 ${cfg.overlayOffsetYDp}dp）",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    if (cfg.overlayOffsetYDp == 0) "悬浮胶囊顶部位置"
+                                    else "顶部偏移量 · ${cfg.overlayOffsetYDp} dp",
+                                    style = SolTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = G.ink,
                                 )
@@ -500,14 +507,14 @@ fun DynamicIslandSettingsScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         SettingsToggleRow(
                             title = "Agent 任务执行状态与耗时",
-                            subtitle = "实时显示思考、工具调用、计划步骤进度与计时，支持一键中止",
+                            subtitle = "显示推理摘要、工具调用、计划进度和用时，可随时停止",
                             checked = cfg.showAgentProgress,
                             onCheckedChange = { v -> app.settings.updateDynamicIsland { it.copy(showAgentProgress = v) } },
                         )
                         Hairline()
                         SettingsToggleRow(
                             title = "操作审批与异步提问",
-                            subtitle = "等待确认命令/文件修改或回答问题时置顶提示，支持胶囊一键允许/拒绝",
+                            subtitle = "审批请求或问题会置顶显示，可直接允许或拒绝操作",
                             checked = cfg.showApprovalsAndQuestions,
                             onCheckedChange = { v -> app.settings.updateDynamicIsland { it.copy(showApprovalsAndQuestions = v) } },
                         )
@@ -524,7 +531,7 @@ fun DynamicIslandSettingsScreen(
         }
 
         if (com.galiais.agent.island.AgentBubbleManager.isSupportedOnDevice()) {
-            SectionLabel("Android 系统悬浮气泡 (Bubbles)")
+            SectionLabel("Android 系统悬浮气泡")
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SettingsToggleRow(
@@ -544,7 +551,7 @@ fun DynamicIslandSettingsScreen(
                             onClick = {
                                 val ok = app.dynamicIsland.launchBubblePreview()
                                 app.conversations.notify(
-                                    if (ok) "已发送系统悬浮气泡（若未自动浮出，请在系统气泡设置中允许）"
+                                    if (ok) "已发送气泡通知。若未显示，请检查系统气泡权限"
                                     else "请先授予通知权限并在系统设置中允许气泡",
                                 )
                             },

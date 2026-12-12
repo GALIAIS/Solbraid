@@ -1,5 +1,10 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolButton
+import com.galiais.agent.ui.ds.SolButtonVariant
+import com.galiais.agent.ui.ds.SolSize
+import com.galiais.agent.ui.ds.SolTone
 import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,11 +29,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,7 +46,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.EnvPresetTemplate
 import com.galiais.agent.engine.EnvVarEntry
@@ -183,11 +182,11 @@ fun EnvironmentHubScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             if (syncError != null) "配置尚未生效：$syncError" else "本地运行环境未就绪",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = if (syncError != null) G.danger else G.ink,
                         )
                         if (!runtime.ready) {
-                            Text("启动运行环境后自动同步配置。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("启动运行环境后自动同步配置。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                     }
                     if (!runtime.ready) {
@@ -201,8 +200,8 @@ fun EnvironmentHubScreen(
             }
         } else {
             Text(
-                "启用 $enabledCount 条（加密 $secretCount）· PATH +${envConfig.extraPaths.size} · 别名 ${envConfig.aliases.size} · 适用于新启动的 Agent 与终端",
-                style = MaterialTheme.typography.labelSmall,
+                "已启用 $enabledCount 条，已加密 $secretCount 条 · PATH 新增 ${envConfig.extraPaths.size} 项 · 别名 ${envConfig.aliases.size} 个。仅对新启动的 Agent 和终端生效",
+                style = SolTheme.typography.labelSmall,
                 color = G.inkMuted,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -211,7 +210,7 @@ fun EnvironmentHubScreen(
 
         SegmentedPillBar(
             options = listOf(
-                "vars" to "环境变量 (${envConfig.vars.size})",
+                "vars" to "环境变量 · ${envConfig.vars.size}",
                 "shell" to "Shell · Git",
                 "dotenv" to "项目 .env",
             ),
@@ -220,7 +219,11 @@ fun EnvironmentHubScreen(
         )
 
         Box(Modifier.fillMaxWidth().defaultMinSize(minHeight = 280.dp)) {
-            KeepAliveTabHost(activeTab = section, modifier = Modifier.fillMaxWidth()) { activeSection ->
+            KeepAliveTabHost(
+                activeTab = section,
+                tabOrder = listOf("vars", "shell", "dotenv"),
+                modifier = Modifier.fillMaxWidth(),
+            ) { activeSection ->
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                     when (activeSection) {
             "vars" -> {
@@ -234,14 +237,14 @@ fun EnvironmentHubScreen(
                 }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PrimaryPillButton("+ 添加变量", onClick = { presetSeed = null; creatingVar = true }, modifier = Modifier.weight(1f))
+                    PrimaryPillButton("添加变量", icon = GaliaisIcons.Add, onClick = { presetSeed = null; creatingVar = true }, modifier = Modifier.weight(1f))
                     SecondaryPillButton(".env 导入", onClick = { showImportDotEnv = true }, modifier = Modifier.weight(1f))
                     if (envConfig.vars.isNotEmpty()) {
                         CompactActionButton("导出", tonal = true, onClick = {
                             val text = app.envSsh.exportNonSecretDotEnv(scopeFilter.takeUnless { it == "all" })
                             scope.launch {
                                 clipboard.setClipEntry(ClipData.newPlainText("env", text).toClipEntry())
-                                app.conversations.notify("已复制非敏感环境变量（Secret 已脱敏占位）")
+                                app.conversations.notify("已复制环境变量，敏感值已隐藏")
                             }
                         })
                     }
@@ -262,7 +265,7 @@ fun EnvironmentHubScreen(
                     EmptyStateView(
                         icon = GaliaisIcons.Key,
                         title = "此分组暂无环境变量",
-                        description = "可点击上方「+ 添加变量」、导入 .env 或套用预设模板。",
+                        description = "可添加变量、导入 .env 或使用预设。",
                         compact = true,
                     )
                 } else {
@@ -276,8 +279,7 @@ fun EnvironmentHubScreen(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             item.key,
-                                            fontFamily = Mono,
-                                            fontSize = 13.sp,
+                                            style = SolTextRole.CodeBody.style(),
                                             fontWeight = FontWeight.SemiBold,
                                             color = G.ink,
                                             maxLines = 1,
@@ -293,37 +295,36 @@ fun EnvironmentHubScreen(
                                     }
                                     Text(
                                         if (item.secret) {
-                                            if (app.envSsh.hasEnvSecret(item.id)) "••••••••（Android Keystore 加密存储）" else "（未填写 Secret 值）"
-                                        } else item.value.ifBlank { "(空值)" },
-                                        fontFamily = Mono,
-                                        fontSize = 12.sp,
+                                            if (app.envSsh.hasEnvSecret(item.id)) "••••••••" else "未填写密钥"
+                                        } else item.value.ifBlank { "空值" },
+                                        style = SolTextRole.Code.style(),
                                         color = G.inkMuted,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     if (item.note.isNotBlank()) {
-                                        Text(item.note, style = MaterialTheme.typography.bodySmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(item.note, style = SolTheme.typography.bodySmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 GaliaisSwitch(checked = item.enabled, onCheckedChange = { app.envSsh.toggleEnvVar(item.id, it) })
                                 IconButton(onClick = { deletingVar = item }, modifier = Modifier.size(38.dp)) {
-                                    Icon(GaliaisIcons.Trash, contentDescription = "删除变量", tint = G.danger, modifier = Modifier.size(16.dp))
+                                    SolIcon(GaliaisIcons.Trash, contentDescription = "删除变量", tint = G.danger, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
                     }
                 }
 
-                SectionLabel("常用开发预设（点按快速添加）")
+                SectionLabel("常用预设")
                 CrispCard(padding = PaddingValues(12.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         curatedEnvPresets.forEach { preset ->
                             val exists = envConfig.vars.any { it.key == preset.key }
-                            TagPill(
-                                text = if (exists) "✓ ${preset.title}" else "+ ${preset.title} (${preset.key})",
-                                fg = if (exists) G.success else G.ink,
-                                bg = if (exists) G.successTint else G.surfaceSubtle,
-                                border = if (exists) null else G.border,
+                            SolButton(
+                                text = if (exists) preset.title else preset.title + " · " + preset.key,
+                                leadingIcon = if (exists) GaliaisIcons.Check else GaliaisIcons.Add,
+                                variant = SolButtonVariant.Tonal, size = SolSize.Xs,
+                                tone = if (exists) SolTone.Success else SolTone.Neutral,
                                 onClick = {
                                     presetSeed = preset
                                     creatingVar = true
@@ -341,37 +342,37 @@ fun EnvironmentHubScreen(
                         GaliaisTextField(
                             value = extraPathsText,
                             onValueChange = { extraPathsText = it },
-                            label = { Text("前置 PATH 目录（每行一条）") },
+                            label = { Text("前置 PATH 目录，每行一个") },
                             placeholder = { Text("/home/agent/.local/bin\n/home/agent/.cargo/bin") },
                             minLines = 2,
                             maxLines = 5,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = aliasesText,
                             onValueChange = { aliasesText = it },
-                            label = { Text("Shell 别名（每行格式：alias=command）") },
+                            label = { Text("Shell 别名，每行填写 alias=command") },
                             placeholder = { Text("ll=ls -la\ngs=git status -sb") },
                             minLines = 2,
                             maxLines = 6,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = shellSnippet,
                             onValueChange = { shellSnippet = it },
-                            label = { Text("Shell 启动脚本片段（写入 ~/.galiais/env/profile.sh）") },
-                            placeholder = { Text("# 例如：umask 022 或自定义导出逻辑") },
+                            label = { Text("Shell 启动脚本") },
+                            placeholder = { Text("# 如 umask 022 或自定义导出逻辑") },
                             minLines = 3,
                             maxLines = 8,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -383,7 +384,7 @@ fun EnvironmentHubScreen(
                         GaliaisTextField(
                             value = gitName,
                             onValueChange = { gitName = it },
-                            label = { Text("user.name（提交作者名）") },
+                            label = { Text("Git 提交者姓名") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
@@ -392,11 +393,11 @@ fun EnvironmentHubScreen(
                         GaliaisTextField(
                             value = gitEmail,
                             onValueChange = { gitEmail = it.trim() },
-                            label = { Text("user.email（提交邮箱）") },
+                            label = { Text("Git 提交者邮箱") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -408,7 +409,7 @@ fun EnvironmentHubScreen(
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.weight(1f),
                             )
                             GaliaisTextField(
@@ -419,11 +420,11 @@ fun EnvironmentHubScreen(
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.weight(1f),
                             )
                         }
-                        shellError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                        shellError?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             PrimaryPillButton(if (shellSaving) "正在保存" else "保存并同步", enabled = runtime.ready && !shellSaving, onClick = {
                                 shellSaving = true
@@ -475,7 +476,7 @@ fun EnvironmentHubScreen(
                 CrispCard(padding = PaddingValues(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("$selectedDotEnvCwd/.env", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("$selectedDotEnvCwd/.env", style = SolTextRole.Code.style(), color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             TagPill(if (dotEnvExists) "已存在" else "新建", fg = if (dotEnvExists) G.success else G.inkMuted, bg = if (dotEnvExists) G.successTint else G.surfaceSubtle)
                             TagPill("重新读取", fg = G.accent, bg = G.accentContainer,
                                 onClick = if (runtime.ready && !dotEnvLoading && !dotEnvSaving) ({ requestDotEnvRead(selectedDotEnvCwd) }) else null)
@@ -484,7 +485,7 @@ fun EnvironmentHubScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text(
                                     if (runtime.busy) "正在启动本地运行环境，就绪后自动读取 .env…" else "启动本地运行环境后即可直接读写工作区 .env 文件。",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.warning,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -493,18 +494,18 @@ fun EnvironmentHubScreen(
                                 }
                             }
                         } else {
-                            dotEnvError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                            dotEnvError?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
                             GaliaisTextField(
                                 value = dotEnvContent,
                                 onValueChange = { dotEnvContent = it },
                                 enabled = !dotEnvLoading && !dotEnvSaving && dotEnvLoadedCwd == selectedDotEnvCwd,
-                                label = { Text(if (dotEnvLoading) ".env 内容（读取中…）" else ".env 内容") },
+                                label = { Text(if (dotEnvLoading) "正在读取 .env" else ".env 内容") },
                                 placeholder = { Text("API_BASE_URL=https://...\nPORT=3000") },
                                 minLines = 7,
                                 maxLines = 16,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -650,16 +651,16 @@ private fun EnvVarEditorSheet(
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(if (initial == null) "添加环境变量" else "编辑环境变量 · ${initial.key}", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text(if (initial == null) "添加环境变量" else "编辑环境变量 · ${initial.key}", style = SolTheme.typography.titleLarge, color = G.ink)
             GaliaisTextField(
                 value = key,
                 onValueChange = { key = it.trim() },
-                label = { Text("变量名（KEY）") },
+                label = { Text("变量名") },
                 placeholder = { Text("GITHUB_TOKEN") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
             GaliaisTextField(
@@ -667,9 +668,9 @@ private fun EnvVarEditorSheet(
                 onValueChange = { value = it },
                 label = {
                     Text(
-                        if (secret && initial != null && app.envSsh.hasEnvSecret(initial.id)) "新 Secret 值（留空保持原加密值）"
-                        else if (secret) "Secret 值（Keystore 加密存储）"
-                        else "变量值（VALUE）",
+                        if (secret && initial != null && app.envSsh.hasEnvSecret(initial.id)) "新密钥，留空不变"
+                        else if (secret) "密钥值"
+                        else "变量值",
                     )
                 },
                 visualTransformation = if (secret) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
@@ -677,12 +678,12 @@ private fun EnvVarEditorSheet(
                 maxLines = 4,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
             CrispCard(padding = PaddingValues(0.dp)) {
                 SettingsToggleRow(
-                    title = "加密敏感值（Secret）",
+                    title = "加密存储",
                     subtitle = "本机加密存储，不以明文导出",
                     checked = secret,
                     onCheckedChange = { secret = it },
@@ -698,7 +699,7 @@ private fun EnvVarEditorSheet(
                     )
                 }
             }
-            Text("生效范围", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("生效范围", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SelectableChip("全局生效", selected = scopeTag == "global", onClick = { scopeTag = "global" })
                 projectPaths.forEach { p ->
@@ -709,13 +710,13 @@ private fun EnvVarEditorSheet(
             GaliaisTextField(
                 value = note,
                 onValueChange = { note = it },
-                label = { Text("备注（可选）") },
+                label = { Text("备注") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
             )
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 SecondaryPillButton("取消", onClick = onDismiss)
                 Spacer(Modifier.size(8.dp))
@@ -780,7 +781,7 @@ private fun DotEnvImportDialog(
                     maxLines = 10,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 CrispCard(padding = PaddingValues(0.dp)) {
@@ -791,7 +792,7 @@ private fun DotEnvImportDialog(
                         onCheckedChange = { autoSecret = it },
                     )
                 }
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = {
@@ -846,7 +847,7 @@ private fun RuntimeEnvSnapshotSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("当前生效运行时环境（已自动脱敏）", style = MaterialTheme.typography.titleMedium, color = G.ink)
+            Text("当前运行环境 · 已脱敏", style = SolTheme.typography.titleMedium, color = G.ink)
             if (projectPaths.size > 1) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     projectPaths.forEach { p ->
@@ -856,11 +857,11 @@ private fun RuntimeEnvSnapshotSheet(
             }
             SearchBar(value = query, onValueChange = { query = it }, placeholder = "搜索变量名或值…")
             HeaderProgressSlot(loading)
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             if (loading) {
-                Text("正在读取生效环境变量…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("正在读取生效环境变量…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             } else if (filtered.isEmpty()) {
-                Text("没有匹配的变量。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("没有匹配的变量。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -873,10 +874,10 @@ private fun RuntimeEnvSnapshotSheet(
                         CrispCard(padding = PaddingValues(horizontal = 11.dp, vertical = 8.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(item.key, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                                    Text(item.key, style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                                     if (item.masked) TagPill("已脱敏", fg = G.warning, bg = G.warningTint)
                                 }
-                                Text(item.value, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                                Text(item.value, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

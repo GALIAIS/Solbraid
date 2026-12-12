@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.BorderStroke
@@ -22,11 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +37,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.BackgroundTaskEntry
 import com.galiais.agent.engine.ContextGridCell
@@ -79,7 +74,7 @@ private fun GaliaisTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
-        placeholder = { Text(placeholder, color = G.inkSubtle, style = MaterialTheme.typography.bodySmall) },
+        placeholder = { Text(placeholder, color = G.inkSubtle, style = SolTheme.typography.bodySmall) },
         singleLine = true,
         shape = D.shape(10.dp),
         colors = galiaisTextFieldColors(),
@@ -130,10 +125,10 @@ fun EngineUsageSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("${key.engine.label} · 用量与配额", style = MaterialTheme.typography.titleLarge, color = G.ink)
+                    Text("${key.engine.label} · 用量与配额", style = SolTheme.typography.titleLarge, color = G.ink)
                     report?.let { r ->
                         val meta = listOfNotNull(r.planLabel?.uppercase(), r.accountLabel).joinToString(" · ")
-                        if (meta.isNotBlank()) Text(meta, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        if (meta.isNotBlank()) Text(meta, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 }
                 SecondaryPillButton("刷新", enabled = !loading, onClick = { reload() })
@@ -141,10 +136,10 @@ fun EngineUsageSheet(
 
             if (loading) {
                 GaliaisProgressBar(progress = null)
-                Text("正在查询官方实时配额与会话用量…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("正在查询官方实时配额与会话用量…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             } else if (error != null) {
                 CrispCard {
-                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                    Text(error!!, style = SolTheme.typography.bodySmall, color = G.danger)
                 }
             } else {
                 val r = report
@@ -152,42 +147,41 @@ fun EngineUsageSheet(
                     if (r.windows.isNotEmpty()) {
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text("官方订阅限额窗口", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("官方订阅限额窗口", style = SolTheme.typography.titleSmall, color = G.ink)
                                 r.windows.forEach { w ->
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(w.label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                                            Text(w.label, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
                                             Text(
                                                 w.formattedPercent(),
-                                                fontFamily = Mono,
-                                                fontSize = 12.sp,
+                                                style = SolTextRole.Code.style(),
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = if (w.usedPercent >= 85) G.danger else G.accent,
                                             )
                                         }
                                         GaliaisProgressBar(progress = w.progressFraction())
                                         w.resetsAt?.let { rst ->
-                                            Text("重置时间：$rst", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                                            Text("重置时间：$rst", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                                         }
                                     }
                                 }
                                 r.ordinaryUsageAllowed?.let { allowed ->
                                     Text(
                                         if (allowed) "常规额度状态：可用" else "常规额度状态：已触顶或受限",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                         color = if (allowed) G.success else G.danger,
                                     )
                                 }
                                 if (r.spendControlReached) {
-                                    Text("已触达组织消费上限，请联系管理员或切换账号", style = MaterialTheme.typography.labelSmall, color = G.danger)
+                                    Text("已触达组织消费上限，请联系管理员或切换账号", style = SolTheme.typography.labelSmall, color = G.danger)
                                 }
                                 r.creditsSummary?.takeIf { it.isNotBlank() }?.let { summary ->
-                                    Text("积分余额：$summary", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("积分余额：$summary", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                                 if (key.engine.isCodexFamily && r.rateLimitResetCreditCount > 0) {
                                     var consumingCredit by remember { mutableStateOf(false) }
                                     SecondaryPillButton(
-                                        text = if (consumingCredit) "重置中…" else "使用配额重置积分（余 ${r.rateLimitResetCreditCount}）",
+                                        text = if (consumingCredit) "重置中…" else "使用配额重置积分 · 剩余 ${r.rateLimitResetCreditCount}",
                                         enabled = !consumingCredit,
                                         onClick = {
                                             scope.launch {
@@ -210,18 +204,18 @@ fun EngineUsageSheet(
                     if (r.g1PromptCredits != null || r.g1FlowCredits != null || r.g1FlexCredits != null) {
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Google One AI 积分", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("Google One AI 积分", style = SolTheme.typography.titleSmall, color = G.ink)
                                 r.g1PromptCredits?.let { v ->
-                                    Text("Prompt 积分：${String.format(Locale.ROOT, "%.0f", v)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                    Text("Prompt 积分：${String.format(Locale.ROOT, "%.0f", v)}", style = SolTextRole.Code.style(), color = G.ink)
                                 }
                                 r.g1FlowCredits?.let { v ->
-                                    Text("Flow 积分：${String.format(Locale.ROOT, "%.0f", v)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                    Text("Flow 积分：${String.format(Locale.ROOT, "%.0f", v)}", style = SolTextRole.Code.style(), color = G.ink)
                                 }
                                 r.g1FlexCredits?.let { v ->
-                                    Text("Flex 积分：${String.format(Locale.ROOT, "%.0f", v)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                    Text("Flex 积分：${String.format(Locale.ROOT, "%.0f", v)}", style = SolTextRole.Code.style(), color = G.ink)
                                 }
                                 r.g1TopUpStatus?.takeIf { it.isNotBlank() }?.let { st ->
-                                    Text("充值状态：$st", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("充值状态：$st", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                             }
                         }
@@ -229,32 +223,31 @@ fun EngineUsageSheet(
 
                     CrispCard {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("当前会话统计", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                            Text("当前会话统计", style = SolTheme.typography.titleSmall, color = G.ink)
                             r.sessionCostUsd?.let { cost ->
-                                Text("估算会话费用：$${String.format(Locale.ROOT, "%.4f", cost)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                Text("估算会话费用：$${String.format(Locale.ROOT, "%.4f", cost)}", style = SolTextRole.Code.style(), color = G.ink)
                             }
                             r.sessionTokens?.let { tok ->
-                                Text("当前/累计 Token：${formatTokenCount(tok)}", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                Text("当前/累计 Token：${formatTokenCount(tok)}", style = SolTextRole.Code.style(), color = G.ink)
                             }
                             if (r.linesAdded > 0 || r.linesRemoved > 0) {
-                                Text("代码变更行数：+${r.linesAdded} / -${r.linesRemoved}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                                Text("代码变更行数：+${r.linesAdded} / -${r.linesRemoved}", style = SolTextRole.Code.style(), color = G.inkMuted)
                             }
                             if (r.apiDurationMs > 0 || r.totalDurationMs > 0) {
                                 Text(
                                     "耗时：API ${r.apiDurationMs / 1000}s / 总计 ${r.totalDurationMs / 1000}s",
-                                    fontFamily = Mono,
-                                    fontSize = 12.sp,
+                                    style = SolTextRole.Code.style(),
                                     color = G.inkMuted,
                                 )
                             }
                             if (r.modelBreakdown.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
-                                Text("分模型明细", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                                Text("分模型明细", style = SolTheme.typography.labelMedium, color = G.inkMuted)
                                 r.modelBreakdown.forEach { (m, detail) ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(m, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text(m, style = SolTextRole.Code.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(detail, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                                        Text(detail, style = SolTextRole.Code.style(), color = G.inkMuted)
                                     }
                                 }
                             }
@@ -262,12 +255,12 @@ fun EngineUsageSheet(
                     }
 
                     r.note?.let { n ->
-                        Text(n, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(n, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     r.tuiHint?.let { hint ->
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(hint, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text(hint, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 PrimaryPillButton("打开原生 TUI 查看实时配额", onClick = {
                                     onDismiss()
                                     onOpenNativeTui()
@@ -364,17 +357,17 @@ fun ContextBreakdownSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("上下文窗口拆解 (/context)", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                    data?.model?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
+                    Text("上下文用量", style = SolTheme.typography.titleLarge, color = G.ink)
+                    data?.model?.let { Text(it, style = SolTextRole.Code.style(), color = G.inkMuted) }
                 }
                 SecondaryPillButton("压缩上下文", onClick = { onDismiss(); onCompact() })
             }
 
             if (loading) {
                 GaliaisProgressBar(progress = null)
-                Text("正在统计系统提示、工具定义、记忆文件与历史消息占比…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("正在统计系统提示、工具定义、记忆文件与历史消息占比…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             } else if (error != null) {
-                CrispCard { Text(error!!, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                CrispCard { Text(error!!, style = SolTheme.typography.bodySmall, color = G.danger) }
             } else {
                 val d = data
                 if (d != null) {
@@ -383,15 +376,13 @@ fun ContextBreakdownSheet(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(
                                     "${formatTokenCount(d.totalTokens)} / ${formatTokenCount(d.maxTokens)}",
-                                    fontFamily = Mono,
-                                    fontSize = 14.sp,
+                                    style = SolTextRole.CodeBody.style(),
                                     fontWeight = FontWeight.SemiBold,
                                     color = G.ink,
                                 )
                                 Text(
                                     String.format(Locale.ROOT, "%.1f%%", d.percentage),
-                                    fontFamily = Mono,
-                                    fontSize = 13.sp,
+                                    style = SolTextRole.CodeBody.style(),
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (d.percentage >= 80.0) G.danger else G.accent,
                                 )
@@ -425,7 +416,7 @@ fun ContextBreakdownSheet(
                     if (d.categories.isNotEmpty()) {
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("分类占用分布", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("分类占用分布", style = SolTheme.typography.titleSmall, color = G.ink)
                                 val slices = d.categories.filter { it.tokens > 0 }.map { row ->
                                     NativePieSlice(
                                         id = row.id,
@@ -443,11 +434,10 @@ fun ContextBreakdownSheet(
                                     val dotColor = resolveCategoryColor(row.id, row.kind, row.colorHex)
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         ColorSwatchPill(dotColor)
-                                        Text(row.name, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                                        Text(row.name, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
                                         Text(
-                                            "${formatTokenCount(row.tokens)} (${String.format(Locale.ROOT, "%.1f%%", frac)})",
-                                            fontFamily = Mono,
-                                            fontSize = 12.sp,
+                                            "${formatTokenCount(row.tokens)} · ${String.format(Locale.ROOT, "%.1f%%", frac)}",
+                                            style = SolTextRole.Code.style(),
                                             color = G.inkMuted,
                                         )
                                     }
@@ -459,12 +449,12 @@ fun ContextBreakdownSheet(
                     if (d.memoryFiles.isNotEmpty()) {
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("已加载记忆文件 (${d.memoryFiles.size})", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("已加载记忆文件 · ${d.memoryFiles.size}", style = SolTheme.typography.titleSmall, color = G.ink)
                                 d.memoryFiles.forEach { (p, type, tok) ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("$p ($type)", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text("$p · $type", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(formatTokenCount(tok), fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                                        Text(formatTokenCount(tok), style = SolTextRole.CodeCaption.style(), color = G.ink)
                                     }
                                 }
                             }
@@ -474,12 +464,12 @@ fun ContextBreakdownSheet(
                     if (d.mcpTools.isNotEmpty()) {
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("MCP 工具占用 (Top ${minOf(d.mcpTools.size, 12)})", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("MCP 工具占用 · 前 ${minOf(d.mcpTools.size, 12)} 项", style = SolTheme.typography.titleSmall, color = G.ink)
                                 d.mcpTools.sortedByDescending { it.third }.take(12).forEach { (srv, tool, tok) ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("$srv:$tool", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text("$srv:$tool", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                         Spacer(Modifier.width(8.dp))
-                                        Text(formatTokenCount(tok), fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                                        Text(formatTokenCount(tok), style = SolTextRole.CodeCaption.style(), color = G.ink)
                                     }
                                 }
                             }
@@ -489,7 +479,7 @@ fun ContextBreakdownSheet(
                     d.note?.let { n ->
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(n, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text(n, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 SecondaryPillButton("切入原生 TUI 查看 /context", onClick = { onDismiss(); onOpenNativeTui() })
                             }
                         }
@@ -515,7 +505,7 @@ fun DiagnosticsSheet(
         scope.launch {
             loading = true
             report = runCatching { app.conversations.diagnosticsReport(key) }
-                .getOrElse { EngineDiagnosticsReport(key.engine, false, summary = "体检异常：${it.message}") }
+                .getOrElse { EngineDiagnosticsReport(key.engine, false, summary = "检查异常 · ${it.message}") }
             loading = false
         }
     }
@@ -531,10 +521,10 @@ fun DiagnosticsSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("${key.engine.label} · 健康诊断 (/doctor)", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text("${key.engine.label} · 运行诊断", style = SolTheme.typography.titleLarge, color = G.ink)
             if (loading) {
                 GaliaisProgressBar(progress = null)
-                Text("正在执行官方诊断检查…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("正在执行官方诊断检查…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             } else {
                 val r = report
                 if (r != null) {
@@ -542,20 +532,20 @@ fun DiagnosticsSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TagPill(if (r.ok) "正常" else "需关注", fg = if (r.ok) G.success else G.danger, bg = if (r.ok) G.successTint else G.dangerTint)
-                                Text(r.summary, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text(r.summary, style = SolTheme.typography.titleSmall, color = G.ink)
                             }
-                            r.version?.let { Text("版本：$it", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
+                            r.version?.let { Text("版本：$it", style = SolTextRole.Code.style(), color = G.inkMuted) }
                             r.metrics.forEach { (k, v) ->
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(k, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                                    Text(v, fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                    Text(k, style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                                    Text(v, style = SolTextRole.Code.style(), color = G.ink)
                                 }
                             }
                         }
                     }
                     if (r.rawOutput.isNotBlank()) {
                         CrispCard {
-                            Text(r.rawOutput.take(6000), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                            Text(r.rawOutput.take(6000), style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                         }
                     }
                 }
@@ -583,13 +573,13 @@ fun AddDirectoryDialog(
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("附加工作区目录 (/add-dir)", style = MaterialTheme.typography.titleLarge, color = G.ink)
-            Text("添加后 Agent 可在当前会话中同时读写该目录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text("添加工作区目录", style = SolTheme.typography.titleLarge, color = G.ink)
+            Text("添加后 Agent 可在当前会话中同时读写该目录。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             if (currentDirs.isNotEmpty()) {
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("已附加目录 (${currentDirs.size})", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
-                        currentDirs.forEach { d -> Text(d, fontFamily = Mono, fontSize = 12.sp, color = G.ink) }
+                        Text("已附加目录 · ${currentDirs.size}", style = SolTheme.typography.labelMedium, color = G.inkMuted)
+                        currentDirs.forEach { d -> Text(d, style = SolTextRole.Code.style(), color = G.ink) }
                     }
                 }
             }
@@ -673,7 +663,7 @@ fun QueueAndTasksSheet(
                         key.engine.isClaudeFamily -> "消息队列与后台任务"
                         else -> "消息队列"
                     },
-                    style = MaterialTheme.typography.titleLarge,
+                    style = SolTheme.typography.titleLarge,
                     color = G.ink,
                     modifier = Modifier.weight(1f),
                 )
@@ -685,8 +675,8 @@ fun QueueAndTasksSheet(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "${if (key.engine.isCodexFamily) "原生消息队列" else "消息队列"} (${queued.size})",
-                            style = MaterialTheme.typography.titleSmall,
+                            "${if (key.engine.isCodexFamily) "原生消息队列" else "消息队列"} · ${queued.size}",
+                            style = SolTheme.typography.titleSmall,
                             color = G.ink,
                             modifier = Modifier.weight(1f),
                         )
@@ -703,19 +693,19 @@ fun QueueAndTasksSheet(
                     if (!key.engine.isCodexFamily) {
                         Text(
                             "本轮任务正常结束后会自动按顺序发送下一条；运行中也可以直接点「立即引导」实时插入。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
-                    queueError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                    queueError?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
                     if (queued.isEmpty()) {
-                        if (!loadingTasks && queueError == null) Text("队列为空", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        if (!loadingTasks && queueError == null) Text("队列为空", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     } else {
                         queued.forEachIndexed { idx, item ->
                             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     TagPill("#${idx + 1}", fg = G.accent, bg = G.accentContainer)
-                                    Text(item.text, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(item.text, style = SolTheme.typography.bodySmall, color = G.ink, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     if (running) {
@@ -765,7 +755,7 @@ fun QueueAndTasksSheet(
                                 Modifier.fillMaxWidth().clip(D.shape(10.dp)).background(G.surfaceSubtle).padding(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("编辑队列指令", style = MaterialTheme.typography.labelMedium, color = G.accent)
+                                Text("编辑队列指令", style = SolTheme.typography.labelMedium, color = G.accent)
                                 GaliaisTextField(value = editingQueuedText, onValueChange = { editingQueuedText = it }, placeholder = "修改队列指令内容…")
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SecondaryPillButton("取消", onClick = { editingQueued = null })
@@ -806,7 +796,7 @@ fun QueueAndTasksSheet(
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("后台终端进程 (${bgTasks.size})", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
+                            Text("后台终端进程 · ${bgTasks.size}", style = SolTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
                             if (bgTasks.isNotEmpty()) {
                                 CompactActionButton(text = "清理已退出", onClick = {
                                     scope.launch {
@@ -817,13 +807,13 @@ fun QueueAndTasksSheet(
                             }
                         }
                         if (bgTasks.isEmpty()) {
-                            Text("当前会话没有托管中的后台终端进程。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("当前会话没有托管中的后台终端进程。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
                             ScrollableItems(bgTasks) { task ->
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(task.label, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${task.status} · ${task.cwd ?: ""}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(task.label, style = SolTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text("${task.status} · ${task.cwd ?: ""}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     CompactActionButton(text = "终止", danger = true, onClick = {
                                         scope.launch {
@@ -840,8 +830,8 @@ fun QueueAndTasksSheet(
                 val claude = app.conversations.claudeFor(key.engine)
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("前景任务转后台", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("耗时较长的命令或子代理可转入后台运行，完成后自动回报。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("前景任务转后台", style = SolTheme.typography.titleSmall, color = G.ink)
+                        Text("耗时较长的命令或子代理可转入后台运行，完成后自动回报。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         PrimaryPillButton(
                             "转入后台运行",
                             enabled = running,
@@ -859,19 +849,18 @@ fun QueueAndTasksSheet(
                 }
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("活跃后台任务 (${claudeTasks.size})", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("活跃后台任务 · ${claudeTasks.size}", style = SolTheme.typography.titleSmall, color = G.ink)
                         if (claudeTasks.isEmpty()) {
-                            Text("暂无后台任务。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("暂无后台任务。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
                             ScrollableItems(claudeTasks) { task ->
                                 val active = task.status == "running" || task.status == "in_progress"
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(task.label, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(task.label, style = SolTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             "${task.status} · ${task.id.take(18)}" + (task.command.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-                                            fontFamily = Mono,
-                                            fontSize = 11.sp,
+                                            style = SolTextRole.CodeCaption.style(),
                                             color = G.inkMuted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -895,7 +884,7 @@ fun QueueAndTasksSheet(
                 }
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("按 Task ID 停止", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("按 Task ID 停止", style = SolTheme.typography.titleSmall, color = G.ink)
                         GaliaisTextField(value = stopTaskIdInput, onValueChange = { stopTaskIdInput = it }, placeholder = "输入 taskId")
                         SecondaryPillButton(
                             "停止任务",
@@ -954,12 +943,12 @@ fun MemoryAndGoalSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("长期记忆与目标锚点", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text("长期记忆与目标锚点", style = SolTheme.typography.titleLarge, color = G.ink)
             if (key.engine.isCodexFamily) {
                 val codex = app.conversations.codexFor(key.engine)
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("会话目标锚点", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("会话目标锚点", style = SolTheme.typography.titleSmall, color = G.ink)
                         GaliaisTextField(value = goalInput, onValueChange = { goalInput = it }, placeholder = "为当前长任务设定明确目标…")
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryPillButton("保存目标", enabled = goalInput.isNotBlank(), onClick = {
@@ -984,7 +973,7 @@ fun MemoryAndGoalSheet(
 
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Codex 长期记忆状态", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("Codex 长期记忆状态", style = SolTheme.typography.titleSmall, color = G.ink)
                         if (loading) {
                             GaliaisProgressBar(progress = null)
                         } else {
@@ -992,12 +981,12 @@ fun MemoryAndGoalSheet(
                             if (m != null) {
                                 Text(
                                     "状态：${if (m.ready) "已就绪" else "未就绪"} · 已整合线程：${m.consolidatedThreads}",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )
-                                m.mode?.let { Text("当前线程记忆模式：$it", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
+                                m.mode?.let { Text("当前线程记忆模式：$it", style = SolTextRole.Code.style(), color = G.inkMuted) }
                                 if (m.content.isNotBlank()) {
-                                    Text(m.content.take(2500), fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                                    Text(m.content.take(2500), style = SolTextRole.Code.style(), color = G.ink)
                                 }
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     SecondaryPillButton("启用记忆", onClick = {
@@ -1017,7 +1006,7 @@ fun MemoryAndGoalSheet(
                                     SecondaryPillButton("重置全部记忆", onClick = { confirmReset = true })
                                 }
                             } else {
-                                Text("暂无法读取记忆状态（请确认 Codex 实验性功能 memories 已开启）。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text("无法读取记忆状态，请检查 Codex 的 memories 功能是否开启。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                             }
                         }
                     }
@@ -1280,12 +1269,12 @@ fun SubagentsInspectorSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (selectedAgent != null) {
                     IconButton(onClick = { selectedAgent = null; transcript = emptyList() }) {
-                        Icon(GaliaisIcons.ArrowBack, contentDescription = "返回列表", tint = G.ink, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.ArrowBack, contentDescription = "返回列表", tint = G.ink, modifier = Modifier.size(18.dp))
                     }
                 }
                 Text(
                     selectedAgent?.let { "子代理 · ${it.title}" } ?: "子代理执行记录",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = SolTheme.typography.titleLarge,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1306,7 +1295,7 @@ fun SubagentsInspectorSheet(
                 GaliaisProgressBar(progress = null)
             } else if (selectedAgent == null) {
                 if (subagentEntries.isEmpty()) {
-                    CrispCard { Text("当前会话暂无子代理执行记录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                    CrispCard { Text("当前会话暂无子代理执行记录。", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
                 } else {
                     ScrollableItems(subagentEntries) { entry ->
                         Surface(
@@ -1324,17 +1313,17 @@ fun SubagentsInspectorSheet(
                         ) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text(entry.title, style = MaterialTheme.typography.bodyMedium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.title, style = SolTheme.typography.bodyMedium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val subMeta = listOfNotNull(
                                         entry.role?.takeIf { it != entry.title },
                                         entry.agentType?.takeIf { it != entry.title && it != entry.role },
                                         entry.remoteId?.take(12),
                                     ).joinToString(" · ")
                                     if (subMeta.isNotBlank()) {
-                                        Text(subMeta, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(subMeta, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     entry.preview?.takeIf(String::isNotBlank)?.let { prev ->
-                                        Text(prev, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(prev, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 TagPill("查看详情", fg = G.accent, bg = G.accentContainer)
@@ -1345,7 +1334,7 @@ fun SubagentsInspectorSheet(
             } else if (loadingTranscript) {
                 GaliaisProgressBar(progress = null)
             } else if (transcript.isEmpty()) {
-                CrispCard { Text("未读取到该子代理的详细记录，可点击右上角「刷新」重试。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                CrispCard { Text("未读取到该子代理的详细记录，可点击右上角「刷新」重试。", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
             } else {
                 ScrollableItems(transcript, maxHeight = 440.dp) { entry ->
                     val roleColor = when (entry.role.lowercase()) {
@@ -1357,7 +1346,7 @@ fun SubagentsInspectorSheet(
                     }
                     CrispCard {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(entry.title, style = MaterialTheme.typography.labelMedium, color = roleColor)
+                            Text(entry.title, style = SolTheme.typography.labelMedium, color = roleColor)
                             CodeContent(AnnotatedString(entry.body, SpanStyle(color = G.ink)), baseSize = 11.5f, softWrap = true)
                         }
                     }
@@ -1393,11 +1382,11 @@ fun ClaudeSessionControlSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("热重载与输出风格", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text("热重载与输出风格", style = SolTheme.typography.titleLarge, color = G.ink)
 
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("会话内热重载", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("会话内热重载", style = SolTheme.typography.titleSmall, color = G.ink)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         PrimaryPillButton("重新加载插件", enabled = !busy, onClick = {
                             scope.launch {
@@ -1405,7 +1394,7 @@ fun ClaudeSessionControlSheet(
                                 try {
                                     val res = claude.reloadPlugins(key, holdOnCacheImpact = true)
                                     if (res.held) heldResult = res
-                                    else app.conversations.notify("已重新加载插件（${res.pluginCount} 插件 · ${res.commandCount} 命令）")
+                                    else app.conversations.notify("已重载 ${res.pluginCount} 个插件和 ${res.commandCount} 条命令")
                                 } catch (e: Exception) {
                                     app.conversations.notify("重新加载插件失败：${e.message}")
                                 } finally { busy = false }
@@ -1424,7 +1413,7 @@ fun ClaudeSessionControlSheet(
                             scope.launch {
                                 busy = true
                                 runCatching { claude.reloadOutputStyles(key) }
-                                    .onSuccess { app.conversations.notify("已刷新输出风格（${it.size} 项）") }
+                                    .onSuccess { app.conversations.notify("已刷新 ${it.size} 种输出风格") }
                                     .onFailure { app.conversations.notify("刷新失败：${it.message}") }
                                 busy = false
                             }
@@ -1439,16 +1428,16 @@ fun ClaudeSessionControlSheet(
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text("检测到工具列表变更将导致当前会话 Prompt Cache 失效", style = MaterialTheme.typography.labelMedium, color = G.warning)
-                            if (h.addedMcps.isNotEmpty()) Text("新增 MCP：${h.addedMcps.joinToString()}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
-                            if (h.removedMcps.isNotEmpty()) Text("移除 MCP：${h.removedMcps.joinToString()}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
-                            h.lspChange?.let { Text("LSP 工具变更：$it", fontFamily = Mono, fontSize = 11.sp, color = G.ink) }
+                            Text("检测到工具列表变更将导致当前会话 Prompt Cache 失效", style = SolTheme.typography.labelMedium, color = G.warning)
+                            if (h.addedMcps.isNotEmpty()) Text("新增 MCP：${h.addedMcps.joinToString()}", style = SolTextRole.CodeCaption.style(), color = G.ink)
+                            if (h.removedMcps.isNotEmpty()) Text("移除 MCP：${h.removedMcps.joinToString()}", style = SolTextRole.CodeCaption.style(), color = G.ink)
+                            h.lspChange?.let { Text("LSP 工具变更：$it", style = SolTextRole.CodeCaption.style(), color = G.ink) }
                             PrimaryPillButton("确认仍要应用热重载", onClick = {
                                 scope.launch {
                                     busy = true
                                     heldResult = null
                                     runCatching { claude.reloadPlugins(key, holdOnCacheImpact = false) }
-                                        .onSuccess { app.conversations.notify("已强制应用插件热重载（${it.pluginCount} 插件）") }
+                                        .onSuccess { app.conversations.notify("已重新加载 ${it.pluginCount} 个插件") }
                                         .onFailure { app.conversations.notify("应用失败：${it.message}") }
                                     busy = false
                                 }
@@ -1461,7 +1450,7 @@ fun ClaudeSessionControlSheet(
             if (availableStyles.isNotEmpty()) {
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("输出风格", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("输出风格", style = SolTheme.typography.titleSmall, color = G.ink)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             availableStyles.forEach { st ->
                                 val selected = st == currentStyle
@@ -1489,8 +1478,8 @@ fun ClaudeSessionControlSheet(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Ultracode 模式", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("在本会话中启用 Ultracode 深度编码模式", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("Ultracode 模式", style = SolTheme.typography.titleSmall, color = G.ink)
+                        Text("在本会话中启用 Ultracode 深度编码模式", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     GaliaisSwitch(checked = ultracode, onCheckedChange = { enabled ->
                         scope.launch {

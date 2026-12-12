@@ -353,13 +353,18 @@ internal class ConversationSnapshotCache(
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("id").takeIf { it.isNotBlank() } ?: continue
             val item: TimelineItem = when (o.optString("t")) {
-                "user" -> TimelineItem.UserMessage(
-                    id = id,
-                    text = o.optString("text"),
-                    imageCount = o.optInt("imgCount", 0),
-                    turnId = optStr(o, "turnId"),
-                    durationMs = optLong(o, "dur"),
-                )
+                "user" -> {
+                    val userText = o.optString("text")
+                    val imgCount = o.optInt("imgCount", 0)
+                    if (imgCount == 0 && isSyntheticNonUserTimelineMessage(userText)) continue
+                    TimelineItem.UserMessage(
+                        id = id,
+                        text = userText,
+                        imageCount = imgCount,
+                        turnId = optStr(o, "turnId"),
+                        durationMs = optLong(o, "dur"),
+                    )
+                }
                 "agent" -> {
                     out.addAll(
                         normalizeSoftErrorAgentMessage(
@@ -455,7 +460,7 @@ internal class ConversationSnapshotCache(
             }
             out += item
         }
-        return out
+        return normalizeSoftErrorTimelineItems(out, allTurns = true)
     }
 
     companion object {

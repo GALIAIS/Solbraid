@@ -1,6 +1,8 @@
 package com.galiais.agent
 
 import com.galiais.agent.engine.RateLimitSummary
+import com.galiais.agent.engine.mergeCodexSearchMetadata
+import com.galiais.agent.engine.claudeToolResultText
 import com.galiais.agent.engine.buildCodexGuardianAssessmentEvent
 import com.galiais.agent.engine.extractClaudeCacheWrite1h
 import com.galiais.agent.engine.formatClaudeStartupFailure
@@ -32,11 +34,34 @@ import org.junit.Test
 
 class AgentProtocolAdaptationTest {
 
+    @Test fun monitorLifetimeIsDisplayedOnlyForAnExplicitSdkFlag() {
+        val meta = JSONObject().put("tool_use_result", JSONObject().put("endsWithFinalResponse", true))
+        assertEquals("监控将在调用方发出最终回复时结束\nstarted", claudeToolResultText("Monitor", "started", meta, JSONObject()))
+        assertEquals("started", claudeToolResultText("Monitor", "started", JSONObject(), JSONObject()))
+        assertEquals("started", claudeToolResultText("Read", "started", meta, JSONObject()))
+    }
+
+    @Test fun savedSearchSourcesStayWithTheirOriginalTurnAndItem() {
+        val raw = JSONObject().put("id", "w1").put("type", "webSearch")
+        val turn = JSONObject().put("id", "t1").put("items", JSONArray().put(raw))
+        fun page(turnId: String, source: String, url: String) = JSONObject().put("data", JSONArray().put(JSONObject()
+            .put("turnId", turnId).put("sourceItemId", source).put("record", JSONObject()
+                .put("type", "webSearch").put("query", "docs")
+                .put("links", JSONArray().put(JSONObject().put("url", url).put("title", "Docs"))))))
+        mergeCodexSearchMetadata(turn, page("old", "w1", "https://old.invalid"))
+        mergeCodexSearchMetadata(turn, page("t1", "w2", "https://other.invalid"))
+        assertTrue(raw.isNull("results"))
+        mergeCodexSearchMetadata(turn, page("t1", "w1", "https://docs.example"))
+        mergeCodexSearchMetadata(turn, page("t1", "w1", "https://late.invalid"))
+        assertEquals("docs", raw.getString("query"))
+        assertEquals("Docs · https://docs.example", raw.getString("results"))
+    }
+
     @Test
     fun bundledVersionsReflectLatestSyncedManifest() {
-        assertEquals("0.174.0", BuildConfig.BUNDLED_CODEX_VERSION)
-        assertEquals("2.1.336", BuildConfig.BUNDLED_CLAUDE_VERSION)
-        assertEquals("1.5.24", BuildConfig.BUNDLED_ANTIGRAVITY_VERSION)
+        assertEquals("0.177.3", BuildConfig.BUNDLED_CODEX_VERSION)
+        assertEquals("2.1.346", BuildConfig.BUNDLED_CLAUDE_VERSION)
+        assertEquals("1.5.29", BuildConfig.BUNDLED_ANTIGRAVITY_VERSION)
     }
 
     @Test
@@ -52,7 +77,7 @@ class AgentProtocolAdaptationTest {
         val parsed = parseCodexExperimentalFeatures(data)
         val names = parsed.map { it.name }
         assertEquals(listOf("memories", "multi_agent_v2", "new_beta_flag"), names)
-        assertEquals("长期记忆（Memories）", parsed[0].displayName)
+        assertEquals("长期记忆", parsed[0].displayName)
         assertTrue(parsed[0].enabled)
         assertFalse(isToggleableCodexFeatureName("js_repl"))
         assertFalse(isToggleableCodexFeatureName("undo"))
@@ -95,7 +120,7 @@ class AgentProtocolAdaptationTest {
         assertEquals(18_500L, parsed.threadTotalTokens)
         assertTrue(parsed.breakdown.any { it.first == "可用配额重置积分" && it.second == "2 次" })
         assertTrue(parsed.breakdown.any { it.first == "账号累计 Token" && it.second == "2.50M" })
-        assertTrue(parsed.breakdown.any { it.first == "gpt-5.4 (high)" })
+        assertTrue(parsed.breakdown.any { it.first == "gpt-5.4 · high" })
     }
 
     @Test
@@ -218,7 +243,8 @@ class AgentProtocolAdaptationTest {
         assertEquals(12_345L, extractClaudeCacheWrite1h(usage))
 
         val orgEnded = formatClaudeStartupFailure("org_signin_ended", "session expired")
-        assertTrue(orgEnded.contains("切勿先执行退出登录"))
+        assertTrue(orgEnded.contains("请勿先退出登录"))
+        assertTrue(orgEnded.contains("本地凭据和 MCP 授权"))
         val terms = formatClaudeStartupFailure("consumer_terms_review_in_terminal", "")
         assertTrue(terms.contains("claude"))
         val badCfg = formatClaudeStartupFailure(

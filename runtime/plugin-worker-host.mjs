@@ -445,7 +445,7 @@ export function spawnIsolatedPluginWorker({pluginId, entryUrl, hostInfo, granted
     }
   });
   worker.on("error", err => failAll(`插件隔离线程异常：${err?.message || err}`));
-  worker.on("exit", code => { if (!dead) failAll(`插件隔离线程意外退出（code=${code}）`); });
+  worker.on("exit", code => { if (!dead) failAll(`插件隔离线程意外退出 · 退出码 ${code}`); });
 
   function invoke(op, payload = {}, timeoutMs = DEFAULT_CALL_TIMEOUT_MS, onEvent = null, signal = null) {
     if (dead) return Promise.reject(new Error("插件隔离工作线程已终止"));
@@ -460,7 +460,7 @@ export function spawnIsolatedPluginWorker({pluginId, entryUrl, hostInfo, granted
       const timer = setTimeout(() => {
         pending.delete(id);
         cleanup();
-        const msg = `插件 ${pluginId} 执行 ${op} 超时（>${timeoutMs}ms），已强制终止隔离线程`;
+        const msg = `插件 ${pluginId} 执行 ${op} 超过 ${timeoutMs} 毫秒，已强制终止隔离线程`;
         void worker.terminate().catch(() => {});
         failAll(msg);
         reject(new Error(msg));

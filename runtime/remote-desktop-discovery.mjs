@@ -159,14 +159,14 @@ function accountServiceBase(value, allowedOrigins) {
   return url.origin;
 }
 
-/** 构造官方 Claude Code CCR 请求头（对齐 claude 2.1.336）。 */
+/** 构造官方 Claude Code CCR 请求头（对齐 claude 2.1.346）。 */
 export function buildClaudeCcrHeaders(token, {orgUuid = "", includeBeta = true} = {}) {
   const headers = {
     "Authorization": `Bearer ${token}`,
     "Content-Type": "application/json",
     "anthropic-version": "2023-06-01",
     "anthropic-client-platform": "cli",
-    "User-Agent": "claude-code/2.1.336",
+    "User-Agent": "claude-code/2.1.346",
   };
   if (includeBeta) headers["anthropic-beta"] = "ccr-byoc-2025-07-29";
   if (orgUuid) headers["x-organization-uuid"] = orgUuid;
@@ -222,7 +222,7 @@ export async function discoverClaudeDesktopSessions({
     plan: cred.plan,
     expired: cred.expired,
     setupCommand: "claude remote-control",
-    setupHint: "在电脑终端项目目录运行 claude remote-control（或在 Claude 中输入 /remote-control），然后点刷新或扫终端二维码",
+    setupHint: "在电脑的项目目录运行 claude remote-control，或在 Claude 中输入 /remote-control。然后刷新列表或扫描终端二维码",
   };
   if (!cred.loggedIn) {
     return {...account, ok: true, items: [], error: ""};
@@ -250,7 +250,7 @@ export async function discoverClaudeDesktopSessions({
         return {...account, ok: true, items, error: ""};
       }
       if (res.status === 401 || res.status === 403) {
-        return {...account, ok: false, items: [], error: `Claude 账号授权已失效（HTTP ${res.status}），请在 Claude 设置重新登录`};
+        return {...account, ok: false, items: [], error: `Claude 授权已失效，请在 Claude 设置中重新登录 · HTTP ${res.status}`};
       }
       lastErr = `HTTP ${res.status}${res.json?.error?.message ? `：${res.json.error.message}` : ""}`;
     } catch (err) {
@@ -276,7 +276,7 @@ export async function discoverCodexDesktopEnvironments({
     plan: cred.plan,
     expired: cred.expired,
     setupCommand: "codex app-server --listen ws://0.0.0.0:4500",
-    setupHint: "在电脑运行 codex app-server --listen ws://0.0.0.0:4500（推荐配合 --ws-auth capability-token）或在局域网/SSH 隧道下直连；也可运行 codex remote-control start 注册到同账号",
+    setupHint: "在电脑上运行 codex remote-control start 关联同一账号。也可通过 SSH 隧道连接本地服务，或在受信任的局域网运行 codex app-server --listen ws://0.0.0.0:4500 --ws-auth capability-token",
   };
   if (!cred.loggedIn) {
     return {...account, ok: true, items: [], error: ""};
@@ -285,7 +285,7 @@ export async function discoverCodexDesktopEnvironments({
   const headers = {
     "Authorization": `Bearer ${cred.accessToken}`,
     "Accept": "application/json",
-    "User-Agent": "codex-cli/0.174.0",
+    "User-Agent": "codex-cli/0.177.3",
     ...(cred.accountId ? {"ChatGPT-Account-Id": cred.accountId} : {}),
   };
   const urls = [
@@ -325,7 +325,7 @@ export async function discoverCodexDesktopEnvironments({
         return {...account, ok: true, items, error: ""};
       }
       if (res.status === 401 || res.status === 403) {
-        return {...account, ok: false, items: [], error: `ChatGPT 账号授权已失效（HTTP ${res.status}），请在 Codex 设置重新登录`};
+        return {...account, ok: false, items: [], error: `ChatGPT 授权已失效，请在 Codex 设置中重新登录 · HTTP ${res.status}`};
       }
       lastErr = `HTTP ${res.status}`;
     } catch (err) {
@@ -401,7 +401,7 @@ export async function discoverAntigravityDesktopInstances({
         return {...account, ok: true, items, error: ""};
       }
       if (res.status === 401 || res.status === 403) {
-        return {...account, ok: false, items: [], error: `Google 账号授权已失效（HTTP ${res.status}），请在 Antigravity 设置重新登录`};
+        return {...account, ok: false, items: [], error: `Google 授权已失效，请在 Antigravity 设置中重新登录 · HTTP ${res.status}`};
       }
       if (res.status === 404) {
         sawNotFoundOnly = true;
@@ -457,7 +457,7 @@ export async function discoverDesktopTargets(opts = {}) {
  * 3) Codex ChatGPT / 配对码: https://chatgpt.com/codex... 或手动配对码
  * 4) Antigravity Remote / DesktopHost: https://antigravity.google.com/... 或 ECDSA P-256 PEM 公钥 / antigravity://pair
  * 5) SSH URI: ssh://user@host:port/remoteCwd?engine=codex|claude|antigravity
- * 6) Solbraid JSON 远端端点或 PC Agent 识别
+ * 6) PurrCat JSON 远端端点或 PC Agent 识别
  */
 export function officialWebService(raw) {
   if (!/^https:\/\//i.test(raw) || /[\s\\]/.test(raw)) return null;
@@ -476,7 +476,7 @@ export function parseRemoteQrPayload(rawInput) {
   const raw = String(rawInput || "").trim();
   if (!raw) throw new Error("二维码内容为空");
 
-  // 1. JSON 格式（Solbraid 远端端点 / DesktopHost / PC Agent）
+  // 1. JSON 格式（PurrCat 远端端点 / DesktopHost / PC Agent）
   if (raw.startsWith("{") && raw.endsWith("}")) {
     let obj;
     try { obj = JSON.parse(raw); } catch { obj = null; }
@@ -486,8 +486,8 @@ export function parseRemoteQrPayload(rawInput) {
           ok: true,
           action: "pc_agent_hint",
           engine: "pc",
-          label: "Solbraid 电脑操控配对码",
-          detail: "识别到 Solbraid 电脑操控（PC Agent）配对信息，请前往「设置 → 电脑操控」导入。",
+          label: "PurrCat 电脑操控配对码",
+          detail: "已识别电脑配对信息，请在「设置 → 电脑操控」中导入。",
           raw,
         };
       }
@@ -532,7 +532,7 @@ export function parseRemoteQrPayload(rawInput) {
       ok: true,
       action: "upsert_endpoint",
       engine: "antigravity",
-      label: `Antigravity DesktopHost (${fp})`,
+      label: `Antigravity DesktopHost · ${fp}`,
       endpoint: {
         engine: "antigravity",
         kind: "antigravity_desktop_host",
@@ -558,7 +558,7 @@ export function parseRemoteQrPayload(rawInput) {
       ok: true,
       action: "upsert_endpoint",
       engine: "claude",
-      label: `Claude 桌面会话 (${sessionId.slice(0, 14)})`,
+      label: `Claude 桌面会话 · ${sessionId.slice(0, 14)}`,
       endpoint: {
         engine: "claude",
         kind: "claude_ccr",
@@ -591,7 +591,7 @@ export function parseRemoteQrPayload(rawInput) {
       ok: true,
       action: "upsert_endpoint",
       engine: "codex",
-      label: `Codex 桌面 (${hostLabel})`,
+      label: `Codex 桌面 · ${hostLabel}`,
       endpoint: {
         engine: "codex",
         kind: "codex_ws",
@@ -617,7 +617,7 @@ export function parseRemoteQrPayload(rawInput) {
       ok: true,
       action: "upsert_endpoint",
       engine,
-      label: `${engine} SSH (${sshHost})`,
+      label: `${engine} SSH · ${sshHost}`,
       endpoint: {
         engine,
         kind,
@@ -647,7 +647,7 @@ export function parseRemoteQrPayload(rawInput) {
         ok: true,
         action: "upsert_endpoint",
         engine: "antigravity",
-        label: `${name} (${fp})`,
+        label: `${name} · ${fp}`,
         endpoint: {
           engine: "antigravity",
           kind: "antigravity_desktop_host",
@@ -665,7 +665,7 @@ export function parseRemoteQrPayload(rawInput) {
       engine: "antigravity",
       label: name,
       webUrl: service === "antigravity" ? raw : "https://antigravity.google.com",
-      detail: "已识别 Antigravity 远控链接，将在浏览器中打开官方远控界面（支持同 Google 账号直连）。",
+      detail: "已识别 Antigravity 远控链接，将在浏览器中打开。请使用同一 Google 账号登录。",
     };
   }
 
@@ -677,7 +677,7 @@ export function parseRemoteQrPayload(rawInput) {
       engine: "codex",
       label: "ChatGPT Codex 远控",
       webUrl: raw,
-      detail: "已识别 ChatGPT Codex 远控链接，可直接在浏览器打开；若需在 Solbraid 对话内直连桌面，请在电脑端启动 codex app-server --listen ws://0.0.0.0:4500 或使用 SSH 连接。",
+      detail: "已识别 ChatGPT Codex 远控链接，可直接在浏览器打开；若需在 PurrCat 对话内直连桌面，请在电脑端启动 codex app-server --listen ws://0.0.0.0:4500 或使用 SSH 连接。",
     };
   }
 
@@ -689,11 +689,11 @@ export function parseRemoteQrPayload(rawInput) {
       engine: "claude",
       label: "Claude Code 远控页",
       webUrl: raw,
-      detail: "已识别 claude.ai/code 链接（未含具体 session ID），可直接打开或点「刷新同账号桌面」自动拉取会话列表。",
+      detail: "claude.ai/code 链接未指定会话。可直接打开，或点击「刷新同账号」查看会话列表。",
     };
   }
 
-  throw new Error("未能识别该二维码格式（支持 Claude 远控链接、Codex ws(s)://、SSH URI、Antigravity 链接/公钥及 JSON 配置）");
+  throw new Error("无法识别二维码。支持 Claude 远控链接、Codex ws:// 或 wss:// 地址、SSH URI、Antigravity 链接或公钥及 JSON 配置");
 }
 
 function inferKindFromJson(obj) {

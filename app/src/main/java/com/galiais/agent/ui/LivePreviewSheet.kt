@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
@@ -30,11 +31,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -56,7 +52,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -190,7 +185,7 @@ fun LivePreviewSheet(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             IconButton(onClick = onDismiss) {
-                                Icon(GaliaisIcons.Close, contentDescription = "关闭预览", tint = G.ink, modifier = Modifier.size(20.dp))
+                                SolIcon(GaliaisIcons.Close, contentDescription = "关闭预览", tint = G.ink, modifier = Modifier.size(20.dp))
                             }
                             Surface(
                                 onClick = { showAddressBar = !showAddressBar },
@@ -204,12 +199,11 @@ fun LivePreviewSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(GaliaisIcons.Globe, contentDescription = null, tint = if (activeVmPort != null) G.success else G.inkMuted, modifier = Modifier.size(14.dp))
+                                    SolIcon(GaliaisIcons.Globe, contentDescription = null, tint = if (activeVmPort != null) G.success else G.inkMuted, modifier = Modifier.size(14.dp))
                                     Text(
                                         activeVmPort?.let { "127.0.0.1:$it${if (pathInput.startsWith("/")) pathInput else "/$pathInput"}" }
                                             ?: "选择或输入本地端口…",
-                                        fontFamily = Mono,
-                                        fontSize = 12.sp,
+                                        style = SolTextRole.Code.style(),
                                         color = if (activeVmPort != null) G.ink else G.inkMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -218,7 +212,7 @@ fun LivePreviewSheet(
                                 }
                             }
                             IconButton(onClick = { scope.launch { hub.refreshListeningPorts() } }) {
-                                Icon(GaliaisIcons.Refresh, contentDescription = "扫描端口", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                                SolIcon(GaliaisIcons.Refresh, contentDescription = "扫描端口", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -236,7 +230,7 @@ fun LivePreviewSheet(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("监听中", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                        Text("监听中", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                         listeningPorts.forEach { p ->
                                             val selected = activeVmPort == p
                                             TagPill(
@@ -259,7 +253,7 @@ fun LivePreviewSheet(
                                         singleLine = true,
                                         shape = D.fieldShape,
                                         colors = galiaisTextFieldColors(),
-                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                         modifier = Modifier.weight(0.85f),
                                     )
                                     GaliaisTextField(
@@ -269,7 +263,7 @@ fun LivePreviewSheet(
                                         singleLine = true,
                                         shape = D.fieldShape,
                                         colors = galiaisTextFieldColors(),
-                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                         modifier = Modifier.weight(1.35f),
                                     )
                                     PrimaryPillButton(
@@ -287,7 +281,7 @@ fun LivePreviewSheet(
                 (error ?: pageError)?.let { msg ->
                     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), shape = D.shape(10.dp), color = G.dangerTint) {
                         Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.weight(1f))
+                            Text(msg, style = SolTheme.typography.bodySmall, color = G.danger, modifier = Modifier.weight(1f))
                             if (activeLocalUrl != null) {
                                 TagPill("重试", fg = G.danger, bg = G.surface, onClick = {
                                     pageError = null; error = null
@@ -306,7 +300,7 @@ fun LivePreviewSheet(
                         EmptyStateView(
                             icon = GaliaisIcons.Globe,
                             title = "尚未连接本地服务",
-                            description = "先在终端启动 Web 服务（如 npm run dev），再点击上方监听端口或手动输入端口号连接。",
+                            description = "在终端启动 Web 服务后，选择监听端口或输入端口号。",
                             actionLabel = "扫描监听端口",
                             onAction = { scope.launch { hub.refreshListeningPorts() } },
                             modifier = Modifier.align(Alignment.Center).padding(horizontal = 16.dp),
@@ -335,7 +329,7 @@ fun LivePreviewSheet(
                                                     ConsoleMessage.MessageLevel.WARNING -> "warn"
                                                     else -> "log"
                                                 }
-                                                val loc = cm.lineNumber().takeIf { it > 0 }?.let { " (L$it)" }.orEmpty()
+                                                val loc = cm.lineNumber().takeIf { it > 0 }?.let { " · L$it" }.orEmpty()
                                                 post { consoleLogs = (consoleLogs + (lv to "${cm.message()}$loc")).takeLast(100) }
                                             }
                                             return true
@@ -406,17 +400,17 @@ fun LivePreviewSheet(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("页面控制台（${consoleLogs.size}）", style = MaterialTheme.typography.labelSmall, color = G.codeMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("页面控制台 · ${consoleLogs.size}", style = SolTheme.typography.labelSmall, color = G.codeMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 TagPill("清空", fg = G.codeMuted, bg = G.codeHeader, onClick = { consoleLogs = emptyList() })
                                 TagPill("收起", fg = G.codeMuted, bg = G.codeHeader, onClick = { showConsole = false })
                             }
                             if (consoleLogs.isEmpty()) {
-                                Text("暂无控制台日志。", fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted)
+                                Text("暂无控制台日志。", style = SolTextRole.CodeCaption.style(), color = G.codeMuted)
                             } else {
                                 Column(Modifier.fillMaxWidth().heightIn(max = 132.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     consoleLogs.forEach { (lv, line) ->
                                         val clr = when (lv) { "error" -> G.danger; "warn" -> G.warning; else -> G.codeInk }
-                                        Text("[${lv.uppercase()}] $line", fontFamily = Mono, fontSize = 11.sp, color = clr)
+                                        Text("[${lv.uppercase()}] $line", style = SolTextRole.CodeCaption.style(), color = clr)
                                     }
                                 }
                             }
@@ -438,13 +432,13 @@ fun LivePreviewSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             IconButton(enabled = canGoBack, onClick = { webViewRef?.goBack() }, modifier = Modifier.size(38.dp)) {
-                                Icon(GaliaisIcons.ArrowBack, contentDescription = "后退", tint = if (canGoBack) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
+                                SolIcon(GaliaisIcons.ArrowBack, contentDescription = "后退", tint = if (canGoBack) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
                             }
                             IconButton(enabled = canGoForward, onClick = { webViewRef?.goForward() }, modifier = Modifier.size(38.dp)) {
-                                Icon(GaliaisIcons.ArrowForward, contentDescription = "前进", tint = if (canGoForward) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
+                                SolIcon(GaliaisIcons.ArrowForward, contentDescription = "前进", tint = if (canGoForward) G.ink else G.inkSubtle, modifier = Modifier.size(18.dp))
                             }
                             IconButton(onClick = { pageError = null; webViewRef?.reload() }, modifier = Modifier.size(38.dp)) {
-                                Icon(GaliaisIcons.Refresh, contentDescription = "刷新", tint = G.ink, modifier = Modifier.size(18.dp))
+                                SolIcon(GaliaisIcons.Refresh, contentDescription = "刷新", tint = G.ink, modifier = Modifier.size(18.dp))
                             }
                             TagPill(
                                 text = if (desktopMode) "桌面模式" else "移动模式",
@@ -464,7 +458,7 @@ fun LivePreviewSheet(
                                 },
                             )
                             TagPill(
-                                text = if (consoleLogs.isEmpty()) "控制台" else "控制台 (${consoleLogs.size})",
+                                text = if (consoleLogs.isEmpty()) "控制台" else "控制台 · ${consoleLogs.size}",
                                 fg = if (errLogs > 0) G.danger else if (showConsole) G.accent else G.ink,
                                 bg = if (errLogs > 0) G.dangerTint else if (showConsole) G.accentContainer else G.surfaceSubtle,
                                 border = if (errLogs > 0 || showConsole) null else G.border,
@@ -510,7 +504,7 @@ private fun LivePreviewSource(targetUrl: String) {
                     used += n
                 }
                 val snippet = String(preview, 0, used)
-                if (used == preview.size && reader.read() >= 0) "$snippet\n（仅显示前 16384 个字符）" else snippet
+                if (used == preview.size && reader.read() >= 0) "$snippet\n仅显示前 16384 个字符" else snippet
             }
         } catch (error: java.io.IOException) {
             "无法读取 $targetUrl 的源码：${error.localizedMessage}"
@@ -518,5 +512,5 @@ private fun LivePreviewSource(targetUrl: String) {
             connection.disconnect()
         }
     }
-    Text(source, fontFamily = Mono, fontSize = 12.sp)
+    Text(source, style = SolTextRole.Code.style())
 }

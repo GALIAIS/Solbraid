@@ -132,7 +132,7 @@ async function syncEnvironmentNow({config = {}, secrets = {}}) {
 
   // 生成 POSIX 兼容 profile.sh 供终端、Codex 及所有登录 Shell 自动加载（仅写入非密钥变量，同一 Shell PID 内幂等防重入）
   const lines = [
-    "# Managed by Solbraid Environment Hub",
+    "# Managed by PurrCat Environment Hub",
     `if [ "\${_SOLBRAID_PROFILE_PID:-}" = "$$" ]; then return 0 2>/dev/null || true; fi`,
     `_SOLBRAID_PROFILE_PID="$$"`,
     `[ -f "${path.join(HOME, ".galiais", "env", "toolchain-profile.sh")}" ] && . "${path.join(HOME, ".galiais", "env", "toolchain-profile.sh")}"`,

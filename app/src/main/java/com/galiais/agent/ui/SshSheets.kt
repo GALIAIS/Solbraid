@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,10 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.FileEntry
 import com.galiais.agent.engine.SshHostConfig
@@ -87,7 +83,7 @@ fun SshHostEditorSheet(
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(if (initial == null) "添加 SSH 主机" else "编辑 SSH 主机 · ${initial.name}", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text(if (initial == null) "添加 SSH 主机" else "编辑 SSH 主机 · ${initial.name}", style = SolTheme.typography.titleLarge, color = G.ink)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GaliaisTextField(
                     value = name,
@@ -111,7 +107,7 @@ fun SshHostEditorSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(0.9f),
                 )
             }
@@ -123,7 +119,7 @@ fun SshHostEditorSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1.4f),
                 )
                 GaliaisTextField(
@@ -133,7 +129,7 @@ fun SshHostEditorSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(0.6f),
                 )
             }
@@ -144,55 +140,64 @@ fun SshHostEditorSheet(
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
             SegmentedPillBar(
-                options = listOf("key" to "SSH 私钥（推荐）", "password" to "密码认证（加密）"),
+                options = listOf("key" to "SSH 私钥", "password" to "密码认证"),
                 selected = authType,
                 onSelect = { authType = it },
             )
-            if (authType == "key") {
-                if (availableKeys.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        availableKeys.forEach { k ->
-                            SelectableChip(text = k.name, selected = keyName == k.name, onClick = { keyName = k.name })
+            AnimatedTabContent(
+                targetState = authType,
+                tabOrder = listOf("key", "password"),
+                modifier = Modifier.fillMaxWidth(),
+                label = "sshAuthMode",
+            ) { activeAuth ->
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (activeAuth == "key") {
+                        if (availableKeys.isNotEmpty()) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                availableKeys.forEach { k ->
+                                    SelectableChip(text = k.name, selected = keyName == k.name, onClick = { keyName = k.name })
+                                }
+                            }
                         }
+                        GaliaisTextField(
+                            value = keyName,
+                            onValueChange = { keyName = it.trim() },
+                            label = { Text("~/.ssh/ 下的私钥文件名") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        val hasSaved = initial != null && app.envSsh.hasSshPassword(initial.id)
+                        GaliaisTextField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = { Text(if (hasSaved) "登录密码，留空不变" else "登录密码") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
-                GaliaisTextField(
-                    value = keyName,
-                    onValueChange = { keyName = it.trim() },
-                    label = { Text("~/.ssh/ 下的私钥文件名") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            } else {
-                val hasSaved = initial != null && app.envSsh.hasSshPassword(initial.id)
-                GaliaisTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text(if (hasSaved) "登录密码（已加密保存，留空不变）" else "登录密码（Android Keystore 加密）") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
-            Collapsible("高级选项（跳板机 / 默认目录 / 启动命令）", initiallyOpen = proxyJump.isNotBlank() || defaultPath.isNotBlank() || startupCommand.isNotBlank()) {
+            Collapsible("高级选项", initiallyOpen = proxyJump.isNotBlank() || defaultPath.isNotBlank() || startupCommand.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GaliaisTextField(
                         value = proxyJump,
                         onValueChange = { proxyJump = it.trim() },
-                        label = { Text("跳板机 ProxyJump（已有别名或 user@host:port）") },
+                        label = { Text("跳板机别名或 user@host:port") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val jumpChoices = availableHosts.filter { it.id != initial?.id }
@@ -208,28 +213,28 @@ fun SshHostEditorSheet(
                     GaliaisTextField(
                         value = defaultPath,
                         onValueChange = { defaultPath = it.trim() },
-                        label = { Text("连上后自动切换目录（可选，如 /srv/app）") },
+                        label = { Text("连接后的工作目录") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     GaliaisTextField(
                         value = startupCommand,
                         onValueChange = { startupCommand = it },
-                        label = { Text("连接后执行命令（可选，如 tmux attach || tmux）") },
+                        label = { Text("连接后执行的命令") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GaliaisTextField(
                             value = group,
                             onValueChange = { group = it },
-                            label = { Text("主机分组（如 生产 / GPU）") },
+                            label = { Text("主机分组") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
@@ -242,19 +247,19 @@ fun SshHostEditorSheet(
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.weight(0.7f),
                         )
                     }
                     SettingsToggleRow(
-                        title = "启用 SSH Agent 转发 (ForwardAgent)",
+                        title = "启用 SSH Agent 转发",
                         subtitle = "仅对高度信任的跳板机或个人开发机开启",
                         checked = forwardAgent,
                         onCheckedChange = { forwardAgent = it },
                     )
                 }
             }
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 SecondaryPillButton("取消", onClick = onDismiss)
                 Spacer(Modifier.size(8.dp))
@@ -321,12 +326,12 @@ fun SshTunnelEditorSheet(
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("新建 SSH 端口转发隧道", style = MaterialTheme.typography.titleLarge, color = G.ink)
-            Text("选择目标 SSH 主机", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("新建 SSH 端口转发隧道", style = SolTheme.typography.titleLarge, color = G.ink)
+            Text("选择目标 SSH 主机", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 hosts.forEach { h ->
                     SelectableChip(
-                        text = "${h.name} (${h.alias})",
+                        text = "${h.name} · ${h.alias}",
                         selected = h.id == selectedHost?.id,
                         onClick = { selectedHostId = h.id },
                     )
@@ -362,7 +367,7 @@ fun SshTunnelEditorSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1f),
                 )
                 if (mode != "dynamic") {
@@ -373,7 +378,7 @@ fun SshTunnelEditorSheet(
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -387,7 +392,7 @@ fun SshTunnelEditorSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -397,10 +402,10 @@ fun SshTunnelEditorSheet(
                     "remote" -> "将手机本地 127.0.0.1:$localPort 暴露到远端服务器端口 $remotePort。"
                     else -> "在手机本地开启 127.0.0.1:$localPort SOCKS5 动态代理，借由远端主机访问内网资源。"
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 SecondaryPillButton("取消", onClick = onDismiss)
                 Spacer(Modifier.size(8.dp))
@@ -455,7 +460,7 @@ fun GenerateSshKeyDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SegmentedPillBar(
-                    options = listOf("ed25519" to "Ed25519（推荐）", "rsa" to "RSA 4096"),
+                    options = listOf("ed25519" to "Ed25519", "rsa" to "RSA 4096"),
                     selected = keyType,
                     onSelect = {
                         keyType = it
@@ -466,17 +471,17 @@ fun GenerateSshKeyDialog(
                 GaliaisTextField(
                     value = keyName,
                     onValueChange = { keyName = it.trim() },
-                    label = { Text("文件名（~/.ssh/ 下）") },
+                    label = { Text("~/.ssh/ 下的文件名") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 GaliaisTextField(
                     value = comment,
                     onValueChange = { comment = it },
-                    label = { Text("备注（Comment）") },
+                    label = { Text("备注") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
@@ -485,14 +490,14 @@ fun GenerateSshKeyDialog(
                 GaliaisTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
-                    label = { Text("密钥口令（可选）") },
+                    label = { Text("密钥口令") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = {
@@ -537,11 +542,11 @@ fun ImportSshKeyDialog(
                 GaliaisTextField(
                     value = keyName,
                     onValueChange = { keyName = it.trim() },
-                    label = { Text("保存文件名（~/.ssh/ 下）") },
+                    label = { Text("~/.ssh/ 下的文件名") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 GaliaisTextField(
@@ -553,21 +558,21 @@ fun ImportSshKeyDialog(
                     maxLines = 9,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("将自动写入 0600 权限并派生 .pub 公钥。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("将自动写入 0600 权限并派生 .pub 公钥。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 GaliaisTextField(
                     value = passphrase,
                     onValueChange = { passphrase = it },
-                    label = { Text("密钥口令（加密私钥必填）") },
+                    label = { Text("加密私钥须填写口令") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = {
@@ -575,7 +580,7 @@ fun ImportSshKeyDialog(
                 val clean = keyName.trim()
                 when {
                     !Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$").matches(clean) -> error = "文件名无效"
-                    !privateKey.contains("PRIVATE KEY") -> error = "请粘贴完整私钥内容（含 BEGIN ... PRIVATE KEY）"
+                    !privateKey.contains("PRIVATE KEY") -> error = "请粘贴包含起止标记的完整私钥"
                     else -> {
                         busy = true
                         scope.launch {
@@ -647,10 +652,10 @@ fun SftpBrowserSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(GaliaisIcons.Server, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
+                SolIcon(GaliaisIcons.Server, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("SFTP · ${host.name}", style = MaterialTheme.typography.titleMedium, color = G.ink)
-                    Text(displayPath, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("SFTP · ${host.name}", style = SolTheme.typography.titleMedium, color = G.ink)
+                    Text(displayPath, style = SolTextRole.Code.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 CompactActionButton(text = "刷新", onClick = { reloadNonce++ })
             }
@@ -663,7 +668,7 @@ fun SftpBrowserSheet(
                         requestPath = if (idx <= 0) "/" else trimmed.substring(0, idx)
                     })
                 }
-                CompactActionButton(text = "+ 目录", onClick = { showMkdir = true })
+                CompactActionButton(text = "新建目录", icon = GaliaisIcons.FolderPlus, onClick = { showMkdir = true })
                 CompactActionButton(text = "上传", tonal = true, onClick = { showUploadPicker = true })
                 CompactActionButton(text = "转到路径", onClick = { jumpPath = displayPath })
                 CompactActionButton(text = "在此开终端", tonal = true, onClick = { onOpenTerminalAt(displayPath) })
@@ -671,19 +676,19 @@ fun SftpBrowserSheet(
 
             HeaderProgressSlot(loading)
             busyLabel?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = G.accent)
+                Text(it, style = SolTheme.typography.bodySmall, color = G.accent)
             }
             SftpTransferPanel(app, host.id, onCompleted = { reloadNonce++ })
             error?.let {
                 CrispCard(padding = PaddingValues(11.dp), background = G.dangerTint, borderColor = G.danger) {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                    Text(it, style = SolTheme.typography.bodySmall, color = G.danger)
                 }
             }
 
             if (loading) {
-                Text("正在读取远端目录…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(8.dp))
+                Text("正在读取远端目录…", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(8.dp))
             } else if (entries.isEmpty() && error == null) {
-                CrispCard { Text("此远端目录为空。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                CrispCard { Text("此远端目录为空。", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -702,22 +707,21 @@ fun SftpBrowserSheet(
                             },
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(
+                                SolIcon(
                                     if (entry.directory) GaliaisIcons.Folder else GaliaisIcons.File,
                                     contentDescription = null,
                                     tint = if (entry.directory) G.accent else G.inkMuted,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                    Text(entry.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(entry.name, style = SolTextRole.Code.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         buildString {
                                             if (entry.permissions.isNotBlank()) append(entry.permissions).append(" · ")
                                             if (entry.directory) append("目录") else append(formatRemoteBytes(entry.size))
                                             if (entry.modified.isNotBlank()) append(" · ").append(entry.modified)
                                         },
-                                        fontFamily = Mono,
-                                        fontSize = 10.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = G.inkMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -725,7 +729,7 @@ fun SftpBrowserSheet(
                                 }
                                 Box {
                                     IconButton(onClick = { rowMenu = true }, modifier = Modifier.size(38.dp)) {
-                                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "文件操作", tint = G.inkMuted, modifier = Modifier.size(17.dp))
+                                        SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "文件操作", tint = G.inkMuted, modifier = Modifier.size(17.dp))
                                     }
                                     GaliaisDropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
                                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -777,7 +781,7 @@ fun SftpBrowserSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -798,7 +802,7 @@ fun SftpBrowserSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             },
@@ -877,7 +881,7 @@ private fun LocalUploadPickerDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(localDir, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(localDir, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (localDir != "/" && localDir != "/home/agent") {
                         CompactActionButton(text = "上级", onClick = {
                             val t = localDir.trimEnd('/')
@@ -886,7 +890,7 @@ private fun LocalUploadPickerDialog(
                         })
                     }
                 }
-                loadErr?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                loadErr?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
                 SecondaryPillButton("上传当前目录", enabled = loadErr == null, onClick = { onPickFile(localDir) })
                 Column(
                     modifier = Modifier
@@ -906,13 +910,13 @@ private fun LocalUploadPickerDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
+                            SolIcon(
                                 if (f.directory) GaliaisIcons.Folder else GaliaisIcons.File,
                                 contentDescription = null,
                                 tint = if (f.directory) G.accent else G.inkMuted,
                                 modifier = Modifier.size(15.dp),
                             )
-                            Text(f.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(f.name, style = SolTextRole.Code.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

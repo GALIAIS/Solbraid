@@ -1,12 +1,13 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import android.view.View
 import android.view.autofill.AutofillManager
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -93,9 +94,9 @@ class AsyncQuestionAcceptanceTest {
         closeSoftKeyboard()
         compose.waitForIdle()
         val modelsBefore = fixture.sent("model/list").size
-        compose.onNodeWithText("提交全部（2）").performScrollTo().performClick()
-        fixture.complete(awaitRequest("model/list", modelsBefore + 1), modelList())
+        compose.onNodeWithText("提交全部 · 2 项").performScrollTo().performClick()
         val start = awaitRequest("turn/start")
+        assertEquals(modelsBefore, fixture.sent("model/list").size)
         assertInput(start, "Continue testing?\n回答：Later\n\nWhen should testing continue?\n回答：After the build completes")
         assertTrue(fixture.sent("turn/steer").isEmpty())
         fixture.complete(start, JSONObject().put("turn", JSONObject().put("id", "new-turn")))
@@ -200,7 +201,7 @@ class AsyncQuestionAcceptanceTest {
     }
 
     private fun screenshot(name: String) {
-        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot() ?: error("Device screenshot unavailable")
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
         val bytes = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         DeviceEvidence.write("$name.png", bytes, "image/png")
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Solbraid PC Agent 跨平台开机自启服务安装器（Windows 静默后台+托盘 / macOS LaunchAgent / Linux systemd+XDG）
+// PurrCat PC Agent 跨平台开机自启服务安装器（Windows 静默后台+托盘 / macOS LaunchAgent / Linux systemd+XDG）
 // 用法：node pc-agent/install-service.mjs {install|uninstall|status} [--host 127.0.0.1] [--port 29840] [--permission operate] [--relay <url>]
 import fs from "node:fs";
 import os from "node:os";
@@ -116,7 +116,7 @@ if (process.platform === "win32") {
     }
     const child = spawn(process.execPath, agentArgs, {detached: true, stdio: "ignore", windowsHide: true});
     child.unref();
-    console.log(`已安装 Windows 登录自启任务并在后台启动：${taskName} (PID ${child.pid})`);
+    console.log(`已安装 Windows 登录自启任务并在后台启动：${taskName} · PID ${child.pid}`);
   } else if (action === "uninstall") {
     spawnSync("schtasks.exe", ["/End", "/TN", taskName], {stdio: "ignore", windowsHide: true});
     spawnSync("schtasks.exe", ["/Delete", "/TN", taskName, "/F"], {stdio: "ignore", windowsHide: true});
@@ -167,17 +167,17 @@ ${xmlArgs}
     persistNonSecretPreConfig();
     fs.mkdirSync(unitDir, {recursive: true});
     const execStart = [process.execPath, ...agentArgs].map(a => `"${a}"`).join(" ");
-    fs.writeFileSync(unit, `[Unit]\nDescription=Solbraid PC Computer Use Agent\nAfter=graphical-session.target\n\n[Service]\nExecStart=${execStart}\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n`, "utf8");
+    fs.writeFileSync(unit, `[Unit]\nDescription=PurrCat PC Computer Use Agent\nAfter=graphical-session.target\n\n[Service]\nExecStart=${execStart}\nRestart=always\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n`, "utf8");
     spawnSync("systemctl", ["--user", "daemon-reload"], {stdio: "ignore"});
     const en = spawnSync("systemctl", ["--user", "enable", "--now", "solbraid-pc-agent.service"], {stdio: "inherit"});
     if (en.status === 0) {
       console.log(`已安装并启动 Linux systemd 用户服务：${unit}`);
     } else {
       fs.mkdirSync(autostartDir, {recursive: true});
-      fs.writeFileSync(desktop, `[Desktop Entry]\nType=Application\nName=Solbraid PC Agent\nExec=${execStart}\nTerminal=false\nHidden=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n`, "utf8");
+      fs.writeFileSync(desktop, `[Desktop Entry]\nType=Application\nName=PurrCat PC Agent\nExec=${execStart}\nTerminal=false\nHidden=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n`, "utf8");
       const child = spawn(process.execPath, agentArgs, {detached: true, stdio: "ignore"});
       child.unref();
-      console.log(`已写入 XDG 开机自启并在后台启动：${desktop} (PID ${child.pid})`);
+      console.log(`已写入 XDG 开机自启并在后台启动：${desktop} · PID ${child.pid}`);
     }
   } else if (action === "uninstall") {
     spawnSync("systemctl", ["--user", "disable", "--now", "solbraid-pc-agent.service"], {stdio: "ignore"});

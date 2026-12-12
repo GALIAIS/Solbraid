@@ -1,5 +1,8 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolWorkspaceFrame
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -35,13 +38,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
@@ -106,6 +104,12 @@ import com.galiais.agent.ui.files.FileActionSheet
 import com.galiais.agent.ui.files.FileBookmarksAndTrashSheet
 import com.galiais.agent.ui.files.FileListRow
 import com.galiais.agent.ui.files.FilePropertiesSheet
+import com.galiais.agent.ui.files.FilesDualPaneDock
+import com.galiais.agent.ui.files.FilesHeaderMoreMenuContent
+import com.galiais.agent.ui.files.FilesProOverlayHost
+import com.galiais.agent.ui.files.FilesProState
+import com.galiais.agent.ui.files.dispatchSelectedDiff
+import com.galiais.agent.ui.files.triggerQuickShareFile
 import com.galiais.agent.ui.files.FilterAndSortTray
 import com.galiais.agent.ui.files.MediaGridTile
 import com.galiais.agent.ui.files.MultiSelectActionBar
@@ -143,7 +147,6 @@ internal fun validateFileSearchRegex(query: String, useRegex: Boolean): String? 
 }
 
 /** 全功能四域文件管理器主页面（Editorial Craft 轻盈分层架构 + 单手拇指 FAB + 全格式查看与专业代码编辑）。 */
-private val SAF_ROOT_RE = Regex("^saf://[^/]+$")
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "heic", "avif")
 
 private data class SafTreePickResult(val uri: Uri, val grantedFlags: Int)
@@ -197,6 +200,8 @@ fun FilesScreen(
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val activeScope = activeTab.scope
     val path = activeTab.path
+    val directory = remember(activeScope, path) { FileRef(activeScope, path) }
+    val backTarget = remember(activeTab) { activeTab.backTarget }
     val hasRoot = rootAvailable == true
 
     val legacyFiles = remember { WorkspaceFiles(app.runtime, app.envSsh) }
@@ -235,29 +240,18 @@ fun FilesScreen(
     var editorTarget by remember { mutableStateOf<Pair<FileRef, Int?>?>(null) }
     var viewerTarget by remember { mutableStateOf<FileRef?>(null) }
 
-    // 各类抽屉与弹窗态
-    var showHeaderMore by remember { mutableStateOf(false) }
+    // 各类抽屉与弹窗态（绝大多数收纳进 proState 避免主函数 DEX 寄存器膨胀）
     var showCreateSheet by remember { mutableStateOf(false) }
     var showTabSheet by remember { mutableStateOf(false) }
     var actionSheetNode by remember { mutableStateOf<FileNode?>(null) }
     var showBookmarksSheet by remember { mutableStateOf(false) }
-    var showDiskUsage by remember { mutableStateOf(false) }
-    var showGit by remember { mutableStateOf(false) }
-    var showPreview by remember { mutableStateOf(false) }
-    var showManualPath by remember { mutableStateOf(false) }
-    var creatingFile by remember { mutableStateOf(false) }
-    var creatingDir by remember { mutableStateOf(false) }
-    var creatingSymlink by remember { mutableStateOf(false) }
-    var renamingNode by remember { mutableStateOf<FileNode?>(null) }
     var propertiesNode by remember { mutableStateOf<FileNode?>(null) }
     var exportTarget by remember { mutableStateOf<FileRef?>(null) }
-    var deleteTargets by remember { mutableStateOf<List<FileRef>?>(null) }
     var batchRenameTargets by remember { mutableStateOf<List<FileRef>?>(null) }
-    var compressTargets by remember { mutableStateOf<List<FileRef>?>(null) }
-    var diffTargets by remember { mutableStateOf<Pair<FileRef, FileRef>?>(null) }
     var pendingSaveAsRef by remember { mutableStateOf<FileRef?>(null) }
     var pendingZipExportRefs by remember { mutableStateOf<List<FileRef>?>(null) }
     var openingPluginSurface by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val proState = remember { FilesProState() }
     var openingPluginPanel by remember { mutableStateOf<Pair<String, ChatArtifact>?>(null) }
     var safSyncBusy by remember { mutableStateOf(false) }
 
@@ -424,16 +418,14 @@ fun FilesScreen(
         onConsumeRequestedFile()
     }
 
-    // 加载目录内容、挂载点信息与 Git 角标（切换域时先清空上一域旧列表，避免短暂残影）
-    var lastLoadedScope by remember { mutableStateOf(activeScope) }
-    LaunchedEffect(activeScope, path, sortField, sortAsc, showHidden, reload, hasRoot) {
-        loadedDirectory = null
-        if (lastLoadedScope != activeScope) {
+    // Never leave the previous folder's actions on screen while a new directory is loading.
+    LaunchedEffect(directory, sortField, sortAsc, showHidden, reload, hasRoot) {
+        if (loadedDirectory != directory) {
             entries = emptyList()
             mountInfo = null
             gitStatuses = emptyMap()
-            lastLoadedScope = activeScope
         }
+        loadedDirectory = null
         loading = true; error = null
         try {
             entries = fm.list(activeScope, path)
@@ -522,16 +514,32 @@ fun FilesScreen(
         }
     }
 
-    val parentPath = remember(activeScope, path) {
-        FileRef(activeScope, path).parentPath
+    val pageActive = LocalPageAnimationsActive.current
+    BackHandler(enabled = pageActive && (selectionMode || searching)) {
+        if (selectionMode) selectedPaths = emptySet()
+        else { searching = false; searchQuery = "" }
     }
-    val canGoParent = remember(path) { path != "/" && !SAF_ROOT_RE.matches(path) }
-    BackHandler(enabled = selectionMode || searching || activeTab.backStack.isNotEmpty() || canGoParent) {
-        when {
-            selectionMode -> selectedPaths = emptySet()
-            searching -> { searching = false; searchQuery = "" }
-            activeTab.backStack.isNotEmpty() -> fm.goBack()
-            canGoParent -> fm.navigate(activeScope, parentPath)
+    var previewEntries by remember(activeTab, sortField, sortAsc, showHidden, hasRoot) {
+        mutableStateOf<List<FileNode>?>(null)
+    }
+    val preview = rememberBackPreview(activeTab, pageActive && !selectionMode && !searching && backTarget != null) {
+        if (fm.activeTab == activeTab && backTarget != null && fm.goBack()) {
+            // Hand off the preview while the normal load refreshes the directory and its metadata.
+            entries = previewEntries.orEmpty()
+            loadedDirectory = backTarget.takeIf { previewEntries != null }
+            gitStatuses = emptyMap()
+            mountInfo = null
+        }
+    }
+    LaunchedEffect(preview, backTarget, sortField, sortAsc, showHidden, hasRoot) {
+        previewEntries = null
+        if (preview == null || backTarget == null) return@LaunchedEffect
+        try {
+            previewEntries = fm.list(backTarget.scope, backTarget.path)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // An unavailable folder still has a path. Report access errors only after navigation.
         }
     }
 
@@ -540,25 +548,23 @@ fun FilesScreen(
             .filter { TextCodec.matchesMediaFilter(it, mediaFilter) }
             .map { n -> val st = gitStatuses[n.name]; if (st != null) n.copy(gitStatus = st) else n }
     }
-    val dirEntries = remember(visibleEntries) { visibleEntries.filter { it.isDirectory } }
-    val fileEntries = remember(visibleEntries) { visibleEntries.filter { !it.isDirectory } }
     val siblingImages = remember(entries) {
         entries.filter { !it.isDirectory && it.extension in IMAGE_EXTENSIONS }.map { it.ref }
     }
 
     Box(modifier.fillMaxSize().galiaisCanvasBackground()) {
-        Column(Modifier.fillMaxSize()) {
+        SolWorkspaceFrame(Modifier.fillMaxSize(), header = {
             // ── 第 1 层：极简对齐页头（统一 56/64dp，与会话/SSH 页视觉节奏完全一致） ──
             Row(
-                modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(start = if (selectionMode || activeTab.backStack.isNotEmpty() || canGoParent) 6.dp else 16.dp, end = 6.dp),
+                modifier = Modifier.fillMaxWidth().height(52.dp).padding(start = if (selectionMode || backTarget != null) 6.dp else 16.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 if (selectionMode) {
                     IconButton(onClick = { selectedPaths = emptySet() }, modifier = Modifier.size(38.dp)) {
-                        Icon(GaliaisIcons.Close, contentDescription = "退出多选", tint = G.ink, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = "退出多选", tint = G.ink, modifier = Modifier.size(18.dp))
                     }
-                    Text("已选 ${selectedPaths.size} 项", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
+                    Text("已选 ${selectedPaths.size} 项", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
                     CompactActionButton(text = "全选", tonal = true, onClick = { selectedPaths = visibleEntries.map { it.path }.toSet() })
                     Spacer(Modifier.size(4.dp))
                     CompactActionButton(text = "反选", onClick = {
@@ -567,47 +573,46 @@ fun FilesScreen(
                     })
                     Spacer(Modifier.size(6.dp))
                 } else {
-                    if (activeTab.backStack.isNotEmpty() || canGoParent) {
+                    if (backTarget != null) {
                         IconButton(
-                            onClick = { if (activeTab.backStack.isNotEmpty()) fm.goBack() else if (canGoParent) fm.navigate(activeScope, parentPath) },
+                            onClick = { fm.goBack() },
                             modifier = Modifier.size(38.dp),
                         ) {
-                            Icon(GaliaisIcons.ArrowBack, contentDescription = "返回上级", tint = G.ink, modifier = Modifier.size(19.dp))
+                            SolIcon(GaliaisIcons.ArrowBack, contentDescription = "返回上级", tint = G.ink, modifier = Modifier.size(19.dp))
                         }
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("文件", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink)
+                        Text("文件", style = SolTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink)
                         if (visibleEntries.isNotEmpty()) {
-                            Text("${visibleEntries.size} 项", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(bottom = 2.dp))
+                            Text("${visibleEntries.size} 项", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(bottom = 2.dp))
                         }
                     }
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = { searching = !searching; if (!searching) searchQuery = "" }, modifier = Modifier.size(38.dp)) {
-                        Icon(if (searching) GaliaisIcons.Close else GaliaisIcons.Search, contentDescription = if (searching) "关闭搜索" else "搜索文件", tint = if (searching) G.accent else G.inkMuted, modifier = Modifier.size(19.dp))
+                        SolIcon(if (searching) GaliaisIcons.Close else GaliaisIcons.Search, contentDescription = if (searching) "关闭搜索" else "搜索文件", tint = if (searching) G.accent else G.inkMuted, modifier = Modifier.size(19.dp))
                     }
                     TabCounterButton(count = tabs.size, onClick = { showTabSheet = true })
                     IconButton(onClick = { showBookmarksSheet = true }, modifier = Modifier.size(38.dp)) {
-                        Icon(GaliaisIcons.BookOpen, contentDescription = "书签与回收站", tint = G.inkMuted, modifier = Modifier.size(19.dp))
+                        SolIcon(GaliaisIcons.BookOpen, contentDescription = "书签与回收站", tint = G.inkMuted, modifier = Modifier.size(19.dp))
                     }
                     Box {
-                        IconButton(onClick = { showHeaderMore = true }, modifier = Modifier.size(38.dp)) {
-                            Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多工具", tint = G.inkMuted, modifier = Modifier.size(19.dp))
+                        IconButton(onClick = { proState.showHeaderMore = true }, modifier = Modifier.size(38.dp)) {
+                            SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多工具", tint = G.inkMuted, modifier = Modifier.size(19.dp))
                         }
-                        GaliaisDropdownMenu(expanded = showHeaderMore, onDismissRequest = { showHeaderMore = false }) {
-                            Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                GaliaisMenuRow("刷新当前目录", icon = GaliaisIcons.Refresh, onClick = { showHeaderMore = false; reload++ })
-                                GaliaisMenuRow(if (showHidden) "隐藏 .点文件" else "显示 .点文件", icon = if (showHidden) GaliaisIcons.EyeOff else GaliaisIcons.Eye, onClick = { showHeaderMore = false; fm.setShowHidden(!showHidden) })
-                                GaliaisMenuRow("磁盘空间占用分析", icon = GaliaisIcons.BarChart, onClick = { showHeaderMore = false; showDiskUsage = true })
-                                GaliaisMenuRow("挂载外部手机目录 (SAF)", icon = GaliaisIcons.FolderSearch, onClick = { showHeaderMore = false; launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } })
-                                if (runtime.ready && activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.LINUX_ROOT)) {
-                                    GaliaisMenuRow("在此打开终端", icon = GaliaisIcons.Terminal, onClick = { showHeaderMore = false; onOpenTerminal(path) { reload++ } })
-                                    GaliaisMenuRow("Git 改动与提交", icon = GaliaisIcons.GitBranch, onClick = { showHeaderMore = false; showGit = true })
-                                }
-                                GaliaisMenuRow("SSH 远程主机", icon = GaliaisIcons.Server, onClick = { showHeaderMore = false; onOpenSsh() })
-                                if (runtime.ready) {
-                                    GaliaisMenuRow("实时 Web 预览", icon = GaliaisIcons.Globe, onClick = { showHeaderMore = false; showPreview = true })
-                                }
-                            }
+                        GaliaisDropdownMenu(expanded = proState.showHeaderMore, onDismissRequest = { proState.showHeaderMore = false }) {
+                            FilesHeaderMoreMenuContent(
+                                showHidden = showHidden,
+                                runtimeReady = runtime.ready,
+                                activeScope = activeScope,
+                                tabsCount = tabs.size,
+                                proState = proState,
+                                onReload = { reload++ },
+                                onToggleHidden = { fm.setShowHidden(!showHidden) },
+                                onOpenSecondTab = { fm.openTab(activeScope, path) },
+                                onMountSaf = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } },
+                                onOpenTerminal = { onOpenTerminal(path) { reload++ } },
+                                onOpenSsh = onOpenSsh,
+                            )
                         }
                     }
                 }
@@ -624,7 +629,7 @@ fun FilesScreen(
                 onSwitchScope = { sc ->
                     if (sc == FileScope.HOST_ROOT && !hasRoot) {
                         app.runtime.probeRoot()
-                        app.conversations.notify("正在检测手机 Root 权限（su）…")
+                        app.conversations.notify("正在检查 Root 权限")
                     }
                     fm.switchScope(sc)
                 },
@@ -635,6 +640,19 @@ fun FilesScreen(
 
             // ── 传输进度与上下文提示（全部按需显现，常态 0dp 零负担） ──────────
             TransferDock(jobs = transfers, onCancel = fm::cancelTransfer, onDismiss = fm::dismissTransfer)
+            FilesDualPaneDock(
+                app = app,
+                proState = proState,
+                tabs = tabs,
+                activeTabId = activeTabId,
+                activeScope = activeScope,
+                path = path,
+                selectedPaths = selectedPaths,
+                visibleEntries = visibleEntries,
+                reloadKey = reload,
+                onClearSelection = { selectedPaths = emptySet() },
+                onReload = { reload++ },
+            )
 
             if (pendingSharedUris.isNotEmpty()) {
                 Surface(
@@ -644,7 +662,7 @@ fun FilesScreen(
                     border = BorderStroke(0.75.dp, G.success.copy(alpha = 0.5f)),
                 ) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("收到 ${pendingSharedUris.size} 个分享文件，保存到此处？", style = MaterialTheme.typography.labelSmall, color = G.ink, modifier = Modifier.weight(1f))
+                        Text("收到 ${pendingSharedUris.size} 个分享文件，保存到此处？", style = SolTheme.typography.labelSmall, color = G.ink, modifier = Modifier.weight(1f))
                         TagPill("保存", fg = G.onSuccess, bg = G.success, onClick = {
                             val uris = fm.consumeSharedUris()
                             scope.launch {
@@ -657,8 +675,7 @@ fun FilesScreen(
                     }
                 }
             }
-
-            // ── 双模搜索态 vs 正常目录浏览态 ──────────────────────────────────
+        }) {
             if (searching) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SearchBar(
@@ -684,9 +701,9 @@ fun FilesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                                    Text(message, style = SolTheme.typography.bodySmall, color = G.danger)
                                     if (searchRegexError != null) {
-                                        Text("请修改表达式，或关闭「正则 .*」后搜索。", style = MaterialTheme.typography.labelSmall, color = G.danger)
+                                        Text("请修改表达式，或关闭「正则 .*」后搜索。", style = SolTheme.typography.labelSmall, color = G.danger)
                                     }
                                 }
                                 if (searchRegexError == null) {
@@ -703,15 +720,14 @@ fun FilesScreen(
                         ) {
                             Text(
                                 "找到 ${searchResults.size} 处匹配",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = G.inkMuted,
                                 maxLines = 1,
                             )
                             Text(
                                 "· ${path.replaceFirst("/home/agent", "~")}",
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = G.inkSubtle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -741,9 +757,9 @@ fun FilesScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(28.dp))
-                                    Text("未找到与「$searchQuery」匹配的结果", style = MaterialTheme.typography.bodyMedium, color = G.ink, textAlign = TextAlign.Center)
-                                    Text("试试更短的关键词，或切换文件名 / 全文搜索。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, textAlign = TextAlign.Center)
+                                    SolIcon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(28.dp))
+                                    Text("未找到与「$searchQuery」匹配的结果", style = SolTheme.typography.bodyMedium, color = G.ink, textAlign = TextAlign.Center)
+                                    Text("试试更短的关键词，或切换文件名 / 全文搜索。", style = SolTheme.typography.bodySmall, color = G.inkMuted, textAlign = TextAlign.Center)
                                     CompactActionButton(text = "清空搜索", ghost = true, onClick = { searchQuery = "" })
                                 }
                             }
@@ -765,11 +781,11 @@ fun FilesScreen(
                             },
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(hit.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                Text(hit.name, style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                 hit.lineNumber?.let { TagPill("L$it", fg = G.accent, bg = G.accentContainer) }
                             }
-                            Text(hit.path, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            hit.previewLine?.let { Text(it, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                            Text(hit.path, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            hit.previewLine?.let { Text(it, style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                 }
@@ -782,7 +798,7 @@ fun FilesScreen(
                     filterExpanded = showFilterTray,
                     safTrees = safTrees,
                     onNavigate = { fm.navigate(activeScope, it) },
-                    onManualPath = { showManualPath = true },
+                    onManualPath = { proState.showManualPath = true },
                     onToggleFilterTray = { showFilterTray = !showFilterTray },
                     onCycleViewMode = {
                         val next = when (viewMode) {
@@ -810,7 +826,7 @@ fun FilesScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        CompactActionButton(text = "已筛选：${mediaFilter.label}  ×", tonal = true, onClick = { mediaFilter = MediaFilter.ALL })
+                        CompactActionButton(text = "清除" + mediaFilter.label + "筛选", icon = GaliaisIcons.Close, tonal = true, onClick = { mediaFilter = MediaFilter.ALL })
                     }
                 }
 
@@ -893,7 +909,7 @@ fun FilesScreen(
                         border = BorderStroke(0.75.dp, G.border),
                     ) {
                         Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("启动运行环境后可访问 Linux 工作区", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                            Text("启动运行环境后可访问 Linux 工作区", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                             CompactActionButton(text = "启动环境", primary = true, onClick = { app.runtime.start() })
                         }
                     }
@@ -925,126 +941,157 @@ fun FilesScreen(
                         border = BorderStroke(0.75.dp, G.danger.copy(alpha = 0.45f)),
                     ) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.weight(1f))
+                            Text(msg, style = SolTheme.typography.bodySmall, color = G.danger, modifier = Modifier.weight(1f))
                             TagPill("重试", fg = G.onAccent, bg = G.danger, onClick = { app.runtime.probeRoot(); reload++ })
                         }
                     }
                 }
 
-                // ── 主文件区域（占屏幕 78%+ 黄金空间，懒加载 120fps 分组卡片） ───
                 val floatingNavBottom = LocalFloatingNavBottomInset.current
-                if (viewMode == ViewMode.GRID) {
-                    val gridState = rememberLazyGridState()
-                    LaunchedEffect(activeTabId, activeScope, path) { gridState.scrollToItem(0) }
-                    LaunchedEffect(pendingRevealScroll, loadedDirectory, visibleEntries) {
-                        val target = pendingRevealScroll ?: return@LaunchedEffect
-                        if (loadedDirectory != FileRef(target.scope, target.parentPath)) return@LaunchedEffect
-                        val index = visibleEntries.indexOfFirst { it.ref == target }
-                        if (index >= 0) {
-                            gridState.scrollToItem(index)
-                            pendingRevealScroll = null
+                val tabIndex = tabs.indexOfFirst { it.id == activeTabId }.coerceAtLeast(0)
+                val change = rememberTabChange(
+                    active = directory,
+                    index = tabIndex * FileScope.entries.size + activeScope.ordinal,
+                    previewing = preview != null,
+                    requireIndexChange = true,
+                    label = "fileSource",
+                )
+                val previous = if (preview != null) backTarget else change?.outgoing
+                val pages = if (previous != null && previous != directory) listOf(directory, previous) else listOf(directory)
+                PageLayers(pages, directory, Modifier.weight(1f).fillMaxWidth(), backTarget, preview, change) { page ->
+                    val isPreview = page != directory
+                    // Keep visible rows on the outgoing layer even after the new folder starts loading.
+                    val lastRows = remember { mutableStateOf<List<FileNode>>(emptyList()) }
+                    if (!isPreview) SideEffect { lastRows.value = visibleEntries }
+                    val rows = if (page == change?.outgoing) {
+                        lastRows.value
+                    } else if (isPreview) {
+                        val nodes = previewEntries
+                        if (nodes == null) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(page.path, style = SolTextRole.CodeCaption.style(), color = G.inkMuted,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            return@PageLayers
                         }
-                    }
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(3),
-                        modifier = Modifier.weight(1f).fillMaxWidth().solLazyGridEdgeFade(gridState),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp + floatingNavBottom),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(visibleEntries, key = { it.path }, contentType = { if (it.isDirectory) "grid-dir" else "grid-file" }) { node ->
-                            val sel = node.path in selectedPaths
-                            MediaGridTile(
-                                app = app,
-                                node = node,
-                                selectionMode = selectionMode,
-                                selected = sel,
-                                highlighted = revealedFile?.ref == node.ref,
-                                onClick = {
-                                    if (selectionMode) selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path
-                                    else openNodeSmart(node)
-                                },
-                                onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
-                                onOpenActions = { actionSheetNode = node },
-                            )
+                        remember(nodes, mediaFilter) { nodes.filter { TextCodec.matchesMediaFilter(it, mediaFilter) } }
+                    } else visibleEntries
+                    if (viewMode == ViewMode.GRID) {
+                        val gridState = rememberLazyGridState()
+                        LaunchedEffect(activeTabId) { if (!isPreview) gridState.scrollToItem(0) }
+                        LaunchedEffect(pendingRevealScroll, loadedDirectory, rows) {
+                            if (isPreview) return@LaunchedEffect
+                            val target = pendingRevealScroll ?: return@LaunchedEffect
+                            if (loadedDirectory != FileRef(target.scope, target.parentPath)) return@LaunchedEffect
+                            val index = rows.indexOfFirst { it.ref == target }
+                            if (index >= 0) {
+                                gridState.scrollToItem(index)
+                                pendingRevealScroll = null
+                            }
                         }
-                    }
-                } else {
-                    val listState = rememberLazyListState()
-                    LaunchedEffect(activeTabId, activeScope, path) { listState.scrollToItem(0) }
-                    LaunchedEffect(pendingRevealScroll, loadedDirectory, dirEntries, fileEntries) {
-                        val target = pendingRevealScroll ?: return@LaunchedEffect
-                        if (loadedDirectory != FileRef(target.scope, target.parentPath)) return@LaunchedEffect
-                        val index = fileRevealListIndex(dirEntries, fileEntries, target.path)
-                        if (index >= 0) {
-                            listState.scrollToItem(index)
-                            pendingRevealScroll = null
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier.fillMaxSize().solLazyGridEdgeFade(gridState),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp + floatingNavBottom),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(rows, key = { it.path }, contentType = { if (it.isDirectory) "grid-dir" else "grid-file" }) { node ->
+                                val sel = node.path in selectedPaths
+                                MediaGridTile(
+                                    app = app,
+                                    node = node,
+                                    selectionMode = selectionMode,
+                                    selected = sel,
+                                    highlighted = revealedFile?.ref == node.ref,
+                                    onClick = {
+                                        if (selectionMode) selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path
+                                        else openNodeSmart(node)
+                                    },
+                                    onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
+                                    onOpenActions = { actionSheetNode = node },
+                                )
+                            }
                         }
-                    }
-                    val showSectionHeaders = dirEntries.isNotEmpty() && fileEntries.isNotEmpty()
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.weight(1f).fillMaxWidth().solLazyListEdgeFade(listState),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp + floatingNavBottom),
-                    ) {
-                        if (visibleEntries.isEmpty() && !loading && error == null) {
-                            item(key = "empty", contentType = "empty") {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Icon(GaliaisIcons.Folder, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(34.dp))
-                                    Text(if (mediaFilter == MediaFilter.ALL) "当前目录为空" else "该分类下暂无文件", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
-                                    Text("点击右下角 + 可新建文件、目录或从外部上传", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                    } else {
+                        val listState = rememberLazyListState()
+                        val (dirEntries, fileEntries) = remember(rows) { rows.partition { it.isDirectory } }
+                        LaunchedEffect(activeTabId) { if (!isPreview) listState.scrollToItem(0) }
+                        LaunchedEffect(pendingRevealScroll, loadedDirectory, dirEntries, fileEntries) {
+                            if (isPreview) return@LaunchedEffect
+                            val target = pendingRevealScroll ?: return@LaunchedEffect
+                            if (loadedDirectory != FileRef(target.scope, target.parentPath)) return@LaunchedEffect
+                            val index = fileRevealListIndex(dirEntries, fileEntries, target.path)
+                            if (index >= 0) {
+                                listState.scrollToItem(index)
+                                pendingRevealScroll = null
+                            }
+                        }
+                        val showSectionHeaders = dirEntries.isNotEmpty() && fileEntries.isNotEmpty()
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().solLazyListEdgeFade(listState),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp + floatingNavBottom),
+                        ) {
+                            if (rows.isEmpty() && (isPreview || (!loading && error == null))) {
+                                item(key = "empty", contentType = "empty") {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(vertical = 56.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        SolIcon(GaliaisIcons.Folder, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(34.dp))
+                                        Text(if (mediaFilter == MediaFilter.ALL) "当前目录为空" else "该分类下暂无文件", style = SolTheme.typography.bodyMedium, color = G.inkMuted)
+                                        Text("点击右下角 + 可新建文件、目录或从外部上传", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
+                                    }
                                 }
                             }
-                        }
-                        if (showSectionHeaders) {
-                            item(key = "sec_dirs", contentType = "section") { SectionLabel("文件夹 · ${dirEntries.size}") }
-                        }
-                        itemsIndexed(dirEntries, key = { _, n -> "d:${n.path}" }, contentType = { _, _ -> "dir-row" }) { idx, node ->
-                            GroupedFileItemWrapper(
-                                isFirst = idx == 0,
-                                isLast = idx == dirEntries.lastIndex,
-                                showDividerBelow = idx < dirEntries.lastIndex,
-                                compact = viewMode == ViewMode.COMPACT,
-                            ) {
-                                val sel = node.path in selectedPaths
-                                FileListRow(
-                                    node = node,
-                                    viewMode = viewMode,
-                                    selectionMode = selectionMode,
-                                    selected = sel,
-                                    highlighted = revealedFile?.ref == node.ref,
-                                    onClick = { openNodeSmart(node) },
-                                    onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
-                                    onOpenActions = { actionSheetNode = node },
-                                )
+                            if (showSectionHeaders) {
+                                item(key = "sec_dirs", contentType = "section") { SectionLabel("文件夹 · ${dirEntries.size}") }
                             }
-                        }
-                        if (showSectionHeaders) {
-                            item(key = "sec_files", contentType = "section") { SectionLabel("文件 · ${fileEntries.size}", modifier = Modifier.padding(top = 6.dp)) }
-                        }
-                        itemsIndexed(fileEntries, key = { _, n -> "f:${n.path}" }, contentType = { _, _ -> "file-row" }) { idx, node ->
-                            GroupedFileItemWrapper(
-                                isFirst = idx == 0,
-                                isLast = idx == fileEntries.lastIndex,
-                                showDividerBelow = idx < fileEntries.lastIndex,
-                                compact = viewMode == ViewMode.COMPACT,
-                            ) {
-                                val sel = node.path in selectedPaths
-                                FileListRow(
-                                    node = node,
-                                    viewMode = viewMode,
-                                    selectionMode = selectionMode,
-                                    selected = sel,
-                                    highlighted = revealedFile?.ref == node.ref,
-                                    onClick = { openNodeSmart(node) },
-                                    onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
-                                    onOpenActions = { actionSheetNode = node },
-                                )
+                            itemsIndexed(dirEntries, key = { _, n -> "d:${n.path}" }, contentType = { _, _ -> "dir-row" }) { idx, node ->
+                                GroupedFileItemWrapper(
+                                    isFirst = idx == 0,
+                                    isLast = idx == dirEntries.lastIndex,
+                                    showDividerBelow = idx < dirEntries.lastIndex,
+                                    compact = viewMode == ViewMode.COMPACT,
+                                ) {
+                                    val sel = node.path in selectedPaths
+                                    FileListRow(
+                                        node = node,
+                                        viewMode = viewMode,
+                                        selectionMode = selectionMode,
+                                        selected = sel,
+                                        highlighted = revealedFile?.ref == node.ref,
+                                        onClick = { openNodeSmart(node) },
+                                        onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
+                                        onOpenActions = { actionSheetNode = node },
+                                    )
+                                }
+                            }
+                            if (showSectionHeaders) {
+                                item(key = "sec_files", contentType = "section") { SectionLabel("文件 · ${fileEntries.size}", modifier = Modifier.padding(top = 6.dp)) }
+                            }
+                            itemsIndexed(fileEntries, key = { _, n -> "f:${n.path}" }, contentType = { _, _ -> "file-row" }) { idx, node ->
+                                GroupedFileItemWrapper(
+                                    isFirst = idx == 0,
+                                    isLast = idx == fileEntries.lastIndex,
+                                    showDividerBelow = idx < fileEntries.lastIndex,
+                                    compact = viewMode == ViewMode.COMPACT,
+                                ) {
+                                    val sel = node.path in selectedPaths
+                                    FileListRow(
+                                        node = node,
+                                        viewMode = viewMode,
+                                        selectionMode = selectionMode,
+                                        selected = sel,
+                                        highlighted = revealedFile?.ref == node.ref,
+                                        onClick = { openNodeSmart(node) },
+                                        onLongClick = { selectedPaths = if (sel) selectedPaths - node.path else selectedPaths + node.path },
+                                        onOpenActions = { actionSheetNode = node },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1054,26 +1101,28 @@ fun FilesScreen(
 
         // ── 底部拇指黄金区：多选操作坞 OR 智能剪贴板粘贴条 + 悬浮 + FAB ──────
         if (selectionMode) {
-            val chosenRefs = remember(selectedPaths, visibleEntries) {
-                visibleEntries.filter { it.path in selectedPaths }.map { it.ref }
+            val chosenNodes = remember(selectedPaths, visibleEntries) {
+                visibleEntries.filter { it.path in selectedPaths }
             }
-            val chosenFiles = remember(selectedPaths, visibleEntries) {
-                visibleEntries.filter { it.path in selectedPaths && !it.isDirectory }.map { it.ref }
-            }
+            val chosenRefs = remember(chosenNodes) { chosenNodes.map { it.ref } }
+            val canDiffSelected = chosenNodes.size == 2 && (chosenNodes.all { !it.isDirectory } || chosenNodes.all { it.isDirectory })
             MultiSelectActionBar(
                 count = chosenRefs.size,
-                canDiffTwo = chosenFiles.size == 2,
+                canDiffTwo = canDiffSelected,
                 onCopy = { fm.setClipboard(ClipboardMode.COPY, chosenRefs); selectedPaths = emptySet(); app.conversations.notify("已复制 ${chosenRefs.size} 项") },
                 onCut = { fm.setClipboard(ClipboardMode.CUT, chosenRefs); selectedPaths = emptySet(); app.conversations.notify("已剪切 ${chosenRefs.size} 项") },
-                onCompress = { compressTargets = chosenRefs; selectedPaths = emptySet() },
+                onCompress = { proState.compressTargets = chosenRefs; selectedPaths = emptySet() },
                 onBatchRename = { batchRenameTargets = chosenRefs; selectedPaths = emptySet() },
-                onDiffTwo = { if (chosenFiles.size == 2) { diffTargets = chosenFiles[0] to chosenFiles[1]; selectedPaths = emptySet() } },
+                onDiffTwo = {
+                    selectedPaths = emptySet()
+                    dispatchSelectedDiff(app, chosenNodes, proState) { proState.diffTargets = it }
+                },
                 onExportZip = {
                     pendingZipExportRefs = chosenRefs
                     selectedPaths = emptySet()
-                    launchSafSafely("保存选择器") { exportZipLauncher.launch("solbraid_selection.zip") }
+                    launchSafSafely("保存选择器") { exportZipLauncher.launch("${APP_NAME}_selection.zip") }
                 },
-                onDelete = { deleteTargets = chosenRefs; selectedPaths = emptySet() },
+                onDelete = { proState.deleteTargets = chosenRefs; selectedPaths = emptySet() },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = LocalFloatingNavBottomInset.current),
             )
         } else if (!searching) {
@@ -1087,7 +1136,6 @@ fun FilesScreen(
                         shape = CircleShape,
                         color = G.success,
                         shadowElevation = 0.dp,
-                        tonalElevation = 0.dp,
                     ) {
                         Row(
                             modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
@@ -1096,8 +1144,8 @@ fun FilesScreen(
                         ) {
                             val verb = if (cb.mode == ClipboardMode.CUT) "移动到此" else "粘贴到此"
                             Text(
-                                "$verb (${cb.items.size})",
-                                style = MaterialTheme.typography.labelLarge,
+                                "$verb · ${cb.items.size}",
+                                style = SolTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = G.onAccent,
                                 modifier = Modifier.clickable {
@@ -1116,7 +1164,7 @@ fun FilesScreen(
                                     .clickable { fm.clearClipboard() },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(GaliaisIcons.Close, contentDescription = "清空剪贴板", tint = G.onAccent, modifier = Modifier.size(13.dp))
+                                SolIcon(GaliaisIcons.Close, contentDescription = "清空剪贴板", tint = G.onAccent, modifier = Modifier.size(13.dp))
                             }
                         }
                     }
@@ -1126,11 +1174,10 @@ fun FilesScreen(
                     shape = D.fabShape,
                     color = G.accent,
                     shadowElevation = 0.dp,
-                    tonalElevation = 0.dp,
                     modifier = Modifier.size(52.dp).semantics { contentDescription = "新建与上传" },
                 ) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(GaliaisIcons.Add, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(22.dp))
+                        SolIcon(GaliaisIcons.Add, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(22.dp))
                     }
                 }
             }
@@ -1157,8 +1204,8 @@ fun FilesScreen(
                         .onFailure { app.conversations.notify("创建副本失败：${it.message}") }
                 }
             },
-            onRename = { renamingNode = node },
-            onCompress = { compressTargets = listOf(node.ref) },
+            onRename = { proState.renamingNode = node },
+            onCompress = { proState.compressTargets = listOf(node.ref) },
             onExtract = if (isZip) ({
                 scope.launch {
                     val subName = node.name.substringBeforeLast('.', "").ifBlank { "${node.name}_extracted" }
@@ -1171,11 +1218,14 @@ fun FilesScreen(
                 }
             }) else null,
             onProperties = { propertiesNode = node },
+            onQuickShare = if (!node.isDirectory && activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.ANDROID_STORAGE)) ({
+                scope.launch { triggerQuickShareFile(app, node.ref, proState) }
+            }) else null,
             onReference = if (activeScope in setOf(FileScope.LINUX_WORKSPACE, FileScope.LINUX_ROOT)) ({
                 onReferenceFile(path, node.name)
             }) else null,
             onStartMultiSelect = { selectedPaths = selectedPaths + node.path },
-            onDelete = { deleteTargets = listOf(node.ref) },
+            onDelete = { proState.deleteTargets = listOf(node.ref) },
             onDismiss = { actionSheetNode = null },
         )
     }
@@ -1193,9 +1243,9 @@ fun FilesScreen(
             onUploadFolderTree = { launchSafSafely("目录选择器") { uploadFolderLauncher.launch(null) } },
             onUploadZipExtract = { launchSafSafely("文件选择器") { uploadZipLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream", "*/*")) } },
             onMountSafTree = { launchSafSafely("目录选择器") { mountSafLauncher.launch(null) } },
-            onCreateFile = { creatingFile = true },
-            onCreateDir = { creatingDir = true },
-            onCreateSymlink = if (!path.startsWith("saf://")) ({ creatingSymlink = true }) else null,
+            onCreateFile = { proState.creatingFile = true },
+            onCreateDir = { proState.creatingDir = true },
+            onCreateSymlink = if (!path.startsWith("saf://")) ({ proState.creatingSymlink = true }) else null,
             onBookmarkDir = {
                 val label = if (path.startsWith("saf://")) {
                     val treeId = path.removePrefix("saf://").substringBefore('/')
@@ -1262,6 +1312,7 @@ fun FilesScreen(
                 onReferenceFile(cwd, reference)
             }) else null,
             onSaveExternal = { r -> exportTarget = r },
+            onSwitchFile = { nextRef -> editorTarget = nextRef to null },
         )
     }
 
@@ -1298,23 +1349,19 @@ fun FilesScreen(
         )
     }
 
-    if (showDiskUsage) {
-        DiskUsageAnalyzerSheet(
-            app = app,
-            scope = activeScope,
-            path = path,
-            onOpenDir = { sc, targetPath -> fm.navigate(sc, targetPath) },
-            onDismiss = { showDiskUsage = false },
-        )
-    }
-
     batchRenameTargets?.let { refs ->
         BatchRenameDialog(app = app, refs = refs, onDone = { reload++ }, onDismiss = { batchRenameTargets = null })
     }
 
-    diffTargets?.let { (a, b) ->
-        TwoFileDiffSheet(app = app, first = a, second = b, onDismiss = { diffTargets = null })
-    }
+    FilesProOverlayHost(
+        app = app,
+        state = proState,
+        activeScope = activeScope,
+        currentPath = path,
+        legacyFiles = legacyFiles,
+        onOpenEditor = { ref -> editorTarget = ref to null },
+        onReload = { reload++ },
+    )
 
     exportTarget?.let { ref ->
         ExportFileSheet(
@@ -1326,13 +1373,6 @@ fun FilesScreen(
         )
     }
 
-    if (showGit) {
-        GitOverviewSheet(files = legacyFiles, cwd = path, onNotify = app.conversations::notify, onDismiss = { showGit = false; reload++ })
-    }
-    if (showPreview) {
-        LivePreviewSheet(app = app, onDismiss = { showPreview = false })
-    }
-
     PluginSlotOverlayHost(
         app = app,
         cwd = path,
@@ -1341,136 +1381,6 @@ fun FilesScreen(
         onOpenSurface = { openingPluginSurface = it },
         onOpenPanel = { openingPluginPanel = it },
     )
-
-    // ── 基础文本输入与确认弹窗 ──────────────────────────────────────────────
-
-    if (creatingFile) {
-        CreateFileDialog(
-            app = app,
-            fileScope = activeScope,
-            currentDir = path,
-            onCreated = { createdRef, openInEditor ->
-                creatingFile = false
-                reload++
-                app.conversations.notify("已创建文件：${createdRef.name}")
-                if (openInEditor) editorTarget = createdRef to null
-            },
-            onOpenExisting = { existingRef ->
-                creatingFile = false
-                editorTarget = existingRef to null
-            },
-            onDismiss = { creatingFile = false },
-        )
-    }
-
-    if (creatingDir) {
-        SingleInputDialog("新建文件夹", "文件夹名或相对路径（如 src/utils）", confirmLabel = "创建", onConfirm = { name ->
-            scope.launch {
-                runCatching { fm.createDirectoryIn(activeScope, path, name) }
-                    .onSuccess { app.conversations.notify("已创建目录：$name"); reload++ }
-                    .onFailure { app.conversations.notify("创建失败：${it.message}") }
-            }
-        }) { creatingDir = false }
-    }
-
-    if (creatingSymlink) {
-        var linkName by remember { mutableStateOf("") }
-        var targetPath by remember { mutableStateOf("") }
-        GaliaisAlertDialog(
-            onDismissRequest = { creatingSymlink = false },
-            title = "创建符号链接 (ln -s)",
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GaliaisTextField(value = linkName, onValueChange = { linkName = it }, label = { Text("链接名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                    GaliaisTextField(value = targetPath, onValueChange = { targetPath = it }, label = { Text("指向目标路径") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                }
-            },
-            confirmButton = {
-                CompactActionButton(text = "创建", primary = true, enabled = linkName.isNotBlank() && targetPath.isNotBlank(), onClick = {
-                    val ln = linkName.trim(); val tg = targetPath.trim(); creatingSymlink = false
-                    scope.launch {
-                        runCatching { fm.createSymlink(activeScope, path, ln, tg) }
-                            .onSuccess { app.conversations.notify("已创建软链接：$ln"); reload++ }
-                            .onFailure { app.conversations.notify("创建软链接失败：${it.message}") }
-                    }
-                })
-            },
-            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { creatingSymlink = false }) },
-        )
-    }
-
-    renamingNode?.let { node ->
-        SingleInputDialog("重命名", "新名称", initialValue = node.name, onConfirm = { next ->
-            scope.launch {
-                runCatching { fm.rename(node.ref, next) }
-                    .onSuccess { app.conversations.notify("已重命名为 $next"); reload++ }
-                    .onFailure { app.conversations.notify("重命名失败：${it.message}") }
-            }
-        }) { renamingNode = null }
-    }
-
-    deleteTargets?.let { refs ->
-        val canTrash = refs.all(fm::supportsTrash)
-        var moveToTrash by remember(refs) { mutableStateOf(canTrash) }
-        GaliaisAlertDialog(
-            onDismissRequest = { deleteTargets = null },
-            title = "确认删除 (${refs.size} 项)",
-            titleColor = G.danger,
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (refs.size == 1) "即将删除「${refs.first().name}」。" else "即将删除选中的 ${refs.size} 个项目（含目录内容）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = G.ink,
-                    )
-                    if (canTrash) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { moveToTrash = !moveToTrash },
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            GaliaisCheckbox(moveToTrash)
-                            Text("移入回收站，可在书签中恢复", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                        }
-                    } else {
-                        Text("此位置不支持回收站，删除后无法恢复。", style = MaterialTheme.typography.labelSmall, color = G.danger)
-                    }
-                }
-            },
-            confirmButton = {
-                CompactActionButton(text = if (moveToTrash) "移入回收站" else "永久删除", danger = true, onClick = {
-                    val toDelete = refs; val trash = moveToTrash; deleteTargets = null
-                    scope.launch {
-                        var ok = 0; var lastErr: String? = null
-                        toDelete.forEach { r ->
-                            runCatching { fm.delete(r, moveToTrash = trash) }.onSuccess { ok++ }.onFailure { lastErr = it.message }
-                        }
-                        if (lastErr != null) app.conversations.notify("已删除 $ok 项，失败：$lastErr")
-                        else app.conversations.notify(if (trash) "已移入回收站（$ok 项）" else "已永久删除 $ok 项")
-                        reload++
-                    }
-                })
-            },
-            dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = { deleteTargets = null }) },
-        )
-    }
-
-    compressTargets?.let { refs ->
-        val defaultName = if (refs.size == 1) "${refs.first().name}.zip" else "archive.zip"
-        SingleInputDialog("压缩为 ZIP", "压缩包文件名", initialValue = defaultName, confirmLabel = "开始压缩", onConfirm = { zipName ->
-            scope.launch {
-                runCatching { fm.compressInPlace(refs, activeScope, path, zipName) }
-                    .onSuccess { created -> app.conversations.notify("已压缩为：${created.name}"); reload++ }
-                    .onFailure { app.conversations.notify("压缩失败：${it.message}") }
-            }
-        }) { compressTargets = null }
-    }
-
-    if (showManualPath) {
-        SingleInputDialog("跳转到指定路径", "输入绝对路径（当前域：${activeScope.shortLabel}）", initialValue = path, confirmLabel = "前往", onConfirm = { target ->
-            fm.navigate(activeScope, target)
-        }) { showManualPath = false }
-    }
 }
 
 /** 懒加载分组卡片行容器：响应主题 cardStyle，呈现无双倍粗边框的一体化分组卡片与动态内缩极细分割线。 */
@@ -1528,37 +1438,6 @@ private fun GroupedFileItemWrapper(
             }
         }
     }
-}
-
-@Composable
-private fun SingleInputDialog(
-    title: String,
-    label: String,
-    initialValue: String = "",
-    confirmLabel: String = "确定",
-    onConfirm: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var value by remember { mutableStateOf(initialValue) }
-    GaliaisAlertDialog(
-        onDismissRequest = onDismiss,
-        title = title,
-        text = {
-            GaliaisTextField(
-                value = value,
-                onValueChange = { value = it },
-                label = { Text(label) },
-                singleLine = true,
-                shape = D.fieldShape,
-                colors = galiaisTextFieldColors(),
-                modifier = Modifier.fillMaxWidth().imePadding(),
-            )
-        },
-        confirmButton = {
-            CompactActionButton(text = confirmLabel, primary = true, enabled = value.isNotBlank(), onClick = { val v = value.trim(); onDismiss(); onConfirm(v) })
-        },
-        dismissButton = { CompactActionButton(text = "取消", ghost = true, onClick = onDismiss) },
-    )
 }
 
 /** 识别可进入可视化画布预览的文件后缀（供文件页、编辑器与 Agent 文件预览共用）。 */

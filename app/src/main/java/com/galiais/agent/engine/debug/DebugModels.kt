@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.debug
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 import com.galiais.agent.engine.PcHostInfo
 import com.galiais.agent.engine.SshHostConfig
@@ -559,20 +560,20 @@ object DebugParsers {
         wiretap: List<DebugWiretapEntry>,
         extraNotes: String = "",
     ): String = buildString {
-        appendLine("# Solbraid 调试诊断报告（已自动脱敏）")
-        appendLine("- 目标：${target.title} (${target.osKind.label} · ${target.kind.label})")
-        appendLine("- 权限档位：${target.privilege.label} | 状态：${if (target.online) "在线" else "离线"}${target.latencyMs?.let { " (${it}ms)" }.orEmpty()}")
+        appendLine("# $APP_NAME 调试诊断报告 · 已自动脱敏")
+        appendLine("- 目标：${target.title} · ${target.osKind.label} · ${target.kind.label}")
+        appendLine("- 权限档位：${target.privilege.label} | 状态：${if (target.online) "在线" else "离线"}${target.latencyMs?.let { " · ${it} ms" }.orEmpty()}")
         appendLine()
         if (metrics != null && metrics.cards.isNotEmpty()) {
             appendLine("## 实时指标")
             metrics.cards.forEach { c ->
-                appendLine("- **${c.label}**：${c.value}${if (c.sub.isNotBlank()) "（${c.sub}）" else ""}")
+                appendLine("- **${c.label}**：${c.value}${if (c.sub.isNotBlank()) " · ${c.sub}" else ""}")
             }
             appendLine()
         }
         if (checks.isNotEmpty()) {
             val okCount = checks.count { it.status == DebugCheckStatus.OK }
-            appendLine("## 全景体检（$okCount/${checks.size} 项正常）")
+            appendLine("## 运行检查 · $okCount/${checks.size} 项正常")
             checks.forEach { item ->
                 appendLine("- [${item.status.badge}] **${item.category} / ${item.title}**：${item.summary}")
                 if (item.detail.isNotBlank()) appendLine("  - 详情：${DebugRedactor.redact(item.detail, 400)}")
@@ -580,7 +581,7 @@ object DebugParsers {
             appendLine()
         }
         if (wiretap.isNotEmpty()) {
-            appendLine("## 最近 Agent RPC 抓包（${wiretap.size} 条）")
+            appendLine("## 最近 Agent RPC 抓包 · ${wiretap.size} 条")
             wiretap.takeLast(15).forEach { e ->
                 val st = if (e.ok) "OK" else "ERR(${e.errorMessage.orEmpty().take(80)})"
                 appendLine("- `#${e.seq}` [${e.channel}] `${e.method}` ${e.durationMs}ms → $st")
@@ -588,7 +589,7 @@ object DebugParsers {
             appendLine()
         }
         if (recentLogs.isNotEmpty()) {
-            appendLine("## 最近关键日志（${recentLogs.size} 条）")
+            appendLine("## 最近关键日志 · ${recentLogs.size} 条")
             appendLine("```text")
             recentLogs.takeLast(40).forEach { l ->
                 val ts = if (l.timestamp.isNotBlank()) "${l.timestamp} " else ""

@@ -104,35 +104,35 @@ internal fun formatClaudeStartupFailure(
     val cleanDetail = detail.trim().take(240)
     return when (reason) {
         "org_signin_ended" ->
-            "Claude Code 组织登录已结束（请重新登录目标组织或个人账号，切勿先执行退出登录以免丢失本地凭据与 MCP 授权）。" +
+            "Claude Code 组织登录已失效，请直接登录目标组织或个人账号。请勿先退出登录，以免清除本地凭据和 MCP 授权。" +
                 if (cleanDetail.isNotBlank()) "\n$cleanDetail" else ""
         "consumer_terms_review_in_terminal" ->
-            "账号尚未确认新版 Anthropic 使用条款：请在原生终端运行一次 `claude` 确认条款后再继续。"
+            "请在终端运行 `claude` 并确认新版 Anthropic 使用条款。"
         "consumer_terms_accept_on_web" ->
             "账号需在 claude.ai 网页端确认新版使用条款后再继续。" +
                 if (cleanDetail.isNotBlank()) "\n$cleanDetail" else ""
         "resume_target_not_found" ->
-            "未找到待恢复的 Claude Code 会话记录（可能已被删除或目录不可访问），请新建会话。"
+            "找不到 Claude Code 会话，请检查目录权限或新建会话。"
         "sideload_flags_disabled" ->
-            "管理员托管策略禁用了外部插件/MCP 加载（disableSideloadFlags），请关闭自定义插件或 MCP 后重试。"
+            "组织策略限制外部插件和 MCP，请停用自定义插件或 MCP 后重试。"
         "config_file_invalid" -> {
             val filePath = invalidConfigFile?.str("file_path") ?: invalidConfigFile?.str("path")
             val backupPath = invalidConfigFile?.str("backup_path")
             buildString {
                 append("Claude Code 配置文件 JSON 格式损坏，需先修复后再启动")
                 if (!filePath.isNullOrBlank()) append("：$filePath")
-                if (!backupPath.isNullOrBlank()) append("（备份：$backupPath）")
+                if (!backupPath.isNullOrBlank()) append(" · 备份路径 $backupPath")
             }
         }
         "cli_version_too_old" ->
             "当前 Claude Code CLI 版本过低，已被组织策略拒绝，请在设置 → 运行环境中更新版本。"
         "org_pin_api_key_conflict", "provider_not_allowed", "org_pin_mismatch", "org_verify_failed" ->
-            "Claude Code 认证方式与组织托管策略冲突（$reason）：$cleanDetail"
+            "Claude Code 认证方式与组织托管策略冲突 · $reason · $cleanDetail"
         "gateway_signin_required", "gateway_access_denied" ->
-            "网关鉴权未通过（$reason），请重新登录网关账号：$cleanDetail"
+            "网关认证失败，请重新登录 · $reason · $cleanDetail"
         "cwd_unavailable", "temp_dir_unusable" ->
-            "工作目录或临时目录不可用（$reason），请检查路径权限：$cleanDetail"
-        else -> "Claude Code 启动失败（$reason）：$cleanDetail"
+            "工作目录或临时目录不可用，请检查权限 · $reason · $cleanDetail"
+        else -> "Claude Code 启动失败 · $reason · $cleanDetail"
     }
 }
 
@@ -167,17 +167,17 @@ internal fun formatClaudeRateLimitEventNotice(message: JSONObject): Pair<String,
         else -> ""
     }
     val pct = info.optDouble("utilization", Double.NaN).takeIf { !it.isNaN() && it >= 0.0 }
-        ?.let { "（已用 ${round(it * if (it <= 1.0) 100.0 else 1.0).toInt().coerceIn(0, 100)}%）" } ?: ""
+        ?.let { " · 已用 ${round(it * if (it <= 1.0) 100.0 else 1.0).toInt().coerceIn(0, 100)}%" } ?: ""
     val reset = formatClaudeResetTimestamp(info, "resetsAt", "resets_at", "overageResetsAt", "overage_resets_at")
         ?.let { "，重置于 $it" } ?: ""
     val disabledReason = (info.str("overageDisabledReason") ?: info.str("overage_disabled_reason"))
-        ?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""
+        ?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
     val creditsHint = if (errorCode == "credits_required") "，需要补充点数" else ""
     val detail = "$typeLabel$scopeSuffix$pct$reset$disabledReason$creditsHint"
     return when (effectiveStatus) {
-        "rejected", "blocked" -> "Claude 配额已触顶（$detail）" to true
-        "allowed_warning", "warning" -> "Claude 配额接近上限（$detail）" to false
-        else -> "Claude 限额状态更新：$effectiveStatus（$detail）" to false
+        "rejected", "blocked" -> "Claude 配额已触顶 · $detail" to true
+        "allowed_warning", "warning" -> "Claude 配额接近上限 · $detail" to false
+        else -> "Claude 配额状态 · $effectiveStatus · $detail" to false
     }
 }
 
@@ -195,7 +195,7 @@ internal fun formatClaudeCacheBreakReason(reason: String?): String? {
         "mcp_servers_changed" -> "MCP 服务器配置变化导致缓存失效"
         "betas_changed" -> "Beta 特性头变化导致缓存失效"
         "fast_mode_changed" -> "Fast Mode 切换导致缓存失效"
-        else -> "缓存重建（$clean）"
+        else -> "缓存重建 · $clean"
     }
 }
 
@@ -209,7 +209,7 @@ internal fun formatClaudeCompactResultNotice(message: JSONObject): Pair<String, 
         status == "success" || status == "succeeded" || status == "completed" -> {
             val before = message.optLong("pre_tokens", message.optLong("before_tokens", 0L))
             val after = message.optLong("post_tokens", message.optLong("after_tokens", 0L))
-            val detail = if (before > 0L && after > 0L) "（${before / 1000}k → ${after / 1000}k tokens）" else ""
+            val detail = if (before > 0L && after > 0L) " · ${before / 1000}k → ${after / 1000}k tokens" else ""
             "上下文已完成压缩$detail" to false
         }
         else -> null
@@ -225,9 +225,9 @@ internal fun formatClaudeRefusalNoFallbackNotice(message: JSONObject): String {
     val model = message.str("original_model")?.takeIf { it.isNotBlank() }
     return buildString {
         append("模型触发安全策略拒绝且无可用回退模型")
-        if (model != null) append("（$model")
-        if (category != null) append(if (model != null) " · $category" else "（$category")
-        if (model != null || category != null) append("）")
+        if (model != null) append(" · $model")
+        if (category != null) append(" · $category")
+
         if (explanation != null) append("：${explanation.take(180)}")
         append("。可长按上一条消息编辑后重新发送。")
     }

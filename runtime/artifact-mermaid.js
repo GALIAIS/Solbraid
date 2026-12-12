@@ -309,10 +309,10 @@
   const MAX_NODES = 200;
   const MAX_EDGES = 400;
   function checkNodes(count) {
-    if (count > MAX_NODES) throw new Error(`Mermaid 节点超出预算（${MAX_NODES}）`);
+    if (count > MAX_NODES) throw new Error(`Mermaid 节点数超过上限 ${MAX_NODES}`);
   }
   function checkEdges(count) {
-    if (count > MAX_EDGES) throw new Error(`Mermaid 展开边数超出预算（${MAX_EDGES}）`);
+    if (count > MAX_EDGES) throw new Error(`Mermaid 展开后的边数超过上限 ${MAX_EDGES}`);
   }
 
   function renderFlowchart(input, dark) {

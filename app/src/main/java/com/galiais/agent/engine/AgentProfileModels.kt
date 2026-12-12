@@ -215,7 +215,7 @@ data class AgentProfile(
 
 enum class SessionCopyMode(val id: String, val label: String, val description: String) {
     NATIVE_FIDELITY("native", "原生保真", "复制引擎原生记录并重写会话 ID 与工作路径，完整保留工具调用轨迹"),
-    CONTEXT_BRIDGE("bridge", "上下文桥接", "提取结构化对话历史与图片附件注入新会话，兼容任意引擎、发行版与账号"),
+    CONTEXT_BRIDGE("bridge", "上下文桥接", "提取对话记录和图片附件，用于在其他引擎、环境或账号下新建会话"),
 }
 
 @Immutable

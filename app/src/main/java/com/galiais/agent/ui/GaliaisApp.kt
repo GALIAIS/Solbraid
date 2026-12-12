@@ -1,11 +1,9 @@
 package com.galiais.agent.ui
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
+import com.galiais.agent.ui.ds.rememberTabIndicator
+import com.galiais.agent.ui.ds.tabSlotLeft
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -15,14 +13,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,38 +27,29 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,9 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
@@ -275,18 +259,13 @@ fun GaliaisApp(app: GaliaisApplication) {
         LocalBottomChromeInset provides bottomChromeInset,
     ) {
     InWindowPopoverHost(Modifier.fillMaxSize().background(G.canvas)) {
-        NavHost(
+        SolNavHost(
             navController = navigation,
             startDestination = "home",
             modifier = Modifier.fillMaxSize().background(G.canvas),
-            enterTransition = { GaliaisMotion.navEnter },
-            exitTransition = { GaliaisMotion.navExit },
-            popEnterTransition = { GaliaisMotion.navPopEnter },
-            popExitTransition = { GaliaisMotion.navPopExit },
         ) {
             composable("home") {
-                BackHandler(enabled = tab != 0) { tab = 0 }
-                val isFloatingNav = D.navBarStyle !in setOf("m3_expressive", "editorial_bar")
+                val isFloatingNav = D.navBarStyle !in setOf("tonal_bar", "editorial_bar")
                 val density = LocalDensity.current
                 var floatingBarHeightDp by remember { mutableStateOf(82.dp) }
                 if (isFloatingNav) {
@@ -302,6 +281,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                             KeepAliveTabHost(
                                 activeTab = tab,
                                 tabCount = 4 + navTabSlots.size,
+                                onBackToHome = { tab = 0 },
                                 modifier = Modifier.fillMaxSize(),
                             ) { currentTab ->
                                 tabStateHolder.SaveableStateProvider(currentTab) {
@@ -435,6 +415,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                         KeepAliveTabHost(
                             activeTab = tab,
                             tabCount = 4 + navTabSlots.size,
+                            onBackToHome = { tab = 0 },
                             modifier = Modifier.fillMaxSize(),
                         ) { currentTab ->
                             tabStateHolder.SaveableStateProvider(currentTab) {
@@ -647,6 +628,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                 )
             }
             composable("settings/selfbuild") { SelfBuildSettingsScreen(app, snackbar, onBack = ::safePopBack) }
+            composable("settings/mobile-server") { MobileServerConsoleScreen(app, snackbar, onBack = ::safePopBack) }
             composable("settings/debug") {
                 DebugToolboxScreen(
                     app = app,
@@ -683,6 +665,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                         initialSessionId = req?.initialSessionId,
                         conversation = req?.conversation,
                         initialLinuxEnvId = req?.linuxEnvId ?: com.galiais.agent.engine.DEFAULT_LINUX_ENV_ID,
+                        allowNavigationBack = req?.onClosed == null,
                         onDismiss = {
                             req?.onClosed?.invoke()
                             safePopBack()
@@ -715,22 +698,6 @@ fun GaliaisApp(app: GaliaisApplication) {
             composable(
                 route = "chat/{engine}/{id}",
                 arguments = listOf(navArgument("engine") { type = NavType.StringType }, navArgument("id") { type = NavType.StringType }),
-                enterTransition = {
-                    if (initialState.destination.route?.startsWith("chat/") == true) EnterTransition.None
-                    else GaliaisMotion.navEnter
-                },
-                exitTransition = {
-                    if (targetState.destination.route?.startsWith("chat/") == true) ExitTransition.None
-                    else GaliaisMotion.navExit
-                },
-                popEnterTransition = {
-                    if (initialState.destination.route?.startsWith("chat/") == true) EnterTransition.None
-                    else GaliaisMotion.navPopEnter
-                },
-                popExitTransition = {
-                    if (targetState.destination.route?.startsWith("chat/") == true) ExitTransition.None
-                    else GaliaisMotion.navPopExit
-                },
             ) { entry ->
                 val key = ConversationKey(
                     EngineKind.of(entry.arguments!!.getString("engine")!!),
@@ -806,14 +773,13 @@ fun GaliaisApp(app: GaliaisApplication) {
                 color = G.surfaceElevated,
                 border = BorderStroke(0.85.dp, G.accent.copy(alpha = 0.45f)),
                 shadowElevation = 0.dp,
-                tonalElevation = 0.dp,
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
+                    SolIcon(
                         GaliaisIcons.Download,
                         contentDescription = null,
                         tint = G.accent,
@@ -826,7 +792,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                             pending.requireConfirmation -> "新版本 APK 已就绪，回复结束后确认安装"
                             else -> "新版本 APK 已就绪，回复结束后自动安装"
                         },
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         color = G.ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -859,7 +825,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                 onDismissRequest = { app.mobileUse.resolveApproval(request.id, false) },
             ) {
                 Text("${request.action} · ${request.packageName}", color = G.ink, fontWeight = FontWeight.Medium)
-                Text(request.details, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text(request.details, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 Text(
                     when {
                         isSelfBuildInstall -> "确认后校验签名并安装重启；暂不安装将保留 APK。"
@@ -867,7 +833,7 @@ fun GaliaisApp(app: GaliaisApplication) {
                         request.returnToApp -> "确认后请在 30 秒内返回目标应用，仅本次有效。"
                         else -> "仅本次操作有效。"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkSubtle,
                 )
             }
@@ -882,11 +848,11 @@ fun GaliaisApp(app: GaliaisApplication) {
                 onDismissRequest = { app.computerUse.resolveApproval(req.id, false) },
             ) {
                 Text("${req.hostName} · ${req.action}${if (req.subAction.isNotBlank()) ".${req.subAction}" else ""}", color = G.ink, fontWeight = FontWeight.SemiBold)
-                Text(req.reason, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                Text(req.reason, style = SolTheme.typography.bodySmall, color = G.danger)
                 if (req.summary.isNotBlank()) {
-                    Text(req.summary, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(req.summary, fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
-                Text("仅本次操作有效，60 秒无响应自动拒绝。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                Text("仅本次操作有效，60 秒无响应自动拒绝。", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
             }
         }
         // 全局 SSH 交互式主机指纹确认（TOFU/MITM）与 2FA/OTP/密码质询弹窗
@@ -921,16 +887,12 @@ fun GaliaisBottomBar(
     }
     val navPadMod = if (previewOnly) Modifier else Modifier.navigationBarsPadding()
     val safeIndex = selectedIndex.coerceIn(0, allTabs.lastIndex)
-    val animatedIndexState = animateFloatAsState(
-        targetValue = safeIndex.toFloat(),
-        animationSpec = if (reducedMotion) tween(0) else spring(dampingRatio = 0.90f, stiffness = 740f),
-        label = "navSlideIdx",
-    )
+    val animatedIndexState = rememberTabIndicator(safeIndex, allTabs.size, reducedMotion)
     val colorDur = SolMotionTokens.resolveDuration(SolMotionTokens.PRESS_MS, reducedMotion)
 
     when (d.navBarStyle) {
-        "m3_expressive" -> {
-            val container = if (d.material) MaterialTheme.colorScheme.surfaceContainer else g.surfaceFilled
+        "tonal_bar" -> {
+            val container = g.surfaceFilled
             val topShape = RoundedCornerShape(topStart = d.radius(20.dp).coerceAtMost(24.dp), topEnd = d.radius(20.dp).coerceAtMost(24.dp))
             Surface(color = container, shape = topShape) {
                 Row(
@@ -939,7 +901,8 @@ fun GaliaisBottomBar(
                         .then(navPadMod)
                         .padding(horizontal = 8.dp, vertical = 10.dp)
                         .drawBehind {
-                            val (slotX, slotW) = computeSlidingIndicatorBoundsPx(size.width, allTabs.size, 0f, animatedIndexState.value)
+                            val (start, slotW) = computeSlidingIndicatorBoundsPx(size.width, allTabs.size, 0f, animatedIndexState.value)
+                            val slotX = tabSlotLeft(start, slotW, size.width, layoutDirection)
                             val pillW = 60.dp.toPx().coerceAtMost((slotW - 8.dp.toPx()).coerceAtLeast(36.dp.toPx()))
                             val pillH = 30.dp.toPx()
                             val x = slotX + (slotW - pillW) / 2f
@@ -971,11 +934,11 @@ fun GaliaisBottomBar(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Box(Modifier.height(30.dp), contentAlignment = Alignment.Center) {
-                                Icon(item.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
+                                SolIcon(item.icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
                             }
                             Text(
                                 item.label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
                                 color = labelColor,
                                 maxLines = 1,
@@ -1000,15 +963,15 @@ fun GaliaisBottomBar(
                     color = g.surface,
                     border = BorderStroke(1.dp, g.borderStrong),
                     shadowElevation = 0.dp,
-                    tonalElevation = 0.dp,
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp)
+                            .height(52.dp)
                             .drawBehind {
                                 val divW = 1.dp.toPx()
-                                val (slotX, slotW) = computeSlidingIndicatorBoundsPx(size.width, allTabs.size, divW, animatedIndexState.value)
+                                val (start, slotW) = computeSlidingIndicatorBoundsPx(size.width, allTabs.size, divW, animatedIndexState.value)
+                                val slotX = tabSlotLeft(start, slotW, size.width, layoutDirection)
                                 drawRect(
                                     color = g.surfaceSubtle,
                                     topLeft = Offset(slotX, 0f),
@@ -1044,11 +1007,10 @@ fun GaliaisBottomBar(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                             ) {
-                                Icon(item.icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+                                SolIcon(item.icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
                                 Text(
                                     item.label,
-                                    fontFamily = Mono,
-                                    fontSize = 11.sp,
+                                    style = SolTextRole.CodeCaption.style(),
                                     fontWeight = FontWeight.SemiBold,
                                     color = fg,
                                     maxLines = 1,
@@ -1086,15 +1048,14 @@ fun GaliaisBottomBar(
                 val fabShape = if (d.buttonStyle == "chamfer_tactile" || d.cardStyle == "hardware_tactile") RoundedCornerShape(12.dp) else CircleShape
                 Surface(
                     onClick = { onQuickCreate?.invoke() ?: onSelect(0) },
-                    modifier = Modifier.size(56.dp).semantics { contentDescription = "创建项目" },
+                    modifier = Modifier.size(50.dp).semantics { contentDescription = "创建项目" },
                     shape = fabShape,
                     color = g.accent,
                     contentColor = g.onAccent,
                     shadowElevation = 0.dp,
-                    tonalElevation = 0.dp,
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(GaliaisIcons.Add, contentDescription = null, modifier = Modifier.size(22.dp))
+                        SolIcon(GaliaisIcons.Add, contentDescription = null, modifier = Modifier.size(22.dp))
                     }
                 }
             }
@@ -1108,10 +1069,11 @@ fun GaliaisBottomBar(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(if (allTabs.size >= 5) 60.dp else 56.dp)
+                            .height(if (allTabs.size >= 5) 56.dp else 52.dp)
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .drawBehind {
-                                val (slotX, slotW) = computeSlidingIndicatorBoundsPx(size.width, allTabs.size, 0f, animatedIndexState.value)
+                                val (start, slotW) = computeSlidingIndicatorBoundsPx(size.width, allTabs.size, 0f, animatedIndexState.value)
+                                val slotX = tabSlotLeft(start, slotW, size.width, layoutDirection)
                                 val inset = 3.dp.toPx()
                                 val pillW = (slotW - inset * 2f).coerceAtLeast(0f)
                                 if (pillW > 0f && size.height > 0f) {
@@ -1143,10 +1105,10 @@ fun GaliaisBottomBar(
                             ) {
                                 if (allTabs.size >= 5) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)) {
-                                        Icon(item.icon, contentDescription = null, tint = fg, modifier = Modifier.size(17.dp))
+                                        SolIcon(item.icon, contentDescription = null, tint = fg, modifier = Modifier.size(17.dp))
                                         Text(
                                             item.label,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
                                             color = fg,
                                             maxLines = 1,
@@ -1156,10 +1118,10 @@ fun GaliaisBottomBar(
                                     }
                                 } else {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Icon(item.icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
+                                        SolIcon(item.icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
                                         Text(
                                             item.label,
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = SolTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Medium,
                                             color = fg,
                                             maxLines = 1,
@@ -1205,7 +1167,7 @@ private fun FloatingDockTrack(
     selectedIndex: Int,
     animatedIndexState: androidx.compose.runtime.State<Float>,
     onSelect: (Int) -> Unit,
-    tabItems: List<Tab> = tabs,
+    tabItems: List<Tab>,
     modifier: Modifier = Modifier,
 ) {
     val g = G
@@ -1223,7 +1185,6 @@ private fun FloatingDockTrack(
         color = g.surfaceElevated.copy(alpha = if (g.dark) 0.96f else 0.98f),
         border = BorderStroke(D.borderWidth, g.borderStrong.copy(alpha = if (g.dark) 0.72f else 0.60f)),
         shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
     ) {
         Row(
             modifier = Modifier
@@ -1231,7 +1192,8 @@ private fun FloatingDockTrack(
                 .padding(4.dp)
                 .height(48.dp)
                 .drawBehind {
-                    val (slotX, slotW) = computeSlidingIndicatorBoundsPx(size.width, tabItems.size, 0f, animatedIndexState.value)
+                    val (start, slotW) = computeSlidingIndicatorBoundsPx(size.width, tabItems.size, 0f, animatedIndexState.value)
+                    val slotX = tabSlotLeft(start, slotW, size.width, layoutDirection)
                     if (slotW > 0f && size.height > 0f) {
                         val rPx = innerRadius.toPx().coerceAtMost(minOf(slotW, size.height) / 2f)
                         val cr = CornerRadius(rPx, rPx)
@@ -1261,15 +1223,15 @@ private fun FloatingDockTrack(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(
+                    SolIcon(
                         item.icon,
                         contentDescription = null,
                         tint = fg,
-                        modifier = Modifier.size(19.dp),
+                        modifier = Modifier.size(if (d.yarnCat) 22.dp else 19.dp),
                     )
                     Text(
                         item.label,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = fg,
                         maxLines = 1,

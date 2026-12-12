@@ -5,7 +5,7 @@ import androidx.compose.runtime.Immutable
 import kotlin.math.abs
 import kotlin.random.Random
 
-/** 一套可直接套用的大师主题预设（包含全部 7 维外观组合与预览色）。 */
+/** 内置主题与选择卡片使用的预览色。 */
 @Immutable
 data class ThemePresetSpec(
     val id: String,
@@ -16,13 +16,29 @@ data class ThemePresetSpec(
     val previewSurface: Long,
     val previewAccent: Long,
     val config: ThemeConfig,
-)
+) {
+    /** Preserve reading preferences and the imported image when switching built-in presets. */
+    fun applyTo(current: ThemeConfig): ThemeConfig = config.copy(
+        fontScale = current.fontScale,
+        codeFontScale = current.codeFontScale,
+        inlineCodeStyle = current.inlineCodeStyle,
+        inlineCodeColor = current.inlineCodeColor,
+        linkColor = current.linkColor,
+        linkStyle = current.linkStyle,
+        customBackdropPath = current.customBackdropPath,
+    )
+}
 
 object ThemePresetCatalog {
     val CATEGORIES = listOf("全部", "艺术典藏", "微光极客", "工业硬件", "液态现代", "纸感书房", "开发者经典")
 
     val PRESETS: List<ThemePresetSpec> = listOf(
-        // ── 艺术典藏 · Nano Banana 3 (4) ──
+        // 艺术典藏
+        ThemePresetSpec(
+            ThemeConfig.YARN_CAT, "艺术典藏", "线团猫", "默认主题 · 手绘墨线",
+            0xFFF9F8F6, 0xFFFFFFFF, 0xFF333333,
+            ThemeConfig.DEFAULT,
+        ),
         ThemePresetSpec(
             "solbraid_aurora", "艺术典藏", "织光极夜 · Aurora", "织光极光 · 磨砂微光",
             0xFF0A0D18, 0xFF14161D, 0xFF6E7BF2,
@@ -191,23 +207,21 @@ object ThemePresetCatalog {
             ),
         ),
         ThemePresetSpec(
-            "m3_exp_dark", "液态现代", "M3 Expressive 暗紫", "M3 · 拼接分组",
+            "amethyst_dark", "液态现代", "紫晶极夜", "雾紫 · 拼接分组",
             0xFF1B1C20, 0xFF24252A, 0xFFA78BFA,
             ThemeConfig(
-                style = ThemeConfig.STYLE_MATERIAL, mode = "dark", dynamicColor = false, seedColor = 0xFF6750A4, paletteStyle = "expressive",
-                accent = 0xFFA78BFA, paper = "lavender", darkTone = "dim",
-                navBarStyle = "m3_expressive", cardStyle = "grouped_expressive", canvasTexture = "clean",
+                mode = "dark", accent = 0xFFA78BFA, paper = "lavender", darkTone = "dim",
+                navBarStyle = "tonal_bar", cardStyle = "grouped_expressive", canvasTexture = "clean",
                 buttonStyle = "pill", approvalStyle = "tonal_banner", listLayout = "grouped", typographyStyle = "rounded",
                 corner = 1.25f, density = "standard", codeTheme = "dracula",
             ),
         ),
         ThemePresetSpec(
-            "m3_exp_light", "液态现代", "Material You 动态", "M3 · 壁纸动态取色",
-            0xFFFEF7FF, 0xFFF4EEF8, 0xFF6750A4,
+            "lavender_mist", "液态现代", "薰衣草雾", "浅薰 · 柔和底栏",
+            0xFFF4EFFA, 0xFFFFFFFF, 0xFF6750A4,
             ThemeConfig(
-                style = ThemeConfig.STYLE_MATERIAL, mode = "system", dynamicColor = true, seedColor = 0xFF6750A4, paletteStyle = "tonal",
-                accent = 0xFF6750A4, paper = "lavender", darkTone = "dim",
-                navBarStyle = "m3_expressive", cardStyle = "grouped_expressive", canvasTexture = "clean",
+                mode = "system", accent = 0xFF6750A4, paper = "lavender", darkTone = "dim",
+                navBarStyle = "tonal_bar", cardStyle = "grouped_expressive", canvasTexture = "clean",
                 buttonStyle = "pill", approvalStyle = "tonal_banner", listLayout = "grouped", typographyStyle = "rounded",
                 corner = 1.25f, density = "standard", codeTheme = "auto",
             ),
@@ -319,7 +333,7 @@ object ThemePresetCatalog {
             0xFF000000, 0xFF0B0B0D, 0xFF10B981,
             ThemeConfig(
                 mode = "dark", accent = 0xFF10B981, paper = "mint", darkTone = "amoled",
-                navBarStyle = "m3_expressive", cardStyle = "grouped_expressive", canvasTexture = "clean",
+                navBarStyle = "tonal_bar", cardStyle = "grouped_expressive", canvasTexture = "clean",
                 buttonStyle = "pill", approvalStyle = "accent_rail", listLayout = "grouped", typographyStyle = "editorial",
                 corner = 1.1f, density = "compact", codeTheme = "github-dark", codeLineNumbers = true,
             ),
@@ -341,7 +355,7 @@ object ThemePresetCatalog {
         0L to "极简墨",
     )
 
-    /** 判断当前主题是否精确命中某套内置预设（忽略用户自行微调的字号）。 */
+    /** 以外观匹配预设，允许单独调整明暗和阅读偏好。 */
     fun matchPreset(c: ThemeConfig): ThemePresetSpec? = PRESETS.firstOrNull { p ->
         val x = p.config
         c.style == x.style &&
@@ -351,13 +365,13 @@ object ThemePresetCatalog {
             c.navBarStyle == x.navBarStyle &&
             c.cardStyle == x.cardStyle &&
             c.canvasTexture == x.canvasTexture &&
+            c.illustrationStyle == x.illustrationStyle &&
             c.backdropArt == x.backdropArt &&
             c.buttonStyle == x.buttonStyle &&
             c.approvalStyle == x.approvalStyle &&
             c.listLayout == x.listLayout &&
             c.typographyStyle == x.typographyStyle &&
-            abs(c.corner - x.corner) < 0.06f &&
-            (!c.isMaterial || (c.dynamicColor == x.dynamicColor && c.seedColor == x.seedColor))
+            abs(c.corner - x.corner) < 0.06f
     }
 
     /** 按视觉原型随机生成和谐的 7 维混搭配置（保持几何、材质与排印风格一致，保留当前明暗模式与字号）。 */
@@ -410,7 +424,7 @@ object ThemePresetCatalog {
                     accent = listOf(0xFF0EA5E9L, 0xFF0F8A68L, 0xFF8B5CF6L, 0xFFEC4899L, 0xFF6E7BF2L).random(),
                     paper = listOf("cool", "mint", "lavender").random(),
                     darkTone = listOf("midnight", "dim", "forest").random(),
-                    navBarStyle = listOf("split_fab", "floating_glass", "m3_expressive").random(),
+                    navBarStyle = listOf("split_fab", "floating_glass", "tonal_bar").random(),
                     cardStyle = listOf("elevated", "filled", "grouped_expressive").random(),
                     canvasTexture = listOf("mesh_glow", "paper_grain", "clean").random(),
                     buttonStyle = listOf("pill", "tonal_soft").random(),

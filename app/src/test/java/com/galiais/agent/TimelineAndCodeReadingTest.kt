@@ -66,13 +66,13 @@ class TimelineAndCodeReadingTest {
     }
 
     @Test fun truncatedPreviewsReportFullCharacterAndLineCounts() {
-        assertEquals("已截断 · 仅预览前 5 / 11 字符（共 3 行）", buildTruncationNotice("alpha\nbeta\n", 5))
-        assertEquals("已截断 · 仅预览前 3 / 4 字符（共 1 行）", buildTruncationNotice("abcd", 3))
-        assertEquals("已截断 · 仅预览前 0 / 1 字符（共 2 行）", buildTruncationNotice("\n", 0))
+        assertEquals("仅显示前 5 个字符 · 共 11 个字符，3 行", buildTruncationNotice("alpha\nbeta\n", 5))
+        assertEquals("仅显示前 3 个字符 · 共 4 个字符，1 行", buildTruncationNotice("abcd", 3))
+        assertEquals("仅显示前 0 个字符 · 共 1 个字符，2 行", buildTruncationNotice("\n", 0))
     }
 
     @Test fun toolOutputNoticeCountsLinesBeyondTheInlinePreview() {
         val fullText = "x".repeat(24_000) + "\nerror\n"
-        assertEquals("已截断 · 仅预览前 24000 / 24007 字符（共 3 行）", buildTruncationNotice(fullText, 24_000))
+        assertEquals("仅显示前 24000 个字符 · 共 24007 个字符，3 行", buildTruncationNotice(fullText, 24_000))
     }
 }

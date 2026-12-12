@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.Context
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -20,10 +22,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,7 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal const val SOLBRAID_REPO_URL = "https://github.com/GALIAIS/Solbraid"
+internal const val SOLBRAID_REPO_URL = "https://github.com/GALIAIS/PurrCat"
 private const val SOLBRAID_LICENSE_URL = "$SOLBRAID_REPO_URL/blob/main/LICENSE"
 
 internal fun openExternalBrowserUrl(context: Context, url: String) {
@@ -56,7 +54,7 @@ private data class LegalClause(val title: String, val body: String)
 private val USER_AGREEMENT_CLAUSES = listOf(
     LegalClause(
         title = "适用范围",
-        body = "Solbraid 项目代码采用 AGPL-3.0 许可证。请在使用前阅读本协议，继续使用即表示同意。",
+        body = "$APP_NAME 项目代码采用 AGPL-3.0 许可证。请在使用前阅读本协议，继续使用即表示同意。",
     ),
     LegalClause(
         title = "本地运行与第三方服务",
@@ -72,7 +70,7 @@ private val USER_AGREEMENT_CLAUSES = listOf(
     ),
     LegalClause(
         title = "数据与隐私",
-        body = "会话和工作区保存在本机。应用使用 Android Keystore 保护由其管理的敏感凭据。使用在线模型、SSH、远程仓库或扩展时，相关数据会发送至所连接的服务。Solbraid 不设广告或集中遥测服务，不出售用户数据。",
+        body = "会话和工作区保存在本机。应用使用 Android Keystore 保护由其管理的敏感凭据。使用在线模型、SSH、远程仓库或扩展时，相关数据会发送至所连接的服务。$APP_NAME 不设广告或集中遥测服务，不出售用户数据。",
     ),
     LegalClause(
         title = "免责声明与条款更新",
@@ -88,8 +86,8 @@ fun UserAgreementScreen(snackbar: SnackbarHostState? = null, onBack: () -> Unit)
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 USER_AGREEMENT_CLAUSES.forEachIndexed { idx, clause ->
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text(clause.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                        Text(clause.body, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, lineHeight = 20.sp)
+                        Text(clause.title, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text(clause.body, style = SolTheme.typography.bodySmall, color = G.inkMuted, lineHeight = 20.sp)
                     }
                     if (idx < USER_AGREEMENT_CLAUSES.lastIndex) {
                         Hairline()
@@ -127,7 +125,7 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 
 private val OPEN_SOURCE_ENTRIES = listOf(
     OpenSourceEntry(
-        name = "Jetpack Compose / AndroidX / Material 3",
+        name = "Jetpack Compose / AndroidX",
         license = "Apache-2.0",
         copyright = "Copyright (C) The Android Open Source Project",
         url = "https://developer.android.com/jetpack",
@@ -229,13 +227,12 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Solbraid", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
+                    Text(APP_NAME, style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
                     TagPill("AGPL-3.0", fg = G.accent, bg = G.accentContainer)
                 }
                 Text(
-                    "Copyright (C) 2026 GALIAIS / Solbraid Contributors",
-                    fontFamily = Mono,
-                    fontSize = 12.sp,
+                    "Copyright (C) 2026 GALIAIS / $APP_NAME Contributors",
+                    style = SolTextRole.Code.style(),
                     color = G.inkMuted,
                 )
                 SecondaryPillButton("查看许可证全文", onClick = { openExternalBrowserUrl(context, SOLBRAID_LICENSE_URL) })
@@ -262,10 +259,10 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+                            Text(entry.name, style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
                         }
                         TagPill(entry.license, fg = G.inkMuted, bg = G.surfaceSubtle)
-                        Icon(
+                        SolIcon(
                             GaliaisIcons.ChevronRight,
                             contentDescription = if (expanded) "收起" else "展开",
                             tint = G.inkSubtle,
@@ -282,8 +279,8 @@ fun OpenSourceLicensesScreen(snackbar: SnackbarHostState? = null, onBack: () -> 
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(entry.copyright, style = MaterialTheme.typography.bodySmall, color = G.ink)
-                            Text(entry.notice, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text(entry.copyright, style = SolTheme.typography.bodySmall, color = G.ink)
+                            Text(entry.notice, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                             SecondaryPillButton("查看上游资料", onClick = { openExternalBrowserUrl(context, entry.url) })
                         }
                     }

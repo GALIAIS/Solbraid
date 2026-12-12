@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.shape.CircleShape
 
 import android.content.ClipData
@@ -30,12 +32,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,7 +53,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.ui.ds.SolLinearProgress
 import com.galiais.agent.ui.ds.solLazyListEdgeFade
@@ -660,12 +655,12 @@ fun UsageScreen(
         actions = {
             if (runtime.ready) {
                 IconButton(enabled = !loading, onClick = { manualRefresh++ }) {
-                    Icon(GaliaisIcons.Refresh, contentDescription = "刷新用量", tint = if (!loading) G.inkMuted else G.inkSubtle, modifier = Modifier.size(20.dp))
+                    SolIcon(GaliaisIcons.Refresh, contentDescription = "刷新用量", tint = if (!loading) G.inkMuted else G.inkSubtle, modifier = Modifier.size(20.dp))
                 }
                 if (activeData.totals.requests > 0) {
                     Box {
                         IconButton(onClick = { topMenuOpen = true }) {
-                            Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多用量操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
+                            SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多用量操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
                         }
                         GaliaisDropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
                             Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -687,7 +682,7 @@ fun UsageScreen(
                                         }.onSuccess { res ->
                                             val csv = res.optString("csv")
                                             val count = res.optInt("count")
-                                            val fname = res.optString("filename", "solbraid-usage.csv").replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                            val fname = res.optString("filename", "$APP_NAME-usage.csv").replace(Regex("[^a-zA-Z0-9._-]"), "_")
                                             if (csv.length <= 128_000) {
                                                 clipboard.setClipEntry(ClipData.newPlainText(fname, csv).toClipEntry())
                                             }
@@ -702,11 +697,11 @@ fun UsageScreen(
                                                     putExtra(Intent.EXTRA_STREAM, uri)
                                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                                                 }
-                                                context.startActivity(Intent.createChooser(share, "导出用量 CSV（$count 条记录）"))
+                                                context.startActivity(Intent.createChooser(share, "导出用量 CSV · $count 条记录"))
                                             }.onFailure { err ->
                                                 app.conversations.notify("文件分享失败：${err.message}")
                                             }
-                                            app.conversations.notify("已生成 CSV 文件（$count 条记录）")
+                                            app.conversations.notify("已生成 CSV 文件 · $count 条记录")
                                         }.onFailure { app.conversations.notify("导出失败：${it.message}") }
                                     }
                                 })
@@ -768,7 +763,7 @@ fun UsageScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "启动运行环境后可查看用量记录。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.inkMuted,
                                 modifier = Modifier.weight(1f),
                             )
@@ -783,6 +778,7 @@ fun UsageScreen(
 
         KeepAliveTabHost(
             activeTab = mainTab,
+            tabOrder = listOf("overview", "requests", "sessions", "context"),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { tab ->
             val listState = rememberLazyListState()
@@ -799,7 +795,7 @@ fun UsageScreen(
                 tabError?.let { reason ->
                     item(key = "usage-error-$tab") {
                         CrispCard {
-                            Text("用量读取失败 · $reason", style = MaterialTheme.typography.bodySmall, color = G.danger)
+                            Text("用量读取失败 · $reason", style = SolTheme.typography.bodySmall, color = G.danger)
                             CompactActionButton("重试", onClick = { tick++ })
                         }
                     }
@@ -936,7 +932,7 @@ fun UsageScreen(
             Text(
                 if (canClearFiltered) "可仅清除当前筛选命中的记录，或清空全部历史账本，不可撤销。"
                 else "将清空全部历史 Token、耗时与费用记录，不可撤销。",
-                style = MaterialTheme.typography.bodyMedium,
+                style = SolTheme.typography.bodyMedium,
                 color = G.inkMuted,
             )
         }
@@ -1021,7 +1017,7 @@ private fun LazyListScope.usageOverview(
                         UsageKpiCard(
                             title = "端到端速率",
                             value = if (totals.e2eAvgTps > 0.0) "${String.format(Locale.US, "%.1f", totals.e2eAvgTps)} tok/s" else "—",
-                            subtitle = "总输出 / API 耗时（含首字）",
+                            subtitle = "总输出量 / API 总耗时，含首字等待",
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -1052,15 +1048,15 @@ private fun LazyListScope.usageOverview(
             CrispCard(padding = PaddingValues(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Token 构成", style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text("${fmtExactTokens(totals.totalTokens)} tokens", fontFamily = Mono, fontSize = 12.sp, color = G.accent, fontWeight = FontWeight.SemiBold)
+                        Text("Token 构成", style = SolTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("${fmtExactTokens(totals.totalTokens)} tokens", style = SolTextRole.Code.style(), color = G.accent, fontWeight = FontWeight.SemiBold)
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         TagPill("未缓存入 ${fmtExactTokens(totals.uncachedInputTokens)}", fg = G.ink, bg = G.surfaceSubtle)
                         TagPill("缓存读 ${fmtExactTokens(totals.cacheReadTokens)}", fg = G.success, bg = G.successTint)
                         if (totals.cacheWriteTokens > 0L) TagPill("缓存写 ${fmtExactTokens(totals.cacheWriteTokens)}", fg = G.warning, bg = G.warningTint)
                         TagPill("总输出 ${fmtExactTokens(totals.outputTokens)}", fg = G.accent, bg = G.accentContainer)
-                        if (totals.reasoningTokens > 0L) TagPill("含思维链 ${fmtExactTokens(totals.reasoningTokens)}", fg = G.claude, bg = G.claudeTint)
+                        if (totals.reasoningTokens > 0L) TagPill("含推理用量 ${fmtExactTokens(totals.reasoningTokens)}", fg = G.claude, bg = G.claudeTint)
                         if (totals.uniqueSessions > 0) TagPill("覆盖 ${totals.uniqueSessions} 会话", fg = G.inkMuted, bg = G.surfaceSubtle)
                     }
                 }
@@ -1091,7 +1087,7 @@ private fun LazyListScope.usageOverview(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     if (qEmail != null) "$agLabel · $qEmail" else agLabel,
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = SolTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = G.ink,
                                     maxLines = 1,
@@ -1107,9 +1103,8 @@ private fun LazyListScope.usageOverview(
                                     TagPill(qTier, fg = tierFg, bg = tierBg)
                                 }
                                 Text(
-                                    "5h: ${fmtCompactTokens(fiveTok)} ($fiveReq 次) | 7d: ${fmtCompactTokens(weekTok)} ($weekReq 次)",
-                                    fontFamily = Mono,
-                                    fontSize = 11.sp,
+                                    "近 5 小时 · ${fmtCompactTokens(fiveTok)} · $fiveReq 次 | 近 7 天 · ${fmtCompactTokens(weekTok)} · $weekReq 次",
+                                    style = SolTextRole.CodeCaption.style(),
                                     color = G.inkMuted,
                                 )
                             }
@@ -1123,8 +1118,8 @@ private fun LazyListScope.usageOverview(
                                 liveAgentLimits.forEach { rl ->
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
-                                            Text(rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""), fontFamily = Mono, fontSize = 11.sp, color = if (rl.usedPercent >= 85) G.danger else G.inkMuted)
+                                            Text(rl.label, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                            Text(rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""), style = SolTextRole.CodeCaption.style(), color = if (rl.usedPercent >= 85) G.danger else G.inkMuted)
                                         }
                                         SolLinearProgress(
                                             progress = rl.progressFraction(),
@@ -1140,11 +1135,10 @@ private fun LazyListScope.usageOverview(
                                 quotaWindows.forEach { rl ->
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                            Text(rl.label, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                                             Text(
                                                 rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
-                                                fontFamily = Mono,
-                                                fontSize = 11.sp,
+                                                style = SolTextRole.CodeCaption.style(),
                                                 color = if (rl.usedPercent >= 85) G.danger else G.inkMuted,
                                             )
                                         }
@@ -1161,8 +1155,8 @@ private fun LazyListScope.usageOverview(
                             } else if (fivePct >= 0 || weekPct >= 0) {
                                 val pct = if (fivePct >= 0) fivePct else weekPct
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(if (fivePct >= 0) "5h 实时配额已用" else "周配额已用", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
-                                    Text("$pct% (剩余 ${100 - pct}%)", fontFamily = Mono, fontSize = 11.sp, color = if (pct >= 85) G.danger else G.inkMuted)
+                                    Text(if (fivePct >= 0) "5h 实时配额已用" else "周配额已用", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    Text("$pct% · 剩余 ${100 - pct}%", style = SolTextRole.CodeCaption.style(), color = if (pct >= 85) G.danger else G.inkMuted)
                                 }
                                 SolLinearProgress(
                                     progress = (pct / 100f).coerceIn(0f, 1f),
@@ -1189,8 +1183,7 @@ private fun LazyListScope.usageOverview(
                                 if (parts.isNotEmpty()) {
                                     Text(
                                         "Google One AI 积分：${parts.joinToString(" · ")}",
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = G.inkMuted,
                                     )
                                 }
@@ -1210,7 +1203,7 @@ private fun LazyListScope.usageOverview(
         item {
             var dailyVizMode by remember { mutableStateOf("line") }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                SectionLabel("每日趋势（近 ${daily.size} 天）")
+                SectionLabel("每日趋势 · 近 ${daily.size} 天")
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     SelectableChip("Token", selected = chartMetric == "tokens", onClick = { onChartMetricChange("tokens") })
@@ -1245,70 +1238,75 @@ private fun LazyListScope.usageOverview(
                         )
                     }
                     val chartLabels = remember(recent) { recent.map { it.id.takeLast(5) } }
-                    when (dailyVizMode) {
-                        "line" -> NativeLineAreaChart(
-                            labels = chartLabels,
-                            series = chartSeries,
-                            unit = chartUnit,
-                            filled = true,
-                            onSelectIndex = { idx -> recent.getOrNull(idx)?.let { onSelectDay(it.id) } },
-                        )
-                        "bar" -> NativeBarChart(
-                            labels = chartLabels,
-                            series = chartSeries,
-                            unit = chartUnit,
-                            onSelectIndex = { idx -> recent.getOrNull(idx)?.let { onSelectDay(it.id) } },
-                        )
-                        else -> {
-                            val maxVal = when (chartMetric) {
-                                "cost" -> daily.maxOf { it.costUsd }.coerceAtLeast(0.0001)
-                                "requests" -> daily.maxOf { it.requests.toDouble() }.coerceAtLeast(1.0)
-                                else -> daily.maxOf { it.totalTokens.toDouble() }.coerceAtLeast(1.0)
-                            }
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                daily.takeLast(12).reversed().forEach { d ->
-                                    val curVal = when (chartMetric) {
-                                        "cost" -> d.costUsd
-                                        "requests" -> d.requests.toDouble()
-                                        else -> d.totalTokens.toDouble()
-                                    }
-                                    val frac = (curVal / maxVal).toFloat().coerceIn(0.03f, 1f)
-                                    val activeDay = filterDay == d.id
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clip(D.shape(6.dp))
-                                            .background(if (activeDay) G.accentContainer.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent)
-                                            .clickable { onSelectDay(d.id) }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            d.id.takeLast(5),
-                                            fontFamily = Mono,
-                                            fontSize = 11.sp,
-                                            color = if (activeDay) G.accent else G.inkMuted,
-                                            fontWeight = if (activeDay) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            modifier = Modifier.width(40.dp),
-                                        )
-                                        Box(Modifier.weight(1f).height(10.dp).clip(CircleShape).background(G.surfaceSubtle)) {
-                                            Box(Modifier.fillMaxWidth(frac).height(10.dp).clip(CircleShape).background(chartColor))
+                    AnimatedTabContent(
+                        targetState = dailyVizMode,
+                        tabOrder = listOf("line", "bar", "list"),
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "usageDailyViz",
+                    ) { vizMode ->
+                        when (vizMode) {
+                            "line" -> NativeLineAreaChart(
+                                labels = chartLabels,
+                                series = chartSeries,
+                                unit = chartUnit,
+                                filled = true,
+                                onSelectIndex = { idx -> recent.getOrNull(idx)?.let { onSelectDay(it.id) } },
+                            )
+                            "bar" -> NativeBarChart(
+                                labels = chartLabels,
+                                series = chartSeries,
+                                unit = chartUnit,
+                                onSelectIndex = { idx -> recent.getOrNull(idx)?.let { onSelectDay(it.id) } },
+                            )
+                            else -> {
+                                val maxVal = when (chartMetric) {
+                                    "cost" -> daily.maxOf { it.costUsd }.coerceAtLeast(0.0001)
+                                    "requests" -> daily.maxOf { it.requests.toDouble() }.coerceAtLeast(1.0)
+                                    else -> daily.maxOf { it.totalTokens.toDouble() }.coerceAtLeast(1.0)
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    daily.takeLast(12).reversed().forEach { d ->
+                                        val curVal = when (chartMetric) {
+                                            "cost" -> d.costUsd
+                                            "requests" -> d.requests.toDouble()
+                                            else -> d.totalTokens.toDouble()
                                         }
-                                        val rightText = when (chartMetric) {
-                                            "requests" -> "${d.requests} 次" + if (d.errors > 0) " (${d.errors}错)" else ""
-                                            else -> "${fmtCompactTokens(d.totalTokens)} · ${fmtUsd(d.costUsd)}"
+                                        val frac = (curVal / maxVal).toFloat().coerceIn(0.03f, 1f)
+                                        val activeDay = filterDay == d.id
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(D.shape(6.dp))
+                                                .background(if (activeDay) G.accentContainer.copy(alpha = 0.55f) else androidx.compose.ui.graphics.Color.Transparent)
+                                                .clickable { onSelectDay(d.id) }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                d.id.takeLast(5),
+                                                style = SolTextRole.CodeCaption.style(),
+                                                color = if (activeDay) G.accent else G.inkMuted,
+                                                fontWeight = if (activeDay) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                modifier = Modifier.width(40.dp),
+                                            )
+                                            Box(Modifier.weight(1f).height(10.dp).clip(CircleShape).background(G.surfaceSubtle)) {
+                                                Box(Modifier.fillMaxWidth(frac).height(10.dp).clip(CircleShape).background(chartColor))
+                                            }
+                                            val rightText = when (chartMetric) {
+                                                "requests" -> "${d.requests} 次" + if (d.errors > 0) " · 错误 ${d.errors} 次" else ""
+                                                else -> "${fmtCompactTokens(d.totalTokens)} · ${fmtUsd(d.costUsd)}"
+                                            }
+                                            Text(
+                                                rightText,
+                                                style = SolTextRole.CodeCaption.style(),
+                                                color = G.ink,
+                                                maxLines = 1,
+                                                textAlign = TextAlign.End,
+                                                modifier = Modifier.widthIn(min = 84.dp),
+                                            )
                                         }
-                                        Text(
-                                            rightText,
-                                            fontFamily = Mono,
-                                            fontSize = 11.sp,
-                                            color = G.ink,
-                                            maxLines = 1,
-                                            textAlign = TextAlign.End,
-                                            modifier = Modifier.widthIn(min = 84.dp),
-                                        )
                                     }
                                 }
                             }
@@ -1326,7 +1324,11 @@ private fun LazyListScope.usageOverview(
         )
     }
     item(key = "overview-breakdown-card") {
-        KeepAliveTabHost(activeTab = breakdownTab, modifier = Modifier.fillMaxWidth()) { activeBreakdown ->
+        KeepAliveTabHost(
+            activeTab = breakdownTab,
+            tabOrder = listOf("provider", "agent", "model"),
+            modifier = Modifier.fillMaxWidth(),
+        ) { activeBreakdown ->
             when (activeBreakdown) {
                 "agent" -> UsageBreakdownCard("按 Agent 统计", byAgent, onDrillAgent)
                 "model" -> UsageBreakdownCard("按模型统计", byModel, onDrillModel)
@@ -1339,9 +1341,9 @@ private fun LazyListScope.usageOverview(
 private fun UsageKpiCard(title: String, value: String, subtitle: String, modifier: Modifier = Modifier) {
     CrispCard(modifier = modifier, padding = PaddingValues(11.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(value, fontFamily = Mono, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, style = SolTextRole.CodeHeading.style(), fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = SolTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -1369,7 +1371,7 @@ private fun UsageHeatmapCard(
             }.orEmpty()
         }
     }
-    SectionLabel("近 12 周活跃热力图（$activeDays 天活跃）")
+    SectionLabel("近 12 周活跃热力图 · $activeDays 天活跃")
     CrispCard(padding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1397,7 +1399,7 @@ private fun UsageHeatmapCard(
                                 if (r == 0 || r == 2 || r == 4 || r == 6) {
                                     Text(
                                         text = rowWeekdays.getOrElse(r) { "" },
-                                        fontSize = 10.sp,
+                                        style = SolTextRole.Metadata.style(),
                                         color = G.inkSubtle,
                                         maxLines = 1,
                                     )
@@ -1453,8 +1455,7 @@ private fun UsageHeatmapCard(
                     ) {
                         Text(
                             "${cell.day} · ${cell.requests} 次 · ${fmtCompactTokens(cell.tokens)} · ${fmtUsd(cell.costUsd)}",
-                            fontFamily = Mono,
-                            fontSize = 11.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             color = G.ink,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1467,9 +1468,9 @@ private fun UsageHeatmapCard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(cells.firstOrNull()?.day?.takeLast(5).orEmpty(), fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
+                Text(cells.firstOrNull()?.day?.takeLast(5).orEmpty(), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                 Spacer(Modifier.weight(1f))
-                Text("少", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                Text("少", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                 listOf(0, 1, 2, 3, 4).forEach { lv ->
                     val c = when (lv) {
                         0 -> G.surfaceSubtle
@@ -1480,9 +1481,9 @@ private fun UsageHeatmapCard(
                     }
                     Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(c))
                 }
-                Text("多", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                Text("多", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                 Spacer(Modifier.weight(1f))
-                Text(cells.lastOrNull()?.day?.takeLast(5).orEmpty(), fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
+                Text(cells.lastOrNull()?.day?.takeLast(5).orEmpty(), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
             }
         }
     }
@@ -1490,9 +1491,9 @@ private fun UsageHeatmapCard(
 
 @Composable
 private fun UsageBreakdownCard(title: String, rows: List<UsageGroupRow>, onPick: (UsageGroupRow) -> Unit) {
-    SectionLabel("$title（${rows.size}）")
+    SectionLabel("$title · ${rows.size}")
     if (rows.isEmpty()) {
-        CrispCard { Text("当前周期暂无统计数据。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+        CrispCard { Text("当前周期暂无统计数据。", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
         return
     }
     val maxTok = rows.maxOf { it.totalTokens }.coerceAtLeast(1L)
@@ -1519,8 +1520,8 @@ private fun UsageBreakdownCard(title: String, rows: List<UsageGroupRow>, onPick:
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(row.name, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text(fmtUsd(row.costUsd), fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.accent)
+                    Text(row.name, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(fmtUsd(row.costUsd), style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.accent)
                 }
                 SolLinearProgress(
                     progress = (row.totalTokens.toFloat() / maxTok.toFloat()).coerceIn(0.02f, 1f),
@@ -1538,15 +1539,14 @@ private fun UsageBreakdownCard(title: String, rows: List<UsageGroupRow>, onPick:
                             if (row.avgTps > 0.0) append(" · ${String.format(Locale.US, "%.1f", row.avgTps)}t/s")
                             if (row.avgLatencyMs > 0) append(" · ${fmtDurationMs(row.avgLatencyMs)}")
                         },
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = if (row.errors > 0) G.danger else G.inkMuted,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         "入 ${fmtCompactTokens(row.inputTokens)} · 出 ${fmtCompactTokens(row.outputTokens)}" +
                             if (row.cacheHitRate > 0.0) " · 缓 ${fmtRatePct(row.cacheHitRate)}" else "",
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkMuted,
                     )
                 }
@@ -1628,7 +1628,7 @@ private fun LazyListScope.usageRequests(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(modelTitle, fontFamily = Mono, fontSize = 12.sp, color = G.ink, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(modelTitle, style = SolTextRole.Code.style(), color = G.ink, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (!row.exact) TagPill("估算", fg = G.warning, bg = G.warningTint)
                     TagPill(displayAgentName(row.agent), fg = G.accent, bg = G.accentContainer)
                     TagPill(
@@ -1640,32 +1640,31 @@ private fun LazyListScope.usageRequests(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     val srcLabel = if (row.source == "direct") "直连" else "网关"
                     val billLabel = when (row.billingKind) { "free" -> " · 免费"; "plan" -> " · 订阅"; else -> "" }
-                    Text("${row.providerName} · $srcLabel$billLabel", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("${row.providerName} · $srcLabel$billLabel", style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     Text(
                         buildString {
                             append("入 ${fmtCompactTokens(row.inputTokens)} · 出 ${fmtCompactTokens(row.outputTokens)}")
                             if (row.cacheReadTokens > 0L) append(" · 缓 ${fmtRatePct(row.cacheHitRate)}")
                             if (row.reasoningTokens > 0L) append(" · 思 ${fmtCompactTokens(row.reasoningTokens)}")
                         },
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkSubtle,
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(UiTimeFormat.formatMonthDayTimeSec(row.ts), fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
-                    if (row.ttftMs > 0) Text("TTFT ${fmtDurationMs(row.ttftMs)}", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
-                    if (row.ms > 0) Text(fmtDurationMs(row.ms), fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                    Text(UiTimeFormat.formatMonthDayTimeSec(row.ts), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
+                    if (row.ttftMs > 0) Text("TTFT ${fmtDurationMs(row.ttftMs)}", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
+                    if (row.ms > 0) Text(fmtDurationMs(row.ms), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                     if (row.tps > 0.0) {
-                        Text("${String.format(Locale.US, "%.1f", row.tps)}t/s", fontFamily = Mono, fontSize = 11.sp, color = G.codex)
+                        Text("${String.format(Locale.US, "%.1f", row.tps)}t/s", style = SolTextRole.CodeCaption.style(), color = G.codex)
                     } else if (row.e2eTps > 0.0) {
-                        Text("总 ${String.format(Locale.US, "%.1f", row.e2eTps)}t/s", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                        Text("总 ${String.format(Locale.US, "%.1f", row.e2eTps)}t/s", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                     }
                     Spacer(Modifier.weight(1f))
-                    Text(fmtUsd(row.costUsd), fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
+                    Text(fmtUsd(row.costUsd), style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.ink)
                 }
                 if (row.err.isNotBlank()) {
-                    Text(row.err, style = MaterialTheme.typography.labelSmall, color = G.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(row.err, style = SolTheme.typography.labelSmall, color = G.danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -1696,9 +1695,9 @@ private fun LazyListScope.usageSessions(
         CrispCard(padding = PaddingValues(13.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     TagPill(displayAgentName(s.agent), fg = G.accent, bg = G.accentContainer)
-                    Text(fmtUsd(s.costUsd), fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.accent)
+                    Text(fmtUsd(s.costUsd), style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.accent)
                 }
                 Text(
                     buildString {
@@ -1706,42 +1705,41 @@ private fun LazyListScope.usageSessions(
                         if (s.models.isNotEmpty()) append(" · ${s.models.take(2).joinToString(" / ")}")
                         live?.summary?.cwd?.let { append(" · ${projectDisplayName(it)}") }
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val metricLine1 = buildString {
                     append("${s.requests} 次")
-                    if (s.errors > 0) append(" (${s.errors}错)")
+                    if (s.errors > 0) append(" · 错误 ${s.errors} 次")
                     append(" · 总 ${fmtCompactTokens(s.totalTokens)}")
-                    append("（入 ${fmtCompactTokens(s.inputTokens)} / 出 ${fmtCompactTokens(s.outputTokens)}）")
+                    append(" · 入 ${fmtCompactTokens(s.inputTokens)} / 出 ${fmtCompactTokens(s.outputTokens)}")
                 }
                 val metricLine2 = buildList {
                     if (s.cacheReadTokens > 0L) add("缓存 ${fmtRatePct(s.cacheHitRate)}")
-                    if (s.reasoningTokens > 0L) add("思维链 ${fmtCompactTokens(s.reasoningTokens)}")
+                    if (s.reasoningTokens > 0L) add("推理用量 ${fmtCompactTokens(s.reasoningTokens)}")
                     if (s.avgTps > 0.0) add("${String.format(Locale.US, "%.1f", s.avgTps)} tok/s")
                     if (s.maxContextUsed > 0L) {
                         val peak = if (s.contextWindow > 0L) {
                             val pct = ((s.maxContextUsed * 100.0) / s.contextWindow).coerceIn(0.0, 100.0)
-                            "峰值 ${fmtCompactTokens(s.maxContextUsed)} (${fmtRatePct(pct)})"
+                            "峰值 ${fmtCompactTokens(s.maxContextUsed)} · ${fmtRatePct(pct)}"
                         } else "峰值 ${fmtCompactTokens(s.maxContextUsed)}"
                         add(peak)
                     }
                 }.joinToString(" · ")
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(metricLine1, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(metricLine1, style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (metricLine2.isNotBlank()) {
-                            Text(metricLine2, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(metricLine2, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "最近 ${UiTimeFormat.formatMonthDayTime(s.lastAt)}" + if (s.avgLatencyMs > 0) " · 均耗 ${fmtDurationMs(s.avgLatencyMs)}" else "",
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkSubtle,
                         modifier = Modifier.weight(1f),
                         maxLines = 1,
@@ -1787,7 +1785,7 @@ private fun LazyListScope.usageContext(
             UsageKpiCard(
                 title = "高水位预警",
                 value = "$highPressureCount 个",
-                subtitle = if (criticalCount > 0) "达压缩线 (≥85%) $criticalCount 个" else "≥65% 建议适时压缩",
+                subtitle = if (criticalCount > 0) "$criticalCount 个会话用量达到 85%" else "用量达到 65% 时建议压缩",
                 modifier = Modifier.weight(1f),
             )
         }
@@ -1796,12 +1794,11 @@ private fun LazyListScope.usageContext(
         item { CrispCard(padding = PaddingValues(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("账本单次峰值上下文", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("账本单次峰值上下文", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                     Text(
                         fmtExactTokens(totals.peakContextUsed) + " tokens" +
                             if (totals.peakContextWindow > 0L) " / ${fmtCompactTokens(totals.peakContextWindow)}" else "",
-                        fontFamily = Mono,
-                        fontSize = 13.sp,
+                        style = SolTextRole.CodeBody.style(),
                         fontWeight = FontWeight.SemiBold,
                         color = G.ink,
                     )
@@ -1822,7 +1819,7 @@ private fun LazyListScope.usageContext(
         item { CrispCard {
             Text(
                 "暂无上下文用量。打开会话或发送消息后可查看。",
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
         } }
@@ -1851,7 +1848,7 @@ private fun LazyListScope.usageContext(
         CrispCard(padding = PaddingValues(13.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(st.summary.title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text(st.summary.title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     TagPill(st.summary.key.engine.label, fg = agentAccent(st.summary.key.engine), bg = agentTint(st.summary.key.engine))
                     TagPill(
                         text = pct?.let(::fmtRatePct) ?: fmtCompactTokens(usage.totalTokens),
@@ -1876,20 +1873,19 @@ private fun LazyListScope.usageContext(
                         if (remaining != null) append(" · 剩余 ${fmtCompactTokens(remaining)}")
                         st.model?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
                     },
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.inkMuted,
                 )
                 val ctxLine1 = buildList {
                     add("未缓存入 ${fmtCompactTokens(usage.uncachedInputTokens)}")
                     if (usage.cachedInputTokens > 0L) {
-                        add("缓存读 ${fmtCompactTokens(usage.cachedInputTokens)}" + (cacheHit?.let { " (${fmtRatePct(it)})" } ?: ""))
+                        add("缓存读 ${fmtCompactTokens(usage.cachedInputTokens)}" + (cacheHit?.let { " · ${fmtRatePct(it)}" } ?: ""))
                     }
                     if (usage.cacheWriteTokens > 0L) add("缓写 ${fmtCompactTokens(usage.cacheWriteTokens)}")
                     add("输出 ${fmtCompactTokens(usage.outputTokens)}")
                 }.joinToString(" · ")
                 val ctxLine2 = buildList {
-                    if (usage.reasoningTokens > 0L) add("思维链 ${fmtCompactTokens(usage.reasoningTokens)}")
+                    if (usage.reasoningTokens > 0L) add("推理用量 ${fmtCompactTokens(usage.reasoningTokens)}")
                     if (compactThreshold != null) add("压缩线 ${fmtCompactTokens(compactThreshold)}")
                     usage.sessionTotalTokens?.takeIf { it > usage.totalTokens }?.let { cum ->
                         add("累计 ${fmtCompactTokens(cum)}")
@@ -1897,9 +1893,9 @@ private fun LazyListScope.usageContext(
                 }.joinToString(" · ")
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(ctxLine1, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(ctxLine1, style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (ctxLine2.isNotBlank()) {
-                            Text(ctxLine2, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(ctxLine2, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1918,7 +1914,7 @@ private fun LazyListScope.usageContext(
     val activeIds = activeWithUsage.map { it.summary.key.id }.toSet()
     val historicalCtx = ledgerSessions.filter { it.maxContextUsed > 0L && it.id.isNotBlank() && it.id !in activeIds }.sortedByDescending { it.maxContextUsed }.take(15)
     if (historicalCtx.isNotEmpty()) {
-        item { SectionLabel("历史会话峰值上下文（账本记录 · ${historicalCtx.size}）") }
+        item { SectionLabel("历史会话上下文峰值 · ${historicalCtx.size}") }
         item { CrispCard(padding = PaddingValues(0.dp)) {
             historicalCtx.forEachIndexed { idx, s ->
                 val pct = if (s.contextWindow > 0L) ((s.maxContextUsed * 100.0) / s.contextWindow).coerceIn(0.0, 100.0) else null
@@ -1930,23 +1926,22 @@ private fun LazyListScope.usageContext(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             "${displayAgentName(s.agent)} · ${s.id.take(10)}",
-                            fontFamily = Mono,
-                            fontSize = 12.sp,
+                            style = SolTextRole.Code.style(),
                             color = G.ink,
                             fontWeight = FontWeight.Medium,
                         )
                         Text(
                             "${s.models.firstOrNull() ?: s.providerName} · ${s.requests} 次请求 · 累计 ${fmtCompactTokens(s.totalTokens)}",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(fmtCompactTokens(s.maxContextUsed), fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text(fmtCompactTokens(s.maxContextUsed), style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.ink)
                         if (pct != null) {
-                            Text("${fmtRatePct(pct)} / ${fmtCompactTokens(s.contextWindow)}", fontFamily = Mono, fontSize = 10.sp, color = if (pct >= 85.0) G.danger else G.inkSubtle)
+                            Text("${fmtRatePct(pct)} / ${fmtCompactTokens(s.contextWindow)}", style = SolTextRole.CodeCaption.style(), color = if (pct >= 85.0) G.danger else G.inkSubtle)
                         }
                     }
                 }
@@ -1972,8 +1967,8 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 UsageDetailKv("时间", UiTimeFormat.formatFullDateTime(row.ts))
                 UsageDetailKv("引擎 / 来源", "${displayAgentName(row.agent)} · ${if (row.source == "direct") "官方直连" else "本地网关"}")
-                UsageDetailKv("数据精度", if (!row.exact) "估算（上游未返回精确 Token）" else if (row.streamed) "实际用量（流式）" else "实际用量（非流式）")
-                UsageDetailKv("服务商", "${row.providerName} (${row.providerId})")
+                UsageDetailKv("数据精度", if (!row.exact) "估算用量" else if (row.streamed) "流式用量" else "非流式用量")
+                UsageDetailKv("服务商", "${row.providerName} · ${row.providerId}")
                 if (row.requestedModel.isNotBlank() && row.requestedModel != row.model) {
                     UsageDetailKv("模型映射", "${row.requestedModel} → ${row.model}")
                 } else {
@@ -1982,7 +1977,7 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
                 if (row.sessionId.isNotBlank()) UsageDetailKv("会话 ID", row.sessionId)
                 if (row.contextUsed > 0L) {
                     val ctxStr = fmtExactTokens(row.contextUsed) + if (row.contextWindow > 0L) {
-                        " / ${fmtExactTokens(row.contextWindow)} (${fmtRatePct((row.contextUsed * 100.0) / row.contextWindow)})"
+                        " / ${fmtExactTokens(row.contextWindow)} · ${fmtRatePct((row.contextUsed * 100.0) / row.contextWindow)}"
                     } else ""
                     UsageDetailKv("当时上下文", ctxStr)
                 }
@@ -1990,28 +1985,28 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
         }
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Token 明细", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
-                UsageDetailKv("总输入（未缓存 + 缓读 + 缓写）", fmtExactTokens(row.inputTokens))
+                Text("Token 明细", style = SolTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
+                UsageDetailKv("总输入量，含缓存读写", fmtExactTokens(row.inputTokens))
                 UsageDetailKv("未命中缓存输入", fmtExactTokens(row.uncachedInputTokens))
-                UsageDetailKv("缓存读取 / 命中率", "${fmtExactTokens(row.cacheReadTokens)} (${fmtRatePct(row.cacheHitRate)})")
+                UsageDetailKv("缓存读取 / 命中率", "${fmtExactTokens(row.cacheReadTokens)} · ${fmtRatePct(row.cacheHitRate)}")
                 if (row.cacheWriteTokens > 0L) UsageDetailKv("缓存写入", fmtExactTokens(row.cacheWriteTokens))
                 UsageDetailKv("总输出", fmtExactTokens(row.outputTokens))
-                if (row.reasoningTokens > 0L) UsageDetailKv("其中思维链推理", fmtExactTokens(row.reasoningTokens))
+                if (row.reasoningTokens > 0L) UsageDetailKv("推理用量", fmtExactTokens(row.reasoningTokens))
                 UsageDetailKv("合计 Token", fmtExactTokens(row.totalTokens))
             }
         }
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("耗时、吞吐与计费", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
-                UsageDetailKv("首字延迟 (TTFT)", if (row.streamed && row.ttftMs > 0) "${row.ttftMs} ms" else if (!row.streamed) "非流式（不适用）" else "—")
+                Text("耗时、吞吐与计费", style = SolTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
+                UsageDetailKv("首字延迟", if (row.streamed && row.ttftMs > 0) "${row.ttftMs} ms" else if (!row.streamed) "非流式请求不适用" else "—")
                 UsageDetailKv("纯生成解码耗时", if (row.genMs > 0) "${row.genMs} ms" else "—")
                 UsageDetailKv("API 总耗时", if (row.ms > 0) "${row.ms} ms" else "—")
-                UsageDetailKv("纯解码吞吐", if (row.tps > 0.0) "${String.format(Locale.US, "%.1f", row.tps)} tok/s" else "样本不足（需流式生成 ≥100ms）")
+                UsageDetailKv("纯解码吞吐", if (row.tps > 0.0) "${String.format(Locale.US, "%.1f", row.tps)} tok/s" else "流式生成不足 100 毫秒")
                 UsageDetailKv("端到端速率", if (row.e2eTps > 0.0) "${String.format(Locale.US, "%.1f", row.e2eTps)} tok/s" else "—")
                 UsageDetailKv(
                     "计费类型 / 倍率",
                     "${when (row.billingKind) { "plan" -> "订阅套餐"; "free" -> "免费"; "payg" -> "按量计费"; else -> "默认按量" }} · ${row.priceRate}x" +
-                        if (!row.priceMatched && row.billingKind !in setOf("plan", "free")) "（默认单价）" else "",
+                        if (!row.priceMatched && row.billingKind !in setOf("plan", "free")) " · 默认单价" else "",
                 )
                 UsageDetailKv("预估费用", fmtUsd(row.costUsd))
             }
@@ -2019,7 +2014,7 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
         if (row.err.isNotBlank()) {
             Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint, border = BorderStroke(D.borderWidth, G.danger.copy(alpha = 0.35f))) {
                 SelectionContainer {
-                    Text(row.err, fontFamily = Mono, fontSize = 12.sp, color = G.danger, modifier = Modifier.padding(10.dp))
+                    Text(row.err, style = SolTextRole.Code.style(), color = G.danger, modifier = Modifier.padding(10.dp))
                 }
             }
         }
@@ -2029,10 +2024,10 @@ private fun UsageRequestDetailSheet(row: UsageRequestRow, onDismiss: () -> Unit,
 @Composable
 private fun UsageDetailKv(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+        Text(label, style = SolTheme.typography.bodySmall, color = G.inkMuted)
         Spacer(Modifier.weight(1f))
         SelectionContainer {
-            Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(value, style = SolTextRole.Code.style(), color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

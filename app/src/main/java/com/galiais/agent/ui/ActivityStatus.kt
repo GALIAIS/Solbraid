@@ -5,6 +5,65 @@ import com.galiais.agent.engine.TimelineItem
 
 private val statusWhitespace = Regex("\\s+")
 private val statusLink = Regex("\\[([^]\\n]+)]\\([^)]*\\)")
+private val privateArgument = Regex("""(?i)authorization|bearer\s|api[_-]?key|password|passwd|secret|token(?!s\b)|cookie|sk-[a-z0-9_-]{8,}|://[^/\s]+@|(?:^|\s)\w+=\S+|[?&]\w+=|(?:^|\s)(?:-u|--user|-H|--header|--data[^\s]*)(?:\s|=)""")
+
+internal fun activityDetail(raw: String?): String? {
+    val text = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    if (privateArgument.containsMatchIn(text) || '\n' in text || '\r' in text) return "参数已省略"
+    return compactActivityText(text)?.let { if (it.length > 88) it.take(87) + "…" else it }
+}
+
+private fun withSubject(verb: String, raw: String?): String {
+    val subject = activityDetail(raw) ?: return verb
+    return "$verb · $subject"
+}
+
+private fun commandSubject(item: TimelineItem.CommandRun): String {
+    val cmd = unwrapActivityCommand(item.command)
+    return item.actionSummary?.trim()?.takeIf { it.isNotEmpty() }
+        ?.removePrefix("读取 ")?.removePrefix("搜索 ")?.removePrefix("列出目录 ")
+        ?: cmd.removePrefix("cat ")
+}
+
+internal fun unwrapActivityCommand(command: String): String = command.trim()
+    .removePrefix("/usr/bin/").removePrefix("/bin/")
+    .removePrefix("bash -lc ").removePrefix("bash -c ").removePrefix("sh -lc ").removePrefix("sh -c ")
+    .trim('\'', '"').trim()
+
+internal fun commandActivityLabel(item: TimelineItem.CommandRun): String =
+    withSubject(activityVerb(classifyCommandRun(item)) ?: "正在运行命令", commandSubject(item))
+
+internal fun waitingActivityLabel(trace: List<TimelineItem>, focusText: String?): String {
+    val focus = focusText?.let(::compactActivityText)
+    val generic = focus?.trimEnd('…', '.') in setOf("正在处理", "等待模型响应", "正在运行命令", "正在思考")
+    val progress = focus?.startsWith("工具进度 · ") == true || focus?.startsWith("任务进度 · ") == true
+    if (focus != null && !generic && !progress) return activityDetail(focus) ?: "等待响应"
+    val last = trace.asReversed().firstNotNullOfOrNull(::previousStep)
+    if (last != null) return "等待响应 · $last"
+    return if (progress) activityDetail(focus) ?: "等待响应" else "已发送 · 等待首个事件"
+}
+
+private fun previousStep(item: TimelineItem): String? {
+    val state = when (item) {
+        is TimelineItem.CommandRun -> item.status
+        is TimelineItem.ToolCall -> item.status
+        is TimelineItem.FileEdit -> item.status
+        is TimelineItem.Reasoning -> return activityDetail(reasoningActivityLabel(item.summaryText))?.let { "摘要 · $it" }
+        else -> return null
+    }
+    val verb = when (state) {
+        ItemStatus.COMPLETED -> "已完成"
+        ItemStatus.FAILED -> "执行失败"
+        ItemStatus.DECLINED -> "已拒绝"
+        else -> return null
+    }
+    return when (item) {
+        is TimelineItem.CommandRun -> withSubject(verb, commandSubject(item)) +
+            (item.exitCode?.let { " · 退出码 $it" } ?: "")
+        is TimelineItem.ToolCall -> withSubject(verb, describeToolCall(item.name, item.input, item.kind).summary.ifBlank { item.name })
+        is TimelineItem.FileEdit -> withSubject(verb, item.changes.firstOrNull()?.path?.substringAfterLast('/'))
+    }
+}
 
 /** Use real summary text, including providers that send plain text instead of Markdown headings. */
 internal fun reasoningActivityLabel(summary: String, title: String? = reasoningPreview(summary, true).title): String? {
@@ -17,6 +76,36 @@ internal fun reasoningActivityLabel(summary: String, title: String? = reasoningP
     // A heading still arriving must not expose its Markdown delimiters.
     if (line.startsWith("**") && !line.drop(2).contains("**")) return null
     return compactActivityText(line)
+}
+
+private val completedTitleBreak = Regex("[。！？；\\n]|[.!?;](?=\\s|$)")
+
+/**
+ * 为已完成的思考块提取简洁可读的标题：
+ * - 优先使用显式 Markdown 标题 / 加粗标题（Antigravity / Gemini 风格）；
+ * - 若模型输出自然段纯文本思考（Claude / Codex 常见），提取首句关键摘要，避免全部退化为生硬的「推理摘要」。
+ */
+internal fun reasoningCompletedTitle(
+    summary: String,
+    explicitTitle: String? = reasoningPreview(summary, false).title,
+): String? {
+    if (!explicitTitle.isNullOrBlank()) return compactActivityText(explicitTitle)
+    val firstLine = summary.lineSequence()
+        .map { it.trim() }
+        .firstOrNull { it.isNotEmpty() }
+        ?.removePrefix("- ")
+        ?.removePrefix("* ")
+        ?.removePrefix("> ")
+        ?: return null
+    val cleaned = compactActivityText(firstLine) ?: return null
+    val breakMatch = completedTitleBreak.find(cleaned)
+    val sentence = if (breakMatch != null && breakMatch.range.first in 6..56) {
+        cleaned.substring(0, breakMatch.range.first).trim()
+    } else {
+        cleaned
+    }
+    if (sentence.isEmpty()) return null
+    return if (sentence.length <= 56) sentence else sentence.take(55).trimEnd() + "…"
 }
 
 private fun compactActivityText(text: String): String? = text.take(180)
@@ -42,11 +131,14 @@ internal fun turnActivityLabel(block: TurnBlock, focusText: String?, awaitingApp
     if (block.visualToolCalls.any { it.status == ItemStatus.RUNNING }) return "正在生成可视化内容"
     if (block.planItems.any { it.streaming }) return "正在制定计划"
     return when (val item = block.traceItems.lastOrNull { it.isActiveActivity() }) {
-        is TimelineItem.CommandRun -> activityVerb(classifyCommandRun(item))
-        is TimelineItem.FileEdit -> "正在编辑文件"
+        is TimelineItem.CommandRun -> commandActivityLabel(item)
+        is TimelineItem.FileEdit -> withSubject("正在编辑文件", item.changes.firstOrNull()?.path?.substringAfterLast('/'))
         is TimelineItem.ToolCall -> {
             val meta = describeToolCall(item.name, item.input, item.kind)
-            activityVerb(meta.kind) ?: "正在调用工具 · ${meta.summary}"
+            val verb = activityVerb(meta.kind) ?: "正在调用 ${item.name}"
+            val detail = meta.summary.takeUnless { it == item.name || it == meta.badge }
+            val progress = focusText?.takeIf { it.startsWith("工具进度 · ") || it.startsWith("任务进度 · ") }?.substringAfter(" · ")
+            withSubject(verb, if (meta.kind == ToolCallKind.SUBAGENT) progress ?: detail else detail ?: progress)
         }
         is TimelineItem.Delegation -> {
             val runningDelegations = block.traceItems
@@ -60,9 +152,10 @@ internal fun turnActivityLabel(block: TurnBlock, focusText: String?, awaitingApp
                 else -> "正在等待 ${item.target.label}"
             }
         }
-        is TimelineItem.Reasoning -> reasoningActivityLabel(item.summaryText) ?: "正在思考"
+        is TimelineItem.Reasoning -> activityDetail(reasoningActivityLabel(item.summaryText))
+            ?: block.traceItems.asReversed().firstNotNullOfOrNull(::previousStep)?.let { "思考中 · $it" } ?: "正在思考"
         is TimelineItem.AgentMessage -> "正在回复"
-        else -> focusText?.let(::compactActivityText) ?: "正在处理"
+        else -> waitingActivityLabel(block.traceItems, focusText)
     }
 }
 

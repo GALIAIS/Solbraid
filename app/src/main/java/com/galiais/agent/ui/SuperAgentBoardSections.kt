@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,9 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.ConversationState
 import com.galiais.agent.engine.EngineKind
@@ -85,8 +82,8 @@ internal fun WorkspaceDispatchControls(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(projectDisplayName(targetCwd), style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold)
-                    Text(targetCwd, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(projectDisplayName(targetCwd), style = SolTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.SemiBold)
+                    Text(targetCwd, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 val isolationDisabled = gitProbe?.isolationDefinitelyUnsupported == true
                 when {
@@ -102,7 +99,7 @@ internal fun WorkspaceDispatchControls(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         gitProbe.reason,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = if (gitProbe.dirty || gitProbe.probeStatus == WorkspaceGitProbe.STATUS_UNKNOWN) G.warning else G.inkMuted,
                         modifier = Modifier.weight(1f),
                     )
@@ -159,12 +156,12 @@ internal fun SuperAgentPlanTabContent(
     CrispCard(padding = PaddingValues(13.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("总控智能拆解", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("自动拆分任务", style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 TagPill("总控 · $orchName", fg = G.accent, bg = G.accentContainer)
             }
             Text(
                 "输入一个完整目标，由总控只读分析当前项目并拆解为可并行或按序执行的子工单，确认后再统一派发。",
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
             if (goalDraft.isBlank() && planning.plan == null && !planning.running) {
@@ -182,7 +179,7 @@ internal fun SuperAgentPlanTabContent(
                 value = goalDraft,
                 onValueChange = onGoalChange,
                 label = { Text("描述要完成的完整目标") },
-                placeholder = { Text("例如：实现用户登录与令牌刷新，补充接口单测与错误处理") },
+                placeholder = { Text("如实现用户登录与令牌刷新，补充接口单测与错误处理") },
                 minLines = 3,
                 maxLines = 6,
                 enabled = !planning.running,
@@ -196,7 +193,7 @@ internal fun SuperAgentPlanTabContent(
                     PulsingDot(G.accent, size = 6.dp)
                     Text(
                         "正在由 $orchName 只读分析项目并拆解子工单…",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.accent,
                         modifier = Modifier.weight(1f),
                     )
@@ -211,7 +208,7 @@ internal fun SuperAgentPlanTabContent(
                 )
             }
             planning.error?.let { err ->
-                Text(err, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                Text(err, style = SolTheme.typography.bodySmall, color = G.danger)
             }
         }
     }
@@ -237,7 +234,7 @@ internal fun SuperAgentPlanTabContent(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SolSingleLineText(
                         text = "规划方案 · ${editableTasks.count { it.enabled }}/${editableTasks.size} 项已选",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         color = G.ink,
                         fontWeight = FontWeight.SemiBold,
                         tabularNumbers = true,
@@ -250,13 +247,13 @@ internal fun SuperAgentPlanTabContent(
                     }
                 }
                 if (plan.summary.isNotBlank()) {
-                    Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(plan.summary, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
                 if (cwdMismatch) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             "该方案基于目录 ${projectDisplayName(plan.repoCwd)} 生成，与当前选择目录不一致",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.warning,
                             modifier = Modifier.weight(1f),
                         )
@@ -266,7 +263,7 @@ internal fun SuperAgentPlanTabContent(
                 if (missingDepTitles.isNotEmpty()) {
                     Text(
                         "依赖检查未通过：${missingDepTitles.joinToString("、")}，请启用前置任务后再派发",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.warning,
                     )
                 }
@@ -277,7 +274,7 @@ internal fun SuperAgentPlanTabContent(
             CrispCard(padding = PaddingValues(12.dp), background = if (subtask.enabled) G.surface else G.surfaceSubtle) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("子任务 #${idx + 1}", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
+                        Text("子任务 #${idx + 1}", style = SolTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
                         subtask.dependsOnIndex?.let { dep ->
                             TagPill("依赖 #${dep + 1}", fg = G.accent, bg = G.accentContainer)
                         }
@@ -322,7 +319,7 @@ internal fun SuperAgentPlanTabContent(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
-                        Text(subtask.title, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtask.title, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -383,8 +380,7 @@ internal fun SuperAgentTicketCard(
                 if (ticket.isolated && ticket.branch != null) {
                     Text(
                         ticket.branch.removePrefix("solbraid/"),
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkSubtle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -392,12 +388,12 @@ internal fun SuperAgentTicketCard(
                     )
                 }
             }
-            Text(ticket.title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(ticket.title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
 
             if (ticket.stage == TicketStage.QUEUED && depTicket != null && depTicket.stage !in setOf(TicketStage.AWAITING_REVIEW, TicketStage.MERGED)) {
                 Text(
                     "等待前置工单完成：${depTicket.title}",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.accent,
                 )
             }
@@ -405,21 +401,21 @@ internal fun SuperAgentTicketCard(
                 val live = childState?.focusText?.takeIf { it.isNotBlank() } ?: "正在执行工单任务…"
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     PulsingDot(G.accent, size = 6.dp)
-                    Text(live, style = MaterialTheme.typography.bodySmall, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(live, style = SolTheme.typography.bodySmall, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (ticket.summary.isNotBlank()) {
-                Text(ticket.summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text(ticket.summary, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
             }
             if (!ticket.error.isNullOrBlank()) {
-                Text(ticket.error, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                Text(ticket.error, style = SolTheme.typography.bodySmall, color = G.danger)
             }
-            ticket.diffWarning?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.warning) }
+            ticket.diffWarning?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.warning) }
             if (ticket.filesChanged.isNotEmpty() || ticket.addedLines > 0 || ticket.removedLines > 0) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("已改 ${ticket.filesChanged.size} 文件", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                    Text("+${ticket.addedLines}", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.success)
-                    Text("-${ticket.removedLines}", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.danger)
+                    Text("已改 ${ticket.filesChanged.size} 文件", style = SolTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("+${ticket.addedLines}", style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.success)
+                    Text("-${ticket.removedLines}", style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.danger)
                 }
             }
 
@@ -437,7 +433,7 @@ internal fun SuperAgentTicketCard(
                             if (reviewBusy) PulsingDot(rFg, size = 6.dp)
                             Text(
                                 reviewStatusLabel(ticket.reviewStatus),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SolTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = rFg,
                                 modifier = Modifier.weight(1f),
@@ -456,7 +452,7 @@ internal fun SuperAgentTicketCard(
                         if (!ticket.reviewSummary.isNullOrBlank()) {
                             Text(
                                 ticket.reviewSummary,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.ink,
                                 maxLines = if (expandReview) 20 else 3,
                                 overflow = TextOverflow.Ellipsis,

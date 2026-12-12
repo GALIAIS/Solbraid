@@ -81,7 +81,7 @@ export async function resolveNativeSourceDir(home) {
   }
   const tarPath = path.join(__dirname, "pc-agent-native.tgz");
   if (!fss.existsSync(tarPath)) {
-    throw new Error("未找到内置的 pc-agent-native 源码包（pc-agent-native.tgz）");
+    throw new Error("未找到内置源码包 pc-agent-native.tgz");
   }
   const tarHash = await sha256File(tarPath);
   const extractDir = path.join(home, ".galiais", "computer-use", "src-native");
@@ -204,7 +204,7 @@ export async function buildNativeAgent({home, os: targetOs, arch: targetArch, al
 
   const queue = all ? NATIVE_TARGETS : [validTarget(String(targetOs || "").toLowerCase(), String(targetArch || "").toLowerCase())];
   if (!queue[0]) {
-    throw new Error(`不支持的目标架构：${targetOs}/${targetArch}（支持 windows/darwin/linux × amd64/arm64）`);
+    throw new Error(`不支持 ${targetOs}/${targetArch}。系统可选 windows、darwin 或 linux，架构可选 amd64 或 arm64`);
   }
 
   const results = [];
@@ -224,7 +224,7 @@ export async function buildNativeAgent({home, os: targetOs, arch: targetArch, al
       } catch {}
     }
 
-    onProgress({stage: "build", target: `${t.os}/${t.arch}`, percent: Math.round((i / queue.length) * 100), message: `正在编译 ${t.label} (${t.os}/${t.arch})…`});
+    onProgress({stage: "build", target: `${t.os}/${t.arch}`, percent: Math.round((i / queue.length) * 100), message: `正在编译 ${t.label} · ${t.os}/${t.arch}…`});
     const tmpOut = `${outPath}.${randomBytes(8).toString("hex")}.building`;
     const started = Date.now();
     const tmpMeta = tmpOut + ".meta.json";
@@ -262,7 +262,7 @@ export async function buildNativeAgent({home, os: targetOs, arch: targetArch, al
       await fs.rm(tmpMeta, {force: true});
     }
     const ms = Date.now() - started;
-    onProgress({stage: "build", target: `${t.os}/${t.arch}`, percent: Math.round(((i + 1) / queue.length) * 100), message: `编译完成 ${t.label} (${(size / 1048576).toFixed(2)} MB, ${ms}ms)`});
+    onProgress({stage: "build", target: `${t.os}/${t.arch}`, percent: Math.round(((i + 1) / queue.length) * 100), message: `编译完成 ${t.label} · ${(size / 1048576).toFixed(2)} MB, ${ms} ms`});
     results.push({...t, path: outPath, cached: false, size, sha256: hash, ms});
   }
   return {ok: true, results};
@@ -349,7 +349,7 @@ function execFileWithStdin(bin, args, stdinText, timeoutMs = 30_000) {
       if (settled) return;
       settled = true;
       try { child.kill("SIGTERM"); } catch {}
-      reject(new Error(`${bin} 执行超时 (${Math.round(timeoutMs / 1000)}s)`));
+      reject(new Error(`${bin} 执行超时 · ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
     child.stdout?.on("data", d => { if (stdout.length < 65536) stdout += d.toString("utf8"); });
     child.stderr?.on("data", d => { if (stderr.length < 16384) stderr += d.toString("utf8"); });
@@ -388,13 +388,13 @@ export async function deployNativeOverSsh({
   pingHost,
 } = {}) {
   const alias = String(sshAlias || "").trim();
-  if (!alias) throw new Error("必须指定 SSH 主机别名（sshAlias）");
+  if (!alias) throw new Error("请指定 SSH 主机别名 sshAlias");
   if (!SAFE_SSH_ALIAS_RE.test(alias)) {
     throw new Error(`SSH 主机别名包含非法字符或以连字符开头：${alias}`);
   }
   const safePort = Number(port);
   if (!Number.isInteger(safePort) || safePort < 1 || safePort > 65535) {
-    throw new Error(`无效的监听端口：${port}（需为 1~65535 整数）`);
+    throw new Error(`监听端口 ${port} 无效，请输入 1 至 65535 的整数`);
   }
   const safePerm = String(permissionLevel || "operate").trim().toLowerCase();
   if (!VALID_DEPLOY_PERMISSIONS.has(safePerm)) {
@@ -428,7 +428,7 @@ export async function deployNativeOverSsh({
   const listenHost = safeTransport === "ssh" ? "127.0.0.1" : "0.0.0.0";
   const remoteBinName = remoteOs === "windows" ? "solbraid-desktop.exe" : "solbraid-desktop";
 
-  onProgress({stage: "upload", percent: 65, message: `正在上传原生程序 (${(artifact.size / 1048576).toFixed(2)} MB) 到 ${alias}…`});
+  onProgress({stage: "upload", percent: 65, message: `正在向 ${alias} 上传原生程序 · ${(artifact.size / 1048576).toFixed(2)} MB`});
   let pairInfo = {};
   if (remoteOs === "windows") {
     await execFileAsync("ssh", [
@@ -496,7 +496,7 @@ export async function deployNativeOverSsh({
   const added = await registerHost(hostSpec);
   let ping = null;
   try { ping = await pingHost(added.host.id); } catch (e) { ping = {ok: false, error: e.message}; }
-  onProgress({stage: "done", percent: 100, message: ping?.ok ? `部署并配对成功（延迟 ${ping.latencyMs}ms）` : "已部署并保存主机，等待目标主机响应"});
+  onProgress({stage: "done", percent: 100, message: ping?.ok ? `已部署并配对 · 延迟 ${ping.latencyMs} ms` : "已部署并保存主机，等待目标主机响应"});
   return {
     ok: true,
     remoteOs,

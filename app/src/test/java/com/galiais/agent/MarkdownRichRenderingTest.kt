@@ -16,8 +16,10 @@ import com.galiais.agent.ui.RenderedTableCell
 import com.galiais.agent.ui.RenderedTableRow
 import com.galiais.agent.ui.buildMarkdownInlineAnnotatedString
 import com.galiais.agent.ui.classifyHtmlBlock
+import com.galiais.agent.ui.computeStringTableColumnWidthsDp
 import com.galiais.agent.ui.computeTableColumnWidthsDp
 import com.galiais.agent.ui.decodeHtmlEntities
+import com.galiais.agent.ui.expandTableColumnWidthsToFill
 import com.galiais.agent.ui.extractCalloutHeader
 import com.galiais.agent.ui.groupMarkdownBlocks
 import com.galiais.agent.ui.parseInlineMarkdownFragment
@@ -434,5 +436,33 @@ class MarkdownRichRenderingTest {
 
         val fence = blocks[1] as org.commonmark.node.FencedCodeBlock
         assertTrue(fence.literal.contains("一键**「代码块内保留原样」**"))
+    }
+
+    @Test
+    fun narrowTablesExpandProportionallyToFillCardWidthWhileWideTablesPreserveScrollWidths() {
+        val rawNarrow = listOf(96f, 88f, 116f)
+        val expanded = expandTableColumnWidthsToFill(rawNarrow, 360f)
+        assertEquals(3, expanded.size)
+        assertEquals(360f, expanded.sum(), 0.01f)
+        assertTrue(expanded[2] > expanded[0] && expanded[0] > expanded[1])
+        assertTrue(expanded.zip(rawNarrow).all { (after, before) -> after >= before })
+
+        // 宽表不压缩，保留原有列宽以支持横向平滑滚动
+        val rawWide = listOf(180f, 220f, 190f)
+        assertEquals(rawWide, expandTableColumnWidthsToFill(rawWide, 360f))
+
+        // 纯文本表格（CSV / SDUI / SQLite）内容测量 + 满宽扩展
+        val csvWidths = computeStringTableColumnWidthsDp(
+            headers = listOf("调用方式", "每秒价格", "生成 10 秒视频"),
+            rows = listOf(
+                listOf("实时 API", "$0.08/秒", "$0.80"),
+                listOf("批量 Batch API", "$0.05/秒", "$0.50"),
+            ),
+            fontScale = 1f,
+        )
+        assertEquals(3, csvWidths.size)
+        assertTrue(csvWidths[0] > csvWidths[1])
+        val filledCsv = expandTableColumnWidthsToFill(csvWidths, 390f)
+        assertEquals(390f, filledCsv.sum(), 0.01f)
     }
 }

@@ -1,4 +1,4 @@
-// Solbraid 统一扩展中心运行时引擎：管理单源 MCP、Skills 与 Plugin 插件包，
+// PurrCat 统一扩展中心运行时引擎：管理单源 MCP、Skills 与 Plugin 插件包，
 // 自动无侵入投影到 Codex (~/.codex/config.toml & ~/.agents/skills)、
 // Claude Code (query mcpServers & ~/.claude/skills) 及全部外部 ACP / CLI Agent。
 import fs from "node:fs/promises";
@@ -262,7 +262,7 @@ async function resolveEffectiveServers(registry, secrets, agentId, cwd) {
   if (builtinMode === "compat" && hasPluginMcp && !out.some(s => s.id === "plugin_ctl")) {
     out.push({
       id: "plugin_ctl",
-      name: "Solbraid 插件自进化运维",
+      name: "PurrCat 插件管理",
       transport: "stdio",
       command: process.execPath,
       args: [PLUGIN_MCP_SCRIPT],
@@ -524,7 +524,7 @@ async function writeCodexTomlServers(configPath, servers, {createIfEmpty = false
   return {count: servers.length, changed, wroteManaged: Boolean(managedBlock)};
 }
 
-/** 仅替换 ~/.codex/config.toml（及项目级 .codex/config.toml）中 Solbraid 托管标记段，完整保留用户手写配置。 */
+/** 仅替换 ~/.codex/config.toml（及项目级 .codex/config.toml）中 PurrCat 托管标记段，完整保留用户手写配置。 */
 async function syncCodexConfigToml(registry, secrets, previousRegistry = {}) {
   const globalServers = (await resolveEffectiveServers(registry, secrets, "codex", null))
     .filter(srv => !srv.scope || srv.scope === "global");
@@ -919,7 +919,7 @@ const AGY_FLAT_HOOK_EVENTS = new Set(["SessionStart", "PreInvocation", "PostInvo
 async function syncAgyHooksJsonFile(filePath, items) {
   const existing = await readJsonSafe(filePath, {});
   const nextRoot = existing && typeof existing === "object" && !Array.isArray(existing) ? {...existing} : {};
-  // Clean legacy invalid Claude-style {"hooks": ...} entries previously written by Solbraid
+  // Clean legacy invalid Claude-style {"hooks": ...} entries previously written by PurrCat
   if (nextRoot.hooks && typeof nextRoot.hooks === "object") {
     const cleaned = {...nextRoot.hooks};
     for (const ev of Object.keys(cleaned)) {
@@ -1057,7 +1057,7 @@ export async function testHookCommand({event = "PostToolUse", matcher = "*", com
     };
     const timer = setTimeout(() => {
       killHookTree();
-      finish(124, `钩子执行超时 (${Math.round(timeoutMs / 1000)}s)`);
+      finish(124, `钩子执行超时 · ${Math.round(timeoutMs / 1000)}s`);
     }, timeoutMs);
     child.on("error", err => finish(-1, err.message));
     // Hooks may exit without reading stdin (for example, an unconditional
@@ -1105,93 +1105,94 @@ export async function listSkillCompanionFiles({dirPath}) {
 
 const BUILTIN_PLUGIN_SDK_SKILL = `---
 name: solbraid-plugin-sdk
-description: Solbraid Host 插件微内核开发与自进化升级指南（Phase 4 全能力版）。当用户要求创建、修改、升级、调试或回滚 Solbraid 程序插件、命令、WebView 面板、原生 Compose SDUI 界面、多槽位挂载、自定义 Agent 驱动、协议转换器或工作台渲染器时使用。
+description: PurrCat Host 插件开发与升级指南。适用于创建、修改、调试和回滚插件、命令、WebView 面板、Compose SDUI、界面槽位、Agent 驱动、协议转换器和工作台渲染器。
 ---
 
-# Solbraid Host 插件自进化开发与升级指南（20 能力 · 15 MCP 工具）
+# PurrCat Host 插件开发与升级
 
-## 1. 标准自进化闭环（必须按序执行）
-1. **查现状**：\`solbraid_plugin_list\` 查看全部插件、SDUI 页面、UI 槽位、动态驱动、协议转换器与 Studio 覆写；\`solbraid_plugin_read\` 读取目标源码。
-2. **预检门禁**：\`solbraid_plugin_validate\`（校验非核心红线、Manifest、路径安全、14 条静态安全规则、\`node --check\`）。
-3. **原子热升级**：\`solbraid_plugin_apply\`（自动归档快照 → 原子写入 → 单插件增量热载 → 激活失败自动回滚；支持覆写非 \`core\` 内置插件）。
-4. **受控装依赖（可选）**：如插件需第三方包，声明 \`deps.npm\` 后调用 \`solbraid_plugin_install_deps\`（强制 \`--ignore-scripts\`）。
-5. **现场烟测**：
-   - \`solbraid_plugin_test\`（\`command | panel | rpc\`）
-   - \`solbraid_plugin_test_sdui\`（校验并预览原生 Compose SDUI AST）
-   - \`solbraid_plugin_test_driver\`（烟测动态 \`agent.driver\` 或 \`provider.translator\`）
+## 1. 按顺序执行插件升级步骤
+1. **检查插件**：\`solbraid_plugin_list\` 查看全部插件、SDUI 页面、UI 槽位、动态驱动、协议转换器与 Studio 覆写；\`solbraid_plugin_read\` 读取目标源码。
+2. 用 \`solbraid_plugin_validate\` 检查核心插件保护、Manifest、路径、静态安全规则及 \`node --check\` 结果。
+3. 用 \`solbraid_plugin_apply\` 保存快照、原子写入并重载插件。激活失败时自动回滚。允许覆盖非 \`core\` 内置插件。
+4. 如需第三方依赖，先声明 \`deps.npm\`，再调用 \`solbraid_plugin_install_deps\`。安装时强制使用 \`--ignore-scripts\`。
+5. **验证插件**
+   - \`solbraid_plugin_test\` 支持 \`command | panel | rpc\`
+   - \`solbraid_plugin_test_sdui\` 校验并预览 Compose SDUI AST
+   - \`solbraid_plugin_test_driver\` 测试 \`agent.driver\` 或 \`provider.translator\`
    - \`solbraid_plugin_logs\` 核查运行日志无异常。
-6. **工作台热覆写**：调用 \`solbraid_studio_override\`（\`list | read | apply | rollback | reset\`）安全升级离线渲染器。
-7. **一键回滚**：\`solbraid_plugin_snapshots\` + \`solbraid_plugin_rollback\`（覆写内置插件可传 \`restoreBuiltin: true\`）。
-8. **本机 APK 源码级自迭代（方案 1）**：当改动涉及 Kotlin/Compose 底层引擎或宿主内核时，调用 \`solbraid_self_build\`：
-   - \`action: "status"\` 检测 ARM64 JDK 17 / Android SDK / 原生 \`aapt2\`、安装确认策略（\`installConfirmMode\`）与首帧健康心跳；
-   - \`action: "build_and_apply"\`（推荐）：一步完成单测 + 单 ABI (\`arm64-v8a\`) 增量编译与签名校验，并自动按用户配置的 \`installConfirmMode\` 执行安装——\`auto\` 模式会在本轮 Agent 回复完整结束后自动触发看门狗安装并重启（不会中途打断会话），\`dialog\` 模式会在回复结束后弹出应用内一键确认弹窗，\`manual\` 模式保留产物等待手动安装；收到 \`deferredUntilTurnIdle: true\` 后请直接完成步骤更新与简洁总结回复，**严禁反问用户打字回复“构建”或“确认安装”**。
-   - \`action: "build"\` 仅本地编译不安装；\`action: "apply"\` 安装指定 APK（默认保留 \`last-known-good.apk\` 备份与 20s 首帧心跳看门狗崩溃自动回滚）。
+6. 用 \`solbraid_studio_override\` 更新离线渲染器。支持 \`list | read | apply | rollback | reset\`。
+7. 用 \`solbraid_plugin_snapshots\` 查找快照，再用 \`solbraid_plugin_rollback\` 回滚。恢复内置插件可传 \`restoreBuiltin: true\`。
+8. 变更 Kotlin、Compose 或宿主内核时，调用 \`solbraid_self_build\` 在本机构建 APK。
+   - \`action: "status"\` 检查 ARM64 JDK 17、Android SDK、\`aapt2\`、安装确认策略 \`installConfirmMode\` 和首帧状态。
+   - \`action: "build_and_apply"\` 运行单元测试，增量编译 \`arm64-v8a\` 并校验签名。安装方式由 \`installConfirmMode\` 决定。\`auto\` 在本轮回复结束后自动安装并重启，\`dialog\` 在回复结束后弹窗确认，\`manual\` 保留 APK 供手动安装。收到 \`deferredUntilTurnIdle: true\` 后，更新步骤并简要总结。不得要求用户输入“构建”或“确认安装”。
+   - \`action: "build"\` 仅编译，\`action: "apply"\` 安装指定 APK。默认保留 \`last-known-good.apk\` 备份，若 20 秒内未收到首帧心跳则自动回滚。
 
 ## 2. 安全边界与隔离执行层
-- 7 个 \`kind: "core"\` 核心服务严格锁定，严禁覆写或停用。
-- 推荐为含复杂计算或不受信任逻辑的插件在 Manifest 中设置 \`"executionTier": "worker-isolated"\`，运行于独立 \`worker_threads\`，超时或死循环将被宿主强杀，绝不卡死主进程。
+- 标记为 \`kind: "core"\` 核心服务严格锁定，严禁覆写或停用。
+- 推荐为含复杂计算或不受信任逻辑的插件在 Manifest 中设置 \`"executionTier": "worker-isolated"\`，运行于独立 \`worker_threads\`，超时时由宿主终止工作线程。
 - 禁止在插件代码中使用 \`child_process\`、\`eval\`、\`new Function\`、越界路径访问。
 
 ## 3. 20 项宿主能力与常用 SDK 接口
 - 全部能力：\`host.info\`、\`log\`、\`lifecycle\`、\`storage.local\`、\`settings.schema\`、\`commands\`、\`rpc\`、\`events.observe\`、\`ui.panel\`、\`ui.composerAction\`、\`ui.sdui\`、\`ui.slot\`、\`hooks.prompt\`、\`services.provide\`、\`services.consume\`、\`workspace.read\`、\`workspace.write\`、\`agent.driver\`、\`provider.translator\`、\`deps.npm\`。
-- **原生 Compose SDUI（零 WebView）**：
+- **原生 Compose SDUI**
   - \`ctx.ui.registerSurface({id, title, description, render: async ({cwd, params}) => ({title, subtitle, nodes: [...]})})\`
   - 节点类型：\`column | row | flow | card | section | divider | spacer | text | badge | metric | progress | kv | code | list | button | toggle | input\`
   - 动作类型：\`{type: "rpc", method, params}\`、\`{type: "command", command, args}\`、\`{type: "panel", panelId}\`、\`{type: "surface", surfaceId, fullScreen?}\`、\`{type: "navigate", route: "plugin://<pluginId>/<surfaceId>"}\`、\`{type: "prompt", text}\`、\`{type: "copy", text}\`、\`{type: "refresh"}\`
-- **全应用 21 个原生 UI 槽位（默认零占位，有插件才渲染）**：\`ctx.ui.registerSlot({id, slot, label, badge?, surfaceId?, panelId?, command?, render?, routes?, alignment?, offsetX?, offsetY?, draggable?, displayMode?})\`
-  - **全局自由悬浮层（任意页面 × 任意坐标 × 可手势拖拽）**：\`"global.overlay"\`（\`routes\`: \`["*"]\` 或 \`["home","chat","files","ssh","terminal","settings"]\`；\`alignment\`: 九宫格 \`topStart..bottomEnd\`；\`offsetX/offsetY\`；\`draggable: true\`；\`displayMode: "pill"|"fab"|"card"\`）
-  - **底部导航动态 Tab**：\`"nav.tab"\`（最多 2 个独立整页原生 SDUI/面板 Tab）
-  - **整页可接管槽位（带一键切回原版安全条）**：\`"home.replace"\`、\`"chat.replace"\`、\`"files.replace"\`、\`"ssh.replace"\`、\`"settings.replace"\`
+- **原生界面槽位按需显示**：\`ctx.ui.registerSlot({id, slot, label, badge?, surfaceId?, panelId?, command?, render?, routes?, alignment?, offsetX?, offsetY?, draggable?, displayMode?})\`
+  - **全局浮层支持定位和拖动**：\`"global.overlay"\` 可配置 \`routes\`: \`["*"]\` 或 \`["home","chat","files","ssh","terminal","settings"]\`；\`alignment\`: 九宫格 \`topStart..bottomEnd\`；\`offsetX/offsetY\`；\`draggable: true\`；\`displayMode: "pill"|"fab"|"card"\`
+  - **底部导航动态 Tab**：\`"nav.tab"\` 最多支持 2 个独立 SDUI 页面或面板
+  - **整页替换支持切回原界面**：\`"home.replace"\`、\`"chat.replace"\`、\`"files.replace"\`、\`"ssh.replace"\`、\`"settings.replace"\`
   - **首页**：\`"home.topbar"\`、\`"home.banner"\`、\`"home.footer"\`
   - **聊天页**：\`"chat.topbar"\`、\`"chat.banner"\`、\`"chat.composerBar"\`、\`"chat.messageFooter"\`
   - **文件与终端**：\`"files.toolbar"\`、\`"files.banner"\`、\`"ssh.toolbar"\`、\`"ssh.banner"\`、\`"terminal.toolbar"\`
   - **设置与工作台**：\`"settings.section"\`、\`"studio.toolbar"\`
 - **动态可执行 Agent 驱动**：\`ctx.drivers.register({id, name, protocol: "plugin-driver", listModels, execute: async ({prompt, cwd, emitChunk, emitThought, emitTool, emitPlan}) => ({text})})\`
-- **热插拔 LLM 协议转换器**：\`ctx.providers.registerTranslator({id, name, baseProtocol, toUpstream: (req, ctx) => ({path, headers, body}), fromUpstream: (res, ctx) => ...})\`（在服务商中以 \`protocol: "plugin:<id>"\` 挂载）
+- **热插拔 LLM 协议转换器**：\`ctx.providers.registerTranslator({id, name, baseProtocol, toUpstream: (req, ctx) => ({path, headers, body}), fromUpstream: (res, ctx) => ...})\` 在服务商中以 \`protocol: "plugin:<id>"\` 挂载
 - **其他常用**：\`ctx.commands.register\`、\`ctx.panels.register\`、\`ctx.composer.registerAction\`、\`ctx.hooks.onBeforePrompt / onAfterResponse\`、\`ctx.rpc.register\`、\`ctx.storage\`、\`ctx.workspace\`。
 
-## 4. 跨平台 Computer Use 控制电脑（chroot / PRoot 通用 · 13 个 MCP 工具）
-- 电脑端启动 \`node pc-agent/solbraid-pc-agent.mjs\`（Windows 可运行 \`pc-agent/start-windows.ps1\`，自动配置 USB \`adb reverse tcp:29840 tcp:29840\`），调用 \`solbraid_pc_hosts(action="add", ...)\` 配对后即可全功能操控 Windows / macOS / Linux：
-  - **主机与唤醒**：\`solbraid_pc_hosts\`（支持 \`lan / usb / ssh / public / relay\`、\`observe / operate / admin\` 三档权限、急停与审计）、\`solbraid_pc_wake\`（WoL 远程开机）
-  - **视觉与桌面操控**：\`solbraid_pc_screenshot\`（原生多模态截图）、\`solbraid_pc_ui_tree\`（Windows UIA / macOS AX / Linux AT-SPI2）、\`solbraid_pc_window\`、\`solbraid_pc_mouse\`（支持 0..1000 归一化坐标）、\`solbraid_pc_keyboard\`（Unicode 直输与热键）
-  - **底层与协同**：\`solbraid_pc_shell\`、\`solbraid_pc_process\`、\`solbraid_pc_system\`、\`solbraid_pc_files\`（含手机↔电脑双向 pull/push）、\`solbraid_pc_clipboard\`、\`solbraid_pc_browser\`（Chrome/Edge CDP 接管）
+## 4. 在 chroot 或 PRoot 中操控电脑
+- 在电脑上运行 \`node pc-agent/solbraid-pc-agent.mjs\`。Windows 可运行 \`pc-agent/start-windows.ps1\` 自动配置 USB \`adb reverse tcp:29840 tcp:29840\`。请用户在「设置 → 电脑操控」中配对，再用 \`solbraid_pc_hosts\` 查看主机。
+  - \`solbraid_pc_hosts\` 可检查连接、启用急停和查看审计记录。连接方式为 \`lan / usb / ssh / public / relay\`，权限为 \`observe / operate / admin\`。更改权限或解除急停需用户在应用内操作。\`solbraid_pc_wake\` 通过 WoL 远程开机。
+  - \`solbraid_pc_screenshot\` 截屏，\`solbraid_pc_ui_tree\` 读取 Windows UIA、macOS AX 或 Linux AT-SPI2，\`solbraid_pc_window\` 管理窗口，\`solbraid_pc_mouse\` 支持 0..1000 归一化坐标，\`solbraid_pc_keyboard\` 支持 Unicode 和快捷键。
+  - \`solbraid_pc_shell\`、\`solbraid_pc_process\`、\`solbraid_pc_system\` 和 \`solbraid_pc_clipboard\` 用于系统操作。\`solbraid_pc_files\` 支持双向 pull/push，\`solbraid_pc_browser\` 通过 CDP 控制 Chrome 或 Edge。
 `;
 
 const BUILTIN_NATIVE_CTL_SKILL = `---
 name: solbraid-native-ctl
-description: Solbraid 零子进程原生控制命令（\`solbraid\` CLI）。用于跨 Agent 异步委派（如 \`gpt-6-astra xhigh\` 深度代码审查不触发 MCP 3m 超时）、本机构建 APK、插件自进化、手机操控、电脑操控、工具链安装与编译。
+description: PurrCat 原生控制命令。用于跨 Agent 异步委派、本机构建 APK、管理插件、操控手机和电脑、安装工具链与编译。
 ---
 
-# Solbraid 原生宿主控制命令（\`solbraid\` CLI · 零常驻进程 · 无 MCP 超时限制）
+# PurrCat 宿主控制命令
 
-\`solbraid\` 已内置于默认 \`PATH\`，毫秒级直连本地安全控制总线 \`~/.galiais/run/plugin-ctl.sock\`，推荐优先通过原生终端工具（\`run_command\` / \`Bash\` / \`shell\`）调用：
+\`solbraid\` 已加入 \`PATH\`，通过 \`~/.galiais/run/plugin-ctl.sock\` 连接本地控制服务。优先使用 \`run_command\`、\`Bash\` 或 \`shell\` 调用。
 
-## 1. 跨 Agent 委派（支持长推理如 \`gpt-6-astra xhigh\`，永不触发 3m0s 超时）
-- **一步运行（配合 \`run_command\` 后台自动唤醒，推荐）**：
+## 1. 跨 Agent 委派
+- **直接运行**。配合 \`run_command\` 可在后台唤醒。
   \`solbraid delegate run --agent codex --model gpt-6-astra --effort xhigh --desc "审查改动" --task-file /tmp/review-prompt.md\`
-- **异步句柄（适合同时并行派发多个子代理）**：
-  - 启动（<5ms 返回 \`jobId\`）：\`solbraid delegate start --agent codex --model gpt-6-astra --effort xhigh --task "..."\`
-  - 等待结果（可设 \`--timeout 0\` 无上限或分段等待）：\`solbraid delegate wait --job <jobId> --timeout 0\`
-  - 查询状态 / 列表（支持跨会话、跨 Agent 读取，\`--mine\` 仅看当前会话）：\`solbraid delegate status --job <jobId>\` / \`solbraid delegate list\`
-- 提示：长文本提示词请用 \`--task-file <path>\` 或 \`--stdin\`，避免 shell 转义问题。
+- **并行委派多个子任务**
+  - 启动并返回 \`jobId\`：\`solbraid delegate start --agent codex --model gpt-6-astra --effort xhigh --task "..."\`
+  - 等待结果。设 \`--timeout 0\` 可持续等待，也可分段等待：\`solbraid delegate wait --job <jobId> --timeout 0\`
+  - 查询状态和列表。支持跨会话、跨 Agent 读取，\`--mine\` 仅看当前会话：\`solbraid delegate status --job <jobId>\` / \`solbraid delegate list\`
+- 长提示词请用 \`--task-file <path>\` 或 \`--stdin\`，避免 shell 转义问题。
 
-## 2. 跨会话读取（支持短链 \`sb://s/agy/<id>\` 与长链 \`solbraid://session/<engine>/<sessionId>\`）
+## 2. 跨会话读取
+- 支持短链 \`sb://s/agy/<id>\` 与长链 \`solbraid://session/<engine>/<sessionId>\`
 - **列出所有引擎会话及其链接**：
   \`solbraid session list [--agent antigravity|codex|claude] [--query 关键词] [--limit 30]\`
-- **读取任意其他会话上下文（Antigravity / Codex / Claude 均可互读，支持 8 位短链前缀）**：
+- Antigravity、Codex 和 Claude 可互读会话，支持 8 位短链前缀。
   \`solbraid session read "sb://s/agy/<id>" [--tail 24] [--offset N --limit N] [--max-chars 32000] [--query 关键词] [--include-tools] [--include-thoughts]\`
-- 提示：当用户在消息中粘贴 \`sb://s/...\` 或 \`solbraid://session/...\` 链接时，优先直接执行上述命令拉取对应会话记录，无需手动翻找磁盘文件。
+- 当用户在消息中粘贴 \`sb://s/...\` 或 \`solbraid://session/...\` 链接时，优先直接执行上述命令拉取对应会话记录，无需手动翻找磁盘文件。
 
 ## 3. 本机构建 APK 与回滚
 - \`solbraid self-build status\`
 - \`solbraid self-build build-and-apply --variant debug\`
 - \`solbraid self-build build --variant debug\` / \`solbraid self-build rollback\`
 
-## 4. 插件自进化、手机操控、电脑操控与工具链
+## 4. 插件管理、设备操控和工具链
 - 健康检查：\`solbraid health\`
 - 插件管理：\`solbraid plugin list | read <id> | validate --json-file ... | apply --json-file ... | reload [id] | test --json ... | rollback --id <id>\`
 - 手机操控：\`solbraid mobile status | screenshot | ui-tree | tap --json '{"x":500,"y":800}' | swipe --json '...' | type --json '{"text":"..."}'\`
-  - 截图自动落盘至 \`imagePath\`，直接用原生 \`read_file\` 查看图片，不塞大 Base64 进 JSON。
+  - 截图自动落盘至 \`imagePath\`，直接用原生 \`read_file\` 查看图片，避免在 JSON 中嵌入大型图片。
 - 电脑操控：\`solbraid pc hosts | screenshot --json '{"hostId":"..."}' | ui-tree --json '...' | shell --json '...' | browser --json '...'\`
 - 工具链/编译：\`solbraid toolchain list\` / \`solbraid deps scan --cwd .\` / \`solbraid compile --json '{"cwd":"."}'\`
 - 安全文件工具：\`solbraid file read <path>\` / \`solbraid file search --json '...'\`
@@ -1310,7 +1311,7 @@ export async function buildSkillsPromptIndex(agentId, cwd) {
     matchesTarget(s.targets, agentId) && matchesScope(s.scope, cwd),
   );
   if (active.length === 0) return "";
-  const lines = active.slice(0, 16).map(s => `- ${s.name}: ${s.description || "无描述"} (路径: ${s.dirPath}/SKILL.md)`);
+  const lines = active.slice(0, 16).map(s => `- ${s.name}: ${s.description || "无描述"} · 路径 ${s.dirPath}/SKILL.md`);
   return `<available_skills>\n${lines.join("\n")}\n</available_skills>`;
 }
 
@@ -1448,7 +1449,7 @@ export async function probeMcpServer({server, secrets}) {
         finish({ok: false, tools: [], error: "MCP 响应格式无效"});
       }
     };
-    const timer = setTimeout(() => finish({ok: false, tools: [], error: errBuf.trim().slice(0, 240) || "MCP 握手超时 (10s)"}), 10_000);
+    const timer = setTimeout(() => finish({ok: false, tools: [], error: errBuf.trim().slice(0, 240) || "MCP 握手超过 10 秒，已超时"}), 10_000);
     child.on("error", err => finish({ok: false, tools: [], error: err.message}));
     child.stdin.on("error", err => finish({ok: false, tools: [], error: err.message}));
     child.stderr.on("data", d => { errBuf = redactNetworkText(errBuf + d.toString("utf8")).slice(-1000); });
@@ -1484,7 +1485,7 @@ export async function probeMcpServer({server, secrets}) {
       }
     });
     child.on("exit", code => {
-      if (!settled) finish({ok: false, tools: [], error: errBuf.trim().slice(0, 240) || `进程退出 (${code})`});
+      if (!settled) finish({ok: false, tools: [], error: errBuf.trim().slice(0, 240) || `进程退出 · ${code}`});
     });
     child.stdin.write(JSON.stringify({
       jsonrpc: "2.0",
@@ -1878,7 +1879,7 @@ function collectHooksFromClaudeStyle(hooksObj, sourceLabel) {
         const cmd = String(h?.command || "").trim();
         if (!cmd) continue;
         out.push({
-          name: matcher && matcher !== "*" ? `${event} (${matcher})` : event,
+          name: matcher && matcher !== "*" ? `${event} · ${matcher}` : event,
           event,
           matcher,
           command: cmd,
@@ -2034,7 +2035,7 @@ export async function inspectAgentEcosystem({agentId, cwd = "", home = HOME} = {
             const cmd = String(h?.command || "").trim();
             if (!cmd) continue;
             hooks.push({
-              name: `${groupName} · ${ev}${matcher && matcher !== "*" ? ` (${matcher})` : ""}`,
+              name: `${groupName} · ${ev}${matcher && matcher !== "*" ? ` · ${matcher}` : ""}`,
               event: ev,
               matcher,
               command: cmd,

@@ -206,7 +206,7 @@ export function createCliUpdater({notify, getNetwork, baseEnv}) {
       const hdrArgs = extraHeaders.flatMap(h => ["-H", h]);
       return (await run(curlBin, [...curlArgs(), ...hdrArgs, "--proto", "=https", "--proto-redir", "=https", "--max-time", "25", "--max-filesize", "4194304", url], {env: environment()})).stdout.trim();
     }
-    const headers = {"User-Agent": "Solbraid-CLI-Updater/1.0"};
+    const headers = {"User-Agent": "PurrCat-CLI-Updater/1.0"};
     for (const h of extraHeaders) {
       const idx = h.indexOf(":");
       if (idx > 0) headers[h.slice(0, idx).trim()] = h.slice(idx + 1).trim();

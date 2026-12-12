@@ -28,7 +28,7 @@ body:
     id: environment
     attributes:
       label: 设备与应用版本（可选）
-      placeholder: 例如：Solbraid v1.0.2 / Android 15 / Root 模式
+      placeholder: 例如：PurrCat v1.0.2 / Android 15 / Root 模式
 
   - type: textarea
     id: question

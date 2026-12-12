@@ -102,7 +102,7 @@ export function evaluateAppTier({appName = "", packageName = "", windowTitle = "
         allowed: true,
         requiresConfirm: true,
         dwellMs: 500,
-        reason: `目标应用（${appName || guarded}）属于高敏感交互窗口，需人工确认并驻留 500ms`,
+        reason: `${appName || guarded} 涉及敏感操作，需人工确认并停留 500 毫秒`,
       };
     }
   }
@@ -124,9 +124,9 @@ export function validateSocketSecurity(socketPath, {requireExists = true, requir
     if (dirStat.isSymbolicLink()) return {ok: false, reason: `Socket 父目录为符号链接：${dir}`};
     if (!dirStat.isDirectory()) return {ok: false, reason: `Socket 父路径不是目录：${dir}`};
     const isStickyRootTmp = !requireDir0700 && dirStat.uid === 0 && (dirStat.mode & 0o1000) !== 0;
-    if (myUid !== null && dirStat.uid !== myUid && !isStickyRootTmp) return {ok: false, reason: `Socket 父目录属主不匹配（uid=${dirStat.uid}）`};
+    if (myUid !== null && dirStat.uid !== myUid && !isStickyRootTmp) return {ok: false, reason: `Socket 父目录属主不匹配 · uid=${dirStat.uid}`};
     if (requireDir0700 && (dirStat.mode & 0o077) !== 0) {
-      return {ok: false, reason: `Socket 父目录权限过宽（mode=0${(dirStat.mode & 0o777).toString(8)}，要求 0700）`};
+      return {ok: false, reason: `Socket 父目录权限过宽 · mode=0${(dirStat.mode & 0o777).toString(8)}，要求 0700`};
     }
   } catch (err) {
     return {ok: false, reason: `无法检查 Socket 父目录：${err?.message || err}`};
@@ -140,9 +140,9 @@ export function validateSocketSecurity(socketPath, {requireExists = true, requir
   }
   if (stat.isSymbolicLink()) return {ok: false, reason: `拒绝通过符号链接连接 Socket：${resolved}`};
   if (!stat.isSocket()) return {ok: false, reason: `目标不是 Unix Socket：${resolved}`};
-  if (myUid !== null && stat.uid !== myUid) return {ok: false, reason: `Socket 属主不匹配（uid=${stat.uid}）`};
+  if (myUid !== null && stat.uid !== myUid) return {ok: false, reason: `Socket 属主不匹配 · uid=${stat.uid}`};
   if ((stat.mode & 0o077) !== 0) {
-    return {ok: false, reason: `Socket 权限过宽（mode=0${(stat.mode & 0o777).toString(8)}，要求 0600）`};
+    return {ok: false, reason: `Socket 权限过宽 · mode=0${(stat.mode & 0o777).toString(8)}，要求 0600`};
   }
   return {ok: true, path: resolved, exists: true, uid: stat.uid, mode: stat.mode & 0o777};
 }

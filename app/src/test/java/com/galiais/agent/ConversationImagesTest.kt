@@ -33,7 +33,21 @@ class ConversationImagesTest {
         assertEquals(1, parsed.imageCount)
         assertNull(claudeUserMessage(JSONObject(message.toString()).put("isSynthetic", true)))
         assertNull(claudeUserMessage(JSONObject(message.toString()).put("is_meta", true)))
+        assertNull(claudeUserMessage(JSONObject(message.toString()).put("isMeta", true)))
+        assertNull(claudeUserMessage(JSONObject(message.toString()).put("isCompactSummary", true)))
+        assertNull(claudeUserMessage(JSONObject(message.toString()).put("isVisibleInTranscriptOnly", true)))
+        assertNull(claudeUserMessage(JSONObject(message.toString()).put("isSidechain", true)))
+        assertNull(claudeUserMessage(JSONObject(message.toString()).put("isCompletedLocalCommand", true)))
+        assertNull(claudeUserMessage(JSONObject(message.toString()).put("interruptedByShutdown", true)))
         assertNull(claudeUserMessage(JSONObject("""{"message":{"content":[{"type":"tool_result","content":"ok"}]}}""")))
+        assertNull(claudeUserMessage(JSONObject("""{"uuid":"int-1","message":{"content":"[Request interrupted by user]"}}""")))
+        assertNull(claudeUserMessage(JSONObject("""{"uuid":"int-2","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}""")))
+        assertNull(claudeUserMessage(JSONObject("""{"uuid":"int-3","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":"[Request interrupted by user for tool use]"},{"type":"text","text":"[Request interrupted by user for tool use]"}]}}""")))
+        assertNull(claudeUserMessage(JSONObject("""{"uuid":"int-4","message":{"content":"<local-command-stdout>Compacted</local-command-stdout>"}}""")))
+        assertNull(claudeUserMessage(JSONObject("""{"uuid":"int-5","message":{"content":"<system-reminder>hook note</system-reminder>"}}""")))
+        // 正常用户消息提及中断文案时绝不误伤
+        val realPrompt = claudeUserMessage(JSONObject("""{"uuid":"real-1","message":{"content":"请修复 [Request interrupted by user] 变成用户气泡的问题"}}"""))
+        assertEquals("请修复 [Request interrupted by user] 变成用户气泡的问题", realPrompt?.text)
     }
 
     @Test fun hubReadsDurableReferencesAndOldCountOnlyRecords() {

@@ -1,5 +1,11 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.ds.SolTextRole
 import com.galiais.agent.ui.CompactActionButton
 
 import com.galiais.agent.ui.GaliaisTextField
@@ -24,10 +30,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +43,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.fs.CreateConflictPolicy
 import com.galiais.agent.engine.fs.FileAlreadyExistsVfsException
@@ -74,10 +75,10 @@ internal enum class FileTemplate(
     val content: String,
 ) {
     BLANK("空白", "", "644", ""),
-    SHELL("Shell (.sh)", "script.sh", "755", "#!/usr/bin/env bash\nset -euo pipefail\n\n"),
+    SHELL("Shell · .sh", "script.sh", "755", "#!/usr/bin/env bash\nset -euo pipefail\n\n"),
     PYTHON("Python", "main.py", "644", "#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\n\ndef main() -> None:\n    pass\n\nif __name__ == \"__main__\":\n    main()\n"),
-    KOTLIN("Kotlin", "Main.kt", "644", "fun main() {\n    println(\"Hello, Solbraid\")\n}\n"),
-    JS_ESM("JS (ESM)", "index.mjs", "644", "export function main() {\n  console.log(\"Hello, Solbraid\");\n}\n"),
+    KOTLIN("Kotlin", "Main.kt", "644", "fun main() {\n    println(\"Hello, $APP_NAME\")\n}\n"),
+    JS_ESM("JS · ESM", "index.mjs", "644", "export function main() {\n  console.log(\"Hello, $APP_NAME\");\n}\n"),
     JSON("JSON", "config.json", "644", "{\n  \n}\n"),
     MARKDOWN("Markdown", "notes.md", "644", "# 标题\n\n"),
     HTML5("HTML5", "index.html", "644", "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n  <meta charset=\"utf-8\" />\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n  <title>Document</title>\n</head>\n<body>\n  \n</body>\n</html>\n"),
@@ -194,31 +195,31 @@ fun CreateFileDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(GaliaisIcons.FilePlus, contentDescription = null, tint = G.accent, modifier = Modifier.size(20.dp))
-                Text("新建文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
+                SolIcon(GaliaisIcons.FilePlus, contentDescription = null, tint = G.accent, modifier = Modifier.size(20.dp))
+                Text("新建文件", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
                 TagPill(fileScope.shortLabel, fg = if (fileScope.isRootElevated) G.warning else G.accent, bg = if (fileScope.isRootElevated) G.warningTint else G.accentContainer)
             }
 
             GaliaisTextField(
                 value = relativePath,
                 onValueChange = { relativePath = it; error = null },
-                label = { Text("文件名或相对路径（如 notes.md、src/utils/cache.kt）") },
+                label = { Text("文件名或相对路径") },
                 singleLine = true,
                 isError = validationError != null,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
 
             // 路径校验或级联建目录提示
             if (validationError != null) {
-                Text(validationError, style = MaterialTheme.typography.labelSmall, color = G.danger)
+                Text(validationError, style = SolTheme.typography.labelSmall, color = G.danger)
             } else if (parentSubdirs != null) {
                 Surface(shape = D.shape(8.dp), color = G.accentContainer.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()) {
                     Text(
                         "将自动级联创建中间目录：$parentSubdirs/",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontFamily = Mono,
                         color = G.accent,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -237,7 +238,7 @@ fun CreateFileDialog(
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             "目标「${conflict.name}」已存在，为防清空原文件已阻止覆写。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             fontWeight = FontWeight.Medium,
                             color = G.ink,
                         )
@@ -281,8 +282,8 @@ fun CreateFileDialog(
                 val lines = clip.count { it == '\n' } + 1
                 Surface(shape = D.shape(8.dp), color = G.surfaceSubtle, border = BorderStroke(0.5.dp, G.border), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("已载入剪贴板内容（$lines 行 · ${clip.length} 字符）", style = MaterialTheme.typography.labelSmall, color = G.accent)
-                        Text(clip.take(180), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        Text("已载入剪贴板内容 · $lines 行 · ${clip.length} 字符", style = SolTheme.typography.labelSmall, color = G.accent)
+                        Text(clip.take(180), style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -294,8 +295,8 @@ fun CreateFileDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    if (showAdvanced) "▾ 高级选项（编码 / 换行符 / 权限）" else "▸ 高级选项（${encoding.label} · ${lineEnding.label} · chmod $octalMode）",
-                    style = MaterialTheme.typography.labelMedium,
+                    if (showAdvanced) "▾ 编码、换行符和权限" else "▸ ${encoding.label} · ${lineEnding.label} · chmod $octalMode",
+                    style = SolTheme.typography.labelMedium,
                     color = G.inkMuted,
                 )
             }
@@ -303,13 +304,13 @@ fun CreateFileDialog(
             if (showAdvanced) {
                 Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, border = BorderStroke(0.5.dp, G.border), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("编码", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("编码", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(TextEncoding.UTF_8, TextEncoding.UTF_8_BOM, TextEncoding.GB18030, TextEncoding.UTF_16_LE).forEach { enc ->
                                 SelectableChip(enc.label, selected = encoding == enc, onClick = { encoding = enc })
                             }
                         }
-                        Text("换行符与权限", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("换行符与权限", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             LineEnding.entries.forEach { le ->
                                 SelectableChip(le.label, selected = lineEnding == le, onClick = { lineEnding = le })
@@ -333,10 +334,10 @@ fun CreateFileDialog(
                 modifier = Modifier.clickable { openAfterCreate = !openAfterCreate }.padding(vertical = 2.dp),
             ) {
                 GaliaisCheckbox(openAfterCreate)
-                Text("创建后立即在代码编辑器打开", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                Text("创建后立即在代码编辑器打开", style = SolTheme.typography.bodySmall, color = G.ink)
             }
 
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 SecondaryPillButton("取消", enabled = !busy, onClick = onDismiss)

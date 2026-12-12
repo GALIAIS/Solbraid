@@ -1,212 +1,180 @@
-# Solbraid 内置组件库与设计规范（`com.galiais.agent.ui.ds`）
+# PurrCat 组件库与设计规范 v3.0
 
-> 本规范面向 Solbraid 原生 Jetpack Compose 界面、插件原生 SDUI 以及聊天内联交互卡片，融合 **Base UI（无样式行为原语）+ shadcn/ui（成对语义令牌与代码自有）+ Cilo（Core/Parts 分层）+ beUI（动效四问与时长矩阵）+ Libraries.dev（AI 特效节制法则）+ Beautiful UI / affectUI / Rare UI（AI-Native 编排原语）** 的核心共识，形成 Solbraid 内部可长期演进的统一组件底座与强制工程约束。
+本规范用于 Android 原生页面、组件预览和插件界面。全站已彻底移除 `androidx.compose.material3` 依赖，100% 基于纯 Compose Foundation 与自研原子组件库（`SolFoundationCore`、`SolSnackbar`、`SolModalSheet`、`SolTheme` 与 `ui/ds/`）构建。普通构建保留产品页面和插件实际使用的控件及主题图形。组件目录、注册表、交互样例和图标图鉴仅供开发使用。
 
----
+在[开发构建](../building.md#界面开发与验收)中，从 **主题与外观 → 组件库** 进入。可同时筛选类别和层级。分类栏右侧的下拉菜单列出全部分类。按中文名、代码名、用途、层级或插件节点搜索，多词之间用空格分隔。详情可切换深色、窄屏预览、大字和减弱动效。开启大字后可选 1.3、1.5 或 2 倍字号。重置只影响当前示例。示例使用本地数据，试听由用户主动触发。
 
-## 一、五层组件架构
+- [组件清单](component-registry.json) 与 `SolComponentRegistry` 同步。格式版本为 `2.1.0`，与设计规范版本分开维护。
+- [组件实现](../../app/src/main/java/com/galiais/agent/ui/ds/) 定义状态和行为。[主题](../../app/src/main/java/com/galiais/agent/ui/Theme.kt) 提供颜色和形状。
+- [历史调研](UI_ECOSYSTEM_BENCHMARK.md) 与 [审批原型](approval-plan-components.html) 记录设计来源。新开发以本规范、组件清单和当前实现为准。
 
-```text
-Layer 4 · Registry & SDUI Bridge   (SolComponentRegistry.kt + docs/design/component-registry.json)
-          ↑ 机器可读目录：元数据 / 变体 / 槽位 / 无障碍 / 窄屏规则 / SDUI 映射
-Layer 3 · AI-Native & Agent UI     (SolAiComponents.kt)
-          ↑ SolBorderBeam / SolThinkingIndicator / SolToolChip / SolTaskRow / SolApprovalFrame / SolCitationStrip
-Layer 2 · Core Styled Components   (SolCoreComponents.kt)
-          ↑ SolSurface / SolButton / SolIconButton / SolHoldActionButton / SolBadge / SolChip /
-            SolActionStrip / SolCard(+Header/Body/Footer) / SolDisclosure / SolCallout / SolKbd / SolEmptyState / SolMeter
-Layer 1 · Headless Primitives      (SolPrimitives.kt)
-          ↑ SolHoldSpec + resolveSolHoldOutcome / SolDisclosureState / SolSelectionState /
-            SolSingleLineText / SolAdaptiveActionRow / Modifier.solPressScale / SolStatusKind
-Layer 0 · Tokens & Policies        (SolTokens.kt + Theme.kt + Motion.kt + Haptics.kt)
-          ↑ G (GaliaisColors) / D (GaliaisDesign) / LocalReducedMotion / SolMotionTokens /
-            SolSpacing / SolTouchTargets / SolAiEffectPolicy / SolTone / SolSize / SolButtonVariant / SolSurfaceRole
-```
+## 主题与外观
 
-### 架构原则
-1. **代码自有（Open Code）与零冗余依赖**：所有组件均以轻量原生 Jetpack Compose 实现，直接消费 `G`、`D`、`GaliaisMotion`、`AmbientAnimationClock`、`SolbraidHaptics` 与 `GaliaisIcons`，不引入重型外部 UI 框架。
-2. **行为与外观分层（Headless First）**：长按防误触判定（`resolveSolHoldOutcome`）、折叠状态（`SolDisclosureState`）、选择状态（`SolSelectionState`）与 AI 特效节制策略（`SolAiEffectPolicy`）均为纯逻辑/状态原语，可脱离视觉层独立单测与复用。
-3. **复合槽位优于布尔地狱（Compound Slots）**：复杂卡片与交互框（如 `SolCard`、`SolApprovalFrame`、`SolDisclosure`）使用具名槽位（`header` / `body` / `footer` / `leading` / `trailing` / `actions`），避免堆砌 15+ 布尔开关参数。
-4. **单向依赖与渐进迁移**：新组件统一构建在 `com.galiais.agent.ui.ds` 之上；旧页面（`Components.kt` / `UiPrimitives.kt`）保持 100% 兼容，按业务迭代平滑迁入，不做破坏性全量重写。
+- 页面常驻标题栏和预设、色彩、外观、排版四个标签。当前方案及操作随正文滚动，各标签独立记录位置。小屏和大字号时，收藏入口与开发版的组件库入口随正文滚动。
+- 点右上角「预览」打开独立抽屉。切换浅色或深色只影响示例。抽屉内的示例按正常页面绘制卡片，继承当前字号和减弱动效设置。预览关闭时不创建示例内容。
+- 默认主题为「艺术典藏」中的「线团猫」，跟随系统明暗，使用奶白纸和可可夜两种基底。升级保留已保存的外观。恢复默认时保留收藏与导入的图片，关闭背景图并恢复系统明暗。外观页可单独切换「线团猫插画」和「画布纹理」中的「猫爪线迹」。开启插画后，首页、模式选择、关于、空状态、全局操作图标和 Agent 徽章使用手绘图形。开发版在预览中提供「图标图鉴」，支持分组查看和明暗切换。
+- 图形来自 `res/drawable/sol_yarn_*.xml`，均为本地矢量。底纹仅绘制于边缘，可与背景图片组合。点按空页面或预览中的线团猫仅触发一次动效，不改变会话或主题设置。减弱动效时插画为静态装饰。
+- 图标统一由 `SolIcon` 绘制。新增图标时，在 `GaliaisIcons` 的对应属性中绑定手绘资源，在 `YarnCatalogIcon` 中填写分组和名称。图鉴只在开发版引用整套图标。业务页面直接使用对应属性，R8 按调用关系裁剪。图标切换保留无障碍说明、着色、镜像语义和触控范围。外部同名矢量不替换。
+- 开关睁眼表示开，闭眼表示关。单选使用猫爪，滑块和等待动画使用线团。明确进度、图表数值、二维码、文档图片和终端内容按原始数据绘制。
+- 应用主图标和圆形图标共用线团猫矢量前景和浅杏色背景。系统主题图标使用专门的单色图层。切换应用内主题不会更换桌面图标。旧版桌面与应用商店使用同一图案导出的多密度图片。
+- 系统通知和快捷磁贴使用单色图标。灵动岛和悬浮气泡使用当前引擎的徽章。开启线团猫插画后，可在「主题预览」底部添加桌面快捷方式，保留原启动入口。
+- 应用内置预设时保留字号、代码字号、行内代码与链接偏好，以及已导入背景的文件名。已收藏的配置独立存储。旧配置缺少插画字段时沿用原图标。
 
----
+## 组件选择
 
-## 二、Layer 0：设计令牌与强制策略
+| 层级 | 职责 | 开发入口 |
+| --- | --- | --- |
+| L0 设计令牌 | 语义色、字号、间距、形状、动效条件 | `SolTokens`、`SolControlSpec`、`SolAiEffectPolicy` |
+| L1 行为原语 | 交互判定、选择、展开、反馈和滚动提示 | `SolActionState`、`SolHoldSpec`、`SolDisclosureState` |
+| L2 原子组件 | 单个视觉或交互职责 | `SolText`、`SolIconButton`、`SolProgressArc`、`SolSurface` |
+| L3 组合组件 | 组合文字、动作、控件和布局 | `SolLabelBlock`、`SolCardHeader`、`SolSettingsToggle`、`SolSearchField` |
+| L4 业务组件 | 展示任务、审批、调用记录与上下文 | `SolTaskRow`、`SolApprovalFrame`、`SolTraceWaterfall` |
+| L5 页面模板 | 管理滚动、系统边距、工具栏和正文空间 | `SolPageFrame`、`SolWorkspaceFrame` |
 
-### 2.1 色彩成对语义契约（Paired Surface / Foreground Tokens）
-所有组件严禁硬编码 `Color(0xFF...)`，必须通过 `SolTone` + `SolButtonVariant` 或 `SolSurfaceRole` 从 `G: GaliaisColors` 解析：
+注册表和预览目录独立维护六层索引。组件可引用下层组件，也可在同层单向复用。禁止循环、缺失和反向依赖。按稳定标识查找组件，详情页可从「审批卡片」依次进入「卡片标题栏」「标题与说明」「语义文本」。返回时保留上级预览设置、搜索词与筛选条件。
 
-| `SolTone` | 实心背景 (`Solid`) | 实心前景 | 柔色背景 (`Tonal`) | 柔色前景 | 适用语义 |
-|---|---|---|---|---|---|
-| `Neutral` | `G.ink` | `G.onInk` | `G.surfaceSubtle` | `G.ink` | 常规操作、次级标签、工具条 |
-| `Accent` | `G.accent` | `G.onAccent` | `G.accentContainer` | `G.onAccentContainer` | 主 CTA、激活状态、高亮焦点 |
-| `Success` | `G.success` | `G.onSuccess` | `G.successTint` | `G.success` | 完成、通过、新增 diff (`+N`) |
-| `Warning` | `G.warning` | `G.onWarning` | `G.warningTint` | `G.warning` | 暂停、风险提示、配额告警 |
-| `Danger` | `G.danger` | `G.onDanger` | `G.dangerTint` | `G.danger` | 强制停止、删除、失败、移除 diff (`-M`) |
-| `Info` | `G.artifact` | `readableOn(G.artifact)` | `G.artifactTint` | `G.artifact` | 信息说明、产物、引用来源 |
+### 拆分与复用
 
-> **对比度铁律**：所有预设（24 套大师预设 × 浅/深双色）下的 `Solid` 与 `Tonal` 前景/背景对均须通过 `ColorEngine.contrastRatio` 校验（常规文本 `≥ 4.5:1`，大字/按钮标签/微章 `≥ 3.0:1`，并在深浅切换与自定义背景图下保持可读性）。
+- 新页面先检索组件库。已有组件能通过变体、尺寸和插槽满足需求时，直接复用。仅为重复使用的行为、需要独立测试的状态或具有明确语义的视觉单元提取组件。页面保留数据加载、权限、导航与业务决定。
+- 按钮、筛选项和可点击标签的点击、按压、触觉、禁用和加载状态由 `SolActionSurface` 统一处理。图标操作提供名称，加载时保留文字并阻止重复提交。危险操作使用长按确认，轻触不能确认。
+- `SolTextRole` 按用途选择排印。标题与说明使用 `SolLabelBlock`。选择行由整行接收操作时，行内只绘制指示器。设置导航行保留 48 dp 高度，卡片内设置开关行采用 42 dp 紧凑行高。
+- `SolSurface` 统一处理卡片嵌套、自定义背景和描边。分段栏与滚动标签共用 `resolveSolSegmentedTokens` 和指示器几何计算。普通输入和搜索使用 `SolTextInput`，搜索提供独立的清除名称。带前后缀或浮动标签的复杂表单沿用 `GaliaisTextField`。
+- `SolProgressArc` 与 `SolLinearProgress` 共用进度校验。已知进度限制在 0 至 1，零进度只显示轨道。空值和非有限数表示未知。等待不能冒充确定进度，装饰性进度环由父控件说明状态。
+- 子页面用 `SolPageFrame` 避让键盘与系统栏。正文已有懒列表时关闭外部滚动。文件、终端和编辑器用 `SolWorkspaceFrame` 分隔工具栏和带权重的正文。模板嵌入纵向滚动预览时需指定高度。
+- 旧入口可委托共享实现。避免再次添加手势、触觉、进度时钟或重复的无障碍操作。
 
-### 2.2 间距、圆角与触控尺寸标尺
-所有间距在组件内部通过 `D.space(...)` 响应用户密度档位（紧凑 / 标准 / 舒展）：
+### 排印与布局
 
-| 令牌 | 基准值 | 用途 |
-|---|---|---|
-| `SolSpacing.Xxs` | `4.dp` | 图标与短标签紧邻间距、组内微距 |
-| `SolSpacing.Xs` | `6.dp` | 胶囊内横向间距、紧凑操作条项间距 |
-| `SolSpacing.Sm` | `8.dp` | 卡片内紧凑区块间距、按钮组间距 |
-| `SolSpacing.Md` | `12.dp` | 卡片默认内边距、行内主次间距 |
-| `SolSpacing.Lg` | `16.dp` | 页面水平边距、Sheet 水平内边距 |
-| `SolSpacing.Xl` | `24.dp` | 空状态留白、模块分区间距 |
+`Theme.kt` 集中定义字号和行高。界面按用途选择 `SolTextRole` 或主题排印样式。用户设置的代码字号、数学排版、图标和字体样张保留计算尺寸。嵌套预览只应用一次用户字号。
 
-| `SolSize` | 最小高度 | 水平内边距 | 垂直内边距 | 图标尺寸 | 典型场景 |
-|---|---|---|---|---|---|
-| `Xs` | `26.dp` | `8.dp` | `3.dp` | `12.dp` | 静态徽标、Diff 行内微操作、引用芯片 |
-| `Sm` | `32.dp` | `10.dp` | `5.dp` | `14.dp` | 工具条动作、筛选芯片、折叠卡辅助按钮 |
-| `Md` | `40.dp` | `14.dp` | `8.dp` | `16.dp` | 标准按钮、表单动作、审批次按钮 |
-| `Lg` | `46.dp` | `18.dp` | `11.dp` | `18.dp` | 吸底主 CTA、空状态主按钮、高优先级确认 |
+| 内容 | 排印角色 |
+| --- | --- |
+| 大标题、页面标题、分组标题 | `Display`、`Heading`、`Title` |
+| 副标题、正文、辅助说明 | `Subtitle`、`Body`、`Supporting` |
+| 简短说明、时间与计数 | `Caption`、`Metadata` |
+| 等宽短文、辅助数据、正文、标题和大号读数 | `Code`、`CodeCaption`、`CodeBody`、`CodeHeading`、`CodeDisplay` |
+| 键帽、常规、小号和大号操作 | `Keycap`、`Action`、`ActionSmall`、`ActionLarge` |
 
-> **等宽数字铁律**：凡随时间、计数、百分比、金额或 token 额度实时跳动的文本（计时器、进度、Diff `+N/-M`、配额百分比），必须附加 `fontFeatureSettings = "tnum"`，彻底消除字符宽度抖动导致的布局横跳。
+`SolLayoutSpec` 统一页边距 16 dp、行间距 10 dp 和目录行垂直内距 14 dp。可滚动详情连同内边距最大宽度为 720 dp。工作区保留可用宽度。组件目录以完整窗口内容宽度除以字号倍率决定列数，计算时倍率最低取 1。小于 600 dp 显示一列，达到 600 dp 显示两列，达到 840 dp 显示三列。窄屏、大字和多列时将层级和类别排在摘要下方。窄屏预览限制示例外框至 280 dp，保留两侧各 12 dp 的内距。
 
----
+字号倍率达到 1.3 时，设置行允许标题和说明换行，徽标移入文字列。条形用量表分行显示名称和读数。环形表在空间不足时将读数移到环外。进度方向、返回和前进图标按布局方向镜像。折叠箭头展开后均朝下。终端物理方向键保持原方向。进度动画只在绘制阶段读取当前值。
 
-## 三、动效、触觉与减弱动效规范（对标 beUI + Base UI + Libraries.dev）
+组件目录沿用自适应懒网格的默认预取。分隔线与方向图标随单元格绘制，标题、说明和分类保留文本节点，整行只有一个点击目标。图标按方向镜像并与文字垂直居中。改动后在目录中段点击行尾进入详情，返回后核对原位置，并测试首尾项。滚动验收须记录首屏布局、实际距离、帧耗时分位数和系统逐帧截止时间。按相同构建、设备和动效设置比较，单独标明 R8 与系统预编译模式。
 
-### 3.1 动效四问门禁（新增任何动画前必答）
-1. **频率检查**：用户每天触发数十上百次的动作（发送、点击胶囊、折叠、切换 Tab）必须利落克制（`≤ 180ms`）；仅低频关键时刻（长按强制停止确认、页面切换、重要空态）允许更丰富的物理反馈。
-2. **明确目的**：动效必须承担四项职责之一——**解释空间关系 / 确认用户输入 / 表达运行状态 / 柔和内容切换**。无法说明目的的装饰动画一律删除。
-3. **物理曲线匹配**：
-   - 进场 / 弹出：`SolMotionTokens.EaseOut`（`GaliaisMotion.SnappyEaseOut` / `NavEasing`）
-   - 屏幕内元素位移动画：`SolMotionTokens.EaseInOut`（`CubicBezierEasing(0.4f, 0f, 0.2f, 1f)`）
-   - 按压物理反馈：`SolMotionTokens.PressSpring`（`GaliaisMotion.BouncyPressSpring`）
-   - 布局/选区连续过渡：`SolMotionTokens.LayoutSpring`（`spring(dampingRatio = 0.85f, stiffness = 700f)`）
-   - 进度/倒计时：`LinearEasing`
-4. **减弱动效是一等设计态（`LocalReducedMotion`）**：
-   - `GaliaisTheme` 自动读取系统 `Settings.Global.ANIMATOR_DURATION_SCALE == 0f` 并向整棵子树提供 `LocalReducedMotion`。
-   - 开启减弱动效时：**禁止位移、缩放、摇晃、流光循环与连续旋转**；**保留颜色变化、透明度淡变、静态进度环与清晰文字状态**。
-   - 所有持续型环境动效必须通过 `rememberAmbientElapsedMsState` 订阅全局共享 `AmbientAnimationClock`（自动在离页 / 退后台 / `LocalReducedMotion` 时降为 0 FPS），**严禁在组件内裸写 `rememberInfiniteTransition()`**。
+### 清单迁移
 
-### 3.2 交互时长标尺（默认 `< 300ms`）
-| 交互类型 | 令牌常量 | 时长 |
-|---|---|---|
-| 按压/颜色瞬时响应 | `SolMotionTokens.PRESS_MS` | `110ms` |
-| 芯片/微章状态切换 | `SolMotionTokens.MICRO_MS` | `150ms` |
-| Tooltip / Popover / 浮层 | `SolMotionTokens.POPOVER_MS` | `180ms` |
-| 折叠展开 / 下拉选择 | `SolMotionTokens.EXPAND_MS` | `210ms` |
-| 页面推入/推出转场 | `SolMotionTokens.NAV_MS` | `260ms` |
+2.1.0 新增 `sol-copy-action`，扩展 `sol-text` 的排印角色，并登记 `sol-meter` 对进度和文本组件的复用。原有标识和插件别名保留。
+清单 2.0.0 保留 1.3.0 的组件标识及插件别名。旧的 `L2-core` 和 `L3-ai` 已按职责重分，消费者读取每项的 `layer` 与 `layerLabel`。旧的 `L4-registry` 移出组件层级。每项的 `dependencies` 记录直接复用的组件标识，不展开间接引用、调用方传入的插槽、宿主主题和平台 API。使用 `dependentsOf` 反查直接使用方。按 `L2 原子组件 SolButton solid` 搜索可定位标准按钮。
 
-### 3.3 AI 视觉特效节制策略（`SolAiEffectPolicy`）
-严格内化 `Libraries.dev` 投放法则，防止多 Agent 界面变成“跑马灯”：
-- **等待 `< 2000ms`**（`SolAiEffectPolicy.THINKING_THRESHOLD_MS`）：`SolAiEffectLevel.NONE`（保持平静，不出现呼吸球/流光）。
-- **等待 `2000ms .. 3000ms`**：`SolAiEffectLevel.THINKING_INDICATOR`（允许 `SolThinkingIndicator`：点阵球 / 工作细弧 / 微扫光）。
-- **等待 `> 3000ms`**（`SolAiEffectPolicy.BORDER_BEAM_THRESHOLD_MS`）：`SolAiEffectLevel.BORDER_BEAM`（允许在**当前唯一活跃工作卡片/输入框**启用 `Modifier.solBorderBeam`）。
-- **单特效互斥原则**：`SolAiEffectPolicy.shouldAllowSecondaryEffect(siblingHasAmbientEffect = true)` 恒返回 `false`——同一组件及紧邻卡片严禁叠加第二个环境特效。
+### 文案与状态
 
-### 3.4 触觉反馈语义映射
-所有高价值交互必须通过 `rememberSolbraidHaptics()` 触发分级语义震动：
-- `confirm()`：发送、批准、复制、轻按暂停、成功确认
-- `reject()`：长按强制停止、拒绝审批、删除确认、错误拦截
-- `segmentTick()`：分段控件、模式切换、模型选择、长按每秒刻度
-- `threshold()`：越过手势阈值、回底点击
-- `clockTick()`：轻按折叠展开、编辑、次级开关
+- 标题说明对象，按钮使用明确动词，正文只保留决策所需条件。说明单独成行，避免括注、重复提示和内部实现术语。代码、路径、命令、协议字段和用户文本保留原值。
+- 空状态给出原因和可执行的下一步。加载、空结果、失败、禁用和完成分别处理。等待状态保留文字，失败说明可否重试，敏感数据不写入提示。
+- 任务和工具显示已收到的动作、对象、进度或结果。只展示服务端提供的可见摘要。缺少动作或上限时显示已知信息，禁止编造进度、成功结果或推理内容。
+- 静态状态使用 `SolBadge`，避免创建交互源或颜色动画。可切换筛选使用 `SolChip`，声明复选、单选或标签角色。危险操作写明对象和影响，确认语义与实际效果一致。
 
----
+## 颜色与表面
 
-## 四、移动端窄屏抗挤压与无障碍硬约束
+从 `G` 读取颜色，从 `D` 读取尺寸和形状。画布、普通卡片、弱背景、填充区、抬升层与代码区分别使用 `SolSurfaceRole` 对应层级。色调由中性、强调、成功、警告、危险、信息六类组成。状态还需文字或图标提示，避免只依赖颜色。
 
-### 4.1 窄屏抗挤压契约（按 `320dp` 屏宽 × `1.3x` 字体缩放验算）
-1. **单行防竖排铁律**：所有按钮、胶囊、徽标、微操作条、计数统计（`+162 -2`、`展开(12行)`、`复制`、`exit 0`）必须使用 `SolSingleLineText` 或显式设置 `maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis`——彻底杜绝出现“复\n制”竖排折字。
-2. **双行分层原则**：卡片头部同时存在**可变长标题 + 统计徽标 + 多个动作按钮（≥2 个）**时，禁止塞进同一条固定 `Row`：
-   - **第一行（信息行）**：图标 + 标题（`Modifier.weight(1f)` + 单行省略）+ 不可折行短统计；
-   - **第二行（动作条）**：使用 `SolActionStrip`（支持 `horizontalScroll` 或 `FlowRow` 折行），确保窄屏下所有按钮清晰可点、永不截断消失。
-3. **长按防误触三态契约**（适用于停止、删除、清空等高危操作）：
-   - 必须通过 `SolHoldSpec` + `resolveSolHoldOutcome` 统一判定：轻按（`< holdDurationMs` 且在控件内松手）走安全短按动作或提示；按满 `holdDurationMs` 立即触发危险动作并标记已触发（松手不重复）；中途拖出或系统取消触发 `CANCELLED`；
-   - 必须为 TalkBack 屏幕阅读器提供 `CustomAccessibilityAction` 作为无障碍替代路径。
+| 按钮样式 | 适用位置 | 对比度检查 |
+| --- | --- | --- |
+| Solid | 当前主要动作 | 实色背景与按下色 |
+| Tonal | 同级或次要动作 | 语义浅底与按下色 |
+| Outline | 需要明确边界的操作 | 实际承载表面与叠加按下色 |
+| Ghost | 工具栏和上下文动作 | 实际承载表面与叠加按下色 |
 
-### 4.2 无障碍（Accessibility）底线
-- 所有可交互元素显式声明 `Role`（`Role.Button` / `Role.Tab` / `Role.Checkbox` / `Role.Switch`）。
-- 图标按钮与非文字状态必须提供准确中文 `contentDescription`；展开/选中/长按态需补充 `stateDescription`。
-- 禁用态保持视觉降噪（`alpha = 0.52f`）并标记 `semantics { disabled() }`。
+启用状态下，普通字号标签与实际合成背景的对比度至少为 4.5∶1。覆盖每套预设的深浅模式、常态和按下态，以及画布、普通卡片、弱背景、填充区和抬升层。分段栏分别检查选中与未选中标签。禁用按钮保持至少 3∶1 的文字对比度，同时提供禁用语义并阻止触发。动态壁纸、自定义颜色和图像叠字还需结合实际背景复核。
 
----
+## 尺寸、圆角与触控
 
-## 五、Layer 4：组件目录与未来扩展流程
+沿用设计规范 v2.0 的圆角层级，并按移动端开发工作台的信息密度施行 5 级分层原子标尺（单位 dp）。严禁在 `SolActionSurface` 等通用交互底层用 `minimumInteractiveComponentSize()` 将行内微交互与紧凑控件硬撑至 48 × 48，以免破坏工具栏、胶囊行、选项网格与弹层菜单的垂直节奏。
 
-### 5.1 新建组件的 6 步准入清单
-以后在 Solbraid 中灵活设计与实现任意新组件（含聊天卡片、多 Agent 可视化、设置面板或插件 SDUI 节点）时，遵循以下固定流程：
-1. **定层归属**：先判断能否用 Layer 1/2 现有原语（`SolCard` / `SolActionStrip` / `SolMeter` / `SolDisclosure` / `SolButton`）组合完成；确需新原语再按层级写入 `SolPrimitives` / `SolCoreComponents` / `SolAiComponents`。
-2. **令牌接入**：颜色仅从 `G` 或 `resolveToneColors` 获取；圆角/边框/间距仅从 `D` 与 `SolSpacing` 获取；动效仅从 `SolMotionTokens` / `GaliaisMotion` 获取。
-3. **窄屏自检**：验证 `320dp` 宽度下标题、数据、动作条零竖排、零截断、零挤压。
-4. **减弱动效与省电自检**：环境动画走 `AmbientAnimationClock` 且响应 `LocalReducedMotion`。
-5. **注册入库**：在 `SolComponentRegistry.kt` 与 `docs/design/component-registry.json` 登记元数据（含 `sduiNodeTypes` 映射，便于插件与 AI Agent 检索调用）。
-6. **单测护航**：纯状态/策略/对比度逻辑必须在 `SolDesignSystemTest.kt` 覆盖 JUnit 断言。
+- **5 级原子高度体系**：
+  - **T0 微交互（24–28 dp）**：静态 `SolBadge`（约 20 dp）、可点击 `TagPill` / `SolTagAction`（26 dp）、`SolButton(Xs)`（26 dp）、`SolIconButton(Xs)`（28 dp，用于搜索清空、文件标签关闭与队列行操作）、`SolToolChip`（24 / 28 dp）。
+  - **T1 紧凑控件（29–34 dp）**：`SolButton(Sm)` / `CompactActionButton` / `SolChip` / `SelectableChip`（30 dp）、`SolIconButton(Sm)`（32 dp）、分段栏紧凑态（29 dp）与标准态（34 dp）、`SolChoiceGrid`（紧凑 30 dp / 标准 34 dp）、滑块（32 dp）、文件浏览器标签（30 dp）。
+  - **T2 标准控件（36–40 dp）**：`SolButton(Md)`（36 dp）、`PrimaryPillButton` / `SecondaryPillButton`（38 dp）、`SolIconButton(Md)`（36 dp）、独立开关（42 × 36 dp）、单选与复选（18 dp 图形 / 36 dp 触控）、搜索框（36 dp）、文本输入框 `GaliaisTextField`/`SolTextInput` 与选择器（38 dp）、标签栏（38 dp）、锚定菜单项（38 dp）、折叠标题行（38 dp）、组合框列表项（40 dp）。
+  - **T3 重点按钮与列表行（42–44 dp）**：`SolButton(Lg)` / `SolIconButton(Lg)`（42 dp）、验证码格（42 dp）、卡片内开关设置行（42 dp）、模型选项行（42 dp）、悬浮主操作按钮（44 dp）。
+  - **T4 主导航与整行入口（48 dp+）**：主设置导航行 `SolSettingsLink`（48 dp）、项目分组行 `ProjectGroupHeader`（48 dp）、底部悬浮主导航栏（48 dp）、页面顶栏 `GaliaisTopBar`（52 dp）。
+- 按钮、图标、筛选项和标签按各自 `SolSize` 与 `SolControlSpec` 确定真实布局几何，并随 `D.space` 响应用户密度档位（紧凑 / 标准 / 舒展）。相邻控件边界互不重叠，在共享边缘分别触发时准确归属各自事件。
+- 基础间距为 4、6、8、12、16、24。按钮四档视觉最小高度依次为 26、30、36、42；图标按钮四档依次为 28、32、36、42。
+- 静态徽标圆角为 3 至 7，常规控件为 4 至 11，卡片上限为 16，菜单上限为 14，对话框上限为 24。硬件风格与胶囊按钮使用主题专用形状。
+- 菜单项圆角用浮层圆角减 5，下限为 4。分段选中项圆角用轨道圆角减 3，下限为 3。代码区、编辑框、抽屉和悬浮导航复用主题形状。
 
-### 5.2 SDUI 双向协同约定
-`PluginSduiRenderer.kt` 与 `SduiExtendedNodes.kt` 中的声明式 JSON 节点（如 `card`、`button`、`badge`、`callout`、`meter`/`progress`、`accordion`、`stepper`、`diff`、`chips`、`approval`）应逐步以 `com.galiais.agent.ui.ds` 作为唯一底层渲染组件，使宿主原生页面、第三方插件页面与聊天气泡内联卡片天然保持 100% 视觉与交互一致性。
+| 控件 | `SolControlSpec` 标尺 | 行为 |
+| --- | --- | --- |
+| 搜索与输入 | 搜索高 36，标准输入 `GaliaisTextField`/`SolTextInput` 高 38，清除按钮 28 独立占位 | 点击图标或内边距可编辑，清空后保留焦点且行高不跳动；标签置顶不切割边框 |
+| 开关 | 轨道 42 × 24，滑块 18，内距 3，触控高 36 | 同一行只有一个切换目标 |
+| 单选与复选 | 指示器 18，独立触控 36，单选圆点 7 | 整行选择，读出标签与状态 |
+| 滑块 | 轨道高 4，滑块半径 8，布局最小高 32 | 轻点定位，横拖调值，竖滑交给列表 |
+| 分段栏与选项网格 | 分段 34 / 29，选项网格 34 / 30，内距与间距 3 | 选中项可见，选项自动均衡折行不膨胀 |
+| 标签与折叠 | 标签最小高 38 / 宽 44，折叠标题最小高 38 | 仅在遮挡时微滚至可见，折叠平滑展开 |
+| 锚定菜单与组合框 | 内容宽 164 至 248，内距 5，菜单行高 38，组合框行高 40 | 超长内容滚动，保留关键信息和关闭路径 |
 
----
+## 窄屏、键盘与读屏
 
-## 六、扩展包 A / B / C 专项工程约束（v1.1.0 全能力版）
+以 320 dp 可用宽度和至少 1.3 倍字号复核布局。正文和错误信息允许换行。行内文本优先分配剩余宽度，保留按钮、图标和数值单位。单行省略需保留完整语义或详情入口。分区标题与操作不能同行时，操作区整体移到标题下方。少量操作允许换行，需保持顺序的长操作条允许横向滚动。避免把关键动作放在不可发现的屏外位置。横向滚动时，带权重文字的操作行使用 `solNaturalRowWidth` 获取自然宽度。验收时检查文字节点的实际尺寸。
 
-### 6.1 扩展包 A：表单、选择与浮层约束
-- **聚焦与输入纯洁性**：`SolTextInput` / `SolOtpField` / `SolNumberField` 直接联动 `D.fieldShape`、`D.borderFocused` 与 `G.accent`/`G.danger`，杜绝多套输入边框皮肤并存。
-- **有界通知栈**：`SolToastController` 强制去重并限制同时可见条数（默认 `maxVisible = 3`），支持横向轻扫 + 阈值震动快速关闭，避免堆叠遮挡主操作区。
-- **可检索注册表协同**：`SolCombobox` 与 `SolCommandPalette` 均抽离纯过滤函数（`filterSolOptions` / `filterSolCommands`），兼顾多选标签条自动换行与窄屏单行防挤压。
+- 为页面和分组提供标题。独立图标按钮提供可读名称，装饰图标去掉重复描述。启用、选中、展开、错误、密码和进度均有对应语义。多种语义合并时只保留一个主操作。
+- 文本框提供持久标签、必要提示和错误信息。键盘出现时焦点和提交入口保持可达。验证码保留真实编辑节点，清洗输入并按位数截断，遮罩模式设置密码语义。
+- 数字步进按当前值和十进制步长计算，适配非零起点、反向边界和无效数值。滑块支持方向键、Home、End 和辅助调节。左右方向随布局镜像，禁用态不发送修改。
+- 滑动操作同时提供辅助动作。关闭时隐藏托盘按钮，操作完成后收起。排序提供上下移动入口。对比滑杆提供比例和等宽复位。工作流画布围绕手势中心缩放，保留复位入口。
+- 长列表使用有界懒加载和稳定标识。重复标识需要消歧。进度条区分已知比例和等待状态。通知按唯一展示实例计时，重复显示重新计时，遵循系统建议阅读时长。
 
-### 6.2 扩展包 B：手势物理与多 Agent 拓扑画布约束
-- **手势与无障碍双通道铁律**：凡包含滑动或拖拽手势的组件（`SolSwipeRevealRow`、`SolSortableList`、`SolCompareSlider`），**必须同步提供点按按钮或 TalkBack `CustomAccessibilityAction`**，严禁单靠复杂手势才能完成任务。
-- **拓扑数据结构规范化**：`layoutSolBranchGraph` 与 `computeSolWaterfallBars` 作为纯函数先行校验边界（空集合、负数 lane、0ms 短暂跨度均安全归一化且保留最小可见宽度），并与 `SolSingleLineText` + `tnum` 协同保障窄屏下标签与耗时永不重叠。
-- **视口安全钳位**：`SolFlowchartCanvas` 通过 `clampSolCanvasViewport` 锁定缩放倍数 `[0.5x, 2.2x]` 与平移范围，并提供一键「重置视角」。
+## 浮层、确认与反馈
 
-### 6.3 扩展包 C：AGSL 高阶视觉特效、声纹与轻音效约束
-- **Android 全版本兼容与安全降级**：
-  - `SolFluidOrb` 与 `Modifier.solLiquidSheen` 在 Android 13（API 33+）启用 `RuntimeShader (AGSL)`；在 Android 9–12（API 28–32，兼容 `minSdk = 28`）自动降级为多层径向/线性渐变绘制，并全程包在 `runCatching` 中防止个别 GPU 驱动异常崩溃。
-  - 所有持续帧全部挂接全局共享 `AmbientAnimationClock`，并与 `LocalReducedMotion` + `SolAiEffectPolicy` 强联动。
-- **零资源膨大微音效**：`SolSoundKit` 使用纯 Kotlin 正弦扫频 + 平滑包络（`synthesizeSolTonePcm`）合成 16-bit 短音，并通过 `LocalSolSoundEnabled` 默认关闭（`false` opt-in），确保安静场景与高频工作流零打扰。
+锚定菜单和提示使用 `resolveSolPopoverSurfaceTokens` 解析背景、描边和阴影。按内容确定宽度，菜单不遮暗整页。输入建议可与输入框等宽。对话框和抽屉将可滚动正文与操作区分开，适配系统栏和输入法。关闭按钮、外部点击和返回键遵循当前浮层的关闭规则。返回时先收起最上层。
 
----
+`SolCopyAction` 由业务提供复制操作。等待写入时禁止重复提交，收到成功结果才显示「已复制」，默认 1.5 秒后恢复。失败保留重试入口，取消不报成功。结果由辅助服务礼貌播报。命令和输出使用独立反馈，目录和操作分行显示。
 
-## 七、设计规范 v2.0 — 几何同心度、浮层纪律与单内核控件标尺
+危险确认使用 `SolHoldActionButton`。默认连续按住 3 秒完成一次。提前移出、取消或禁用应清除进度。配置了独立轻按行为时，轻按只能触发该行为。为无法持续按住的用户提供名称明确的辅助确认动作。宿主审批、授权和账号校验只由原生业务层处理。
 
-> 为彻底杜绝「组件各自为政、高圆角下列表行膨胀成香肠胶囊、锚定菜单铺满屏幕加脏灰遮罩、新旧组件（`Galiais*` / `Sol*`）视觉分裂」等问题，v2.0 将以下硬约束固化为**代码令牌 + 单元测试守卫**，全站强制生效。
+## 动效、触觉与声音
 
-### 7.1 五阶有界同心圆角体系（`GaliaisDesign`，`Theme.kt`）
-所有圆角均随主题 `corner` 系数微调，但**每一层级必须有严格上限**，且嵌套组件严格遵守 `R_inner = max(minR, R_outer - padding)` 同心公式：
+| 场景 | 默认时长 |
+| --- | --- |
+| 按压反馈 | 110 ms |
+| 微交互 | 150 ms |
+| 浮层 | 180 ms |
+| 展开收起 | 210 ms |
+| 页面进入 | 260 ms |
+| 常规页面返回 | 240 ms |
+| 相邻标签指示器 | 150 ms |
+| 标签正文与跨项指示器 | 210 ms |
+| 预测性返回 | 跟随系统手势进度 |
 
-| 层级 | 令牌 | 硬件风 (`hardware_tactile`) | 常规主题区间 / 上限 | 适用对象与同心规则 |
-|---|---|---|---|---|
-| **R0 微件** | `D.microRadius` / `D.microShape` | `3.dp` | `4.dp .. 7.dp` | 静态元信息徽标（`TagPill` 不可点击、`SolBadge`、`EngineLabel`）、复选框本体 |
-| **R1 控件** | `D.controlRadius` / `D.controlShape` | `5.dp` | `4.dp .. 11.dp` | 紧凑操作按钮（`CompactActionButton`）、可点击标签、文件夹图标底块、卡片内嵌按钮 |
-| **R1.5 输入框** | `D.fieldRadius` / `D.fieldShape` | `5.dp` | `≤ 12.dp` | 单行/多行文本输入框（`GaliaisTextField` / `SolTextInput`）、下拉选择框（`PickerField`） |
-| **R2 锚定浮层** | `D.popupRadius` / `D.popupShape` | `6.dp` | `6.dp .. 14.dp` | 下拉菜单、溢出操作菜单、锚定弹出卡片；菜单行 `D.menuRowRadius = (popupRadius - 5.dp).coerceAtLeast(4.dp)` 严格同心 |
-| **R2 卡片容器** | `D.cardRadius` / `D.cardShape` | `≤ 8.dp` | `≤ 16.dp` | 列表卡片与内容卡片（封顶 `16.dp`，彻底杜绝 `corner=1.5` 时普通列表行膨胀成圆管） |
-| **R2 分段轨道** | `D.segmentedOuterRadius` | `6.dp` | `≤ 14.dp` | 分段栏与可滚标签栏；滑动高亮项 `D.segmentedInnerShape = (outer - 3.dp).coerceAtLeast(3.dp)` 严格同心 |
-| **R3 模态大容器** | `D.dialogShape` / `D.sheetShape` / `D.composerShape` | `8.dp` / `10.dp` / `8.dp` | `≤ 24.dp` / `≤ 26.dp` / `≤ 26.dp` | 弹窗、底部抽屉、底部对话输入框；悬浮导航栏 `D.floatingNavInnerShape` 扣减 `4.dp` 轨道内边距保持同心 |
+### 标签切换和返回
 
-### 7.2 浮层表面、阴影与遮罩纪律（`SolPopoverSurfaceTokens`）
-1. **轻量锚定菜单禁止全屏黑灰遮罩**：`InWindowAnchoredPopoverLayer` 使用透明外部点击拦截层（点击空白关闭，绝不叠加全屏压暗灰幕），防止在浅色/暖纸主题上把底层内容染脏；仅模态弹窗（`AlertDialog`）与底部抽屉（`ModalBottomSheet`）使用背景压暗。
-2. **纸张调和浮层表面（`resolveSolPopoverSurfaceTokens`）**：浅色模式采用 `lerp(G.surface, Color.White, 0.42f)`（保持纸张暖色/冷色和谐而非刺眼纯白），深色模式使用 `G.surfaceElevated`，配 `0.75.dp` 精致描边（`borderStrong` 浅色 `0.42f` / 深色 `0.72f`）与柔和定向阴影。
-3. **紧凑自适应宽度（Shrink-Wrap）**：
-   - 上下文/溢出菜单（`GaliaisDropdownMenu` 默认 `matchAnchorWidth = false`、`SolPopover` / `SolMenu`）通过内层 `Column(Modifier.width(IntrinsicSize.Max))` 按内容自然贴合，宽度严格约束在 `SolControlSpec.MenuMinWidth (164.dp) .. SolControlSpec.MenuMaxWidth (248.dp)`，**严禁撑满 85% 屏宽**；
-   - 表单下拉选择（`matchAnchorWidth = true`）严格对齐锚点选择框等宽；
-   - 靠右触发器（如行尾 `...`）自动右对齐锚点，且入场缩放锚点 `TransformOrigin` 同步对齐至右上/右下角（`pivotX = 0.88f`），避免从左上角漂移展开；
-   - 菜单分组分隔线统一使用内缩 `MenuDivider()`（左右各缩 `10.dp`、上下 `3.dp`），禁止拉满边缘的粗硬横线。
+- 点按标签时，旧页沿切换方向的反向轻移淡出，新页从目标侧滑入并淡显。位移上限为 24 dp，正文不缩放。反向点按从当前画面接续。仅选中页接收交互，保留已访问常驻页的列表位置和局部状态。
+- 主栏、分段控件和标签栏共用 `rememberTabIndicator`。跨项时直接滑向最终目标，途中不切换到其他页面。已完整可见的标签保持原位，部分遮挡时只滚动到刚好露出。
+- 常驻页和短期表单共用 `rememberTabChange`。首屏、重复点击、减弱动效以及预测性返回完成后不播放标签转场。返回预览优先于正在进行的标签动画。
+- `SolNavHost` 和 `PageLayers` 按起滑的物理边缘确定方向。从左缘滑入，当前页向右退。从右缘滑入，当前页向左退。上级页从相反方向复位，偏移最多为页面宽度的 12%。从右向左排版只镜像逻辑导航，不交换触摸边缘。
+- 返回预览保留当前页状态。回拉允许进度减少，取消后复位，完成后只退一级。首帧前松手也沿用本次起滑方向。减弱动效时，不移动内容，完成后直接切换。没有手势进度的设备仍可按键返回。
+- 弹层、编辑、搜索、多选和终端会话确认保留各自的返回处理。目录预览按浏览历史选择目标，无历史时显示上级目录。取消不修改路径和历史。
 
-### 7.3 全站单内核控件标尺（`SolControlSpec`，`SolTokens.kt`）
-`Components.kt` 中的 `GaliaisSwitch` / `GaliaisCheckbox` / `GaliaisRadio` / `GaliaisSlider` **必须直接委托** `SolControlsAndNavigation.kt` 的单一视觉内核（`SolSwitchVisual` / `SolCheckboxVisual` / `SolRadioVisual` / `SolSlider`）；`SegmentedPillBar` / `GaliaisScrollableTabBar` / `SolSegmentedControl` **共享同一套 `resolveSolSegmentedTokens(G, D)` 与单一滑动指示器**，彻底消灭新旧双套皮肤：
+### 反馈与节能
 
-| 控件 | 核心几何标尺（`SolControlSpec`） | 交互与视觉铁律 |
-|---|---|---|
-| **Switch** | 轨道 `42×24.dp` · 滑块 `18.dp` · 呼吸边距 `3.dp` · 按压伸展 `21.dp` · 触控高 `36.dp` | GPU `translationX` 零重排平滑位移动画 + `segmentTick` 触觉；零裸 M3 `Switch` |
-| **Checkbox** | 视觉 `18.dp`（`D.microShape`）· 对勾 `12.dp` · 独立触控热区 `36.dp` | 选态实心强调色 + 弹簧缩放入场；零裸 M3 `Checkbox` |
-| **Radio** | 视觉 `18.dp`（正圆）· 内核圆点 `7.dp` · 独立触控热区 `36.dp` | 选态实心强调色底 + 高对比内核点；零裸 M3 `RadioButton` |
-| **Slider** | 连续轨道高 `4.dp` · 滑块半径 `8.dp`（直径 `16.dp`）· 最小触控高 `32.dp` | 按压微放大 + 步进触觉；零裸 M3 `Slider` |
-| **Menu / Popover** | 宽 `164..248.dp` · 外内边距 `5.dp` · 行高 `≥ 38.dp` · 图标槽 `18.dp`（图标 `15.dp`）· 行距 `1.dp` | 单行防折行 + `D.menuRowShape` 同心圆角 + 平滑按压高亮 + `MenuDivider()` |
-| **Segmented / Tabs** | 轨道项高 `34.dp`（紧凑 `29.dp`）· 轨道内边距 `3.dp` · 项间距 `3.dp` | 零子组合单一滑动胶囊/底线指示器，禁止双份重叠高亮与离场残影 |
+- 调用 `SolMotionTokens.resolveDuration` 处理非必要过渡。减弱动效时直接呈现目标状态，停止环境动画，保留数值、文字、焦点和确认时限。组件预览也须遵守外层减弱动效设置。
+- 按 `SolAiEffectPolicy` 控制等待提示。等待不足 2 秒时不启用环境动画，2 至 3 秒可显示轻量指示，超过 3 秒最多允许一处边框动效。失活、减弱动效或已有相邻效果时关闭。
+- 共用页面生命周期和环境时钟。绘制阶段读取动画值，避免每帧重组整段内容。着色器不可用时保留静态图形或 Canvas 绘制。画布尺寸为零时跳过绘制。
+- 触觉只响应实际变化、跨档或确认。音效默认关闭，显式启用后仍尊重系统静音。声音、振动和颜色均不能单独承担状态提示。
 
-### 7.4 静态标签与可交互控件视觉语法分离
-严禁「静态徽标长得和可点按钮一模一样」导致可点击性模糊：
-- **静态元信息标签**（如 `HEAD`、`委派`、`10`、状态徽章、`EngineLabel`）：固定使用 **R0 `D.microShape`**（小圆角矩形）、紧凑字号（`11.sp` + `tnum`）与柔和中性/语义浅底，**绝不使用全圆胶囊**。
-- **筛选芯片**（`SelectableChip`）：统一最小高度 `32.dp`、`D.chipShape`、`tnum` 计数，横向滚动条右/左边缘配柔和透明渐变淡出（`CompositingStrategy.Offscreen + BlendMode.DstIn`），避免硬切截断半个字符。
-- **紧凑动作按钮 / 可点击标签**（`CompactActionButton` / 可点击 `TagPill`）：使用 **R1 `D.controlShape`**、明确最小点击高度（`32.dp` / `30.dp`）、带按压微缩反馈与触觉确认。
-- **主/次级按钮**（`PrimaryPillButton` / `SecondaryPillButton`）：统一 `40.dp` 高度、`D.buttonShape`、单行防竖排。
-- **无裸 Material 3 旧控件零回退**：全仓禁止直接调用 M3 `Switch` / `Checkbox` / `RadioButton` / `Slider` / `DropdownMenu` / `DropdownMenuItem` / `CircularProgressIndicator` / `LinearProgressIndicator` / `AlertDialog` / `ExtendedFloatingActionButton` / `Button` / `OutlinedButton` / `TextButton`（均由 `SolDesignSystemTest` 持续守卫）。
+## 插件界面
+
+插件可复用的内置组件以 `sduiNodeTypes` 为准。通过 `forSduiNode` 查询绑定。一个组件可对应多个别名，同一节点只能归属一个组件。没有绑定的条目标为仅原生界面可用。文本节点 `text` 使用 `SolText`。插件渲染器还支持表格、树形列表等独立节点，完整语法见 [基础渲染器](../../app/src/main/java/com/galiais/agent/ui/PluginSduiRenderer.kt) 和 [扩展渲染器](../../app/src/main/java/com/galiais/agent/ui/SduiExtendedNodes.kt)。
+
+- 文档可用数组、无类型容器、`document` 或 `sdui` 包装。单个带类型的组件保留自身的 `children` 和 `nodes`，避免丢失卡片和图形结构。
+- 各输入项使用稳定且互不冲突的 `key`。布尔字段写入布尔值，数字字段写入数值，单选写入选中标识，多选写入标识列表。一次操作只派发一次对应回调。
+- `progress` 使用 0 至 1 的比例。`meter` 使用数值和最大值，省略最大值时沿用 100。缺少数值、数值无效或显式上限无效时标为未知，实际零值显示 0%。
+- 未知类型给出可见提示。组件递归到 24 层后停止继续展开。图片在后台读取尺寸并降采样，失败时提供错误状态，切换来源时清除上一张预览。
+- 插件只使用宿主授权的交互入口。组件示例不得发起网络请求、写入工作区、替用户审批或更改全局主题。
+
+## 维护与验收
+
+1. 确认现有组件能否通过变体或插槽满足需求。为新增组件指定稳定标识、中文名、摘要、层级、直接依赖、类别、尺寸、插槽及三项行为规则。
+2. 同步更新 Kotlin 注册表、JSON 清单与 [本地示例](../../app/src/main/java/com/galiais/agent/ui/SolComponentSamples.kt)。绑定插件节点时同步更新渲染器、输入结构和回调测试。
+3. 运行 `bash gradlew :app:testDebugUnitTest`。由 `SolAtomicComponentsTest` 检查已登记的顶层组件直接调用、层级、循环和旧入口。核对清单全部字段、主题对比度、无效输入、极值、状态恢复和重复事件。生成的清单位于 `app/build/reports/design/component-registry.json`。
+4. `SolDesignV3Test` 检查界面固定字号、断点、独立触控尺寸和组件入口。
+5. 依照 [设备验收说明](../device-testing.md) 运行 `AtomicComponentsAcceptanceTest`、`DesignSystemAcceptanceTest` 与 `WorkspaceLayoutAcceptanceTest`。分开记录逐项渲染、控件操作、跨页面回归和实际设备条件。渲染通过只说明内容可见，完整交互需独立断言。
+6. 使用 `DesignV3AcceptanceTest` 检查异步复制、相邻按钮、输入焦点、用量、状态及减弱动效。使用 `AdaptiveAppearanceAcceptanceTest` 校验文字行宽、末尾字符、省略、列数与回归截图。使用 `GalleryFramesAcceptanceTest` 记录滚动帧时长。截图需在相同设备配置下比较，变更基准前逐图复核。
+7. 检查窄屏、大字、深浅色、减弱动效、横竖布局、键盘及读屏操作。记录尚未覆盖的设备和场景。打包时运行 `verifyDebugRuntimePackage`，确认包名、签名、运行时文件及 DEX 校验结果。

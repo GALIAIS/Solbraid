@@ -118,7 +118,7 @@ const server = net.createServer(socket => {
     });
     child.on("error", err => {
       if (!socket.destroyed) {
-        socket.write(`\r\n[Solbraid Env Shell Error] ${err.message}\r\n`);
+        socket.write(`\r\n[PurrCat Env Shell Error] ${err.message}\r\n`);
         socket.end();
       }
       server.close();

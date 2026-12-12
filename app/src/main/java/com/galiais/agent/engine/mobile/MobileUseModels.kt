@@ -19,8 +19,8 @@ val MOBILE_SAFETY_OPTIONS = setOf(MOBILE_SAFETY_BALANCED, MOBILE_SAFETY_STRICT, 
 
 enum class MobileBackendKind(val id: String, val label: String) {
     ROOT("root", "Root 原生驱动"),
-    SHIZUKU("shizuku", "Shizuku 进阶驱动（免 Root）"),
-    ACCESSIBILITY("accessibility", "无障碍服务（免 Root）"),
+    SHIZUKU("shizuku", "Shizuku"),
+    ACCESSIBILITY("accessibility", "无障碍服务"),
     NONE("none", "未就绪"),
 }
 
@@ -443,7 +443,7 @@ object MobileUseLogic {
             "down", "scroll_up" -> intArrayOf(cx, (cy - dy).coerceAtLeast(40), cx, (cy + dy).coerceAtMost(h - 40))
             "left", "scroll_right" -> intArrayOf((cx + dx).coerceAtMost(w - 30), cy, (cx - dx).coerceAtLeast(30), cy)
             "right", "scroll_left" -> intArrayOf((cx - dx).coerceAtLeast(30), cy, (cx + dx).coerceAtMost(w - 30), cy)
-            else -> throw IllegalArgumentException("不支持的滑动方向：$direction（可选 up / down / left / right）")
+            else -> throw IllegalArgumentException("不支持的滑动方向：$direction。可选 up / down / left / right")
         }
     }
 

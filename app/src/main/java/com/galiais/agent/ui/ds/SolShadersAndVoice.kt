@@ -1,5 +1,8 @@
 package com.galiais.agent.ui.ds
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.progressSemantics
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -59,6 +62,14 @@ enum class SolOrbPhase {
     Listening,
     Speaking,
 }
+
+private val SolOrbPhase.label: String
+    get() = when (this) {
+        SolOrbPhase.Idle -> "待机"
+        SolOrbPhase.Thinking -> "思考中"
+        SolOrbPhase.Listening -> "聆听中"
+        SolOrbPhase.Speaking -> "说话中"
+    }
 
 object SolAgslSupport {
     val isSupported: Boolean
@@ -167,8 +178,8 @@ fun computeSolGridRevealAlpha(
     val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
     if (p <= 0f) return 0f
     if (p >= 1f) return 1f
-    val maxIdx = (safeCols - 1 + safeRows - 1).coerceAtLeast(1).toFloat()
-    val cellPos = ((col.coerceIn(0, safeCols - 1) + row.coerceIn(0, safeRows - 1)).toFloat() / maxIdx) * 0.68f
+    val maxIdx = (safeCols.toLong() + safeRows - 2L).coerceAtLeast(1L).toFloat()
+    val cellPos = ((col.coerceIn(0, safeCols - 1).toLong() + row.coerceIn(0, safeRows - 1)).toFloat() / maxIdx) * 0.68f
     return ((p - cellPos) / 0.32f).coerceIn(0f, 1f)
 }
 
@@ -202,9 +213,10 @@ fun SolFluidOrb(
         smoothedAudio = smoothSolAudioLevel(smoothedAudio, target)
     }
 
-    val agslHandle = remember { createSolAgslHandle(SolAgslSupport.FLUID_ORB_AGSL) }
+    val agslHandle = remember(reducedMotion) { if (reducedMotion) null else createSolAgslHandle(SolAgslSupport.FLUID_ORB_AGSL) }
 
-    Canvas(modifier = modifier.size(size).clip(CircleShape)) {
+    Canvas(modifier = modifier.size(size).clip(CircleShape).semantics { stateDescription = phase.label }) {
+        if (this.size.minDimension <= 0f) return@Canvas
         val tSec = if (clockMs != null) (clockMs.value % 60_000L) / 1_000f else 0f
         val energy = when (phase) {
             SolOrbPhase.Idle -> 0.08f
@@ -273,7 +285,8 @@ fun SolVoiceRing(
         env = smoothSolAudioLevel(env, if (active) audioLevel else 0f)
     }
 
-    Canvas(modifier = modifier.size(size)) {
+    Canvas(modifier = modifier.size(size).semantics { stateDescription = phase.label }) {
+        if (this.size.minDimension <= 0f) return@Canvas
         val baseR = this.size.minDimension * 0.34f
         val strokeBase = 2.5.dp.toPx()
         if (reducedMotion || clockMs == null) {
@@ -327,25 +340,28 @@ fun SolGridReveal(
 ) {
     val g = G
     val d = D
-    val clamped = progress.coerceIn(0f, 1f)
+    val clamped = progress.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f
+    val columns = cols.coerceIn(1, 64)
+    val rowCount = rows.coerceIn(1, 64)
     val reducedMotion = LocalReducedMotion.current
     val shape = d.cardShape
 
     Box(
         modifier = modifier
+            .progressSemantics(clamped)
             .clip(shape)
             .background(g.surfaceSubtle),
     ) {
         Box(modifier = Modifier.alpha(if (reducedMotion) clamped else (0.15f + 0.85f * clamped))) {
             content()
         }
-        if (clamped < 1f) {
+        if (!reducedMotion && clamped < 1f) {
             Canvas(Modifier.matchParentSize()) {
-                val cw = this.size.width / cols.coerceAtLeast(1)
-                val ch = this.size.height / rows.coerceAtLeast(1)
-                for (r in 0 until rows.coerceAtLeast(1)) {
-                    for (c in 0 until cols.coerceAtLeast(1)) {
-                        val revealed = computeSolGridRevealAlpha(c, r, cols, rows, clamped)
+                val cw = this.size.width / columns
+                val ch = this.size.height / rowCount
+                for (r in 0 until rowCount) {
+                    for (c in 0 until columns) {
+                        val revealed = computeSolGridRevealAlpha(c, r, columns, rowCount, clamped)
                         val maskAlpha = (1f - revealed).coerceIn(0f, 1f)
                         if (maskAlpha > 0.02f) {
                             drawRect(
@@ -373,7 +389,7 @@ fun Modifier.solLiquidSheen(
     val animateNow = rememberAmbientAnimationActive(active = active)
     val clockMs = if (animateNow) rememberAmbientElapsedMsState(smoothMotion = false, active = true) else null
     val rPx = D.radius(cornerRadius)
-    val agslHandle = remember { createSolAgslHandle(SolAgslSupport.LIQUID_SHEEN_AGSL) }
+    val agslHandle = remember(reducedMotion) { if (reducedMotion) null else createSolAgslHandle(SolAgslSupport.LIQUID_SHEEN_AGSL) }
 
     drawWithContent {
         drawContent()
@@ -418,18 +434,21 @@ fun SolGooeyIndicator(
     modifier: Modifier = Modifier,
     color: Color = G.accent,
 ) {
-    val safeCount = count.coerceAtLeast(1)
-    val clamped = selectedFraction.coerceIn(0f, (safeCount - 1).toFloat())
+    if (count <= 0) return
+    val safeCount = count.coerceAtMost(100)
+    val fraction = selectedFraction.takeIf(Float::isFinite)?.coerceIn(0f, (count - 1).toFloat()) ?: 0f
+    val clamped = if (count == safeCount) fraction else fraction / (count - 1) * (safeCount - 1)
     val g = G
     val reducedMotion = LocalReducedMotion.current
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(22.dp),
+            .height(22.dp)
+            .semantics { stateDescription = "第 ${fraction.roundToInt().toLong() + 1} 页，共 $count 页" },
     ) {
-        val spacing = if (safeCount == 1) 0f else (this.size.width - 28.dp.toPx()) / (safeCount - 1)
-        val startX = if (safeCount == 1) this.size.width / 2f else 14.dp.toPx()
+        val spacing = if (safeCount == 1) 0f else (this.size.width - 28.dp.toPx()).coerceAtLeast(0f) / (safeCount - 1)
+        val startX = if (safeCount == 1) this.size.width / 2f else minOf(14.dp.toPx(), this.size.width / 2f)
         val cy = this.size.height / 2f
         val dotR = 3.5.dp.toPx()
 

@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢反馈 Solbraid 的问题！请尽量填写完整信息，帮助我们快速定位与复现。
+        感谢反馈 PurrCat 的问题！请尽量填写完整信息，帮助我们快速定位与复现。
         提交前请先搜索已有 Issues 避免重复，并**务必移除日志或截图中的 API Key、Token、私钥及隐私对话内容**。
 
   - type: dropdown
@@ -31,7 +31,7 @@ body:
   - type: input
     id: app_version
     attributes:
-      label: Solbraid 应用版本
+      label: PurrCat 应用版本
       description: 可在「设置 → 关于」查看版本号与构建类型
       placeholder: 例如：v1.0.2 (Release APK) 或本机自构建 commit hash
     validations:

@@ -284,7 +284,7 @@ internal fun parseSelfBuildHostStatus(raw: String): JSONObject {
 internal fun watchdogPhaseLabel(phase: String): String = when (phase) {
     "preparing" -> "准备与备份"
     "installing" -> "安装中"
-    "verifying" -> "首帧心跳校验"
+    "verifying" -> "正在检查首帧"
     "healthy" -> "健康通过"
     "installed_no_watchdog" -> "已直接安装"
     "rolling_back" -> "正在回滚"
@@ -332,11 +332,11 @@ internal fun formatWatchdogOutcomeNotice(
         if (txId != expectedTxId) return null
         if (phase in WATCHDOG_TERMINAL_FAILURE_PHASES) {
             val label = watchdogPhaseLabel(phase)
-            return if (detail.isNotEmpty()) "自更新看门狗已中止（$label）：$detail"
-            else "自更新看门狗已中止（$label）"
+            return if (detail.isNotEmpty()) "更新服务已停止 · $label：$detail"
+            else "更新服务已停止 · $label"
         }
         if (phase == "rolled_back" && !ok) {
-            return detail.ifEmpty { "新版本启动异常，看门狗已自动回滚至上一稳定版本" }
+            return detail.ifEmpty { "新版本启动异常，已自动回滚至上一稳定版本" }
         }
         return null
     }
@@ -345,9 +345,9 @@ internal fun formatWatchdogOutcomeNotice(
     if (ts <= 0L || (nowMs - ts) > maxAgeMs || (ts - nowMs) > 60_000L) return null
     return when {
         phase == "rolled_back" && rolledBack && !ok ->
-            detail.ifEmpty { "新版本启动异常，看门狗已自动回滚至上一稳定版本" }
+            detail.ifEmpty { "新版本启动异常，已自动回滚至上一稳定版本" }
         phase in setOf("rollback_launch_failed", "rollback_failed", "rollback_unavailable") ->
-            "看门狗回滚告警（${watchdogPhaseLabel(phase)}）：${detail.ifEmpty { "请检查看门狗日志" }}"
+            "更新回滚警告 · ${watchdogPhaseLabel(phase)} · ${detail.ifEmpty { "请查看更新服务日志" }}"
         else -> null
     }
 }

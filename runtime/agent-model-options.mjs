@@ -43,7 +43,8 @@ export function applyGatewayEffort(body, protocol, effort, model = "") {
       return next;
     }
     const anthropicEffort = effort === "minimal" ? "low" : effort === "ultra" ? "max" : effort;
-    return {...body, thinking: {type: "adaptive"}, output_config: {...body.output_config, effort: anthropicEffort}};
+    const display = body.thinking?.display || "summarized";
+    return {...body, thinking: {type: "adaptive", display}, output_config: {...body.output_config, effort: anthropicEffort}};
   }
   if (protocol === "google_gemini") {
     const budgetMap = {none: 0, minimal: 512, low: 1024, medium: 8192, high: 24576, xhigh: 32768, max: -1, ultra: -1};

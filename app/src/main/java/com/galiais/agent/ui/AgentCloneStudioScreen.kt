@@ -16,11 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -71,7 +66,7 @@ fun AgentCloneStudioScreen(
         contentPadding = PaddingValues(0.dp),
         actions = {
             IconButton(onClick = { createSuiteMode = false; createBaseId = "claude" }) {
-                Icon(GaliaisIcons.Add, contentDescription = "新建克隆", tint = G.ink, modifier = Modifier.size(20.dp))
+                SolIcon(GaliaisIcons.Add, contentDescription = "新建克隆", tint = G.ink, modifier = Modifier.size(20.dp))
             }
         },
     ) {
@@ -98,10 +93,10 @@ fun AgentCloneStudioScreen(
                         ) {
                             AgentAppIcon(engine = base.engineKind, size = 24.dp)
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(base.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                Text(base.name, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                                 Text(
                                     "默认基础层，克隆修改互不干扰",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -140,7 +135,7 @@ fun AgentCloneStudioScreen(
                     EmptyStateView(
                         icon = GaliaisIcons.Bot,
                         title = "暂无克隆分身",
-                        description = "克隆体的配置、扩展、凭据与会话均独立存放，删除时不留残留。",
+                        description = "每个分身单独保存配置、扩展、凭据和会话。",
                         actionLabel = "创建首个分身",
                         onAction = { createSuiteMode = false; createBaseId = "claude" },
                     )
@@ -178,7 +173,7 @@ fun AgentCloneStudioScreen(
                                             Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
                                             Text(
                                                 profile.name,
-                                                style = MaterialTheme.typography.titleSmall,
+                                                style = SolTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = G.ink,
                                                 maxLines = 1,
@@ -187,20 +182,20 @@ fun AgentCloneStudioScreen(
                                         }
                                         Text(
                                             "${AgentProfile.baseEngineLabel(profile.baseEngineId)} · $envName",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = SolTheme.typography.bodySmall,
                                             color = G.inkMuted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     IconButton(onClick = { deletingProfile = profile }, modifier = Modifier.size(34.dp)) {
-                                        Icon(GaliaisIcons.Trash, contentDescription = "删除分身", tint = G.danger, modifier = Modifier.size(17.dp))
+                                        SolIcon(GaliaisIcons.Trash, contentDescription = "删除分身", tint = G.danger, modifier = Modifier.size(17.dp))
                                     }
                                 }
                                 if (metaLine.isNotBlank()) {
                                     Text(
                                         metaLine,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                         color = G.inkSubtle,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -257,7 +252,7 @@ fun AgentCloneStudioScreen(
     deletingProfile?.let { prof ->
         GaliaisConfirmDialog(
             title = "删除「${prof.name}」",
-            message = "将停止该分身的运行进程，并彻底删除其配置文件、扩展数据、会话记录与本地缓存。基础三 Agent 与其他分身不受影响。",
+            message = "将停止该分身并永久删除其配置、扩展数据、会话和缓存。内置 Agent 和其他分身不受影响。",
             confirmText = "确认删除",
             danger = true,
             onConfirm = {

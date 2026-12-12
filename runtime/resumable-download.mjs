@@ -57,7 +57,7 @@ export function parseLastHttpResponseHeaders(rawText) {
 export function formatDownloadError(error, {cachedBytes = 0, totalBytes = null} = {}) {
   const raw = redactNetworkText(error?.message || String(error || "下载失败")).trim();
   const cacheHint = cachedBytes > 0
-    ? `，已保留断点缓存（${formatBytesCompact(cachedBytes)}${totalBytes ? ` / ${formatBytesCompact(totalBytes)}` : ""}），点击「继续下载」可继续`
+    ? `，已缓存 ${formatBytesCompact(cachedBytes)}${totalBytes ? ` / ${formatBytesCompact(totalBytes)}` : ""}。点击「继续下载」可续传`
     : "，请检查网络或代理设置后重试";
   if (/已取消更新|已取消下载/.test(raw)) return "已取消更新";
   if (/curl:\s*\(28\)|timed out|timeout|operation too slow|speed limit/i.test(raw)) {
@@ -70,7 +70,7 @@ export function formatDownloadError(error, {cachedBytes = 0, totalBytes = null} 
     return `无法连接下载服务器${cacheHint}`;
   }
   if (/curl:\s*\(22\)|http 4\d\d|http 5\d\d/i.test(raw)) {
-    return `服务器响应异常（${raw.slice(0, 100)}）${cacheHint}`;
+    return `服务器响应异常 · ${raw.slice(0, 100)}${cacheHint}`;
   }
   if (/校验失败/.test(raw)) return "下载文件校验失败，已清理损坏缓存，请重新下载";
   return cachedBytes > 0 ? `${raw.slice(0, 140)}${cacheHint}` : raw;
@@ -314,10 +314,10 @@ async function downloadParallelRanges({
         }
       }
       if (consecutiveFailures >= maxConsecutiveFailures || attempt + 1 >= maxTotalAttempts || (!switchedUrl && !isCurlRetryable(res.code, res.stderr, hdr.status) && gotBytes === 0)) {
-        throw new Error(res.stderr.trim() || `分段下载失败（退出码 ${res.code}）`);
+        throw new Error(res.stderr.trim() || `分段下载失败 · 退出码 ${res.code}`);
       }
       const backoffMs = gotBytes > 0 ? 400 : Math.min(8000, 1200 * consecutiveFailures);
-      onDetail?.(`网络波动，正在断点续传（第 ${attempt + 1} 次续传）`);
+      onDetail?.(`网络波动，正在断点续传 · 第 ${attempt + 1} 次`);
       await sleepCancellable(backoffMs, () => {
         checkCancelled();
         rangeStop.signal.throwIfAborted();
@@ -427,12 +427,12 @@ async function downloadSingleStreamResumable({
           onDetail?.("镜像连接受阻，自动切换官方直连继续断点续传");
         }
         if (consecutiveFailures >= maxConsecutiveFailures || attempt + 1 >= maxTotalAttempts || (!switchedUrl && !isCurlRetryable(res.code, res.stderr, hdr.status) && hdr.status !== 416 && res.code !== 33 && !madeProgress)) {
-          throw new Error(res.stderr.trim() || `下载失败（退出码 ${res.code}）`);
+          throw new Error(res.stderr.trim() || `下载失败 · 退出码 ${res.code}`);
         }
-        onDetail?.(`网络波动，正在断点续传（第 ${attempt + 1} 次续传）`);
+        onDetail?.(`网络波动，正在断点续传 · 第 ${attempt + 1} 次`);
         await sleepCancellable(madeProgress ? 400 : Math.min(8000, 1200 * consecutiveFailures), checkCancelled);
       } else {
-        const headers = {"User-Agent": "Solbraid-CLI-Updater/1.0"};
+        const headers = {"User-Agent": "PurrCat-CLI-Updater/1.0"};
         if (haveBefore > 0) headers.Range = `bytes=${haveBefore}-`;
         const timeout = AbortSignal.timeout(1_800_000);
         const fetchSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;

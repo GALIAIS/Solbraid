@@ -6,17 +6,43 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 面向深色代码块与文件预览的轻量多语言语法高亮器（GitHub Dark 风格配色，零第三方依赖，内置 LRU 缓存避免列表滚动重复分词）。
- * 支持 Kotlin/Java/JS/TS/Python/Rust/Go/C/C++/Shell/JSON/YAML/SQL/HTML/CSS。
+ * 支持 Kotlin/Java/JS/TS/Python/Rust/Go/C/C++/Shell/JSON/YAML/SQL/HTML/CSS 及 CustomSyntaxLoader 声明式扩展/用户自定义语法。
  */
 object SyntaxHighlight {
     private data class CacheEntry(val code: String, val lang: String, val paletteHash: Int, val styled: AnnotatedString)
     private const val MAX_CACHE_ENTRIES = 192
+    private val userGrammarsRef = AtomicReference<List<CustomSyntaxGrammar>>(emptyList())
     private val cache = object : LinkedHashMap<Int, CacheEntry>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, CacheEntry>?): Boolean =
             size > MAX_CACHE_ENTRIES
+    }
+
+    /** 刷新用户自定义语法目录并清空高亮缓存，使导入或编辑的 JSON 语法立即生效。 */
+    fun reloadCustomGrammars(dirs: List<File>): List<CustomSyntaxGrammar> {
+        val loaded = runCatching { CustomSyntaxLoader.loadUserGrammars(dirs) }.getOrDefault(emptyList())
+        userGrammarsRef.set(loaded)
+        synchronized(cache) { cache.clear() }
+        return loaded
+    }
+
+    fun userCustomGrammars(): List<CustomSyntaxGrammar> = userGrammarsRef.get()
+
+    fun allCustomGrammars(): List<CustomSyntaxGrammar> {
+        val user = userGrammarsRef.get()
+        val userIds = user.mapTo(HashSet()) { it.id.lowercase() }
+        return user + CustomSyntaxLoader.builtInGrammars.filter { it.id.lowercase() !in userIds }
+    }
+
+    private fun resolveCustomGrammarById(lang: String): CustomSyntaxGrammar? {
+        if (lang.isEmpty()) return null
+        val user = userGrammarsRef.get()
+        user.firstOrNull { it.id.equals(lang, ignoreCase = true) || lang in it.extensions }?.let { return it }
+        return CustomSyntaxLoader.builtInGrammars.firstOrNull { it.id.equals(lang, ignoreCase = true) || lang in it.extensions }
     }
 
     private fun normalizedLang(language: String?): String =
@@ -71,6 +97,12 @@ object SyntaxHighlight {
     )
 
     fun languageFromPath(path: String): String? {
+        val user = userGrammarsRef.get()
+        if (user.isNotEmpty()) {
+            CustomSyntaxLoader.resolveGrammarForPath(path, user)
+                ?.takeIf { g -> user.any { it.id == g.id } }
+                ?.let { return it.id.lowercase() }
+        }
         val fileName = path.substringAfterLast('/').lowercase()
         when (fileName) {
             "dockerfile" -> return "dockerfile"
@@ -109,7 +141,7 @@ object SyntaxHighlight {
             "diff", "patch" -> "diff"
             "md", "markdown" -> "markdown"
             "log" -> "log"
-            else -> null
+            else -> CustomSyntaxLoader.resolveGrammarForPath(path, emptyList())?.id?.lowercase()
         }
     }
 
@@ -172,6 +204,18 @@ object SyntaxHighlight {
         val key = cacheKey(code, lang, palHash)
         synchronized(cache) { cache[key] }?.let { hit ->
             if (hit.lang == lang && hit.paletteHash == palHash && hit.code == code) return hit.styled
+        }
+        val customGrammar = resolveCustomGrammarById(lang)
+        if (customGrammar != null && (
+                userGrammarsRef.get().any { it.id.equals(customGrammar.id, ignoreCase = true) } ||
+                    lang !in setOf("diff", "patch")
+                )
+        ) {
+            val styled = highlightWithCustomGrammar(code, customGrammar, palette)
+            if (cacheResult) {
+                synchronized(cache) { cache[key] = CacheEntry(code, lang, palHash, styled) }
+            }
+            return styled
         }
         val isJson = lang == "json"
         val isHash = lang in hashCommentLangs
@@ -495,5 +539,85 @@ object SyntaxHighlight {
             synchronized(cache) { cache[key] = CacheEntry(code, lang, palHash, result) }
         }
         return result
+    }
+
+    private fun highlightWithCustomGrammar(
+        code: String,
+        grammar: CustomSyntaxGrammar,
+        palette: CodePalette,
+    ): AnnotatedString = buildAnnotatedString {
+        append(code)
+        addStyle(SpanStyle(color = palette.ink), 0, code.length)
+        val n = code.length
+        val lineCom = grammar.lineComment
+        val blockStart = grammar.blockCommentStart
+        val blockEnd = grammar.blockCommentEnd
+
+        // 1. 先应用声明式正则规则（数字与 customRegexPatterns）
+        grammar.numberRegex?.let { pat ->
+            runCatching { Regex(pat) }.getOrNull()?.findAll(code)?.forEach { m ->
+                if (!m.range.isEmpty()) addStyle(SpanStyle(color = palette.number), m.range.first, m.range.last + 1)
+            }
+        }
+        grammar.customRegexPatterns.forEach { (kind, pat) ->
+            val style = when (kind.lowercase()) {
+                "keyword" -> SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium)
+                "type" -> SpanStyle(color = palette.type)
+                "builtin", "function" -> SpanStyle(color = palette.function)
+                "string" -> SpanStyle(color = palette.string)
+                "number" -> SpanStyle(color = palette.number)
+                "comment" -> SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
+                "key" -> SpanStyle(color = palette.key)
+                else -> SpanStyle(color = palette.ink.copy(alpha = 0.72f))
+            }
+            runCatching { Regex(pat) }.getOrNull()?.findAll(code)?.forEach { m ->
+                if (!m.range.isEmpty()) addStyle(style, m.range.first, m.range.last + 1)
+            }
+        }
+
+        // 2. 单次词法扫描：注释、字符串、数字与关键字/类型/内置函数（后应用覆盖，避免字符串与注释内部误着色）
+        var i = 0
+        while (i < n) {
+            if (lineCom != null && code.startsWith(lineCom, i)) {
+                val end = code.indexOf('\n', i).let { if (it < 0) n else it }
+                addStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic), i, end)
+                i = end
+                continue
+            }
+            if (blockStart != null && blockEnd != null && code.startsWith(blockStart, i)) {
+                val end = code.indexOf(blockEnd, i + blockStart.length).let { if (it < 0) n else it + blockEnd.length }
+                addStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic), i, end)
+                i = end
+                continue
+            }
+            val c = code[i]
+            if (c == '"' || c == '\'') {
+                val start = i++
+                while (i < n && code[i] != c && code[i] != '\n') {
+                    if (code[i] == '\\' && i + 1 < n) i += 2 else i++
+                }
+                if (i < n && code[i] == c) i++
+                addStyle(SpanStyle(color = palette.string), start, i)
+                continue
+            }
+            if (grammar.numberRegex == null && c.isDigit() && (i == 0 || (!code[i - 1].isLetterOrDigit() && code[i - 1] != '_'))) {
+                val start = i++
+                while (i < n && (code[i].isLetterOrDigit() || code[i] == '.' || code[i] == '_')) i++
+                addStyle(SpanStyle(color = palette.number), start, i)
+                continue
+            }
+            if (c.isLetter() || c == '_') {
+                val start = i++
+                while (i < n && (code[i].isLetterOrDigit() || code[i] == '_' || code[i] == '-')) i++
+                val word = code.substring(start, i)
+                when {
+                    word in grammar.keywords -> addStyle(SpanStyle(color = palette.keyword, fontWeight = FontWeight.Medium), start, i)
+                    word in grammar.types -> addStyle(SpanStyle(color = palette.type), start, i)
+                    word in grammar.builtins -> addStyle(SpanStyle(color = palette.function), start, i)
+                }
+                continue
+            }
+            i++
+        }
     }
 }

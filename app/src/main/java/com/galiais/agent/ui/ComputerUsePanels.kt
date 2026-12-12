@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,7 +48,7 @@ fun PcLanDiscoverySheet(
 ) {
     GaliaisSheetScaffold(
         title = "扫描局域网电脑",
-        subtitle = "局域网发现 Solbraid 桌面代理（UDP 29841）",
+        subtitle = "搜索局域网桌面代理 · UDP 29841",
         onDismiss = onDismiss,
         footer = {
             SecondaryPillButton("关闭", onClick = onDismiss)
@@ -59,13 +57,13 @@ fun PcLanDiscoverySheet(
     ) {
         if (scanning) {
             CrispCard(background = G.surfaceSubtle) {
-                Text("正在扫描局域网桌面代理…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("正在扫描局域网桌面代理…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             }
         } else if (discovered.isEmpty()) {
             CrispCard(background = G.surfaceSubtle) {
                 Text(
                     "未发现局域网主机，请确认同一 Wi-Fi 且放行 UDP 29841。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
@@ -77,12 +75,12 @@ fun PcLanDiscoverySheet(
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(d.name.ifBlank { d.address }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(d.name.ifBlank { d.address }, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             TagPill(d.os.uppercase(), fg = G.inkMuted, bg = G.surfaceSubtle)
                             if (d.tls) TagPill("TLS", fg = G.success, bg = G.successTint)
                             TagPill(if (d.engine == "native-go") "原生引擎" else "Node", fg = G.accent, bg = G.accentContainer)
                         }
-                        Text("${d.address}:${d.port}${if (d.arch.isNotBlank()) " · ${d.arch}" else ""}${if (d.mac.isNotBlank()) " · ${d.mac}" else ""}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("${d.address}:${d.port}${if (d.arch.isNotBlank()) " · ${d.arch}" else ""}${if (d.mac.isNotBlank()) " · ${d.mac}" else ""}", fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     if (idx < discovered.lastIndex) Hairline()
                 }
@@ -168,7 +166,7 @@ fun PcRemoteFilesSheet(
                 scope.launch {
                     runCatching {
                         val bytes = app.computerUse.pushRemoteFile(host.id, uploadLocalPath.trim(), remoteTarget)
-                        app.conversations.notify("已上传 $fname (${formatFileBytes(bytes)}) 到电脑")
+                        app.conversations.notify("已上传 $fname 到电脑 · ${formatFileBytes(bytes)}")
                         loadDir(currentPath)
                     }.onFailure { app.conversations.notify("上传失败：${it.message}") }
                 }
@@ -176,14 +174,14 @@ fun PcRemoteFilesSheet(
         }
 
         if (errorMsg != null) {
-            Text(errorMsg!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorMsg!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
 
         CrispCard(padding = PaddingValues(0.dp)) {
             if (loading) {
-                Text("正在读取远程目录…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                Text("正在读取远程目录…", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
             } else if (entries.isEmpty()) {
-                Text("空目录", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                Text("空目录", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
             } else {
                 Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                     entries.take(80).forEachIndexed { idx, e ->
@@ -193,9 +191,9 @@ fun PcRemoteFilesSheet(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TagPill(if (e.isDir) "目录" else "文件", fg = if (e.isDir) G.accent else G.inkMuted, bg = if (e.isDir) G.accentContainer else G.surfaceSubtle)
-                                Text(e.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(e.name, style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 if (!e.isDir) {
-                                    Text(formatFileBytes(e.size), fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text(formatFileBytes(e.size), fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                             }
                             if (!e.isDir) {
@@ -205,7 +203,7 @@ fun PcRemoteFilesSheet(
                                         scope.launch {
                                             runCatching {
                                                 val bytes = app.computerUse.pullRemoteFile(host.id, e.path, localTarget)
-                                                app.conversations.notify("已下载 ${e.name} (${formatFileBytes(bytes)}) → $localTarget")
+                                                app.conversations.notify("已将 ${e.name} 下载到 $localTarget · ${formatFileBytes(bytes)}")
                                             }.onFailure { app.conversations.notify("下载失败：${it.message}") }
                                         }
                                     })
@@ -283,11 +281,11 @@ fun PcSystemProcessesSheet(
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(info.hostname.ifBlank { host.name }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text(info.hostname.ifBlank { host.name }, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                         TagPill("${info.platform}/${info.arch}", fg = G.inkMuted, bg = G.surface)
                         if (info.engine.isNotBlank()) TagPill(info.engine, fg = G.accent, bg = G.accentContainer)
                     }
-                    Text("CPU ${info.cpus} 核 · 用户 ${info.user.ifBlank { "-" }} · 显示器 ${info.monitors.size.coerceAtLeast(1)} 台", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("CPU ${info.cpus} 核 · 用户 ${info.user.ifBlank { "-" }} · 显示器 ${info.monitors.size.coerceAtLeast(1)} 台", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
         }
@@ -296,7 +294,7 @@ fun PcSystemProcessesSheet(
         CrispCard(padding = PaddingValues(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("系统音量 ${volume.roundToInt()}%", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                    Text("系统音量 ${volume.roundToInt()}%", style = SolTheme.typography.labelMedium, color = G.ink)
                     Spacer(Modifier.weight(1f))
                     CompactActionButton(text = "静音切换", onClick = {
                         scope.launch {
@@ -336,7 +334,7 @@ fun PcSystemProcessesSheet(
 
         CrispCard(padding = PaddingValues(0.dp)) {
             if (processes.isEmpty()) {
-                Text(if (loading) "正在加载进程…" else "无匹配进程", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                Text(if (loading) "正在加载进程…" else "无匹配进程", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
             } else {
                 Column(Modifier.fillMaxWidth().heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                     processes.take(50).forEachIndexed { idx, p ->
@@ -345,8 +343,8 @@ fun PcSystemProcessesSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("${p.pid}", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                            Text(p.name, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text("${p.pid}", fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkMuted)
+                            Text(p.name, style = SolTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             CompactActionButton(text = "结束", danger = true, onClick = { pendingKill = p })
                         }
                         if (idx < processes.take(50).lastIndex) Hairline()
@@ -359,7 +357,7 @@ fun PcSystemProcessesSheet(
     pendingPower?.let { (act, label) ->
         GaliaisConfirmDialog(
             title = "确认对电脑执行「$label」？",
-            message = "将立即向「${host.name}」发送 $label 指令（需要完全管理权限）。",
+            message = "将向「${host.name}」发送 $label 指令，需要完全管理权限。",
             confirmText = "确认$label",
             danger = true,
             onConfirm = {
@@ -376,7 +374,7 @@ fun PcSystemProcessesSheet(
     pendingKill?.let { proc ->
         GaliaisConfirmDialog(
             title = "强制结束远程进程？",
-            message = "确定强制结束 ${proc.name} (PID ${proc.pid}) 吗？可能导致未保存数据丢失。",
+            message = "确定要强制结束 ${proc.name} 吗？进程 ID 为 ${proc.pid}，未保存的数据可能丢失。",
             confirmText = "强制结束",
             danger = true,
             onConfirm = {

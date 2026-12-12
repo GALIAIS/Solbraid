@@ -1,5 +1,6 @@
 package com.galiais.agent.island
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.res.Configuration
@@ -32,6 +33,8 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import com.galiais.agent.R
+import com.galiais.agent.usesYarnIcons
 import android.widget.TextView
 import kotlin.math.abs
 
@@ -63,6 +66,7 @@ internal class DynamicIslandOverlayController(
         val expandedBox: LinearLayout,
         val expEmblemBox: FrameLayout,
         val expGlyph: IslandGlyphView,
+        val expCollapse: TextView,
         val expEngine: TextView,
         val expTimer: TextView,
         val expTitle: TextView,
@@ -636,6 +640,7 @@ internal class DynamicIslandOverlayController(
                 expandedBox = exp,
                 expEmblemBox = emblemBox,
                 expGlyph = eGlyph,
+                expCollapse = eCollapse,
                 expEngine = eEngine,
                 expTimer = eTimer,
                 expTitle = eTitle,
@@ -725,6 +730,16 @@ internal class DynamicIslandOverlayController(
         overlay.expandedBox.visibility = if (expanded) View.VISIBLE else View.GONE
 
         // 仅在对应视图可见且亮屏时开启动画，彻底零后台渲染开销
+        val yarn = app.usesYarnIcons
+        if (overlay.expCollapse.tag != yarn) {
+            overlay.expCollapse.tag = yarn
+            overlay.expCollapse.text = if (yarn) "" else "×"
+            overlay.expCollapse.foreground = if (yarn) {
+                val close = ctx.getDrawable(R.drawable.sol_yarn_ic_close)!!.mutate()
+                close.setTint(DynamicIslandDesign.TEXT_SECONDARY)
+                android.graphics.drawable.InsetDrawable(close, dp(ctx, 6f))
+            } else null
+        }
         overlay.pillGlyph.bind(state.phase, palette.accentColor, state.progressPercent, animate = !expanded && interactive)
         overlay.expGlyph.bind(state.phase, palette.accentColor, state.progressPercent, animate = expanded && interactive)
         overlay.expEmblemBox.background = GradientDrawable().apply {
@@ -736,13 +751,13 @@ internal class DynamicIslandOverlayController(
         overlay.pillChip.text = state.chipText.ifBlank { "执行中" }
         overlay.expEngine.setTextColor(palette.softAccentText)
         overlay.expEngine.text = buildString {
-            append(state.engineLabel.ifBlank { "Solbraid" })
+            append(state.engineLabel.ifBlank { APP_NAME })
             val phaseTag = state.chipText.takeIf { it.isNotBlank() }
             if (phaseTag != null) append(" · ").append(phaseTag)
             if (state.isPreview) append(" · 预览")
             else if (state.activeTaskCount > 1) append(" · ${state.activeTaskCount} 任务")
         }
-        overlay.expTitle.text = state.conversationTitle.ifBlank { state.title.ifBlank { "Solbraid" } }
+        overlay.expTitle.text = state.conversationTitle.ifBlank { state.title.ifBlank { APP_NAME } }
         overlay.expSubtitle.text = state.subtitle.ifBlank { state.title.ifBlank { state.chipText } }
         updateClockText()
 

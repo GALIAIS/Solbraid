@@ -57,7 +57,7 @@ func acquireInstanceLock(cfgDir string, cfg *AgentConfig, tray bool) (*InstanceL
 	p := pidFilePath(cfgDir)
 	if existing, err := readInstanceState(cfgDir); err == nil && existing.PID > 0 && existing.PID != os.Getpid() {
 		if isProcessAlive(existing.PID) {
-			return nil, fmt.Errorf("Solbraid 电脑代理已在后台运行 (PID %d, %s:%d)；如需重启请先执行 --stop", existing.PID, existing.Host, existing.Port)
+			return nil, fmt.Errorf("电脑代理已在后台运行 · PID %d · %s:%d。重启前请执行 --stop", existing.PID, existing.Host, existing.Port)
 		}
 		_ = os.Remove(p)
 	}

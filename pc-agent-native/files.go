@@ -100,7 +100,7 @@ func handleFilesAction(params map[string]any) (map[string]any, error) {
 	}
 	isWriteAct := act == "write" || act == "write_base64" || act == "write_chunk" || act == "mkdir" || act == "move" || act == "delete"
 	if isProtectedAgentConfigPath(target, isWriteAct) {
-		return nil, fmt.Errorf("安全限制：禁止经由文件接口访问代理敏感配置目录 (~/.solbraid-pc-agent)")
+		return nil, fmt.Errorf("文件接口禁止访问电脑代理的配置目录 ~/.solbraid-pc-agent")
 	}
 
 	switch act {
@@ -316,7 +316,7 @@ func handleFilesAction(params map[string]any) (map[string]any, error) {
 			return nil, fmt.Errorf("move 需提供 dest")
 		}
 		if isProtectedAgentConfigPath(dst, true) {
-			return nil, fmt.Errorf("安全限制：禁止移动文件到代理敏感配置目录 (~/.solbraid-pc-agent)")
+			return nil, fmt.Errorf("禁止将文件移入电脑代理的配置目录 ~/.solbraid-pc-agent")
 		}
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return nil, err

@@ -1,6 +1,15 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.HorizontalDivider
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.ds.SolTextRole
 import com.galiais.agent.ui.CompactActionButton
+import com.galiais.agent.ui.computeStringTableColumnWidthsDp
+import com.galiais.agent.ui.expandTableColumnWidthsToFill
 
 import com.galiais.agent.ui.GaliaisTextField
 
@@ -16,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -35,10 +45,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -153,12 +160,11 @@ internal fun JsonTreeViewer(app: GaliaisApplication, file: File) {
                 ) {
                     Text(
                         if (row.expandable) (if (collapsed[row.path] == true) "▸" else "▾") else "·",
-                        fontFamily = Mono,
-                        fontSize = 12.sp,
+                        style = SolTextRole.Code.style(),
                         color = G.accent,
                     )
-                    Text(row.keyLabel.take(120), maxLines = 1, overflow = TextOverflow.Ellipsis, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.artifact)
-                    Text(row.valuePreview, fontFamily = Mono, fontSize = 12.sp, color = if (row.expandable) G.inkMuted else G.ink, modifier = Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(row.keyLabel.take(120), maxLines = 1, overflow = TextOverflow.Ellipsis, style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.artifact)
+                    Text(row.valuePreview, style = SolTextRole.Code.style(), color = if (row.expandable) G.inkMuted else G.ink, modifier = Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -187,27 +193,61 @@ internal fun CsvTableViewer(file: File, isTsv: Boolean) {
         if (q.isEmpty()) data else data.filter { row -> row.any { it.lowercase().contains(q) } }
     }
     val hScroll = rememberScrollState()
+    val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.5f)
+    val rawColWidthsDp = remember(headers, body, fontScale) {
+        computeStringTableColumnWidthsDp(headers, body, minColDp = 88f, maxColDp = 240f, fontScale = fontScale)
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SearchBar(value = query, onValueChange = { query = it }, placeholder = "筛选表格行（共 ${body.size} 行 · ${headers.size} 列）…")
-        if (headers.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().background(G.surfaceSubtle).horizontalScroll(hScroll).padding(vertical = 8.dp, horizontal = 6.dp)) {
-                headers.forEach { col ->
-                    Text(col, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(128.dp).padding(horizontal = 6.dp))
+        SearchBar(value = query, onValueChange = { query = it }, placeholder = "筛选表格 · ${body.size} 行 × ${headers.size} 列")
+        Surface(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            shape = D.shape(10.dp),
+            color = G.surface,
+            border = BorderStroke(D.borderWidth, G.border),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val containerWidthDp = maxWidth.value
+                val colWidths = remember(rawColWidthsDp, containerWidthDp) {
+                    expandTableColumnWidthsToFill(rawColWidthsDp, containerWidthDp).map { it.dp }
                 }
-            }
-        }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-            items(body.size, key = { it }, contentType = { "csv-row" }) { idx ->
-                val row = body[idx]
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(if (idx % 2 == 0) G.surface else G.surfaceSubtle.copy(alpha = 0.5f))
-                        .horizontalScroll(hScroll)
-                        .padding(vertical = 7.dp, horizontal = 6.dp),
-                ) {
-                    for (c in 0 until maxOf(headers.size, row.size)) {
-                        Text(row.getOrElse(c) { "" }, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(128.dp).padding(horizontal = 6.dp))
+                val totalWidth = remember(colWidths, maxWidth) {
+                    val sum = colWidths.fold(0.dp) { acc, w -> acc + w }
+                    if (sum >= maxWidth) sum else maxWidth
+                }
+                Column(Modifier.fillMaxSize()) {
+                    if (headers.isNotEmpty()) {
+                        Box(Modifier.fillMaxWidth().horizontalScroll(hScroll)) {
+                            Row(Modifier.width(totalWidth).background(G.surfaceSubtle).padding(vertical = 8.dp)) {
+                                headers.forEachIndexed { cIdx, col ->
+                                    val w = colWidths.getOrElse(cIdx) { 128.dp }
+                                    Text(col, style = SolTextRole.Code.style(), fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(w).padding(horizontal = 10.dp))
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = D.hairline, color = G.border)
+                    }
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                        items(body.size, key = { it }, contentType = { "csv-row" }) { idx ->
+                            val row = body[idx]
+                            Box(Modifier.fillMaxWidth().horizontalScroll(hScroll)) {
+                                Column(Modifier.width(totalWidth)) {
+                                    Row(
+                                        Modifier
+                                            .width(totalWidth)
+                                            .background(if (idx % 2 == 0) G.surface else G.surfaceSubtle.copy(alpha = 0.5f))
+                                            .padding(vertical = 7.dp),
+                                    ) {
+                                        for (c in 0 until maxOf(headers.size, row.size)) {
+                                            val w = colWidths.getOrElse(c) { 128.dp }
+                                            Text(row.getOrElse(c) { "" }, style = SolTextRole.Code.style(), color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(w).padding(horizontal = 10.dp))
+                                        }
+                                    }
+                                    if (idx < body.lastIndex) {
+                                        HorizontalDivider(Modifier.width(totalWidth), thickness = D.hairline, color = G.border)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -311,28 +351,63 @@ internal fun SqliteBrowserViewer(file: File) {
             GaliaisTextField(
                 value = sqlInput,
                 onValueChange = { sqlInput = it },
-                label = { Text("只读 SQL (SELECT)") },
+                label = { Text("只读 SQL · SELECT") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.weight(1f),
             )
             PrimaryPillButton("查询", enabled = sqlInput.isNotBlank(), onClick = { runQuery(sqlInput) })
         }
-        error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+        error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
         if (columns.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().background(G.surfaceSubtle).horizontalScroll(hScroll).padding(6.dp)) {
-                columns.forEach { c ->
-                    Text(c, fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.width(120.dp).padding(horizontal = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.5f)
+            val rawColWidthsDp = remember(columns, rows, fontScale) {
+                computeStringTableColumnWidthsDp(columns, rows, minColDp = 84f, maxColDp = 240f, fontScale = fontScale)
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                items(rows.size, key = { it }, contentType = { "sql-row" }) { i ->
-                    val r = rows[i]
-                    Row(Modifier.fillMaxWidth().background(if (i % 2 == 0) G.surface else G.surfaceSubtle.copy(alpha = 0.45f)).horizontalScroll(hScroll).padding(6.dp)) {
-                        r.forEach { cell ->
-                            Text(cell, fontFamily = Mono, fontSize = 11.sp, color = G.ink, modifier = Modifier.width(120.dp).padding(horizontal = 4.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Surface(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                shape = D.shape(10.dp),
+                color = G.surface,
+                border = BorderStroke(D.borderWidth, G.border),
+            ) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val containerWidthDp = maxWidth.value
+                    val colWidths = remember(rawColWidthsDp, containerWidthDp) {
+                        expandTableColumnWidthsToFill(rawColWidthsDp, containerWidthDp).map { it.dp }
+                    }
+                    val totalWidth = remember(colWidths, maxWidth) {
+                        val sum = colWidths.fold(0.dp) { acc, w -> acc + w }
+                        if (sum >= maxWidth) sum else maxWidth
+                    }
+                    Column(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxWidth().horizontalScroll(hScroll)) {
+                            Row(Modifier.width(totalWidth).background(G.surfaceSubtle).padding(vertical = 7.dp)) {
+                                columns.forEachIndexed { cIdx, c ->
+                                    val w = colWidths.getOrElse(cIdx) { 120.dp }
+                                    Text(c, style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.width(w).padding(horizontal = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        HorizontalDivider(thickness = D.hairline, color = G.border)
+                        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                            items(rows.size, key = { it }, contentType = { "sql-row" }) { i ->
+                                val r = rows[i]
+                                Box(Modifier.fillMaxWidth().horizontalScroll(hScroll)) {
+                                    Column(Modifier.width(totalWidth)) {
+                                        Row(Modifier.width(totalWidth).background(if (i % 2 == 0) G.surface else G.surfaceSubtle.copy(alpha = 0.45f)).padding(vertical = 6.dp)) {
+                                            for (cIdx in 0 until maxOf(columns.size, r.size)) {
+                                                val w = colWidths.getOrElse(cIdx) { 120.dp }
+                                                Text(r.getOrElse(cIdx) { "" }, style = SolTextRole.CodeCaption.style(), color = G.ink, modifier = Modifier.width(w).padding(horizontal = 8.dp), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        if (i < rows.lastIndex) {
+                                            HorizontalDivider(Modifier.width(totalWidth), thickness = D.hairline, color = G.border)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -361,7 +436,7 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
 
     Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (truncated) "仅展示前 ${items.size} 项（已截断）" else "压缩包条目（${items.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
+            Text(if (truncated) "仅显示前 ${items.size} 项" else "压缩包条目 · ${items.size} 项", style = SolTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
             PrimaryPillButton(if (busy) "解压中…" else "解压到同名文件夹", enabled = !busy, onClick = {
                 scope.launch {
                     busy = true
@@ -376,7 +451,7 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
                 }
             })
         }
-        error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+        error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             itemsIndexed(items, key = { idx, entry -> "${entry.path}#$idx" }, contentType = { _, e -> if (e.isDirectory) "arc-dir" else "arc-file" }) { _, entry ->
                 Surface(
@@ -385,7 +460,7 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
                             scope.launch {
                                 runCatching {
                                     val bytes = withContext(Dispatchers.IO) { ArchiveEngine.readZipEntryBytes(file, entry.path, 512 * 1024) }
-                                    val text = if (TextCodec.looksBinary(bytes)) "（二进制文件，${formatFileSize(bytes.size.toLong())}）" else TextCodec.decodeBytes(bytes).text
+                                    val text = if (TextCodec.looksBinary(bytes)) "二进制文件 · ${formatFileSize(bytes.size.toLong())}" else TextCodec.decodeBytes(bytes).text
                                     previewEntry = entry.path to text
                                 }.onFailure { app.conversations.notify("预览失败：${it.message}") }
                             }
@@ -397,14 +472,14 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
+                        SolIcon(
                             if (entry.isDirectory) GaliaisIcons.Folder else GaliaisIcons.File,
                             contentDescription = null,
                             tint = if (entry.isDirectory) G.codex else G.inkMuted,
                             modifier = Modifier.size(15.dp),
                         )
-                        Text(entry.path, fontFamily = Mono, fontSize = 12.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (!entry.isDirectory) Text(formatFileSize(entry.size), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                        Text(entry.path, style = SolTextRole.Code.style(), color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!entry.isDirectory) Text(formatFileSize(entry.size), style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                     }
                 }
             }
@@ -417,7 +492,7 @@ internal fun ArchiveInspectorViewer(app: GaliaisApplication, fileRef: FileRef, f
             title = path.substringAfterLast('/'),
             text = {
                 Box(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                    SelectionContainer { Text(body.take(40_000), fontFamily = Mono, fontSize = 12.sp, color = G.ink) }
+                    SelectionContainer { Text(body.take(40_000), style = SolTextRole.Code.style(), color = G.ink) }
                 }
             },
             confirmButton = { CompactActionButton(text = "关闭", primary = true, onClick = { previewEntry = null }) },
@@ -441,16 +516,16 @@ internal fun ApkInspectorViewer(app: GaliaisApplication, file: File) {
         info?.let { apk ->
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(apk.appLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-                    Text("${apk.packageName} · v${apk.versionName} (${apk.versionCode})", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
-                    Text("minSdk ${apk.minSdk} · targetSdk ${apk.targetSdk} · ${formatFileSize(file.length())}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                    Text(apk.appLabel, style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
+                    Text("${apk.packageName} · v${apk.versionName} · ${apk.versionCode}", style = SolTextRole.Code.style(), color = G.inkMuted)
+                    Text("minSdk ${apk.minSdk} · targetSdk ${apk.targetSdk} · ${formatFileSize(file.length())}", style = SolTextRole.Code.style(), color = G.inkMuted)
                     if (apk.abis.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             apk.abis.forEach { TagPill(it, fg = G.accent, bg = G.accentContainer) }
                         }
                     }
                     apk.signingSha256?.let {
-                        SelectionContainer { Text("签名 SHA-256：\n$it", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted) }
+                        SelectionContainer { Text("签名 SHA-256：\n$it", style = SolTextRole.CodeCaption.style(), color = G.inkMuted) }
                     }
                     PrimaryPillButton("调起系统安装此 APK", onClick = {
                         runCatching { ExternalStorageBridge.openWithExternalApp(context, file, file.name, "application/vnd.android.package-archive") }
@@ -461,8 +536,8 @@ internal fun ApkInspectorViewer(app: GaliaisApplication, file: File) {
             if (apk.permissions.isNotEmpty()) {
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("声明权限 (${apk.permissions.size})", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        apk.permissions.forEach { p -> Text(p, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted) }
+                        Text("声明权限 · ${apk.permissions.size}", style = SolTheme.typography.titleSmall, color = G.ink)
+                        apk.permissions.forEach { p -> Text(p, style = SolTextRole.CodeCaption.style(), color = G.inkMuted) }
                     }
                 }
             }
@@ -473,7 +548,7 @@ internal fun ApkInspectorViewer(app: GaliaisApplication, file: File) {
 /** 6. 字体样本预览器（TTF / OTF）。 */
 @Composable
 internal fun FontSpecimenViewer(file: File) {
-    var sample by remember { mutableStateOf("Solbraid 文件管理器 · The quick brown fox jumps over 0123456789") }
+    var sample by remember { mutableStateOf("$APP_NAME 文件管理器 · The quick brown fox jumps over 0123456789") }
     val fontState by produceState<Pair<Boolean, FontFamily?>>(initialValue = false to null, key1 = file) {
         val ff = withContext(Dispatchers.IO) {
             runCatching { FontFamily(Typeface.createFromFile(file)) }.getOrNull()
@@ -489,7 +564,7 @@ internal fun FontSpecimenViewer(file: File) {
         } else {
             listOf(14, 20, 28, 40).forEach { spSize ->
                 CrispCard {
-                    Text("${spSize}sp", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    Text("${spSize}sp", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                     Text(sample, fontFamily = fontFamily, fontSize = spSize.sp, lineHeight = (spSize * 1.35f).sp, color = G.ink)
                 }
             }
@@ -543,8 +618,8 @@ internal fun HexBinaryInspector(app: GaliaisApplication, fileRef: FileRef, file:
         CrispCard(padding = PaddingValues(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(magicDesc.ifBlank { "二进制文件" }, style = MaterialTheme.typography.titleSmall, color = G.ink)
-                    Text("${formatFileSize(totalBytes)} (${totalBytes} bytes)", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    Text(magicDesc.ifBlank { "二进制文件" }, style = SolTheme.typography.titleSmall, color = G.ink)
+                    Text("${formatFileSize(totalBytes)} · ${totalBytes} bytes", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                 }
                 SecondaryPillButton(if (hashing) "计算中…" else "计算校验和", enabled = !hashing, onClick = {
                     scope.launch {
@@ -557,15 +632,15 @@ internal fun HexBinaryInspector(app: GaliaisApplication, fileRef: FileRef, file:
             hashes?.let { h ->
                 SelectionContainer {
                     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("MD5:    ${h.md5}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                        Text("SHA1:   ${h.sha1}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                        Text("SHA256: ${h.sha256}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                        Text("MD5:    ${h.md5}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
+                        Text("SHA1:   ${h.sha1}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
+                        Text("SHA256: ${h.sha256}", style = SolTextRole.CodeCaption.style(), color = G.ink)
                     }
                 }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("偏移 0x%X / 0x%X".format(pageOffset, totalBytes), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, modifier = Modifier.weight(1f))
+            Text("偏移 0x%X / 0x%X".format(pageOffset, totalBytes), style = SolTextRole.CodeCaption.style(), color = G.inkMuted, modifier = Modifier.weight(1f))
             TagPill("上一页", fg = G.ink, bg = G.surfaceSubtle, onClick = if (pageOffset > 0L) ({ pageOffset = (pageOffset - 2048L).coerceAtLeast(0L) }) else null)
             TagPill("下一页", fg = G.ink, bg = G.surfaceSubtle, onClick = if (pageOffset + 2048L < totalBytes) ({ pageOffset += 2048L }) else null)
         }
@@ -573,7 +648,7 @@ internal fun HexBinaryInspector(app: GaliaisApplication, fileRef: FileRef, file:
             SelectionContainer {
                 LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(10.dp)) {
                     items(hexLines.size, key = { it }, contentType = { "hex-row" }) { idx ->
-                        Text(hexLines[idx], fontFamily = Mono, fontSize = 11.sp, lineHeight = 16.sp, color = G.codeInk)
+                        Text(hexLines[idx], style = SolTextRole.CodeCaption.style(), lineHeight = 16.sp, color = G.codeInk)
                     }
                 }
             }

@@ -7,9 +7,9 @@ import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
 
 const BINS = {
-  codex: "/opt/galiais-codex/usr/lib/chatgpt/resources/codex",
-  claude: "/opt/galiais-codex/claude/current/claude",
-  agy: "/opt/galiais-codex/usr/lib/chatgpt/resources/agy",
+  codex: process.env.TEST_CODEX_BIN || "/opt/galiais-codex/usr/lib/chatgpt/resources/codex",
+  claude: process.env.TEST_CLAUDE_BIN || "/opt/galiais-codex/claude/current/claude",
+  agy: process.env.TEST_AGY_BIN || "/opt/galiais-codex/usr/lib/chatgpt/resources/agy",
 };
 const PROTOCOLS = ["openai_responses", "openai_chat", "anthropic_messages", "google_gemini"];
 const CANARY = "SOLBRAID_REAL_CANARY_99";
@@ -99,8 +99,13 @@ function emitMockReply(res, protocol, model, stream, callSpecs, finalText) {
     if (!stream) { res.writeHead(200, {"content-type": "application/json"}); res.end(JSON.stringify(resp)); return; }
     res.writeHead(200, {"content-type": "text/event-stream; charset=utf-8"});
     res.write(frame({type: "response.created", response: {...resp, status: "in_progress", output: []}}, "response.created"));
+    const reasoning = output[0];
+    const location = {item_id: reasoning.id, output_index: 0, summary_index: 0};
+    res.write(frame({type: "response.output_item.added", output_index: 0, item: {...reasoning, status: "in_progress", summary: []}}, "response.output_item.added"));
+    res.write(frame({type: "response.reasoning_summary_part.added", ...location, part: {type: "summary_text", text: ""}}, "response.reasoning_summary_part.added"));
+    res.write(frame({type: "response.reasoning_summary_text.delta", ...location, delta: reasoning.summary[0].text}, "response.reasoning_summary_text.delta"));
+    res.write(frame({type: "response.output_item.done", output_index: 0, item: reasoning}, "response.output_item.done"));
     if (calls) {
-      res.write(frame({type: "response.reasoning_summary_text.delta", delta: "Reading canary files in parallel"}, "response.reasoning_summary_text.delta"));
       calls.forEach((_, idx) => {
         const item = output[idx + 1];
         res.write(frame({type: "response.output_item.added", output_index: idx + 1, item: {...item, arguments: "", status: "in_progress"}}, "response.output_item.added"));
@@ -108,7 +113,6 @@ function emitMockReply(res, protocol, model, stream, callSpecs, finalText) {
         res.write(frame({type: "response.output_item.done", output_index: idx + 1, item}, "response.output_item.done"));
       });
     } else {
-      res.write(frame({type: "response.reasoning_summary_text.delta", delta: "Canaries verified"}, "response.reasoning_summary_text.delta"));
       res.write(frame({type: "response.output_text.delta", delta: finalText}, "response.output_text.delta"));
       res.write(frame({type: "response.output_item.done", output_index: 1, item: output[1]}, "response.output_item.done"));
     }
@@ -296,8 +300,8 @@ async function runCodex(gwPort, gwToken, protocol) {
   try {
     await call("initialize", {clientInfo: {name: "e2e", version: "1"}, capabilities: {experimentalApi: true}});
     child.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "initialized", params: {}}) + "\n");
-    const th = await call("thread/start", {cwd: tmp, ephemeral: true, model: "gpt-5.4", modelProvider: "solbraid", approvalPolicy: "never", sandbox: "danger-full-access"});
-    await call("turn/start", {threadId: th.thread.id, input: [{type: "text", text: `Read ${canaryPath}`, text_elements: []}]});
+    const th = await call("thread/start", {cwd: tmp, ephemeral: true, useSearchMcp: false, model: "gpt-5.4", modelProvider: "solbraid", approvalPolicy: "never", sandbox: "danger-full-access"});
+    await call("turn/start", {threadId: th.thread.id, summary: "detailed", input: [{type: "text", text: `Read ${canaryPath}`, text_elements: []}]});
     const completed = await Promise.race([donePromise, new Promise((_, rej) => setTimeout(() => rej(new Error(`codex->${protocol} timeout; stderr=${stderr.slice(-500)}`)), 25000))]);
     assert.equal(completed?.params?.turn?.status, "completed", `codex->${protocol} status=${completed?.params?.turn?.status} out=${output.slice(-600)}`);
     return output;
@@ -313,7 +317,7 @@ async function runClaude(gwPort, gwToken, protocol) {
   fs.mkdirSync(cfgDir, {recursive: true});
   return await new Promise((resolve, reject) => {
     const child = spawn(BINS.claude, [
-      "-p", "--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions",
+      "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--dangerously-skip-permissions",
       "--model", "claude-sonnet-4-6", `Read ${canaryPath}`,
     ], {
       cwd: tmp,
@@ -402,6 +406,16 @@ try {
     for (const protocol of PROTOCOLS) {
       activeRun = {agent, protocol, turn: 0, sawCanary: false, sawCanary2: false, sawGemSig: false, sawAnthSig: false, errors: []};
       const out = await runners[agent](init.port, init.token, protocol);
+      if (agent === "codex" || agent === "claude") {
+        const events = out.trim().split("\n").map(line => JSON.parse(line));
+        if (agent === "codex") {
+          assert.ok(events.some(e => e.method === "item/started" && e.params.item.type === "commandExecution" && e.params.item.command.includes(canaryPath)), "Codex command details not emitted");
+          if (protocol === "openai_responses") assert.ok(events.some(e => e.method === "item/reasoning/summaryTextDelta" && e.params.delta.includes("Reading canary")), "Missing Codex summary event");
+        } else {
+          assert.ok(events.some(e => e.type === "assistant" && e.message.content.some(b => b.name === "Read" && b.input.file_path === canaryPath)), "Claude tool input not emitted");
+          if (protocol === "anthropic_messages") assert.ok(events.some(e => e.event?.delta?.type === "thinking_delta" && e.event.delta.thinking.includes("Reading canary")), "Missing Claude thinking summary event");
+        }
+      }
       assert.equal(activeRun.errors.length, 0, `${agent}->${protocol} wire errors: ${activeRun.errors.join("; ")}`);
       assert.equal(activeRun.sawCanary && activeRun.sawCanary2, true, `${agent}->${protocol} did not deliver both parallel tool outputs (${CANARY}, ${CANARY2})`);
       const expected = `REAL_OK_${agent}_${protocol}`;

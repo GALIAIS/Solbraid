@@ -1,15 +1,12 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,7 +17,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.CustomProvider
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.ProviderAuthMode
@@ -93,7 +89,7 @@ internal fun ProviderBrandAvatar(
             .border(0.75.dp, if (enabled) accent.copy(alpha = 0.22f) else G.border, D.shape(10.dp)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(glyph, contentDescription = null, tint = effectiveFg, modifier = Modifier.size(17.dp))
+        SolIcon(glyph, contentDescription = null, tint = effectiveFg, modifier = Modifier.size(17.dp))
     }
 }
 
@@ -190,7 +186,7 @@ private fun AgentBindingChip(
             Spacer(Modifier.width(4.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (selected) accent else G.inkMuted,
                 maxLines = 1,
@@ -198,7 +194,7 @@ private fun AgentBindingChip(
             )
             if (selected) {
                 Spacer(Modifier.width(3.dp))
-                Icon(GaliaisIcons.Check, contentDescription = null, tint = accent, modifier = Modifier.size(11.dp))
+                SolIcon(GaliaisIcons.Check, contentDescription = null, tint = accent, modifier = Modifier.size(11.dp))
             }
         }
     }
@@ -216,7 +212,7 @@ internal fun ActiveProviderRoutingOverview(
 ) {
     val agyEngine = remember { EngineKind.of("antigravity") }
     CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-        Text("当前默认路由", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium)
+        Text("当前默认路由", style = SolTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             RoutingOverviewTile(EngineKind.CODEX, "Codex", codexLabel, codexCustom, G.codex, Modifier.weight(1f))
@@ -247,11 +243,11 @@ private fun RoutingOverviewTile(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 AgentAppIcon(engine = engine, size = 13.dp)
-                Text(engineLabel, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(engineLabel, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Text(
                 targetLabel,
-                style = MaterialTheme.typography.labelMedium,
+                style = SolTheme.typography.labelMedium,
                 fontWeight = if (isCustom) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (isCustom) accent else G.ink,
                 maxLines = 1,
@@ -288,12 +284,12 @@ internal fun ProviderAccordionCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (icon != null) {
-                    Icon(icon, contentDescription = null, tint = if (open) G.accent else G.inkMuted, modifier = Modifier.size(15.dp))
+                    SolIcon(icon, contentDescription = null, tint = if (open) G.accent else G.inkMuted, modifier = Modifier.size(15.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = SolTheme.typography.labelLarge,
                         fontWeight = FontWeight.Medium,
                         color = G.ink,
                         maxLines = 1,
@@ -302,7 +298,7 @@ internal fun ProviderAccordionCard(
                     if (!subtitle.isNullOrBlank()) {
                         Text(
                             subtitle,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkSubtle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -312,7 +308,7 @@ internal fun ProviderAccordionCard(
                 if (!badge.isNullOrBlank()) {
                     Text(
                         badge,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = G.accent,
                         modifier = Modifier
@@ -359,12 +355,12 @@ internal fun ProviderFooterAction(
         if (loading) {
             StatusProgressArc(G.accent, size = 12.5.dp, strokeWidth = 1.5.dp)
         } else {
-            Icon(icon, contentDescription = null, tint = if (enabled) tint else G.inkSubtle, modifier = Modifier.size(13.dp))
+            SolIcon(icon, contentDescription = null, tint = if (enabled) tint else G.inkSubtle, modifier = Modifier.size(13.dp))
         }
         Spacer(Modifier.width(4.dp))
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = if (enabled && !loading) tint else G.inkSubtle,
             maxLines = 1,
@@ -373,6 +369,12 @@ internal fun ProviderFooterAction(
     }
 }
 
+
+private object AccountPoolUiCache {
+    val pools = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
+    val quotas = java.util.concurrent.ConcurrentHashMap<String, org.json.JSONObject>()
+    @Volatile var hiddenRouterCfg: org.json.JSONObject? = null
+}
 
 @Composable
 internal fun AgentMultiAccountPoolCard(
@@ -383,9 +385,10 @@ internal fun AgentMultiAccountPoolCard(
 ) {
     val runtime by app.runtime.snapshot.collectAsState()
     val accountVersion by app.conversations.hub.accountSwitchVersion.collectAsState()
+    val navSettled = rememberNavTransitionSettled(key = "acct-pool:$agentId")
     val scope = rememberCoroutineScope()
-    var poolJson by remember(agentId) { mutableStateOf<org.json.JSONObject?>(null) }
-    var quotaJson by remember(agentId) { mutableStateOf<org.json.JSONObject?>(null) }
+    var poolJson by remember(agentId) { mutableStateOf(AccountPoolUiCache.pools[agentId]) }
+    var quotaJson by remember(agentId) { mutableStateOf(AccountPoolUiCache.quotas[agentId]) }
     var busy by remember { mutableStateOf(false) }
     var quotaLoading by remember(agentId) { mutableStateOf(false) }
     var forceNextQuotaRefresh by remember(agentId) { mutableStateOf(false) }
@@ -399,29 +402,35 @@ internal fun AgentMultiAccountPoolCard(
 
     fun refreshAfterMutation(forceQuota: Boolean = true) {
         quotaJson = null
+        AccountPoolUiCache.quotas.remove(agentId)
         invalidateUsageQuotaCache()
         forceNextQuotaRefresh = forceQuota
         localTick++
         onAccountChanged()
     }
 
-    LaunchedEffect(runtime.ready, agentId, refreshTrigger, localTick, accountVersion) {
+    LaunchedEffect(runtime.ready, agentId, refreshTrigger, localTick, accountVersion, navSettled) {
         if (!runtime.ready) {
             poolJson = null
             quotaJson = null
             quotaLoading = false
             return@LaunchedEffect
         }
+        if (!navSettled) return@LaunchedEffect
         val accountChanged = accountVersion != lastObservedAccountVersion
         lastObservedAccountVersion = accountVersion
         if (accountChanged) {
             quotaJson = null
+            AccountPoolUiCache.quotas.remove(agentId)
         }
         val forceLive = forceNextQuotaRefresh || accountChanged
         forceNextQuotaRefresh = false
         runCatching {
             val res = app.conversations.hub.listAccountPools(agentId)
-            poolJson = res.optJSONObject("pool")
+            res.optJSONObject("pool")?.let {
+                AccountPoolUiCache.pools[agentId] = it
+                poolJson = it
+            }
         }
         quotaLoading = true
         try {
@@ -431,8 +440,14 @@ internal fun AgentMultiAccountPoolCard(
                     fast = false,
                     force = forceLive,
                 )
-                quotaJson = qRes.optJSONObject("quotas")?.optJSONObject(agentId)
-                qRes.optJSONObject("pools")?.optJSONObject(agentId)?.let { poolJson = it }
+                qRes.optJSONObject("quotas")?.optJSONObject(agentId)?.let {
+                    AccountPoolUiCache.quotas[agentId] = it
+                    quotaJson = it
+                }
+                qRes.optJSONObject("pools")?.optJSONObject(agentId)?.let {
+                    AccountPoolUiCache.pools[agentId] = it
+                    poolJson = it
+                }
             }
         } finally {
             quotaLoading = false
@@ -482,7 +497,7 @@ internal fun AgentMultiAccountPoolCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             "多账号池与额度",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             color = G.ink,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -511,7 +526,7 @@ internal fun AgentMultiAccountPoolCard(
                         if (liveExists && modeLabel.isNotBlank()) append(" · $modeLabel")
                         if (hash != null) append(" · $hash")
                     }
-                    Text(liveSummary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(liveSummary, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (switchableCount > 0) {
                     CompactActionButton(
@@ -573,7 +588,7 @@ internal fun AgentMultiAccountPoolCard(
                 }
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text(pendingHint, style = MaterialTheme.typography.labelSmall, color = G.warning)
+                        Text(pendingHint, style = SolTheme.typography.labelSmall, color = G.warning)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TagPill("确认入池", fg = G.onAccent, bg = accent, onClick = {
                                 scope.launch {
@@ -645,7 +660,7 @@ internal fun AgentMultiAccountPoolCard(
                                 ) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text(alias, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = if (disabled) G.inkSubtle else G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(alias, style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = if (disabled) G.inkSubtle else G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (isActive) TagPill("当前使用", fg = accent, bg = G.surface)
                                             if (tierLabel.isNotEmpty()) {
                                                 val (tierFg, tierBg) = when (accountTierTone(tierLabel)) {
@@ -669,7 +684,7 @@ internal fun AgentMultiAccountPoolCard(
                                             if (slot7d >= 0) add("7d 已用 $slot7d%")
                                         }.joinToString(" · ")
                                         if (subLine.isNotBlank()) {
-                                            Text(subLine, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(subLine, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     if (!isActive && !disabled && !needsReauth && hasBundle) {
@@ -747,7 +762,7 @@ internal fun AgentMultiAccountPoolCard(
 
             if (quotaLoading && quotaJson == null) {
                 Hairline()
-                Text("正在同步当前账号实时额度…", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                Text("正在同步当前账号实时额度…", style = SolTheme.typography.labelSmall, color = G.inkMuted)
             }
             quotaJson?.let { q ->
                 Hairline()
@@ -762,16 +777,15 @@ internal fun AgentMultiAccountPoolCard(
                                 if (qEmail != null) append(" · $qEmail")
                                 if (qTier.isNotEmpty()) append(" · $qTier")
                             }
-                            Text(headerText, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                            Text(headerText, style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                         }
                         quotaWindows.forEach { rl ->
                             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(rl.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    Text(rl.label, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                                     Text(
                                         rl.formattedPercent() + (rl.resetsAt?.let { " · 重置 $it" } ?: ""),
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = if (rl.usedPercent >= 85) G.danger else G.inkMuted,
                                     )
                                 }
@@ -796,26 +810,26 @@ internal fun AgentMultiAccountPoolCard(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Surface(Modifier.weight(1f), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("5 小时窗口", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                            Text("5 小时窗口", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                             Text(
                                 if (fivePct >= 0) "已用 $fivePct% · 剩余 ${100 - fivePct}%" else "${fiveReq} 次请求",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SolTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (fivePct >= 85) G.danger else G.ink,
                             )
-                            Text("累计 ${formatCompactTokens(fiveTok)} tok", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("累计 ${formatCompactTokens(fiveTok)} tok", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                     }
                     Surface(Modifier.weight(1f), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("7 天周窗口", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                            Text("7 天周窗口", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                             Text(
                                 if (weekPct >= 0) "已用 $weekPct% · 剩余 ${100 - weekPct}%" else "${weekReq} 次请求",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SolTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (weekPct >= 85) G.danger else G.ink,
                             )
-                            Text("累计 ${formatCompactTokens(weekTok)} tok", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("累计 ${formatCompactTokens(weekTok)} tok", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                     }
                 }
@@ -917,18 +931,23 @@ internal fun AgyHiddenModelRouterCard(
     onChanged: () -> Unit = {},
 ) {
     val runtime by app.runtime.snapshot.collectAsState()
+    val navSettled = rememberNavTransitionSettled(key = "agy-hidden-router")
     val scope = rememberCoroutineScope()
-    var cfgJson by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var cfgJson by remember { mutableStateOf(AccountPoolUiCache.hiddenRouterCfg) }
     var busy by remember { mutableStateOf(false) }
 
-    LaunchedEffect(runtime.ready) {
+    LaunchedEffect(runtime.ready, navSettled) {
         if (!runtime.ready) {
             cfgJson = null
             return@LaunchedEffect
         }
+        if (!navSettled) return@LaunchedEffect
         runCatching {
             val res = app.conversations.hub.getAgyHiddenRouterConfig()
-            cfgJson = res.optJSONObject("config")
+            res.optJSONObject("config")?.let {
+                AccountPoolUiCache.hiddenRouterCfg = it
+                cfgJson = it
+            }
         }
     }
 
@@ -953,7 +972,7 @@ internal fun AgyHiddenModelRouterCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("隐藏模型路由", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                        Text("隐藏模型路由", style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                         TagPill(
                             text = if (enabled && running) "运行中" else if (enabled) "已启用" else "已关闭",
                             fg = if (enabled) G.success else G.inkMuted,
@@ -962,8 +981,8 @@ internal fun AgyHiddenModelRouterCard(
                     }
                     Text(
                         if (endpoint.isNotBlank()) "路由网关：$endpoint"
-                        else "自动解锁 Argon / Hydrogen / Carbon / Neon / Opus 5.5",
-                        style = MaterialTheme.typography.labelSmall,
+                        else "通过本地网关访问账号可用的模型",
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkMuted,
                     )
                 }
@@ -985,7 +1004,7 @@ internal fun AgyHiddenModelRouterCard(
             }
 
             if (enabled && hiddenList.isNotEmpty()) {
-                Text("路由模式（按会话模型可在对话中自选）：", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                Text("路由模式", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SelectableChip(
                         text = "按会话所选模型",

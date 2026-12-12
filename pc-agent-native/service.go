@@ -111,7 +111,7 @@ func buildWindowsTaskXML(exe string, args []string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
-    <Description>Solbraid Native Desktop Computer Use Agent (Background Tray + Auto USB Recognition)</Description>
+    <Description>PurrCat Native Desktop Computer Use Agent (Background Tray + Auto USB Recognition)</Description>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -254,7 +254,7 @@ func manageAutostartService(action string, cfg *AgentConfig) error {
 			regCmd := exec.Command("reg.exe", "add", winRunRegKey, "/v", winRunRegValueName, "/t", "REG_SZ", "/d", fullCmdLine, "/f")
 			configureHiddenCmd(regCmd)
 			if regErr := regCmd.Run(); regErr != nil {
-				return fmt.Errorf("注册 Windows 开机自启失败（schtasks: %v; reg: %v）", taskErr, regErr)
+				return fmt.Errorf("注册 Windows 自启失败。schtasks 返回 %v，reg 返回 %v", taskErr, regErr)
 			}
 			setAutostartCache(true)
 			fmt.Printf("已通过注册表安装 Windows 开机自启项: %s\n", winRunRegValueName)
@@ -265,7 +265,7 @@ func manageAutostartService(action string, cfg *AgentConfig) error {
 		configureHiddenCmd(cleanReg)
 		_ = cleanReg.Run()
 		setAutostartCache(true)
-		fmt.Printf("已安装 Windows 登录自启任务（后台托盘驻留）: %s\n", winTaskName)
+		fmt.Printf("已设置 Windows 登录后自动在托盘运行 · %s\n", winTaskName)
 		return nil
 
 	case "darwin":
@@ -331,7 +331,7 @@ func manageAutostartService(action string, cfg *AgentConfig) error {
 		// Install systemd user service when available; always fall back to XDG desktop autostart otherwise.
 		_ = os.MkdirAll(unitDir, 0o755)
 		unitText := fmt.Sprintf(`[Unit]
-Description=Solbraid Native Desktop Computer Use Agent
+Description=PurrCat Native Desktop Computer Use Agent
 After=graphical-session.target
 
 [Service]
@@ -355,8 +355,8 @@ WantedBy=default.target
 		_ = os.MkdirAll(autostartDir, 0o755)
 		desktopText := fmt.Sprintf(`[Desktop Entry]
 Type=Application
-Name=Solbraid Desktop Agent
-Comment=Solbraid Computer Use Background Agent
+Name=PurrCat Desktop Agent
+Comment=PurrCat Computer Use Background Agent
 Exec=%s
 Terminal=false
 Hidden=false

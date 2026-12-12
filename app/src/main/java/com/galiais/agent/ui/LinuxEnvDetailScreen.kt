@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,15 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -37,7 +31,6 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.LinuxBindMount
 import com.galiais.agent.engine.LinuxDistroCatalog
@@ -111,7 +104,9 @@ fun LinuxEnvDetailScreen(
         app.conversations.notify("已保存 ${draft.name}")
     }
 
-    val tabs = remember { listOf("概览与快照", "挂载与存储", "网络与 SSH", "身份与内核", "运维与服务") }
+    val tabOptions = remember {
+        listOf(0 to "概览与快照", 1 to "挂载与存储", 2 to "网络与 SSH", 3 to "身份与内核", 4 to "运维与服务")
+    }
 
     SubPageScaffold(
         title = draft.name,
@@ -121,23 +116,20 @@ fun LinuxEnvDetailScreen(
         contentPadding = PaddingValues(0.dp),
         actions = {
             IconButton(onClick = { onOpenEnvTerminal(draft.id) }) {
-                Icon(GaliaisIcons.Terminal, contentDescription = "打开终端", tint = G.ink, modifier = Modifier.size(19.dp))
+                SolIcon(GaliaisIcons.Terminal, contentDescription = "打开终端", tint = G.ink, modifier = Modifier.size(19.dp))
             }
             IconButton(onClick = ::saveAll) {
-                Icon(GaliaisIcons.Check, contentDescription = "保存设置", tint = G.accent, modifier = Modifier.size(20.dp))
+                SolIcon(GaliaisIcons.Check, contentDescription = "保存设置", tint = G.accent, modifier = Modifier.size(20.dp))
             }
         },
     ) {
         Column(Modifier.fillMaxSize()) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                itemsIndexed(tabs) { idx, label ->
-                    SelectableChip(text = label, selected = tab == idx, onClick = { tab = idx })
-                }
-            }
+            GaliaisScrollableTabBar(
+                options = tabOptions,
+                selected = tab,
+                onSelect = { tab = it },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
             Hairline()
             KeepAliveTabHost(activeTab = tab, modifier = Modifier.fillMaxSize()) { active ->
                 val scrollState = rememberScrollState()
@@ -234,7 +226,7 @@ fun LinuxEnvDetailScreen(
     if (confirmDelete) {
         GaliaisConfirmDialog(
             title = "删除「${draft.name}」",
-            message = "将先终止该环境内运行中的进程并安全卸载全部挂载点，再彻底删除 RootFS 与本地快照。挂载的外部目录及克隆分身均不受影响。",
+            message = "将终止环境内的进程，卸载挂载点，再永久删除根文件系统和本地快照。外部目录和其他分身不受影响。",
             confirmText = "确认删除",
             danger = true,
             onConfirm = {
@@ -271,8 +263,8 @@ private fun LinuxEnvOverviewTab(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(draft.distroLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                    Text("$backendLabel · 占用 ${formatEnvSize(diskBytes)}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(draft.distroLabel, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                    Text("$backendLabel · 占用 ${formatEnvSize(diskBytes)}", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
                 TagPill(
                     text = if (phase == "running") "运行中" else "已停止",
@@ -360,7 +352,7 @@ private fun LinuxEnvOverviewTab(
             }
             if (loadAvg.size >= 2) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("系统负载 (1m / 5m / 15m): ${loadAvg.joinToString(" · ") { String.format(java.util.Locale.ROOT, "%.2f", it) }}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    Text("近 1、5、15 分钟负载 · ${loadAvg.joinToString(" · ") { String.format(java.util.Locale.ROOT, "%.2f", it) }}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                     NativeSparkline(values = loadAvg.reversed(), color = G.success, height = 26.dp)
                 }
             }
@@ -418,8 +410,8 @@ private fun LinuxEnvOverviewTab(
                 snapshots.take(5).forEach { file ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text(file.name, style = MaterialTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(formatEnvSize(file.length()), style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text(file.name, style = SolTheme.typography.bodySmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(formatEnvSize(file.length()), style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                         if (!draft.isPrimaryDefault) {
                             CompactActionButton(text = "恢复", tonal = true, onClick = {
@@ -431,7 +423,7 @@ private fun LinuxEnvOverviewTab(
             }
             Text(
                 "存储分布：总计 ${formatEnvSize(diskBytes)} · 工作区 ${formatEnvSize(workspaceBytes)} · 缓存 ${formatEnvSize(cacheBytes)}",
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
             PrimaryPillButton("保存配置", onClick = onSave, modifier = Modifier.fillMaxWidth())
@@ -477,10 +469,10 @@ private fun LinuxEnvMountsTab(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 "RootFS ${formatEnvSize(diskBytes)} · 工作区 ${formatEnvSize(workspaceBytes)} · 缓存 ${formatEnvSize(cacheBytes)}",
-                style = MaterialTheme.typography.bodyMedium,
+                style = SolTheme.typography.bodyMedium,
                 color = G.ink,
             )
-            Text("统计自动跳过外部绑定挂载目录，避免重复计算。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text("统计自动跳过外部绑定挂载目录，避免重复计算。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             CompactActionButton(
                 text = "清理包缓存与临时目录",
                 icon = GaliaisIcons.Eraser,
@@ -514,8 +506,8 @@ private fun LinuxEnvMountsTab(
                 )
             }
             Hairline()
-            GaliaisTextField(value = newHost, onValueChange = onNewHost, label = { Text("宿主机路径") }, placeholder = { Text("如 /sdcard/Download") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
-            GaliaisTextField(value = newGuest, onValueChange = onNewGuest, label = { Text("容器内路径") }, placeholder = { Text("如 /mnt/download") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = newHost, onValueChange = onNewHost, label = { Text("宿主机路径") }, placeholder = { Text("如 /sdcard/Download") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = newGuest, onValueChange = onNewGuest, label = { Text("容器内路径") }, placeholder = { Text("如 /mnt/download") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             if (draft.backend == RUNTIME_MODE_PROOT) {
                 Text("PRoot 仅支持读写挂载。需要内核级只读保护时请选择 Root 模式。")
             } else SettingsToggleRow(
@@ -546,10 +538,10 @@ private fun LinuxEnvMountsTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("${m.hostPath} → ${m.guestPath}", style = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), color = G.ink)
+                        Text("${m.hostPath} → ${m.guestPath}", style = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), color = G.ink)
                         Text(
                             "${if (m.readOnly && draft.backend == RUNTIME_MODE_PROOT) "PRoot 不支持只读" else if (m.readOnly) "只读" else "读写"} · ${m.label.ifBlank { "自定义目录" }}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
@@ -558,7 +550,7 @@ private fun LinuxEnvMountsTab(
                         onCheckedChange = { en -> onDraftChange(draft.copy(mounts = draft.mounts.map { if (it.id == m.id) it.copy(enabled = en) else it })) },
                     )
                     IconButton(onClick = { onDraftChange(draft.copy(mounts = draft.mounts.filterNot { it.id == m.id })) }, modifier = Modifier.size(34.dp)) {
-                        Icon(GaliaisIcons.Trash, contentDescription = "移除挂载", tint = G.danger, modifier = Modifier.size(17.dp))
+                        SolIcon(GaliaisIcons.Trash, contentDescription = "移除挂载", tint = G.danger, modifier = Modifier.size(17.dp))
                     }
                 }
                 if (idx < draft.mounts.lastIndex) Hairline()
@@ -586,8 +578,8 @@ private fun LinuxEnvNetworkTab(
                 onSelect = { onDraftChange(draft.copy(network = draft.network.copy(proxyMode = it))) },
             )
             if (draft.network.proxyMode == "custom") {
-                GaliaisTextField(value = draft.network.proxyUrl, onValueChange = { onDraftChange(draft.copy(network = draft.network.copy(proxyUrl = it))) }, label = { Text("代理地址") }, placeholder = { Text("http:// 或 socks5h:// 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(value = draft.network.noProxy, onValueChange = { onDraftChange(draft.copy(network = draft.network.copy(noProxy = it))) }, label = { Text("直连白名单") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = draft.network.proxyUrl, onValueChange = { onDraftChange(draft.copy(network = draft.network.copy(proxyUrl = it))) }, label = { Text("代理地址") }, placeholder = { Text("http:// 或 socks5h:// 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = draft.network.noProxy, onValueChange = { onDraftChange(draft.copy(network = draft.network.copy(noProxy = it))) }, label = { Text("直连白名单") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -601,10 +593,10 @@ private fun LinuxEnvNetworkTab(
                 onSelect = { onDraftChange(draft.copy(network = draft.network.copy(dnsMode = it))) },
             )
             if (draft.network.dnsMode == "custom") {
-                GaliaisTextField(value = dnsText, onValueChange = onDnsText, label = { Text("DNS 服务器") }, placeholder = { Text("多个地址用逗号分隔") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = dnsText, onValueChange = onDnsText, label = { Text("DNS 服务器") }, placeholder = { Text("多个地址用逗号分隔") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             }
             GaliaisTextField(value = draft.network.hostname, onValueChange = { onDraftChange(draft.copy(network = draft.network.copy(hostname = it))) }, label = { Text("主机名") }, placeholder = { Text("留空沿用宿主主机名") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-            GaliaisTextField(value = hostsText, onValueChange = onHostsText, label = { Text("/etc/hosts 条目") }, placeholder = { Text("每行一条，如 127.0.0.1 dev.local") }, minLines = 3, maxLines = 6, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = hostsText, onValueChange = onHostsText, label = { Text("/etc/hosts 条目") }, placeholder = { Text("每行一条，如 127.0.0.1 dev.local") }, minLines = 3, maxLines = 6, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             Hairline()
             SettingsToggleRow(
                 title = "独立 SSHD 服务",
@@ -637,8 +629,8 @@ private fun LinuxEnvKernelTab(
                 GaliaisTextField(value = draft.tuning.defaultUser, onValueChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(defaultUser = it))) }, label = { Text("默认用户") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
                 GaliaisTextField(value = draft.tuning.uid.toString(), onValueChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(uid = it.toIntOrNull() ?: 1000))) }, label = { Text("UID") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
             }
-            if (!linuxLoginName.matches(draft.tuning.defaultUser)) Text(linuxLoginHint, color = MaterialTheme.colorScheme.error)
-            GaliaisTextField(value = draft.tuning.loginShell, onValueChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(loginShell = it))) }, label = { Text("默认 Shell") }, placeholder = { Text("如 /bin/bash、/bin/zsh、/bin/ash") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            if (!linuxLoginName.matches(draft.tuning.defaultUser)) Text(linuxLoginHint, color = G.danger)
+            GaliaisTextField(value = draft.tuning.loginShell, onValueChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(loginShell = it))) }, label = { Text("默认 Shell") }, placeholder = { Text("如 /bin/bash、/bin/zsh、/bin/ash") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             Hairline()
             SettingsToggleRow(
                 title = "免密 sudo",
@@ -688,13 +680,13 @@ private fun LinuxEnvKernelTab(
                 Hairline()
                 SettingsToggleRow("KVM 虚拟化节点", "设备内核支持时挂载 /dev/kvm", draft.devices.kvm, onCheckedChange = { onDraftChange(draft.copy(devices = draft.devices.copy(kvm = it))) })
                 Hairline()
-                Text("/sys 挂载权限", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                Text("/sys 挂载权限", style = SolTheme.typography.titleSmall, color = G.ink)
                 SegmentedPillBar(
                     options = listOf("ro" to "只读", "rw" to "读写", "off" to "不挂载"),
                     selected = draft.devices.sysMountMode,
                     onSelect = { onDraftChange(draft.copy(devices = draft.devices.copy(sysMountMode = it))) },
                 )
-                GaliaisTextField(value = customDevText, onValueChange = onCustomDevText, label = { Text("自定义设备节点") }, placeholder = { Text("每行一个 /dev/ 开头路径") }, minLines = 2, maxLines = 4, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = customDevText, onValueChange = onCustomDevText, label = { Text("自定义设备节点") }, placeholder = { Text("每行一个 /dev/ 开头路径") }, minLines = 2, maxLines = 4, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             }
         }
     } else {
@@ -705,12 +697,12 @@ private fun LinuxEnvKernelTab(
                 Hairline()
                 SettingsToggleRow("硬链接转软链接", "启用 --link2symlink 规避文件系统限制", draft.tuning.prootLink2Symlink, onCheckedChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(prootLink2Symlink = it))) })
                 Hairline()
-                SettingsToggleRow("退出时清理子进程", "启用 --kill-on-exit 避免孤儿进程残留", draft.tuning.prootKillOnExit, onCheckedChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(prootKillOnExit = it))) })
+                SettingsToggleRow("退出时清理子进程", "启用 --kill-on-exit，退出时终止子进程", draft.tuning.prootKillOnExit, onCheckedChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(prootKillOnExit = it))) })
                 Hairline()
                 SettingsToggleRow("关闭 Seccomp 加速", "设置 PROOT_NO_SECCOMP=1 以兼容部分旧内核", draft.tuning.prootNoSeccomp, onCheckedChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(prootNoSeccomp = it))) })
                 Hairline()
                 GaliaisTextField(value = draft.tuning.prootKernelRelease, onValueChange = { onDraftChange(draft.copy(tuning = draft.tuning.copy(prootKernelRelease = it))) }, label = { Text("内核版本标识") }, placeholder = { Text("如 6.6.0-solbraid，留空沿用宿主") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(value = prootArgsText, onValueChange = onProotArgsText, label = { Text("附加命令行参数") }, placeholder = { Text("每行一个 PRoot 参数") }, minLines = 2, maxLines = 5, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = prootArgsText, onValueChange = onProotArgsText, label = { Text("附加命令行参数") }, placeholder = { Text("每行一个 PRoot 参数") }, minLines = 2, maxLines = 5, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -767,7 +759,7 @@ private fun LinuxEnvDistroOpsTab(
                 }
             }
             if (draft.distroOps.mirrorPreset == "custom") {
-                GaliaisTextField(value = draft.distroOps.customMirrorUrl, onValueChange = { onDraftChange(draft.copy(distroOps = draft.distroOps.copy(customMirrorUrl = it))) }, label = { Text("自定义镜像根地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                GaliaisTextField(value = draft.distroOps.customMirrorUrl, onValueChange = { onDraftChange(draft.copy(distroOps = draft.distroOps.copy(customMirrorUrl = it))) }, label = { Text("自定义镜像根地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             }
             PrimaryPillButton(
                 text = "应用软件源",
@@ -783,7 +775,7 @@ private fun LinuxEnvDistroOpsTab(
             Hairline()
             GaliaisTextField(value = pkgInput, onValueChange = onPkgInput, label = { Text("软件包名") }, placeholder = { Text("多个包名用空格分隔，如 git curl python3") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("update" to "刷新索引", "install" to "安装", "remove" to "卸载", "upgrade" to "全量升级", "clean" to "清理缓存").forEach { (act, label) ->
+                listOf("update" to "刷新索引", "install" to "安装", "remove" to "卸载", "upgrade" to "升级全部软件包", "clean" to "清理缓存").forEach { (act, label) ->
                     CompactActionButton(
                         text = label,
                         tonal = act == "install",
@@ -800,7 +792,7 @@ private fun LinuxEnvDistroOpsTab(
             }
             if (pkgOutput.isNotBlank()) {
                 CrispCard(background = G.codeBg, borderColor = G.codeBorder, padding = PaddingValues(10.dp)) {
-                    Text(pkgOutput.takeLast(2000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = G.codeInk)
+                    Text(pkgOutput.takeLast(2000), style = SolTheme.typography.bodySmall.copy(fontFamily = Mono), color = G.codeInk)
                 }
             }
         }
@@ -809,9 +801,9 @@ private fun LinuxEnvDistroOpsTab(
     SectionLabel("环境变量与启动 Hook")
     CrispCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            GaliaisTextField(value = envVarsText, onValueChange = onEnvVarsText, label = { Text("独立环境变量") }, placeholder = { Text("每行一项，格式为 KEY=VALUE") }, minLines = 3, maxLines = 6, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
-            GaliaisTextField(value = draft.distroOps.preStartHook, onValueChange = { onDraftChange(draft.copy(distroOps = draft.distroOps.copy(preStartHook = it))) }, label = { Text("启动前脚本") }, minLines = 2, maxLines = 4, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
-            GaliaisTextField(value = draft.distroOps.postStartHook, onValueChange = { onDraftChange(draft.copy(distroOps = draft.distroOps.copy(postStartHook = it))) }, label = { Text("启动后脚本") }, minLines = 2, maxLines = 4, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = envVarsText, onValueChange = onEnvVarsText, label = { Text("独立环境变量") }, placeholder = { Text("每行一项，格式为 KEY=VALUE") }, minLines = 3, maxLines = 6, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = draft.distroOps.preStartHook, onValueChange = { onDraftChange(draft.copy(distroOps = draft.distroOps.copy(preStartHook = it))) }, label = { Text("启动前脚本") }, minLines = 2, maxLines = 4, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+            GaliaisTextField(value = draft.distroOps.postStartHook, onValueChange = { onDraftChange(draft.copy(distroOps = draft.distroOps.copy(postStartHook = it))) }, label = { Text("启动后脚本") }, minLines = 2, maxLines = 4, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
             PrimaryPillButton("保存环境变量与脚本", onClick = onSave, modifier = Modifier.fillMaxWidth())
         }
     }
@@ -821,7 +813,7 @@ private fun LinuxEnvDistroOpsTab(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GaliaisTextField(value = newSvcName, onValueChange = onNewSvcName, label = { Text("名称") }, placeholder = { Text("如 redis") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.weight(1f))
-                GaliaisTextField(value = newSvcCmd, onValueChange = onNewSvcCmd, label = { Text("启动命令") }, placeholder = { Text("如 redis-server") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.weight(2f))
+                GaliaisTextField(value = newSvcCmd, onValueChange = onNewSvcCmd, label = { Text("启动命令") }, placeholder = { Text("如 redis-server") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.weight(2f))
             }
             PrimaryPillButton(
                 text = "添加服务",
@@ -836,8 +828,8 @@ private fun LinuxEnvDistroOpsTab(
                 Hairline()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(svc.name, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(svc.command, style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(svc.name, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(svc.command, style = SolTheme.typography.bodySmall.copy(fontFamily = Mono), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     CompactActionButton(text = "启动", tonal = true, onClick = {
                         scope.launch { runCatching { app.linuxEnvs.startService(draft.id, svc); app.conversations.notify("已启动 ${svc.name}") } }
@@ -849,13 +841,13 @@ private fun LinuxEnvDistroOpsTab(
                         val next = draft.copy(distroOps = draft.distroOps.copy(services = draft.distroOps.services.filterNot { it.id == svc.id }))
                         saveServices(next)
                     }, modifier = Modifier.size(34.dp)) {
-                        Icon(GaliaisIcons.Trash, contentDescription = "删除服务", tint = G.danger, modifier = Modifier.size(17.dp))
+                        SolIcon(GaliaisIcons.Trash, contentDescription = "删除服务", tint = G.danger, modifier = Modifier.size(17.dp))
                     }
                 }
             }
             if (svcLogText.isNotBlank()) {
                 CrispCard(background = G.codeBg, borderColor = G.codeBorder, padding = PaddingValues(10.dp)) {
-                    Text(svcLogText.takeLast(2000), style = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), color = G.codeInk)
+                    Text(svcLogText.takeLast(2000), style = SolTheme.typography.bodySmall.copy(fontFamily = Mono), color = G.codeInk)
                 }
             }
         }

@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,10 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,7 +63,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.Decision
@@ -81,6 +77,7 @@ import com.galiais.agent.ui.ds.SolTone
 import com.galiais.agent.engine.extractPlanTitle
 import com.galiais.agent.engine.parseRecommendedLabel
 import com.galiais.agent.engine.pretty
+import com.galiais.agent.engine.strings
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlinx.coroutines.delay
@@ -125,7 +122,6 @@ fun ApprovalCardContainer(
             borderColor,
         ),
         shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
     ) {
         val innerDrawMod = when (style) {
             "top_glow" -> Modifier.drawBehind {
@@ -163,10 +159,10 @@ fun ApprovalCardContainer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = g.warning, modifier = Modifier.size(13.5.dp))
+                    SolIcon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = g.warning, modifier = Modifier.size(13.5.dp))
                     Text(
                         "需确认执行",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = g.warning,
                         modifier = Modifier.weight(1f),
@@ -175,7 +171,7 @@ fun ApprovalCardContainer(
                     )
                     Text(
                         badgeText,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = g.ink,
                         maxLines = 1,
@@ -209,7 +205,7 @@ fun ApprovalCardContainer(
                                 .border(1.dp, g.warning.copy(alpha = 0.30f), D.shape(7.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
+                            SolIcon(
                                 icon,
                                 contentDescription = null,
                                 tint = g.warning,
@@ -218,7 +214,7 @@ fun ApprovalCardContainer(
                         }
                         Text(
                             badgeText,
-                            style = MaterialTheme.typography.labelLarge,
+                            style = SolTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = g.warning,
                             maxLines = 1,
@@ -353,7 +349,7 @@ fun RequestCard(
             }
         },
     ) {
-        Text(request.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink,
+        Text(request.title, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink,
             maxLines = if (compactMode) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         val hasSchemaForm = request is PendingRequest.Elicitation && request.schemaFields.isNotEmpty()
         val bodyMaxHeight = maxBodyHeight ?: if (request is PendingRequest.UserInput || hasSchemaForm || (request is PendingRequest.ToolApproval && request.isExitPlanMode)) 360.dp else 260.dp
@@ -381,33 +377,40 @@ fun RequestCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("工作目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                                Text(compactApprovalPath(directory), fontFamily = Mono, fontSize = 11.sp, color = G.ink,
+                                Text("工作目录", style = SolTheme.typography.labelSmall, color = G.inkMuted)
+                                Text(compactApprovalPath(directory), style = SolTextRole.CodeCaption.style(), color = G.ink,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                 AnimatedChevron(expanded = pathExpanded, tint = G.inkSubtle, size = 12.dp)
                             }
                         } else {
-                            Text("工作目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("工作目录", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                         if (!compactMode || pathExpanded) {
-                            SelectionContainer { Text(directory, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink) }
+                            SelectionContainer { Text(directory, fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.ink) }
                         }
                     }
                     if (!request.networkHost.isNullOrBlank()) {
                         val endpoint = listOfNotNull(request.networkProtocol?.uppercase(), request.networkHost).joinToString(" · ")
-                        SelectionContainer { Text("网络访问 · $endpoint", style = MaterialTheme.typography.bodySmall, color = G.ink) }
+                        SelectionContainer { Text("网络访问 · $endpoint", style = SolTheme.typography.bodySmall, color = G.ink) }
                     }
-                    request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                    request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.inkMuted) }
                 }
                 is PendingRequest.FileApproval -> {
                     request.grantRoot?.takeIf { it.isNotBlank() }?.let {
-                        Text("目录授权：$it", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                        Text("目录授权：$it", style = SolTextRole.Code.style(), color = G.inkMuted)
                     }
-                    request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
-                    if (request.changes.isEmpty()) Text("引擎未提供文件改动预览", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.inkMuted) }
+                    if (request.changes.isEmpty()) Text("引擎未提供文件改动预览", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     InlineDiffList(request.changes, inlineCompact = false)
                 }
                 is PendingRequest.ToolApproval -> {
+                    if (request.toolName == "Bash" || request.toolName == "Monitor") {
+                        val domains = request.input.optJSONArray("allowed_domains")?.strings().orEmpty()
+                        if (domains.isNotEmpty()) {
+                            Text("本次申请访问的域名", style = SolTheme.typography.labelSmall, color = G.warning)
+                            Text(domains.joinToString("\n"), style = SolTextRole.Code.style(), color = G.ink)
+                        }
+                    }
                     if (!request.mcpServerName.isNullOrBlank() || !request.matchedAskRule.isNullOrBlank()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             request.mcpServerName?.takeIf { it.isNotBlank() }?.let { srv ->
@@ -419,16 +422,16 @@ fun RequestCard(
                             }
                         }
                     }
-                    request.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.ink) }
+                    request.description?.takeIf { it.isNotBlank() }?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.ink) }
                     request.blockedPath?.takeIf { it.isNotBlank() }?.let {
-                        Text("涉及路径：$it", fontFamily = Mono, fontSize = 12.sp, color = G.warning)
+                        Text("涉及路径：$it", style = SolTextRole.Code.style(), color = G.warning)
                     }
                     request.reason?.takeIf { it.isNotBlank() && it != request.description }?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(it, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     if (request.isExitPlanMode) {
                         request.planFilePath?.takeIf { it.isNotBlank() }?.let { path ->
-                            Text("方案文件：${path.replaceFirst("/home/agent", "~")}", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                            Text("方案文件：${path.replaceFirst("/home/agent", "~")}", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                         }
                         if (!request.planMarkdown.isNullOrBlank()) {
                             Surface(
@@ -456,7 +459,7 @@ fun RequestCard(
                             }
                         }
                         request.allowedPrompts.forEach { prompt ->
-                            Text("预授权 · $prompt", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("预授权 · $prompt", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                     } else {
                         if (request.changes.isNotEmpty()) InlineDiffList(request.changes, inlineCompact = false)
@@ -465,7 +468,7 @@ fun RequestCard(
                     }
                 }
                 is PendingRequest.PermissionGrant -> {
-                    request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+                    request.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.inkMuted) }
                     CodeBlock(request.permissions.toString(2), "json")
                 }
                 is PendingRequest.Elicitation -> {
@@ -474,7 +477,7 @@ fun RequestCard(
                         return@ApprovalCardContainer
                     }
                     val uriHandler = LocalUriHandler.current
-                    Text(request.message.ifBlank { request.raw.pretty(1000) }, style = MaterialTheme.typography.bodyMedium, color = G.ink)
+                    Text(request.message.ifBlank { request.raw.pretty(1000) }, style = SolTheme.typography.bodyMedium, color = G.ink)
                     request.url?.takeIf { it.isNotBlank() }?.let { u ->
                         Surface(
                             modifier = Modifier
@@ -490,10 +493,10 @@ fun RequestCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(GaliaisIcons.Globe, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                                SolIcon(GaliaisIcons.Globe, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("点击在浏览器中打开外部链接", style = MaterialTheme.typography.labelMedium, color = G.accent, fontWeight = FontWeight.SemiBold)
-                                    Text(u, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text("点击在浏览器中打开外部链接", style = SolTheme.typography.labelMedium, color = G.accent, fontWeight = FontWeight.SemiBold)
+                                    Text(u, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 TagPill("打开", fg = G.onAccent, bg = G.accent)
                             }
@@ -520,15 +523,15 @@ fun RequestCard(
                             TagPill(effortLabel(effort), fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border)
                         }
                     }
-                    Text("工作目录：${request.cwd ?: "默认工作区"}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                    Text("工作目录：${request.cwd ?: "默认工作区"}", style = SolTextRole.Code.style(), color = G.inkMuted)
                     request.description?.takeIf { it.isNotBlank() }?.let { desc ->
-                        Text(desc, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text(desc, style = SolTheme.typography.titleSmall, color = G.ink)
                     }
                     Markdown(request.task)
                     Text(
-                        "由 ${request.target.label} 在独立子会话中执行（不限制总时长），结果回传给 ${request.engine.label}。" +
+                        "${request.target.label} 将在独立会话中执行任务，完成后向 ${request.engine.label} 返回结果。任务不限时。" +
                             if (request.target.isClaudeFamily) "允许即信任该工作目录，项目配置和钩子可能执行命令。" else "",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -541,7 +544,7 @@ fun RequestCard(
             GaliaisTextField(
                 value = reason,
                 onValueChange = { reason = it.take(500) },
-                label = { Text("告诉 Agent 原因或改用其他做法（选填）") },
+                label = { Text("拒绝原因或修改建议") },
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
                 modifier = Modifier.fillMaxWidth(),
@@ -633,6 +636,7 @@ internal fun isHighRiskApprovalRequest(request: PendingRequest): Boolean = when 
     is PendingRequest.ToolApproval -> !request.isExitPlanMode && (
         request.defaultToNo ||
             request.toolName.equals("Bash", ignoreCase = true) ||
+            request.toolName.equals("Monitor", ignoreCase = true) ||
             request.toolName.equals("run_command", ignoreCase = true) ||
             request.toolName.contains("shell", ignoreCase = true) ||
             request.toolName.contains("delete", ignoreCase = true) ||
@@ -758,10 +762,10 @@ private fun DecisionButtonsRow(
                     .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GaliaisRadio(selected = selected == index)
-                    Text(option.label, style = MaterialTheme.typography.bodyMedium, color = G.ink)
+                    Text(option.label, style = SolTheme.typography.bodyMedium, color = G.ink)
                 }
                 if (selected == index) SelectionContainer {
-                    Text(option.detail, style = MaterialTheme.typography.bodySmall, color = G.ink)
+                    Text(option.detail, style = SolTheme.typography.bodySmall, color = G.ink)
                 }
             }
         }
@@ -847,7 +851,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
                     )
                 }
             }
-            Text(question.text, style = MaterialTheme.typography.bodyMedium, color = G.ink, fontWeight = FontWeight.Medium)
+            Text(question.text, style = SolTheme.typography.bodyMedium, color = G.ink, fontWeight = FontWeight.Medium)
             if (question.options.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     question.options.forEachIndexed { idx, option ->
@@ -882,7 +886,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text(
                                         displayLabel,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = SolTheme.typography.labelLarge,
                                         color = if (isPicked) G.accent else G.ink,
                                         modifier = Modifier.weight(1f, fill = false),
                                     )
@@ -890,7 +894,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
                                         TagPill("推荐", fg = G.accent, bg = G.accentContainer)
                                     }
                                 }
-                                if (desc != null) Text(desc, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                if (desc != null) Text(desc, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 if (preview != null) {
                                     Surface(
                                         shape = D.shape(7.dp),
@@ -900,8 +904,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
                                     ) {
                                         Text(
                                             preview.take(400),
-                                            fontFamily = Mono,
-                                            fontSize = 11.sp,
+                                            style = SolTextRole.CodeCaption.style(),
                                             color = G.codeInk,
                                             modifier = Modifier.padding(7.dp),
                                         )
@@ -920,7 +923,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
                         customText[question.id] = v
                         if (!question.multiSelect && v.isNotBlank()) selectedMulti[question.id] = emptyList()
                     },
-                    label = { Text(if (question.options.isEmpty()) "输入回答" else "自定义输入（选填）") },
+                    label = { Text(if (question.options.isEmpty()) "输入回答" else "自定义输入") },
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
@@ -940,21 +943,21 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
         if (multiStep && safeStep < request.questions.lastIndex) {
             val curAnswered = !current[request.questions[safeStep].id].isNullOrEmpty()
             if (allAnswered) {
-                PrimaryPillButton("提交全部（${request.questions.size}）", enabled = enabled, onClick = { onDecision(Decision.Answers(current)) })
+                PrimaryPillButton("提交全部 · ${request.questions.size} 项", enabled = enabled, onClick = { onDecision(Decision.Answers(current)) })
                 SecondaryPillButton("下一题", enabled = enabled, onClick = { activeStep = safeStep + 1 })
             } else {
                 PrimaryPillButton("下一题", enabled = enabled && (curAnswered || request.allowPartialSkip), onClick = { activeStep = safeStep + 1 })
             }
         } else {
             PrimaryPillButton(
-                text = if (!enabled) "正在提交…" else if (multiStep) "提交全部（${request.questions.size}）" else "提交",
+                text = if (!enabled) "正在提交…" else if (multiStep) "提交全部 · ${request.questions.size} 项" else "提交",
                 enabled = enabled && allAnswered,
                 onClick = { onDecision(Decision.Answers(current)) },
             )
         }
         if (request.allowPartialSkip && !allAnswered && answeredMap.isNotEmpty()) {
             SecondaryPillButton(
-                text = "提交已答（${answeredMap.size}/${request.questions.size}）",
+                text = "提交已答 · ${answeredMap.size}/${request.questions.size}",
                 enabled = enabled,
                 onClick = { onDecision(Decision.SkipQuestions(values = answeredMap, skippedQuestions = skippedIds)) },
             )
@@ -973,7 +976,7 @@ internal fun QuestionForm(request: PendingRequest.UserInput, onDecision: (Decisi
 @Composable
 private fun ElicitationSchemaForm(request: PendingRequest.Elicitation, onDecision: (Decision) -> Unit) {
     if (request.message.isNotBlank()) {
-        Text(request.message, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+        Text(request.message, style = SolTheme.typography.bodySmall, color = G.inkMuted)
     }
     JsonSchemaForm(
         formKey = request.requestId,
@@ -1066,9 +1069,9 @@ fun JsonSchemaForm(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(field.title, style = MaterialTheme.typography.labelLarge, color = G.ink)
+                            Text(field.title, style = SolTheme.typography.labelLarge, color = G.ink)
                             if (field.description.isNotBlank()) {
-                                Text(field.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text(field.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                             }
                         }
                         GaliaisSwitch(checked = checked, onCheckedChange = { boolValues[field.name] = it })
@@ -1079,7 +1082,7 @@ fun JsonSchemaForm(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             field.title + if (field.required) " *" else "",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = SolTheme.typography.labelMedium,
                             color = G.ink,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f, fill = false),
@@ -1092,7 +1095,7 @@ fun JsonSchemaForm(
                         )
                     }
                     if (field.description.isNotBlank()) {
-                        Text(field.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(field.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         field.enumValues.forEachIndexed { idx, value ->
@@ -1119,7 +1122,7 @@ fun JsonSchemaForm(
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             displayLabel,
-                                            style = MaterialTheme.typography.labelLarge,
+                                            style = SolTheme.typography.labelLarge,
                                             color = if (picked) G.accent else G.ink,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
@@ -1128,7 +1131,7 @@ fun JsonSchemaForm(
                                         }
                                     }
                                     if (optDesc != null) {
-                                        Text(optDesc, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                        Text(optDesc, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                     }
                                 }
                             }
@@ -1149,7 +1152,7 @@ fun JsonSchemaForm(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 GaliaisCheckbox(otherActive)
-                                Text("其他自定义输入", style = MaterialTheme.typography.labelLarge, color = if (otherActive) G.accent else G.ink)
+                                Text("其他自定义输入", style = SolTheme.typography.labelLarge, color = if (otherActive) G.accent else G.ink)
                             }
                             if (otherActive) {
                                 GaliaisTextField(
@@ -1167,12 +1170,12 @@ fun JsonSchemaForm(
                 "enum" -> {
                     Text(
                         field.title + if (field.required) " *" else "",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         color = G.ink,
                         fontWeight = FontWeight.Medium,
                     )
                     if (field.description.isNotBlank()) {
-                        Text(field.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(field.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     val selected = textValues[field.name]
                     val useRadioRows = field.enumDescriptions.any { it.isNotBlank() } ||
@@ -1205,7 +1208,7 @@ fun JsonSchemaForm(
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
                                                 displayLabel,
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = SolTheme.typography.labelLarge,
                                                 color = if (picked) G.accent else G.ink,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
@@ -1214,7 +1217,7 @@ fun JsonSchemaForm(
                                             }
                                         }
                                         if (optDesc != null) {
-                                            Text(optDesc, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                            Text(optDesc, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                         }
                                     }
                                 }
@@ -1239,7 +1242,7 @@ fun JsonSchemaForm(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 GaliaisRadio(otherActive)
-                                Text("其他自定义输入", style = MaterialTheme.typography.labelLarge, color = if (otherActive) G.accent else G.ink)
+                                Text("其他自定义输入", style = SolTheme.typography.labelLarge, color = if (otherActive) G.accent else G.ink)
                             }
                             if (otherActive) {
                                 GaliaisTextField(
@@ -1304,7 +1307,7 @@ fun JsonSchemaForm(
                     }
                     var newItemDraft by remember(formKey, field.name) { mutableStateOf("") }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(field.title + if (field.required) " *" else "", style = MaterialTheme.typography.labelMedium, color = G.ink, modifier = Modifier.weight(1f))
+                        Text(field.title + if (field.required) " *" else "", style = SolTheme.typography.labelMedium, color = G.ink, modifier = Modifier.weight(1f))
                         CompactActionButton(if (reorderMode) "文本模式" else "排序模式", onClick = { reorderMode = !reorderMode })
                     }
                     if (reorderMode) {
@@ -1316,8 +1319,8 @@ fun JsonSchemaForm(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Text("${idx + 1}.", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                                    Text(entry, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${idx + 1}.", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
+                                    Text(entry, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (idx > 0) {
                                         CompactActionButton("↑", onClick = {
                                             val m = itemsList.toMutableList()
@@ -1357,7 +1360,7 @@ fun JsonSchemaForm(
                         GaliaisTextField(
                             value = rawStr,
                             onValueChange = { textValues[field.name] = it },
-                            label = { Text(field.title + if (field.required) " *（每行或逗号分隔）" else "（每行或逗号分隔）") },
+                            label = { Text(field.title + if (field.required) " *，用换行或逗号分隔" else "，用换行或逗号分隔") },
                             supportingText = if (field.description.isNotBlank()) ({ Text(field.description) }) else null,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
@@ -1383,7 +1386,7 @@ fun JsonSchemaForm(
                         val curV = textValues[field.name]?.toFloatOrNull()?.coerceIn(minV, maxV) ?: ((minV + maxV) / 2f)
                         val stepsCount = if (stepV > 0f && (maxV - minV) / stepV <= 100f) (((maxV - minV) / stepV).toInt() - 1).coerceAtLeast(0) else 0
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(field.title + if (field.required) " *" else "", style = MaterialTheme.typography.labelMedium, color = G.ink, modifier = Modifier.weight(1f))
+                            Text(field.title + if (field.required) " *" else "", style = SolTheme.typography.labelMedium, color = G.ink, modifier = Modifier.weight(1f))
                             TagPill(
                                 if (field.type == "integer") curV.toInt().toString() else formatChartCompactValue(curV.toDouble()),
                                 fg = G.accent,
@@ -1391,7 +1394,7 @@ fun JsonSchemaForm(
                             )
                         }
                         if (field.description.isNotBlank()) {
-                            Text(field.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text(field.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                         GaliaisSlider(
                             value = curV,

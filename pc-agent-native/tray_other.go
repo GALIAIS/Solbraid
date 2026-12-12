@@ -50,7 +50,7 @@ func sendDesktopNotification(title, body string) {
 		_ = exec.Command("osascript", "-e", script).Run()
 	case "linux":
 		if p, err := exec.LookPath("notify-send"); err == nil && p != "" {
-			_ = exec.Command(p, "-a", "Solbraid Desktop Agent", safeTitle, safeBody).Run()
+			_ = exec.Command(p, "-a", "PurrCat Desktop Agent", safeTitle, safeBody).Run()
 		}
 	}
 }

@@ -94,7 +94,7 @@ func (a *DesktopAgent) stopFileExists() bool {
 
 func (a *DesktopAgent) dispatchRPC(method string, params map[string]any) (int, any, error) {
 	if a.stopFileExists() && method != "agent/ping" && method != "agent/capabilities" {
-		return http.StatusForbidden, nil, fmt.Errorf("电脑端急停文件生效中（%s），删除该文件后恢复操控", a.stopFile)
+		return http.StatusForbidden, nil, fmt.Errorf("电脑端已急停。删除 %s 后可恢复操控", a.stopFile)
 	}
 	if action, ok := strings.CutPrefix(method, "workspace/"); ok {
 		if !a.dedicatedDesktop {
@@ -283,7 +283,7 @@ func (a *DesktopAgent) handleMJPEGStream(w http.ResponseWriter, r *http.Request)
 	case a.streamSem <- struct{}{}:
 		defer func() { <-a.streamSem }()
 	default:
-		http.Error(w, "同时活跃的实时画面流已达上限（4）", http.StatusTooManyRequests)
+		http.Error(w, "最多同时传输 4 路实时画面", http.StatusTooManyRequests)
 		return
 	}
 	q := r.URL.Query()
@@ -477,10 +477,10 @@ func main() {
 	home, _ := os.UserHomeDir()
 	defaultCfgDir := filepath.Join(home, ".solbraid-pc-agent")
 
-	hostFlag := flag.String("host", "", "监听地址（如 127.0.0.1 或 0.0.0.0）")
-	portFlag := flag.Int("port", -1, "监听端口（默认 29840）")
+	hostFlag := flag.String("host", "", "监听地址，例如 127.0.0.1 或 0.0.0.0")
+	portFlag := flag.Int("port", -1, "监听端口")
 	tokenFlag := flag.String("token", "", "256-bit 配对令牌")
-	tokenStdinFlag := flag.Bool("token-stdin", false, "从标准输入安全读取配对令牌（避免命令行暴露）")
+	tokenStdinFlag := flag.Bool("token-stdin", false, "从标准输入读取配对令牌，避免在命令行暴露")
 	permFlag := flag.String("permission", "", "权限档位: observe | operate | admin")
 	relayFlag := flag.String("relay", "", "公网中继 URL")
 	relaySecretFlag := flag.String("relay-secret", "", "公网中继通道鉴权密钥")
@@ -493,14 +493,14 @@ func main() {
 	ephemeralFlag := flag.Bool("ephemeral", false, "临时运行，不落盘 config/audit")
 	noDiscFlag := flag.Bool("no-discovery", false, "关闭局域网 UDP 发现广播")
 	noUsbWatchFlag := flag.Bool("no-usb-watch", false, "关闭 USB 手机插线自动识别与 adb reverse")
-	trayFlag := flag.Bool("tray", false, "最小化到系统托盘并后台驻留（Windows 自动隐藏控制台窗口）")
+	trayFlag := flag.Bool("tray", false, "在系统托盘后台运行，Windows 会自动隐藏控制台")
 	bgFlag := flag.Bool("background", false, "以独立后台守护进程启动并立即返回")
 	fgFlag := flag.Bool("foreground", false, "强制在前台保留终端窗口")
 	installAllFlag := flag.Bool("install", false, "安装开机自启并立即在后台驻留启动")
 	installSvc := flag.Bool("install-service", false, "注册并启用开机自启服务")
 	uninstallSvc := flag.Bool("uninstall-service", false, "停止后台进程并卸载开机自启服务")
 	statusFlag := flag.Bool("status", false, "查看当前后台驻留状态与开机自启配置")
-	stopFlag := flag.Bool("stop", false, "停止正在后台驻留的 Solbraid 电脑代理")
+	stopFlag := flag.Bool("stop", false, "停止正在后台驻留的 PurrCat 电脑代理")
 	printPairJSON := flag.Bool("print-pair-json", false, "仅输出当前配对 JSON 后退出")
 	versionFlag := flag.Bool("version", false, "打印版本号")
 	dedicated := flag.Bool("dedicated-desktop", false, "将本次运行所在的桌面专供已配对的 Agent 操作")
@@ -513,7 +513,7 @@ func main() {
 	}
 
 	if *versionFlag {
-		fmt.Printf("solbraid-desktop %s (%s/%s)\n", agentVersion, runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("solbraid-desktop %s · %s/%s\n", agentVersion, runtime.GOOS, runtime.GOARCH)
 		return
 	}
 	if *statusFlag {
@@ -524,7 +524,7 @@ func main() {
 			if st.TLS {
 				scheme = "https"
 			}
-			fmt.Printf("运行状态: 运行中 (PID %d, %s://%s:%d, 托盘=%v)\n", st.PID, scheme, st.Host, st.Port, st.Tray)
+			fmt.Printf("运行状态: 运行中 · PID %d, %s://%s:%d, 托盘=%v\n", st.PID, scheme, st.Host, st.Port, st.Tray)
 		} else {
 			fmt.Println("运行状态: 未运行")
 		}
@@ -543,9 +543,9 @@ func main() {
 			os.Exit(1)
 		}
 		if stopped {
-			fmt.Printf("已停止后台驻留的 Solbraid 电脑代理 (PID %d)\n", pid)
+			fmt.Printf("已停止后台驻留的 PurrCat 电脑代理 · PID %d\n", pid)
 		} else {
-			fmt.Println("当前没有正在后台运行的 Solbraid 电脑代理")
+			fmt.Println("当前没有正在后台运行的 PurrCat 电脑代理")
 		}
 		return
 	}
@@ -642,7 +642,7 @@ func main() {
 					os.Exit(1)
 				}
 			}
-			fmt.Printf("已在后台启动并最小化到系统托盘 (PID %d)\n", pid)
+			fmt.Printf("已在后台启动并最小化到系统托盘 · PID %d\n", pid)
 		} else {
 			if st, err := readInstanceState(*cfgDirFlag); err != nil || st == nil || !isProcessAlive(st.PID) {
 				exe, _ := os.Executable()
@@ -652,7 +652,7 @@ func main() {
 					bgArgs = append(bgArgs, "--config-dir", *cfgDirFlag)
 				}
 				if pid, err := startDetachedSelf(exe, bgArgs, logFilePath(*cfgDirFlag)); err == nil {
-					fmt.Printf("已在后台驻留启动 (PID %d)\n", pid)
+					fmt.Printf("已在后台驻留启动 · PID %d\n", pid)
 				}
 			}
 		}
@@ -671,7 +671,7 @@ func main() {
 	if *uninstallSvc {
 		stopped, pid, _ := stopRunningInstance(*cfgDirFlag)
 		if stopped {
-			fmt.Printf("已停止后台进程 (PID %d)\n", pid)
+			fmt.Printf("已停止后台进程 · PID %d\n", pid)
 		}
 		if err := manageAutostartService("uninstall", cfg); err != nil {
 			fmt.Fprintf(os.Stderr, "卸载自启服务失败: %v\n", err)
@@ -698,7 +698,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "后台启动失败: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Printf("Solbraid 电脑代理已在后台驻留启动 (PID %d)\n", pid)
+		fmt.Printf("PurrCat 电脑代理已在后台驻留启动 · PID %d\n", pid)
 		fmt.Printf("日志文件: %s\n", logFilePath(*cfgDirFlag))
 		return
 	}
@@ -790,13 +790,13 @@ func main() {
 				}
 				stateDesc := "已自动建立 USB 直连通道"
 				if newlyDetected.SolbraidRunning {
-					stateDesc = "检测到正在运行 Solbraid，已自动建立 USB 直连并唤醒识别"
+					stateDesc = "检测到正在运行 PurrCat，已自动建立 USB 直连并唤醒识别"
 				}
-				fmt.Printf("[USB] 已识别手机 %s (%s)：%s (127.0.0.1:%d)\n", label, newlyDetected.Serial, stateDesc, cfg.Port)
+				fmt.Printf("[USB] 已识别手机 %s · %s：%s · 127.0.0.1:%d\n", label, newlyDetected.Serial, stateDesc, cfg.Port)
 				if agent.tray != nil {
-					agent.tray.Notify("已识别到 Solbraid 手机", fmt.Sprintf("%s · %s", label, stateDesc))
+					agent.tray.Notify("已识别到 PurrCat 手机", fmt.Sprintf("%s · %s", label, stateDesc))
 				} else {
-					sendNonWinOrNoopNotify("已识别到 Solbraid 手机", fmt.Sprintf("%s · %s", label, stateDesc))
+					sendNonWinOrNoopNotify("已识别到 PurrCat 手机", fmt.Sprintf("%s · %s", label, stateDesc))
 				}
 			}
 		})
@@ -805,7 +805,7 @@ func main() {
 
 	host, _ := os.Hostname()
 	fmt.Println("========================================")
-	fmt.Printf("Solbraid Native Desktop Agent %s 已启动\n", agentVersion)
+	fmt.Printf("PurrCat Native Desktop Agent %s 已启动\n", agentVersion)
 	fmt.Printf("引擎: %s | 平台: %s/%s | 主机: %s\n", backend.Name(), runtime.GOOS, runtime.GOARCH, host)
 	if *dedicated {
 		fmt.Println("此桌面已设为 Agent 专用。按 Ctrl+C 停止。")
@@ -813,7 +813,7 @@ func main() {
 	fmt.Printf("监听: %s | 权限档位: %s\n", formatBannerAddr(cfg, tlsFP), cfg.PermissionLevel)
 	fmt.Printf("USB 自动识别: %v | 系统托盘: %v | 开机自启: %v\n", !cfg.DisableUsbWatch && !*ephemeralFlag, agent.tray != nil && agent.tray.Active(), isAutostartInstalled())
 	if cfg.RelayURL != "" {
-		fmt.Printf("公网中继: %s (pairId=%s)\n", cfg.RelayURL, cfg.PairID)
+		fmt.Printf("公网中继: %s · pairId=%s\n", cfg.RelayURL, cfg.PairID)
 	}
 	fmt.Printf("配对令牌: %s\n", cfg.Token)
 	fmt.Printf("急停方式: 创建 %s 或按 Ctrl+C\n", agent.stopFile)

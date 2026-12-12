@@ -122,13 +122,13 @@ data class DynamicIslandCapabilities(
 
     fun diagnosticSummary(config: DynamicIslandConfig): String = when (val backend = resolveBackend(config)) {
         EffectiveIslandBackend.ANDROID_16_LIVE_UPDATES ->
-            "${rom.displayName}（Android 16+）已开启实时更新，状态栏胶囊与锁屏实况卡片可用。"
+            "${rom.displayName} 已启用实时更新，可在状态栏和锁屏查看进度。"
         EffectiveIslandBackend.XIAOMI_HYPER_ISLAND ->
-            "${rom.displayName} 超级岛 / 焦点通知已就绪，支持大小岛无缝切换与实时进度。"
+            "${rom.displayName} 实况通知已就绪，可显示实时进度。"
         EffectiveIslandBackend.MEIZU_FLYME_CAPSULE ->
             "Flyme 实况胶囊已就绪，状态栏将自动展示实时状态。"
         EffectiveIslandBackend.OVERLAY_FLOATING_ISLAND ->
-            if (config.mode == ISLAND_MODE_OVERLAY) "当前使用应用自绘悬浮灵动岛（任意机型通用，切后台自动悬浮）。"
+            if (config.mode == ISLAND_MODE_OVERLAY) "已启用悬浮灵动岛，切换到后台时自动显示。"
             else "系统原生灵动岛暂不可用或未授权，已自动降级为悬浮灵动岛。"
         EffectiveIslandBackend.STANDARD_NOTIFICATION -> when {
             !notificationsEnabled -> "系统通知权限未开启，请先授予通知权限。"
@@ -137,7 +137,7 @@ data class DynamicIslandCapabilities(
             rom == IslandRomFlavor.XIAOMI_HYPEROS && !hasHyperOsFocusPermission ->
                 "检测到小米 ${romVersion.ifBlank { "HyperOS" }}，当前尚未获得系统焦点通知白名单，可开启下方「悬浮灵动岛降级」获得完整胶囊体验。"
             rom in setOf(IslandRomFlavor.OPPO_COLOROS, IslandRomFlavor.VIVO_ORIGINOS, IslandRomFlavor.HONOR_MAGICOS) && !supportsAndroid16LiveUpdates ->
-                "检测到 ${rom.displayName}（Android < 16），第三方原生实况通道需升级至 Android 16，可开启下方「悬浮灵动岛降级」立即使用。"
+                "${rom.displayName} 的系统实况需要 Android 16 或更高版本。当前可使用悬浮灵动岛。"
             else -> "当前以标准高优通知呈现；开启「悬浮灵动岛降级」即可在顶部体验胶囊与展开交互。"
         }
         EffectiveIslandBackend.DISABLED ->

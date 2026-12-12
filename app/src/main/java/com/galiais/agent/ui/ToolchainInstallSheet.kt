@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,8 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,7 +99,7 @@ internal fun ToolchainInstallSheet(
         title = "${tc.name} · 版本与安装",
         subtitle = when (tc.id) {
             "android-sdk" -> "复用 ~/android-sdk，管理 cmdline-tools、API Platforms 与 ARM64 aapt2"
-            "cpp-apt" -> "Ubuntu 系统级 APT 安装（需 Root 写权限）"
+            "cpp-apt" -> "通过 APT 安装到 Ubuntu 系统，需要 Root 写入权限"
             else -> "免 Root 隔离托管于 ~/.galiais/toolchains/${tc.id}/versions/"
         },
         onDismiss = onDismiss,
@@ -124,7 +123,7 @@ internal fun ToolchainInstallSheet(
         if (tc.requiresJdk && !javaReady) {
             CrispCard(background = G.warningTint, borderColor = G.warning.copy(alpha = 0.45f), padding = PaddingValues(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${tc.name} 需要 Java 17+。请先安装 OpenJDK。", style = MaterialTheme.typography.bodySmall, color = G.warning, modifier = Modifier.weight(1f))
+                    Text("${tc.name} 需要 Java 17+。请先安装 OpenJDK。", style = SolTheme.typography.bodySmall, color = G.warning, modifier = Modifier.weight(1f))
                     if (onJumpToToolchain != null) {
                         CompactActionButton(text = "去装 JDK", primary = true, onClick = { onJumpToToolchain("java") })
                     }
@@ -133,12 +132,12 @@ internal fun ToolchainInstallSheet(
         }
         if (tc.id == "dart") {
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
-                Text("说明：ARM64 Linux 原生完整支持 Dart SDK；上游 Flutter 桌面 SDK 目前仅提供 x64 预编译包。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("ARM64 Linux 支持 Dart SDK。安装 Flutter 前请确认目标架构。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             }
         }
         // 已安装版本管理（切换默认 / 移除单版本）
         if (tc.installedVersions.isNotEmpty()) {
-            Text(if (tc.id == "android-sdk") "已安装 API（标记常用版本；项目仍由 compileSdk 决定）" else "已安装版本（点击设为默认）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text(if (tc.id == "android-sdk") "已安装 API · 常用标记不影响项目 compileSdk" else "已安装版本 · 点按设为默认", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             CrispCard(padding = PaddingValues(0.dp)) {
                 tc.installedVersions.forEachIndexed { idx, ver ->
                     val isActive = ver == tc.activeVersion
@@ -147,7 +146,7 @@ internal fun ToolchainInstallSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(ver, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                        Text(ver, fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                         if (isActive) {
                             TagPill("当前默认", fg = G.success, bg = G.successTint)
                         } else {
@@ -163,10 +162,10 @@ internal fun ToolchainInstallSheet(
         if (tc.id == "cpp-apt") {
             if (!tcSnap.aptWritable) {
                 CrispCard(background = G.dangerTint.copy(alpha = 0.55f), padding = PaddingValues(10.dp)) {
-                    Text("当前为免 Root 只读模式，无法写入 Ubuntu 系统目录。如需免 Root 编译 C/C++，请安装 Zig（内置 zig cc / zig c++）。", style = MaterialTheme.typography.bodySmall, color = G.danger)
+                    Text("当前无法写入 Ubuntu 系统目录。可安装 Zig，使用 zig cc 或 zig c++ 编译。", style = SolTheme.typography.bodySmall, color = G.danger)
                 }
             }
-            Text("选择要安装的构建组件", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("选择要安装的构建组件", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("build-essential", "clang", "cmake", "ninja-build", "pkg-config", "gdb", "xz-utils").forEach { pkg ->
                     val checked = aptPkgs.contains(pkg)
@@ -179,21 +178,21 @@ internal fun ToolchainInstallSheet(
                 SearchBar(
                     value = filterText,
                     onValueChange = { filterText = it },
-                    placeholder = "筛选版本号或渠道（如 1.22 / LTS / 3.11）",
+                    placeholder = "筛选版本号或渠道",
                     modifier = Modifier.weight(1f),
                 )
                 CompactActionButton(if (loading) "刷新中" else "刷新源", enabled = !loading, onClick = { loadVersions(true) })
             }
 
             if (loadError != null) {
-                Text("版本列表加载失败：$loadError。可手动输入版本号。", style = MaterialTheme.typography.bodySmall, color = G.danger)
+                Text("版本列表加载失败：$loadError。可手动输入版本号。", style = SolTheme.typography.bodySmall, color = G.danger)
             }
 
             CrispCard(padding = PaddingValues(0.dp)) {
                 if (loading && versions.isEmpty()) {
-                    Text("正在获取版本列表…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                    Text("正在获取版本列表…", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
                 } else if (filtered.isEmpty()) {
-                    Text("无匹配版本，可手动输入版本号。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                    Text("无匹配版本，可手动输入版本号。", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
                 } else {
                     Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
                         filtered.take(24).forEachIndexed { idx, opt ->
@@ -204,10 +203,10 @@ internal fun ToolchainInstallSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(opt.version, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium, color = if (picked) G.accent else G.ink, modifier = Modifier.weight(1f))
+                                Text(opt.version, fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium, color = if (picked) G.accent else G.ink, modifier = Modifier.weight(1f))
                                 if (opt.channel.isNotBlank()) TagPill(opt.channel, fg = if (opt.channel.contains("LTS") || opt.channel == "stable") G.success else G.inkMuted, bg = if (opt.channel.contains("LTS") || opt.channel == "stable") G.successTint else G.surfaceSubtle)
                                 if (already) TagPill("已装", fg = G.accent, bg = G.accentContainer)
-                                if (opt.sizeBytes > 0) Text("${(opt.sizeBytes / 1048576L).coerceAtLeast(1)}MB", fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted)
+                                if (opt.sizeBytes > 0) Text("${(opt.sizeBytes / 1048576L).coerceAtLeast(1)}MB", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                             }
                             if (idx < filtered.take(24).lastIndex) Hairline()
                         }
@@ -220,12 +219,12 @@ internal fun ToolchainInstallSheet(
                 onValueChange = { customVersion = it.trim() },
                 label = { Text("手动输入版本号") },
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
 
             if (tc.id == "rust") {
-                Text("其他交叉编译目标", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                Text("其他交叉编译目标", style = SolTheme.typography.labelMedium, color = G.inkMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("wasm32-unknown-unknown", "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl").forEach { tgt ->
                         val on = rustTargets.contains(tgt)
@@ -234,10 +233,10 @@ internal fun ToolchainInstallSheet(
                 }
             }
             if (tc.id == "android-sdk") {
-                Text("同步安装的 Android SDK 组件", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                Text("同步安装的 Android SDK 组件", style = SolTheme.typography.labelMedium, color = G.inkMuted)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val opts = buildList {
-                        add("build-tools" to "Build-Tools (${selectedOption?.buildToolsVersion?.ifBlank { "匹配版本" } ?: "匹配版本"})")
+                        add("build-tools" to "Build-Tools · ${selectedOption?.buildToolsVersion?.ifBlank { "匹配版本" } ?: "匹配版本"}")
                         if (tcSnap.arch != "arm64") add("platform-tools" to "Platform-Tools")
                         if (tcSnap.arch == "arm64") add("arm64-aapt2" to "ARM64 构建工具与 Gradle 配置")
                         if (tcSnap.arch != "arm64") {
@@ -253,10 +252,10 @@ internal fun ToolchainInstallSheet(
             }
 
             if (tc.id == "android-sdk" && tcSnap.arch == "arm64") {
-                Text("Google 的 NDK、CMake 和 Platform-Tools Linux 包仅支持 x86_64，未提供可在本机执行的 ARM64 版本。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("Google 的 NDK、CMake 和 Platform-Tools Linux 包仅支持 x86_64，未提供可在本机执行的 ARM64 版本。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             }
             SettingsToggleRow(
-                title = if (tc.id == "android-sdk") "标记为常用 API（不修改项目 compileSdk）" else "安装后设为默认版本",
+                title = if (tc.id == "android-sdk") "标记为常用 API，保留项目 compileSdk" else "安装后设为默认版本",
                 subtitle = "",
                 checked = setDefault,
                 onCheckedChange = { setDefault = it },
@@ -265,18 +264,18 @@ internal fun ToolchainInstallSheet(
             // 透明安装摘要（落盘路径 / 架构 / 完整性校验）
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("安装信息", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
+                    Text("安装信息", style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
                     val targetDir = if (tc.id == "android-sdk") "~/android-sdk/platforms/${targetVer.ifBlank { "<api>" }}" else "~/.galiais/toolchains/${tc.id}/versions/${targetVer.ifBlank { "<ver>" }}"
                     val verifyDesc = when {
-                        selectedOption?.sha512?.isNotBlank() == true -> "SHA-512 强制校验 (${selectedOption.sha512.take(12)}…) + 可执行冒烟验证"
-                        selectedOption?.sha256?.isNotBlank() == true -> "SHA-256 强制校验 (${selectedOption.sha256.take(12)}…) + 可执行冒烟验证"
-                        selectedOption?.checksumUrl?.isNotBlank() == true -> "官方校验文件实时核验 + 可执行冒烟验证"
+                        selectedOption?.sha512?.isNotBlank() == true -> "SHA-512 校验 · ${selectedOption.sha512.take(12)}… · 验证可执行性"
+                        selectedOption?.sha256?.isNotBlank() == true -> "SHA-256 校验 · ${selectedOption.sha256.take(12)}… · 验证可执行性"
+                        selectedOption?.checksumUrl?.isNotBlank() == true -> "核对官方校验文件并验证程序能否运行"
                         tc.id == "android-sdk" -> "使用 sdkmanager 安装所选组件"
                         else -> "按组件安装方式检查下载或安装结果"
                     }
                     Text(
-                        "版本：${targetVer.ifBlank { "未选择" }} (${tcSnap.platform}/${tcSnap.arch})\n目录：$targetDir\n校验：$verifyDesc",
-                        fontFamily = Mono, fontSize = 10.sp, lineHeight = 14.sp, color = G.inkMuted, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                        "版本：${targetVer.ifBlank { "未选择" }} · ${tcSnap.platform}/${tcSnap.arch}\n目录：$targetDir\n校验：$verifyDesc",
+                        style = SolTextRole.CodeCaption.style(), lineHeight = 14.sp, color = G.inkMuted, maxLines = 4, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

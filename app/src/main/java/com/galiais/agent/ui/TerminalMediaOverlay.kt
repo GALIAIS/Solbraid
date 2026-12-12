@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -24,10 +25,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,7 +47,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -214,11 +210,10 @@ internal fun TerminalVideoPlayerOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(GaliaisIcons.Play, contentDescription = null, tint = scheme.accentColor, modifier = Modifier.size(13.dp))
+                SolIcon(GaliaisIcons.Play, contentDescription = null, tint = scheme.accentColor, modifier = Modifier.size(13.dp))
                 Text(
                     source.title.ifBlank { "终端视频播放" },
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     fontWeight = FontWeight.SemiBold,
                     color = DarkOverlayTokens.ink,
                     maxLines = 1,
@@ -226,7 +221,7 @@ internal fun TerminalVideoPlayerOverlay(
                     modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = { fullscreen = !fullscreen }, modifier = Modifier.size(36.dp)) {
-                    Icon(
+                    SolIcon(
                         if (fullscreen) GaliaisIcons.Minimize else GaliaisIcons.Maximize,
                         contentDescription = if (fullscreen) "切为悬浮窗" else "全屏播放",
                         tint = DarkOverlayTokens.inkMuted,
@@ -234,7 +229,7 @@ internal fun TerminalVideoPlayerOverlay(
                     )
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
-                    Icon(GaliaisIcons.Close, contentDescription = "关闭视频", tint = DarkOverlayTokens.inkMuted, modifier = Modifier.size(16.dp))
+                    SolIcon(GaliaisIcons.Close, contentDescription = "关闭视频", tint = DarkOverlayTokens.inkMuted, modifier = Modifier.size(16.dp))
                 }
             }
 
@@ -248,7 +243,7 @@ internal fun TerminalVideoPlayerOverlay(
             ) {
                 val uri = resolvedUri
                 if (errorMsg != null) {
-                    Text(errorMsg!!, color = TermRed, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
+                    Text(errorMsg!!, color = TermRed, style = SolTextRole.Supporting.style(), modifier = Modifier.padding(12.dp))
                 } else if (uri != null) {
                     AndroidView(
                         factory = { ctx ->
@@ -263,7 +258,7 @@ internal fun TerminalVideoPlayerOverlay(
                                 }
                                 setOnErrorListener { _, what, extra ->
                                     loading = false
-                                    errorMsg = "视频播放失败 ($what/$extra)"
+                                    errorMsg = "视频播放失败 · $what/$extra"
                                     true
                                 }
                                 tag = uri.toString()
@@ -282,7 +277,7 @@ internal fun TerminalVideoPlayerOverlay(
                     )
                 }
                 if (loading && errorMsg == null) {
-                    Text("正在缓冲视频…", fontFamily = Mono, fontSize = 11.sp, color = DarkOverlayTokens.inkSubtle)
+                    Text("正在缓冲视频…", style = SolTextRole.CodeCaption.style(), color = DarkOverlayTokens.inkSubtle)
                 }
             }
 
@@ -328,7 +323,7 @@ internal fun TerminalVideoPlayerOverlay(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        SolIcon(
                             if (playing) GaliaisIcons.Stop else GaliaisIcons.Play,
                             contentDescription = if (playing) "暂停" else "播放",
                             tint = scheme.accentColor,
@@ -337,15 +332,13 @@ internal fun TerminalVideoPlayerOverlay(
                     }
                     Text(
                         if (durationMs > 0) "${formatDurationMs(positionMs)} / ${formatDurationMs(durationMs)}" else "LIVE",
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = DarkOverlayTokens.inkSubtle,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         "${speed}x",
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         fontWeight = FontWeight.SemiBold,
                         color = scheme.accentColor,
                         modifier = Modifier
@@ -364,8 +357,7 @@ internal fun TerminalVideoPlayerOverlay(
                     )
                     Text(
                         if (muted) "静音" else "有声",
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = if (muted) TermAmber else DarkOverlayTokens.inkMuted,
                         modifier = Modifier
                             .clip(D.shape(4.dp))

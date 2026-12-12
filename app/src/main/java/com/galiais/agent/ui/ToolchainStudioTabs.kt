@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,8 +12,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,14 +40,14 @@ import kotlinx.coroutines.launch
 internal fun ProjectPathPickerCard(projectPaths: List<String>, selectedCwd: String, onSelect: (String) -> Unit) {
     CrispCard(padding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("当前项目目录", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("当前项目目录", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 projectPaths.forEach { p ->
                     val short = p.substringAfterLast('/').ifBlank { p }
                     SelectableChip(short, selected = p == selectedCwd, onClick = { onSelect(p) })
                 }
             }
-            Text(selectedCwd, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(selectedCwd, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -66,8 +65,8 @@ internal fun ToolchainOutputCard(res: ToolchainCmdResult, onDismiss: () -> Unit)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill(if (res.ok) "通过 ${res.ms}ms" else "失败 (${res.exitCode})", fg = if (res.ok) G.success else G.danger, bg = if (res.ok) G.successTint else G.dangerTint)
-                Text(res.command, fontFamily = Mono, fontSize = 11.sp, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                TagPill(if (res.ok) "通过 ${res.ms} ms" else "失败 · ${res.exitCode}", fg = if (res.ok) G.success else G.danger, bg = if (res.ok) G.successTint else G.dangerTint)
+                Text(res.command, style = SolTextRole.CodeCaption.style(), color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (text.isNotBlank()) {
                     CompactActionButton(text = if (copied) "已复制" else "复制", onClick = {
                         scope.launch {
@@ -79,11 +78,11 @@ internal fun ToolchainOutputCard(res: ToolchainCmdResult, onDismiss: () -> Unit)
                 CompactActionButton(text = "关闭", onClick = onDismiss)
             }
             if (res.artifactPath.isNotBlank()) {
-                Text("产物：${res.artifactPath} (${String.format("%.2f MB", res.artifactSize / 1048576.0)})", fontFamily = Mono, fontSize = 11.sp, color = G.success)
+                Text("产物：${res.artifactPath} · ${String.format("%.2f MB", res.artifactSize / 1048576.0)}", style = SolTextRole.CodeCaption.style(), color = G.success)
             }
             if (text.isNotBlank()) {
                 Column(Modifier.fillMaxWidth().clip(D.shape(8.dp)).background(G.surface).padding(8.dp)) {
-                    Text(text, fontFamily = Mono, fontSize = 10.sp, lineHeight = 14.sp, color = G.ink)
+                    Text(text, style = SolTextRole.CodeCaption.style(), lineHeight = 14.sp, color = G.ink)
                 }
             }
         }
@@ -114,9 +113,9 @@ internal fun ToolchainAptTab(
     CrispCard(padding = PaddingValues(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Ubuntu APT 权限", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, modifier = Modifier.weight(1f))
+                Text("Ubuntu APT 权限", style = SolTheme.typography.labelMedium, color = G.inkMuted, modifier = Modifier.weight(1f))
                 TagPill(
-                    text = if (aptWritable) "可读写 (Root)" else "只读查询 (免 Root)",
+                    text = if (aptWritable) "Root 可读写" else "免 Root 只读",
                     fg = if (aptWritable) G.success else G.inkMuted,
                     bg = if (aptWritable) G.successTint else G.surfaceSubtle,
                 )
@@ -171,7 +170,7 @@ internal fun ToolchainAptTab(
 
     CrispCard(padding = PaddingValues(0.dp)) {
         if (packages.isEmpty()) {
-            Text("输入关键词点击「已装」或「搜源」查看系统软件包。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(14.dp))
+            Text("输入关键词点击「已装」或「搜源」查看系统软件包。", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(14.dp))
         } else {
             packages.take(60).forEachIndexed { idx, p ->
                 Row(
@@ -181,11 +180,11 @@ internal fun ToolchainAptTab(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(p.name, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            if (p.version.isNotBlank()) Text(p.version.take(24), fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted)
+                            Text(p.name, fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            if (p.version.isNotBlank()) Text(p.version.take(24), style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                         }
                         if (p.summary.isNotBlank()) {
-                            Text(p.summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(p.summary, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (aptWritable) {
@@ -251,7 +250,7 @@ internal fun ToolchainBuildAndMirrorTab(
     SectionHeader("构建与交叉编译")
     CrispCard(padding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("目标架构（Go / Zig / Rust 交叉编译生效；留空使用本机架构）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("交叉编译目标架构，留空使用本机架构", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("" to "本机架构", "linux" to "Linux", "windows" to "Windows", "darwin" to "macOS").forEach { (id, label) ->
                     SelectableChip(label, selected = crossOs == id, onClick = { crossOs = id })
@@ -288,7 +287,7 @@ internal fun ToolchainBuildAndMirrorTab(
                 GaliaisTextField(
                     value = singleFile,
                     onValueChange = { singleFile = it },
-                    label = { Text("单文件编译（如 main.c / app.go / main.rs / app.zig / Main.kt / app.ts）") },
+                    label = { Text("单文件编译") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
@@ -325,12 +324,12 @@ internal fun ToolchainBuildAndMirrorTab(
             )
             Text(
                 "npm: ${tcSnap.npmRegistry.ifBlank { "官方默认" }}\nPyPI/uv: ${tcSnap.pypiIndexUrl.ifBlank { "官方默认" }}\nGOPROXY: ${tcSnap.goProxy.ifBlank { "默认" }}",
-                fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted,
+                style = SolTextRole.CodeCaption.style(), color = G.inkMuted,
             )
         }
     }
 
-    SectionHeader("缓存占用 (${String.format("%.1f MB", cacheStats.totalBytes / 1048576.0)})") {
+    SectionHeader("缓存占用 · ${String.format("%.1f MB", cacheStats.totalBytes / 1048576.0)}") {
         CompactActionButton("清理非 Gradle 缓存", enabled = runtimeReady && !busy, onClick = {
             onBusyChange(true)
             scope.launch {
@@ -358,8 +357,8 @@ internal fun ToolchainBuildAndMirrorTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(c.label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
-                Text(String.format("%.1f MB", c.bytes / 1048576.0), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                Text(c.label, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                Text(String.format("%.1f MB", c.bytes / 1048576.0), style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                 if (c.bytes > 0L) {
                     CompactActionButton(text = "清理", danger = true, onClick = {
                         if (!busy && runtimeReady) {

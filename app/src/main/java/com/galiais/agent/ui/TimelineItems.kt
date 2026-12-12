@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolCopyAction
 import android.content.ClipData
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -38,10 +40,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -81,7 +79,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -172,7 +169,7 @@ private fun TimelineNoticeCard(item: TimelineItem.Notice) {
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
+                SolIcon(
                     GaliaisIcons.AlertTriangle,
                     contentDescription = null,
                     tint = G.danger,
@@ -181,7 +178,7 @@ private fun TimelineNoticeCard(item: TimelineItem.Notice) {
                 SelectionContainer(modifier = Modifier.weight(1f)) {
                     Text(
                         displayText,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.danger,
                     )
                 }
@@ -200,7 +197,7 @@ private fun TimelineNoticeCard(item: TimelineItem.Notice) {
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        SolIcon(
                             if (copied) GaliaisIcons.Check else GaliaisIcons.Copy,
                             contentDescription = null,
                             tint = if (copied) G.success else G.danger.copy(alpha = 0.72f),
@@ -212,26 +209,26 @@ private fun TimelineNoticeCard(item: TimelineItem.Notice) {
         }
     } else {
         Surface(
-            Modifier,
+            modifier = Modifier.fillMaxWidth(),
             shape = D.shape(10.dp),
             color = G.surfaceSubtle,
             border = BorderStroke(D.borderWidth, G.border),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
+                SolIcon(
                     GaliaisIcons.Info,
                     contentDescription = null,
                     tint = G.inkMuted,
                     modifier = Modifier.padding(top = 1.5.dp).size(15.dp),
                 )
-                SelectionContainer(modifier = Modifier.weight(1f, fill = false)) {
+                SelectionContainer(modifier = Modifier.weight(1f)) {
                     Text(
                         displayText,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -271,8 +268,8 @@ internal fun UserMessageBubble(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(11.dp))
-                Text("正在编辑此消息", style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
+                SolIcon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(11.dp))
+                Text("正在编辑此消息", style = SolTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
             }
         }
         val big = D.radius(18.dp)
@@ -353,7 +350,7 @@ internal fun UserMessageBubble(
                             )
                         } else {
                             SelectionContainer {
-                                Text(displayText, style = MaterialTheme.typography.bodyLarge, color = G.onUserBubble)
+                                Text(displayText, style = SolTheme.typography.bodyLarge, color = G.onUserBubble)
                             }
                         }
                     }
@@ -384,7 +381,7 @@ internal fun UserMessageBubble(
                                         AgentAppIcon(engine = ref.engine, size = 13.dp)
                                         Text(
                                             text = chipLabel,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
                                             color = G.onUserBubble,
                                             maxLines = 1,
@@ -392,7 +389,7 @@ internal fun UserMessageBubble(
                                         )
                                         Text(
                                             text = "↗",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             color = G.onUserBubble.copy(alpha = 0.72f),
                                         )
                                     }
@@ -423,8 +420,8 @@ internal fun UserMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.5.dp))
-                        Text("编辑重发", style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        SolIcon(GaliaisIcons.Edit, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.5.dp))
+                        Text("编辑重发", style = SolTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
                 if (onRegenerate != null) {
@@ -441,8 +438,8 @@ internal fun UserMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(GaliaisIcons.Refresh, contentDescription = null, tint = G.ink, modifier = Modifier.size(12.5.dp))
-                        Text("重试", style = MaterialTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                        SolIcon(GaliaisIcons.Refresh, contentDescription = null, tint = G.ink, modifier = Modifier.size(12.5.dp))
+                        Text("重试", style = SolTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                     }
                 }
                 if (item.text.isNotBlank()) {
@@ -452,8 +449,8 @@ internal fun UserMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(12.5.dp))
-                        Text(if (copied) "已复制" else "复制", style = MaterialTheme.typography.labelSmall, color = if (copied) G.success else G.inkSubtle, maxLines = 1, softWrap = false)
+                        SolIcon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(12.5.dp))
+                        Text(if (copied) "已复制" else "复制", style = SolTheme.typography.labelSmall, color = if (copied) G.success else G.inkSubtle, maxLines = 1, softWrap = false)
                     }
                 }
                 if (onQuote != null && item.text.isNotBlank()) {
@@ -467,8 +464,8 @@ internal fun UserMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.5.dp),
                     ) {
-                        Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(12.5.dp))
-                        Text("引用", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        SolIcon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(12.5.dp))
+                        Text("引用", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                     }
                 }
                 if (onForkAt != null) {
@@ -480,8 +477,8 @@ internal fun UserMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(GaliaisIcons.GitBranch, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.dp))
-                        Text("从此轮分支", style = MaterialTheme.typography.labelSmall, color = G.accent)
+                        SolIcon(GaliaisIcons.GitBranch, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.dp))
+                        Text("从此轮分支", style = SolTheme.typography.labelSmall, color = G.accent)
                     }
                 }
                 if (onRevert != null) {
@@ -493,8 +490,8 @@ internal fun UserMessageBubble(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Icon(GaliaisIcons.Undo, contentDescription = null, tint = G.warning, modifier = Modifier.size(12.dp))
-                        Text("回退到此轮前", style = MaterialTheme.typography.labelSmall, color = G.warning)
+                        SolIcon(GaliaisIcons.Undo, contentDescription = null, tint = G.warning, modifier = Modifier.size(12.dp))
+                        Text("回退到此轮前", style = SolTheme.typography.labelSmall, color = G.warning)
                     }
                 }
             }
@@ -516,21 +513,21 @@ private fun SmartToolCallCard(
     }
     var open by rememberSaveable(item.id) { mutableStateOf(false) }
     Surface(
-        Modifier,
+        Modifier.fillMaxWidth(),
         shape = D.shape(12.dp),
         color = G.surface,
         border = BorderStroke(1.dp, G.border),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (item.status == ItemStatus.RUNNING) {
                     PulsingDot(G.warning, size = 7.dp)
                 }
-                Icon(
+                SolIcon(
                     parsed.icon(),
                     contentDescription = null,
                     tint = if (item.status == ItemStatus.FAILED) G.danger else parsed.fg(),
@@ -539,12 +536,11 @@ private fun SmartToolCallCard(
                 TagPill(parsed.badge, fg = parsed.fg(), bg = parsed.bg())
                 Text(
                     parsed.summary,
-                    fontFamily = Mono,
-                    fontSize = 12.sp,
+                    style = SolTextRole.Code.style(),
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 AnimatedChevron(expanded = open)
                 if (widgetArtifact != null && onOpenArtifact != null) {
@@ -579,13 +575,13 @@ private fun SmartToolCallCard(
                 ) {
                     Text(
                         "↩ 召回",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = if (item.status == ItemStatus.FAILED) G.danger else G.claude,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         recallPreview,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -596,7 +592,7 @@ private fun SmartToolCallCard(
             AnimatedExpandable(expanded = open) {
                 Hairline()
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(item.name, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    Text(item.name, style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                     ToolCallDetails(item)
                 }
             }
@@ -606,7 +602,7 @@ private fun SmartToolCallCard(
 
 internal fun buildTruncationNotice(fullText: String, previewLimit: Int): String? =
     if (fullText.length <= previewLimit) null
-    else "已截断 · 仅预览前 $previewLimit / ${fullText.length} 字符（共 ${fullText.count { it == '\n' } + 1} 行）"
+    else "仅显示前 $previewLimit 个字符 · 共 ${fullText.length} 个字符，${fullText.count { it == '\n' } + 1} 行"
 
 @Composable
 internal fun ToolCallDetails(item: TimelineItem.ToolCall) {
@@ -640,7 +636,7 @@ internal fun ToolCallDetails(item: TimelineItem.ToolCall) {
         if (dirEntries.isNotEmpty() && grepHits.isEmpty()) DirectoryTreeVisualCard(dirEntries)
         if (input != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("参数", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                Text("参数", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                 if (inputIsJson) {
                     CompactActionButton(if (inputTreeMode) "源码" else "树形", onClick = { inputTreeMode = !inputTreeMode })
                 }
@@ -660,7 +656,7 @@ internal fun ToolCallDetails(item: TimelineItem.ToolCall) {
         }
         if (output != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("结果", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                Text("结果", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                 if (outputIsJson) {
                     CompactActionButton(if (outputTreeMode) "源码" else "树形", onClick = { outputTreeMode = !outputTreeMode })
                 }
@@ -680,7 +676,7 @@ internal fun ToolCallDetails(item: TimelineItem.ToolCall) {
         }
         if (input == null && output == null) {
             Text(if (item.status == ItemStatus.RUNNING) "等待工具返回详情…" else "该记录未包含工具参数或结果。",
-                style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                style = SolTheme.typography.bodySmall, color = G.inkMuted)
         }
     }
     val fullText = when (viewingInput) {
@@ -718,9 +714,9 @@ internal fun ToolFullTextViewerDialog(title: String, text: String, onDismiss: ()
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text(title, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                         Text("${text.length} 字符" + (lineCount?.let { " · $it 行" } ?: ""),
-                            style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            style = SolTheme.typography.labelSmall, color = G.inkMuted)
                     }
                     SecondaryPillButton(if (copied) "已复制" else "复制全文", onClick = {
                         scope.launch {
@@ -814,6 +810,8 @@ internal fun fileDiffIcon(kind: String): ImageVector = when (kind.lowercase()) {
     else -> GaliaisIcons.FilePen
 }
 
+private val BENIGN_SHELL_REDIR_RE = Regex("""(?:\b[12]?>\s*/dev/null\b|\b2>&1\b)""")
+
 internal fun classifyCommandRun(item: TimelineItem.CommandRun): ToolCallKind {
     val action = item.actionSummary?.trim().orEmpty()
     if (action.startsWith("读取")) return ToolCallKind.READ_FILE
@@ -821,9 +819,11 @@ internal fun classifyCommandRun(item: TimelineItem.CommandRun): ToolCallKind {
     if (action.startsWith("搜索")) return ToolCallKind.SEARCH_CODE
 
     val cmd = item.command.trim()
-    val hasCompound = cmd.contains("&&") || cmd.contains("||") || cmd.contains(';') || cmd.contains('>')
-    if (!hasCompound && cmd.isNotEmpty()) {
-        val stripped = cmd.removePrefix("bash -lc ").removePrefix("sh -c ").trim('\'', '"').trim()
+    val cmdWithoutBenignRedir = cmd.replace(BENIGN_SHELL_REDIR_RE, " ").trim()
+    val hasCompound = cmdWithoutBenignRedir.contains("&&") || cmdWithoutBenignRedir.contains("||") ||
+        cmdWithoutBenignRedir.contains(';') || cmdWithoutBenignRedir.contains('>')
+    if (!hasCompound && cmdWithoutBenignRedir.isNotEmpty()) {
+        val stripped = unwrapActivityCommand(cmdWithoutBenignRedir)
         val first = stripped.substringBefore(' ').substringAfterLast('/')
         when (first) {
             "cat", "head", "tail", "nl", "bat" -> return ToolCallKind.READ_FILE
@@ -900,7 +900,7 @@ internal fun describeToolCall(rawName: String, input: String, kindHint: String? 
             return ToolCallMeta("读取界面", str("query") ?: "解析当前 UI 节点树", "accent", ToolCallKind.MOBILE)
         lower.endsWith("solbraid_mobile_tap") -> {
             val target = str("text", "contentDesc", "resourceId")
-                ?: if (obj?.has("x") == true && obj.has("y")) "(${obj.optInt("x")}, ${obj.optInt("y")})" else "屏幕坐标"
+                ?: if (obj?.has("x") == true && obj.has("y")) "x ${obj.optInt("x")} · y ${obj.optInt("y")}" else "屏幕坐标"
             return ToolCallMeta(if (obj?.optBoolean("longPress") == true) "长按屏幕" else "点击屏幕", target, "codex", ToolCallKind.MOBILE)
         }
         lower.endsWith("solbraid_mobile_swipe") ->
@@ -991,6 +991,8 @@ internal fun describeToolCall(rawName: String, input: String, kindHint: String? 
             ToolCallMeta("搜索代码", str("pattern", "query", "Query", "regex") ?: plainFallback ?: strippedSubject, "accent", ToolCallKind.SEARCH_CODE)
         lower == "glob" || lower.contains("find") ->
             ToolCallMeta("查找文件", str("pattern", "path", "glob") ?: plainFallback ?: strippedSubject, "accent", ToolCallKind.FIND_FILES)
+        lower == "monitor" ->
+            ToolCallMeta("监控命令", str("description", "command") ?: plainFallback ?: cleanName, "claude", ToolCallKind.TERMINAL)
         lower == "bash" || lower == "shell" || lower.contains("exec") || lower.contains("terminal") || lower.contains("run_command") ->
             ToolCallMeta("执行命令", str("command", "cmd", "CommandLine") ?: plainFallback ?: cleanName, "codex", ToolCallKind.TERMINAL)
         lower == "agent" || lower == "task" || lower.contains("subagent") || lower.contains("collab") || name.startsWith("子代理") ->
@@ -1050,18 +1052,18 @@ internal fun AgentMessageView(
                     annotated = plainAnnotated,
                     style = streamStyle,
                     baseColor = G.ink,
-                    textStyle = MaterialTheme.typography.bodyLarge,
+                    textStyle = SolTheme.typography.bodyLarge,
                     streaming = true,
                     effectKey = "${item.id}:plain:$globalOffset",
                 )
             } else {
                 SelectionContainer {
-                    Text(paced.visibleText, style = MaterialTheme.typography.bodyLarge, color = G.ink)
+                    Text(paced.visibleText, style = SolTheme.typography.bodyLarge, color = G.ink)
                 }
             }
         }
         if (paced.visualStreaming && paced.visibleText.isEmpty()) {
-            ActivityStatusText("正在回复", active = true, style = MaterialTheme.typography.bodySmall)
+            ActivityStatusText("正在回复", active = true, style = SolTheme.typography.bodySmall)
         } else if (!paced.visualStreaming && showFooterActions && item.text.isNotBlank()) {
             Row(
                 modifier = Modifier.padding(top = 2.dp),
@@ -1090,7 +1092,7 @@ internal fun AgentMessageView(
                         label = "copyReplyState",
                     ) { isCopied ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(
+                            SolIcon(
                                 if (isCopied) GaliaisIcons.Check else GaliaisIcons.Copy,
                                 contentDescription = null,
                                 tint = if (isCopied) G.success else G.inkSubtle,
@@ -1098,7 +1100,7 @@ internal fun AgentMessageView(
                             )
                             Text(
                                 if (isCopied) "已复制" else "复制全文",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = if (isCopied) G.success else G.inkSubtle,
                             )
                         }
@@ -1116,8 +1118,8 @@ internal fun AgentMessageView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(13.dp))
-                        Text("引用", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        SolIcon(GaliaisIcons.Quote, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(13.dp))
+                        Text("引用", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                     }
                 }
                 val pluginFooter = LocalPluginMessageFooter.current
@@ -1130,8 +1132,8 @@ internal fun AgentMessageView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
-                        Text(slot.label.ifBlank { slot.id }, style = MaterialTheme.typography.labelSmall, color = G.accent)
+                        SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
+                        Text(slot.label.ifBlank { slot.id }, style = SolTheme.typography.labelSmall, color = G.accent)
                     }
                 }
             }
@@ -1194,12 +1196,12 @@ fun PlanArtifactCard(
     }
 
     Surface(
-        modifier = Modifier,
+        modifier = Modifier.fillMaxWidth(),
         shape = D.cardShape,
         color = G.surface,
         border = BorderStroke(1.dp, borderCol),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1212,7 +1214,7 @@ fun PlanArtifactCard(
                 if (item.streaming) {
                     StatusProgressArc(G.accent, size = 14.dp, strokeWidth = 1.9.dp)
                 } else {
-                    Icon(
+                    SolIcon(
                         if (isWalkthrough) GaliaisIcons.CheckCircle else GaliaisIcons.ListCheck,
                         contentDescription = null,
                         tint = if (isWalkthrough) G.success else if (needsReview) G.warning else G.accent,
@@ -1226,7 +1228,7 @@ fun PlanArtifactCard(
                 ) {
                     Text(
                         item.title.ifBlank { "执行计划" },
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = G.ink,
                         maxLines = 1,
@@ -1264,14 +1266,13 @@ fun PlanArtifactCard(
                     Hairline()
                     Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                            Text(summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(summary, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         item.filePath?.takeIf { it.isNotBlank() }?.let { path ->
                             val fileHandler = LocalFileLinkHandler.current
                             Text(
                                 path.replaceFirst("/home/agent", "~"),
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = if (fileHandler != null) G.accent else G.inkSubtle,
                                 textDecoration = if (fileHandler != null) TextDecoration.Underline else TextDecoration.None,
                                 maxLines = 1,
@@ -1289,7 +1290,7 @@ fun PlanArtifactCard(
                                 Markdown(item.text, compact = true, sourceItemId = item.id, streaming = item.streaming, onOpenArtifact = onOpenArtifact)
                             }
                         } else if (item.streaming) {
-                            Text("正在生成执行方案…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("正在生成执行方案…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                         AnimatedExpandable(expanded = revising) {
                             Column(
@@ -1297,7 +1298,7 @@ fun PlanArtifactCard(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 if (planSections.isNotEmpty()) {
-                                    Text("点击计划章节定向批注（可选）：", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("点按计划章节添加批注", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                         planSections.forEach { sec ->
                                             val annotated = sec in sectionAnnotations
@@ -1325,7 +1326,7 @@ fun PlanArtifactCard(
                                 if (sectionAnnotations.isNotEmpty()) {
                                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         sectionAnnotations.forEach { (sec, note) ->
-                                            Text("• [$sec] $note", style = MaterialTheme.typography.labelSmall, color = G.accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text("• [$sec] $note", style = SolTheme.typography.labelSmall, color = G.accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                 }
@@ -1338,7 +1339,7 @@ fun PlanArtifactCard(
                                         })
                                     }
                                     PrimaryPillButton(
-                                        text = if (sectionAnnotations.isNotEmpty()) "发送全部批注 (${sectionAnnotations.size + if (reviseText.isNotBlank()) 1 else 0})" else "发送修改意见",
+                                        text = if (sectionAnnotations.isNotEmpty()) "发送全部批注 · ${sectionAnnotations.size + if (reviseText.isNotBlank()) 1 else 0}" else "发送修改意见",
                                         enabled = reviseText.isNotBlank() || sectionAnnotations.isNotEmpty(),
                                         onClick = {
                                             val parts = mutableListOf<String>()
@@ -1456,11 +1457,7 @@ fun PlanChecklistCard(
         steps.primaryRunningStepIndex(executing && !archived)
     }
     val showHeaderSpinner = shouldShowPlanHeaderSpinner(steps, executing, archived, expanded)
-    val dockContainerColor = when {
-        !isFloatingDock -> Color.Transparent
-        D.material -> MaterialTheme.colorScheme.surfaceContainerHigh
-        else -> G.surface
-    }
+    val dockContainerColor = if (!isFloatingDock) Color.Transparent else G.surface
     val dockBorder = if (!isFloatingDock) null else BorderStroke(
         width = 0.75.dp,
         color = when {
@@ -1476,7 +1473,6 @@ fun PlanChecklistCard(
         color = dockContainerColor,
         border = dockBorder,
         shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
@@ -1499,7 +1495,7 @@ fun PlanChecklistCard(
                 if (showHeaderSpinner) {
                     StatusProgressArc(G.accent, size = 14.5.dp, strokeWidth = 1.6.dp)
                 } else {
-                    Icon(
+                    SolIcon(
                         when {
                             stats.failed > 0 -> GaliaisIcons.AlertTriangle
                             stats.allSettled -> GaliaisIcons.CheckCircle
@@ -1525,7 +1521,7 @@ fun PlanChecklistCard(
                 ) {
                     Text(
                         headerText,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         fontWeight = if (isFloatingDock) FontWeight.Medium else FontWeight.Normal,
                         color = when {
                             stats.failed > 0 -> G.danger
@@ -1540,7 +1536,7 @@ fun PlanChecklistCard(
                     if (!expanded && isFloatingDock && activeStep != null && activeStep.step.isNotBlank()) {
                         Text(
                             "· ${activeStep.step}",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1570,7 +1566,7 @@ fun PlanChecklistCard(
                         if (detailText != null) item(key = "plan-explanation") {
                             Text(
                                 detailText,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.inkSubtle,
                                 modifier = Modifier.padding(bottom = 6.dp),
                             )
@@ -1643,7 +1639,7 @@ fun PlanChecklistCard(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         step.step,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         fontWeight = if (isPrimaryRunning) FontWeight.SemiBold else FontWeight.Normal,
                                         color = when {
                                             isFailed -> G.danger
@@ -1656,7 +1652,7 @@ fun PlanChecklistCard(
                                     if (activeDetail != null && activeDetail != step.step) {
                                         Text(
                                             activeDetail,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             color = G.inkMuted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -1664,7 +1660,7 @@ fun PlanChecklistCard(
                                     }
                                 }
                                 if (isPaused || isSkipped || isFailed) {
-                                    Text(statusLabel, style = MaterialTheme.typography.labelSmall,
+                                    Text(statusLabel, style = SolTheme.typography.labelSmall,
                                         color = if (isFailed) G.danger else G.inkMuted)
                                 } else {
                                     step.priority?.takeIf { it.isNotBlank() }?.let { prio ->
@@ -1676,7 +1672,7 @@ fun PlanChecklistCard(
                                         }
                                         Text(
                                             prioLabel,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             color = G.inkMuted,
                                         )
                                     }
@@ -1707,20 +1703,21 @@ fun InteractionReceiptCard(
     val tint = if (declined) G.warningTint else G.successTint
 
     Surface(
-        modifier = Modifier,
+        modifier = Modifier.fillMaxWidth(),
         shape = D.shape(11.dp),
         color = G.surfaceSubtle.copy(alpha = 0.65f),
         border = BorderStroke(D.borderWidth, if (declined) G.warning.copy(alpha = 0.35f) else G.border),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .let { m -> if (item.entries.isNotEmpty()) m.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open } else m }
                     .padding(horizontal = 11.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(13.5.dp))
+                SolIcon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(13.5.dp))
                 TagPill(
                     when (item.kind) {
                         "elicitation" -> "表单回执"
@@ -1732,12 +1729,12 @@ fun InteractionReceiptCard(
                 )
                 Text(
                     item.title,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = SolTheme.typography.labelMedium,
                     color = G.ink,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 if (item.entries.isNotEmpty()) {
                     AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 13.dp)
@@ -1759,7 +1756,7 @@ fun InteractionReceiptCard(
                                 ) {
                                     Text(
                                         k,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                         color = G.inkMuted,
                                         modifier = Modifier.widthIn(min = 52.dp, max = 120.dp),
                                         maxLines = 2,
@@ -1767,7 +1764,7 @@ fun InteractionReceiptCard(
                                     )
                                     Text(
                                         v,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.ink,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.weight(1f),
@@ -1814,6 +1811,7 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
     if (summary.isBlank() && !item.streaming) return
     val preview = remember(summary, item.streaming) { reasoningPreview(summary, item.streaming) }
     val liveTitle = remember(summary, preview.title) { reasoningActivityLabel(summary, preview.title) }
+    val completedTitle = remember(summary, preview.title) { reasoningCompletedTitle(summary, preview.title) }
     var expanded by rememberSaveable(item.id) { mutableStateOf(initiallyOpen) }
     var userToggledExpanded by rememberSaveable(item.id) { mutableStateOf(false) }
     var followTail by rememberSaveable(item.id) { mutableStateOf(true) }
@@ -1821,10 +1819,6 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
         if (item.streaming && !userToggledExpanded) expanded = initiallyOpen
     }
     val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) { if (copied) { delay(1200); copied = false } }
-
     val effectiveBody = preview.body
     val hasBody = effectiveBody.isNotBlank()
     val showBody = hasBody && expanded
@@ -1865,13 +1859,13 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (!item.streaming) {
-                Icon(GaliaisIcons.Lightbulb, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.dp))
+                SolIcon(GaliaisIcons.Lightbulb, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.dp))
             }
             ThinkingHeaderText(
                 streaming = item.streaming,
                 awaitingApproval = awaitingApproval,
                 startedAtMs = item.startedAtMs,
-                previewTitle = if (item.streaming) liveTitle else preview.title,
+                previewTitle = if (item.streaming) liveTitle else completedTitle,
                 doneElapsed = doneElapsed,
                 modifier = Modifier.weight(1f, fill = false).testTag("thinking-status-${item.id}"),
             )
@@ -1901,21 +1895,8 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
                     )
                 }
                 if (!item.streaming && hasBody) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .clickable(interactionSource = null, indication = null, role = Role.Button) {
-                                scope.launch {
-                                    clipboard.setClipEntry(ClipData.newPlainText("reasoning", summary).toClipEntry())
-                                    copied = true
-                                }
-                            }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copied) G.success else G.inkSubtle, modifier = Modifier.size(11.dp))
-                        Text(if (copied) "已复制" else "复制摘要", fontSize = 11.sp, color = if (copied) G.success else G.inkSubtle, maxLines = 1, softWrap = false)
+                    SolCopyAction("复制摘要", Modifier.align(Alignment.End)) {
+                        clipboard.setClipEntry(ClipData.newPlainText("reasoning", summary).toClipEntry())
                     }
                 }
             }
@@ -1926,122 +1907,41 @@ internal fun ThinkingBlock(item: TimelineItem.Reasoning, initiallyOpen: Boolean,
 @Composable
 private fun CommandCard(item: TimelineItem.CommandRun) {
     var open by rememberSaveable(item.id) { mutableStateOf(false) }
-    var expandFullCommand by remember(item.id) { mutableStateOf(false) }
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var copiedLabel by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(copiedLabel) { if (copiedLabel != null) { delay(1200); copiedLabel = null } }
-    val cmdLines = remember(item.command) { item.command.lines() }
-    val isLongCommand = remember(item.command) { cmdLines.size > 2 || item.command.length > 140 }
     val oneLineTitle = remember(item.command, item.actionSummary) {
         item.actionSummary?.takeIf { it.isNotBlank() }
             ?: item.command.replace(ITEM_WS_RE, " ").trim().ifBlank { "执行命令" }
     }
 
     Surface(
-        Modifier,
+        Modifier.fillMaxWidth(),
         shape = D.codeShape,
         color = G.codeBg,
         border = BorderStroke(1.dp, G.codeBorder),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.background(G.codeHeader).clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
+                Modifier.fillMaxWidth().background(G.codeHeader).clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(commandRunIcon(item), contentDescription = null, tint = G.codeCodex, modifier = Modifier.size(14.dp))
+                SolIcon(commandRunIcon(item), contentDescription = null, tint = G.codeCodex, modifier = Modifier.size(14.dp))
                 Text(
                     oneLineTitle,
-                    fontFamily = Mono,
-                    fontSize = 12.sp,
+                    style = SolTextRole.Code.style(),
                     color = G.codeInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 AnimatedChevron(expanded = open, tint = G.codeMuted, size = 14.dp)
                 item.exitCode?.let { code ->
                     val exitFg = if (code == 0) G.codeSuccess else G.codeDanger
-                    TagPill("exit $code", fg = exitFg, bg = exitFg.copy(alpha = if (D.code.dark) 0.16f else 0.12f))
+                    TagPill("exit $code", fg = exitFg, bg = G.codeBg, border = G.codeBorder)
                 }
-                StatusMark(item.status)
+                StatusMark(item.status, onCode = true)
             }
             AnimatedExpandable(expanded = open) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (item.command.isNotBlank()) {
-                        Surface(shape = D.shape(7.dp), color = G.codeHeader, border = BorderStroke(D.hairline, G.codeBorder)) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("$", fontFamily = Mono, fontSize = 11.sp, color = G.codeCodex, fontWeight = FontWeight.Bold)
-                                Box(Modifier.weight(1f).let { m -> if (expandFullCommand) m.heightIn(max = 124.dp).verticalScroll(rememberScrollState()) else m }) {
-                                    Text(
-                                        item.command,
-                                        fontFamily = Mono,
-                                        fontSize = 12.sp,
-                                        lineHeight = 16.sp,
-                                        color = G.codeInk,
-                                        maxLines = if (expandFullCommand) Int.MAX_VALUE else 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (isLongCommand) {
-                                    Text(
-                                        if (expandFullCommand) "收起" else if (cmdLines.size > 1) "展开(${cmdLines.size}行)" else "展开",
-                                        fontSize = 11.sp,
-                                        color = G.codeAccent,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.clip(D.shape(4.dp)).clickable { expandFullCommand = !expandFullCommand }.padding(horizontal = 4.dp, vertical = 2.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item.cwd?.let { Text(it, fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
-                            ?: Spacer(Modifier.weight(1f))
-                        if (item.command.isNotBlank()) {
-                            Row(
-                                modifier = Modifier.clip(D.shape(4.dp)).clickable {
-                                    scope.launch { clipboard.setClipEntry(ClipData.newPlainText("cmd", item.command).toClipEntry()); copiedLabel = "cmd" }
-                                }.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Icon(if (copiedLabel == "cmd") GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copiedLabel == "cmd") G.codeSuccess else G.codeMuted, modifier = Modifier.size(12.dp))
-                                Text(if (copiedLabel == "cmd") "已复制" else "复制命令", fontSize = 11.sp, color = if (copiedLabel == "cmd") G.codeSuccess else G.codeMuted, maxLines = 1, softWrap = false)
-                            }
-                        }
-                        if (item.output.isNotBlank()) {
-                            Row(
-                                modifier = Modifier.clip(D.shape(4.dp)).clickable {
-                                    scope.launch { clipboard.setClipEntry(ClipData.newPlainText("output", item.output).toClipEntry()); copiedLabel = "out" }
-                                }.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Icon(if (copiedLabel == "out") GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copiedLabel == "out") G.codeSuccess else G.codeMuted, modifier = Modifier.size(12.dp))
-                                Text(if (copiedLabel == "out") "已复制" else "复制输出", fontSize = 11.sp, color = if (copiedLabel == "out") G.codeSuccess else G.codeMuted, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-                    if (item.output.isNotEmpty()) {
-                        SelectionContainer {
-                            Text(
-                                item.output.takeLast(20_000),
-                                fontFamily = Mono,
-                                fontSize = D.codeSize(12f),
-                                lineHeight = D.codeSize(17f),
-                                color = G.codeInk,
-                                modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)
-                                    .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()),
-                            )
-                        }
-                    } else if (item.status == ItemStatus.RUNNING) {
-                        Text("等待输出…", fontFamily = Mono, fontSize = 12.sp, color = G.codeMuted)
-                    }
-                }
+                CommandDetails(item, compact = false)
             }
         }
     }
@@ -2115,7 +2015,7 @@ private fun DelegationCard(
                 AgentAppIcon(engine = item.target, size = 15.dp)
                 Text(
                     heading,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = SolTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                     color = G.ink,
                     maxLines = 1,
@@ -2126,8 +2026,7 @@ private fun DelegationCard(
                 liveDurationMs?.let { dur ->
                     Text(
                         formatDelegationDuration(dur),
-                        fontFamily = Mono,
-                        fontSize = 10.5.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkSubtle,
                         maxLines = 1,
                         softWrap = false,
@@ -2156,7 +2055,7 @@ private fun DelegationCard(
                 if (liveLine.isNotBlank()) {
                     Text(
                         "↳ $liveLine",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = if (item.awaitingApproval) G.warning else G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -2175,13 +2074,13 @@ private fun DelegationCard(
                 ) {
                     Text(
                         "↩ 召回",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = if (item.status == ItemStatus.FAILED) G.danger else accent,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         recallPreview,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.ink,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -2216,8 +2115,8 @@ private fun DelegationCard(
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text("任务指令", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
-                            Text(item.task, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 6, overflow = TextOverflow.Ellipsis)
+                            Text("任务指令", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
+                            Text(item.task, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 6, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     item.result?.takeIf { it.isNotBlank() }?.let { res ->
@@ -2231,7 +2130,7 @@ private fun DelegationCard(
                         ) {
                             Text(
                                 if (item.status == ItemStatus.FAILED) "失败输出" else "召回结果",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = if (item.status == ItemStatus.FAILED) G.danger else accent,
                                 fontWeight = FontWeight.SemiBold,
                             )
@@ -2278,12 +2177,12 @@ private fun TerminalOutput(text: String, language: String? = null) {
 }
 
 @Composable
-fun StatusMark(status: ItemStatus) {
+fun StatusMark(status: ItemStatus, onCode: Boolean = false) {
     when (status) {
-        ItemStatus.RUNNING -> StatusGlyph(StatusVisual.RUNNING, G.warning, size = 15.dp)
-        ItemStatus.COMPLETED -> StatusGlyph(StatusVisual.SUCCESS, G.success, size = 15.dp)
-        ItemStatus.FAILED -> StatusGlyph(StatusVisual.DANGER, G.danger, size = 15.dp)
-        ItemStatus.DECLINED -> StatusGlyph(StatusVisual.SKIPPED, G.inkSubtle, size = 15.dp)
+        ItemStatus.RUNNING -> StatusGlyph(StatusVisual.RUNNING, if (onCode) G.codeAccent else G.warning, size = 15.dp)
+        ItemStatus.COMPLETED -> StatusGlyph(StatusVisual.SUCCESS, if (onCode) G.codeSuccess else G.success, size = 15.dp)
+        ItemStatus.FAILED -> StatusGlyph(StatusVisual.DANGER, if (onCode) G.codeDanger else G.danger, size = 15.dp)
+        ItemStatus.DECLINED -> StatusGlyph(StatusVisual.SKIPPED, if (onCode) G.codeMuted else G.inkSubtle, size = 15.dp)
     }
 }
 
@@ -2298,34 +2197,33 @@ private fun ActivityCard(
 ) {
     var open by rememberSaveable(itemId) { mutableStateOf(false) }
     Surface(
-        Modifier,
+        Modifier.fillMaxWidth(),
         shape = D.shape(12.dp),
         color = G.surface,
         border = BorderStroke(1.dp, G.border),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().clickable(interactionSource = null, indication = null, role = Role.Button) { open = !open }.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (icon != null) {
                     if (status == ItemStatus.RUNNING) PulsingDot(G.warning, size = 7.dp)
-                    Icon(icon, contentDescription = null, tint = if (status == ItemStatus.FAILED) G.danger else G.inkMuted, modifier = Modifier.size(15.dp))
+                    SolIcon(icon, contentDescription = null, tint = if (status == ItemStatus.FAILED) G.danger else G.inkMuted, modifier = Modifier.size(15.dp))
                 } else {
                     StatusMark(status)
                 }
                 Text(
                     title,
-                    fontFamily = Mono,
-                    fontSize = 12.sp,
+                    style = SolTextRole.Code.style(),
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 AnimatedChevron(expanded = open)
-                trailing?.let { Text(it, fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted) }
+                trailing?.let { Text(it, style = SolTextRole.Code.style(), color = G.inkMuted) }
             }
             AnimatedExpandable(expanded = open) {
                 Hairline()
@@ -2344,7 +2242,7 @@ fun Collapsible(title: String, initiallyOpen: Boolean, content: @Composable () -
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.labelMedium, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(title, style = SolTheme.typography.labelMedium, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkMuted, size = 14.dp)
         }
         AnimatedExpandable(expanded = open) {

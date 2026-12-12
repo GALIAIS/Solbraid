@@ -125,7 +125,7 @@ export function createDebugHub({home}) {
       hubHeapMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
       processCount: procCount,
       uptimeSec: Math.round(os.uptime()),
-      kernel: `${os.release()} (${os.arch()})`,
+      kernel: `${os.release()} · ${os.arch()}`,
       mode: process.env.PROOT_TMP_DIR ? "proot" : "root",
       osRelease,
     };
@@ -251,7 +251,7 @@ export function createDebugHub({home}) {
       path: "",
       text: found.length > 0
         ? `未找到 ${source} 对应日志文件，当前可用日志：\n${found.join("\n")}`
-        : `当前未检测到 ${source} 落盘日志（Node 进程运行正常，PID=${process.pid}）`,
+        : `未找到 ${source} 日志文件 · Node 进程 ${process.pid}`,
     };
   }
 
@@ -278,7 +278,7 @@ export function createDebugHub({home}) {
         totalMs,
         dnsMs: totalMs,
         summary: `解析 ${addrs.length} 条 · ${totalMs}ms`,
-        details: addrs.map((a) => `${a.address} (IPv${a.family})`).join("\n"),
+        details: addrs.map((a) => `${a.address} · IPv${a.family}`).join("\n"),
       };
     }
     if (mode === "tcp" || mode === "tls") {
@@ -324,7 +324,7 @@ export function createDebugHub({home}) {
       });
       const tlsMs = Date.now() - c0;
       const totalMs = Date.now() - t0;
-      const certSummary = `Subject: ${info.cert?.subject?.CN || "-"}\nIssuer: ${info.cert?.issuer?.CN || "-"}\nValid: ${info.cert?.valid_from || "-"} ~ ${info.cert?.valid_to || "-"}\nProtocol: ${info.proto} (${info.cipher})`;
+      const certSummary = `Subject: ${info.cert?.subject?.CN || "-"}\nIssuer: ${info.cert?.issuer?.CN || "-"}\nValid: ${info.cert?.valid_from || "-"} ~ ${info.cert?.valid_to || "-"}\nProtocol: ${info.proto} · ${info.cipher}`;
       return {
         ok: true,
         totalMs,
@@ -364,15 +364,15 @@ export function createDebugHub({home}) {
     const javaVer = (await execQuiet("java", ["-version"])).stderr.split("\n")[0]?.trim() || "";
     const summary = [
       `OS: ${m.osRelease}`,
-      `Kernel: ${m.kernel} (${m.mode})`,
+      `Kernel: ${m.kernel} · ${m.mode}`,
       `Node.js: ${nodeVer}`,
       gitVer ? `Git: ${gitVer}` : null,
       pyVer ? `Python: ${pyVer}` : null,
       javaVer ? `Java: ${javaVer}` : null,
       `Home: ${home}`,
       `PID: ${process.pid} · RSS ${m.hubHeapMb} MB`,
-      `HTTP_PROXY: ${process.env.HTTP_PROXY || process.env.http_proxy || "(未设置)"}`,
-      `HTTPS_PROXY: ${process.env.HTTPS_PROXY || process.env.https_proxy || "(未设置)"}`,
+      `HTTP_PROXY: ${process.env.HTTP_PROXY || process.env.http_proxy || "未设置"}`,
+      `HTTPS_PROXY: ${process.env.HTTPS_PROXY || process.env.https_proxy || "未设置"}`,
     ].filter(Boolean).join("\n");
     return {ok: true, summary, metrics: m};
   }

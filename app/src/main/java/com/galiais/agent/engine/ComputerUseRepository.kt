@@ -77,7 +77,7 @@ data class PcHostInfo(
 
     val endpointSummary: String
         get() = when (transport) {
-            "usb" -> "127.0.0.1:$port (adb reverse)"
+            "usb" -> "127.0.0.1:$port · adb reverse"
             "ssh" -> "${sshAlias.ifBlank { "未设 SSH 别名" }} → 127.0.0.1:$port"
             "relay" -> "${relayUrl.ifBlank { "未设中继" }} · $pairId"
             "public" -> url.ifBlank { "${if (tls) "https" else "http"}://$address:$port" }
@@ -329,7 +329,7 @@ data class PcUsbDetectedHost(
     val latencyMs: Int = 0,
 ) {
     val displayName: String
-        get() = matchedHostName.ifBlank { name.ifBlank { hostname.ifBlank { "USB 电脑 ($port)" } } }
+        get() = matchedHostName.ifBlank { name.ifBlank { hostname.ifBlank { "USB 电脑 · 端口 $port" } } }
 
     fun toDraft(token: String = "") = PcHostDraft(
         id = id,
@@ -815,7 +815,7 @@ class ComputerUseRepository(
                 lastUsbNotifiedKey = sig
                 lastUsbNotifiedAt = now
                 if (first.verified && first.matchedHostId.isNotBlank()) {
-                    onNotify("已通过 USB 自动识别并连接电脑：${first.displayName} (${first.latencyMs}ms)")
+                    onNotify("已通过 USB 连接 ${first.displayName} · ${first.latencyMs} ms")
                 } else {
                     onNotify("发现 USB 电脑：${first.displayName}，可在「电脑操控」中配对")
                 }
@@ -899,7 +899,7 @@ class ComputerUseRepository(
         refreshHosts()
         refreshBuildStatus()
         val osArch = "${res.optString("remoteOs")}/${res.optString("remoteArch")}"
-        onNotify("已自动编译安装原生程序至 $sshAlias ($osArch) 并完成配对")
+        onNotify("已为 $sshAlias 编译并安装 $osArch 版本，配对完成")
         return res
     }
 

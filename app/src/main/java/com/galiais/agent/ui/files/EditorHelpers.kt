@@ -153,3 +153,185 @@ internal fun formatDraftAge(updatedAtMs: Long, nowMs: Long = System.currentTimeM
         else -> "${diffSec / 86_400L} 天前"
     }
 }
+
+/** 常见不可见 Unicode 特殊字符映射（排查隐形零宽字符、不换行空格与方向控制符）。 */
+internal val INVISIBLE_UNICODE_LABELS: Map<Char, String> = mapOf(
+    '​' to "ZWSP",
+    '‌' to "ZWNJ",
+    '‍' to "ZWJ",
+    ' ' to "NBSP",
+    '‎' to "LRM",
+    '‏' to "RLM",
+    '﻿' to "BOM",
+    '­' to "SHY",
+    '‪' to "LRE",
+    '‫' to "RLE",
+    '‬' to "PDF",
+    '‭' to "LRO",
+    '‮' to "RLO",
+    '⁠' to "WJ",
+)
+
+internal fun detectInvisibleUnicodeCounts(text: String): Map<String, Int> {
+    if (text.isEmpty()) return emptyMap()
+    val counts = LinkedHashMap<String, Int>()
+    for (ch in text) {
+        val label = INVISIBLE_UNICODE_LABELS[ch] ?: continue
+        counts[label] = (counts[label] ?: 0) + 1
+    }
+    return counts
+}
+
+internal fun stripInvisibleUnicodeChars(text: String): String {
+    if (text.isEmpty()) return text
+    val sb = StringBuilder(text.length)
+    for (ch in text) {
+        if (ch == ' ') sb.append(' ')
+        else if (!INVISIBLE_UNICODE_LABELS.containsKey(ch)) sb.append(ch)
+    }
+    return sb.toString()
+}
+
+private fun currentLineBounds(text: String, cursor: Int): Pair<Int, Int> {
+    val pos = cursor.coerceIn(0, text.length)
+    val start = text.lastIndexOf('\n', (pos - 1).coerceAtLeast(0)).let { if (it < 0 || pos == 0) 0 else it + 1 }
+    val end = text.indexOf('\n', pos).let { if (it < 0) text.length else it }
+    return start to end
+}
+
+/** 复制当前行到下一行。 */
+internal fun duplicateCurrentLine(current: TextFieldValue): TextFieldValue {
+    val t = current.text
+    val (start, end) = currentLineBounds(t, current.selection.start)
+    val line = t.substring(start, end)
+    val next = t.substring(0, end) + "\n" + line + t.substring(end)
+    val newCursor = (end + 1 + (current.selection.start - start)).coerceIn(0, next.length)
+    return TextFieldValue(next, TextRange(newCursor))
+}
+
+/** 删除当前整行。 */
+internal fun deleteCurrentLine(current: TextFieldValue): TextFieldValue {
+    val t = current.text
+    if (t.isEmpty()) return current
+    val (start, end) = currentLineBounds(t, current.selection.start)
+    val removeStart = if (end < t.length) start else (start - 1).coerceAtLeast(0)
+    val removeEnd = if (end < t.length) end + 1 else end
+    val next = t.removeRange(removeStart, removeEnd)
+    return TextFieldValue(next, TextRange(removeStart.coerceIn(0, next.length)))
+}
+
+/** 清空当前行内容但保留该行。 */
+internal fun clearCurrentLine(current: TextFieldValue): TextFieldValue {
+    val t = current.text
+    val (start, end) = currentLineBounds(t, current.selection.start)
+    if (start == end) return current
+    val next = t.removeRange(start, end)
+    return TextFieldValue(next, TextRange(start.coerceIn(0, next.length)))
+}
+
+/** 将当前选区（无选区时为当前行）转为大写或小写。 */
+internal fun transformSelectionCase(current: TextFieldValue, upper: Boolean): TextFieldValue {
+    val t = current.text
+    val s = current.selection.min.coerceIn(0, t.length)
+    val e = current.selection.max.coerceIn(s, t.length)
+    val (from, to) = if (s < e) s to e else currentLineBounds(t, s)
+    if (from >= to) return current
+    val sub = t.substring(from, to)
+    val transformed = if (upper) sub.uppercase() else sub.lowercase()
+    if (transformed == sub) return current
+    val next = t.substring(0, from) + transformed + t.substring(to)
+    return TextFieldValue(next, TextRange(from, from + transformed.length))
+}
+
+/** 查找光标处或紧邻字符的配对括号索引。 */
+internal fun findMatchingBracketIndex(text: String, cursor: Int): Int? {
+    if (text.isEmpty()) return null
+    val openToClose = mapOf('(' to ')', '[' to ']', '{' to '}', '<' to '>')
+    val closeToOpen = mapOf(')' to '(', ']' to '[', '}' to '{', '>' to '<')
+    val candidates = listOf(cursor, cursor - 1).filter { it in text.indices }
+    for (idx in candidates) {
+        val ch = text[idx]
+        val close = openToClose[ch]
+        if (close != null) {
+            var depth = 0
+            for (i in idx until text.length) {
+                if (text[i] == ch) depth++
+                else if (text[i] == close) {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+        }
+        val open = closeToOpen[ch]
+        if (open != null) {
+            var depth = 0
+            for (i in idx downTo 0) {
+                if (text[i] == ch) depth++
+                else if (text[i] == open) {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+        }
+    }
+    return null
+}
+
+/** 按正则模板提取所有匹配项（支持 $0 / $1..$9 / \n / \t）。 */
+internal fun extractRegexMatches(
+    text: String,
+    pattern: String,
+    template: String = "\$0\n",
+    caseSensitive: Boolean = false,
+    maxMatches: Int = 5_000,
+): Pair<Int, String> {
+    if (pattern.isEmpty()) return 0 to ""
+    val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+    val regex = Regex(pattern, options)
+    val expandedTemplate = template.replace("\\n", "\n").replace("\\t", "\t")
+    val sb = StringBuilder()
+    var count = 0
+    for (m in regex.findAll(text)) {
+        if (count >= maxMatches) break
+        var piece = expandedTemplate
+        for (g in m.groupValues.indices.reversed()) {
+            piece = piece.replace("\$$g", m.groupValues[g])
+        }
+        sb.append(piece)
+        count++
+    }
+    return count to sb.toString()
+}
+
+/** 轻量压缩 JSON 或 XML 代码。 */
+internal fun minifyJsonOrXml(raw: String, lang: String?): String? {
+    val t = raw.trim()
+    if (t.isEmpty()) return null
+    return when (lang) {
+        "json" -> runCatching {
+            if (t.startsWith("[")) org.json.JSONArray(t).toString() else org.json.JSONObject(t).toString()
+        }.getOrNull()
+        "xml" -> if (t.startsWith("<") && t.endsWith(">")) {
+            t.replace(Regex(">\\s+<"), "><")
+        } else null
+        else -> null
+    }
+}
+
+/** 持久化「保留在编辑器」的多文件快速切换池。 */
+internal object KeptEditorFilesPool {
+    private val _files = kotlinx.coroutines.flow.MutableStateFlow<List<com.galiais.agent.engine.fs.FileRef>>(emptyList())
+    val files: kotlinx.coroutines.flow.StateFlow<List<com.galiais.agent.engine.fs.FileRef>> = _files
+
+    fun pin(ref: com.galiais.agent.engine.fs.FileRef) {
+        val cur = _files.value
+        if (cur.any { it == ref }) return
+        _files.value = (listOf(ref) + cur).take(16)
+    }
+
+    fun unpin(ref: com.galiais.agent.engine.fs.FileRef) {
+        _files.value = _files.value.filterNot { it == ref }
+    }
+
+    fun isPinned(ref: com.galiais.agent.engine.fs.FileRef): Boolean = _files.value.any { it == ref }
+}

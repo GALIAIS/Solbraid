@@ -1,14 +1,14 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolChoiceGrid
+import com.galiais.agent.ui.ds.SolIconButton
+import com.galiais.agent.ui.ds.SolSize
+import com.galiais.agent.ui.ds.SolTone
+import com.galiais.agent.ui.ds.SolTouchTargets
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.*
 
 /** 网络传输、TLS 容错、防截断与鉴权自学习折叠卡（解决一切刁钻中转站/内网网关问题）。 */
@@ -65,7 +64,7 @@ internal fun ProviderNetworkResilienceSection(
             GaliaisTextField(
                 value = proxyUrl,
                 onValueChange = { onProxyUrlChange(it.trim()) },
-                label = { Text("独立代理地址（留空跟随全局，填 direct 强制直连）") },
+                label = { Text("代理地址，留空继承全局设置，填 direct 直连") },
                 placeholder = { Text("direct / http://127.0.0.1:7890 / socks5://...") },
                 isError = proxyError != null,
                 supportingText = {
@@ -74,37 +73,38 @@ internal fun ProviderNetworkResilienceSection(
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TagPill("跟随全局", fg = if (proxyUrl.isBlank()) G.accent else G.inkMuted, bg = if (proxyUrl.isBlank()) G.accentContainer else G.surfaceSubtle, onClick = { onProxyUrlChange("") })
-                TagPill("direct 直连", fg = if (proxyUrl.equals("direct", true)) G.accent else G.inkMuted, bg = if (proxyUrl.equals("direct", true)) G.accentContainer else G.surfaceSubtle, onClick = { onProxyUrlChange("direct") })
-            }
+            SolChoiceGrid(
+                listOf("" to "跟随全局", "direct" to "直连"),
+                isSelected = { if (it.isEmpty()) proxyUrl.isBlank() else proxyUrl.equals(it, true) },
+                onSelect = onProxyUrlChange,
+            )
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("强制 HTTP/1.1 短连接", style = MaterialTheme.typography.labelMedium, color = G.ink)
-                    Text("绕过部分反代 HTTP/2 或长连接复用导致的 EOF / 断流", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("强制 HTTP/1.1 短连接", style = SolTheme.typography.labelMedium, color = G.ink)
+                    Text("绕过部分反代 HTTP/2 或长连接复用导致的 EOF / 断流", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 GaliaisSwitch(checked = forceHttp1, onCheckedChange = onForceHttp1Change)
             }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("允许自签证书（跳过 TLS 校验）", style = MaterialTheme.typography.labelMedium, color = if (insecureTls) G.warning else G.ink)
-                    Text("仅用于企业内网/自建反向代理的自签名 HTTPS 证书", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("跳过 TLS 证书校验", style = SolTheme.typography.labelMedium, color = if (insecureTls) G.warning else G.ink)
+                    Text("仅用于企业内网/自建反向代理的自签名 HTTPS 证书", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 GaliaisSwitch(checked = insecureTls, onCheckedChange = onInsecureTlsChange)
             }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("Anthropic 双鉴权头自动兜底学习", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                    Text("Anthropic 双鉴权头自动兜底学习", style = SolTheme.typography.labelMedium, color = G.ink)
                     Text(
                         if (learnedAnthropicAuth.isNotBlank()) "已自动学习该端点鉴权方式：$learnedAnthropicAuth"
                         else "401/403 或双头冲突时自动在 x-api-key 与 Bearer 间切换并记住",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = if (learnedAnthropicAuth.isNotBlank()) G.success else G.inkMuted,
                     )
                 }
@@ -118,12 +118,12 @@ internal fun ProviderNetworkResilienceSection(
                 GaliaisTextField(
                     value = timeoutSecText,
                     onValueChange = { onTimeoutSecChange(it.filter(Char::isDigit).take(3)) },
-                    label = { Text("单次超时(秒)") },
+                    label = { Text("单次超时秒数") },
                     placeholder = { Text("0 = 默认") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1f),
                 )
                 GaliaisTextField(
@@ -134,36 +134,36 @@ internal fun ProviderNetworkResilienceSection(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1f),
                 )
             }
             Text(
-                "部分中转限制单次最多 8 张图（超出报 400）；填写上限后网关将保留最新消息图片、自动折叠最旧历史图。",
-                style = MaterialTheme.typography.labelSmall,
+                "部分服务限制每次请求的图片数。超过上限时优先保留最近的图片。",
+                style = SolTheme.typography.labelSmall,
                 color = G.inkSubtle,
             )
 
             GaliaisTextField(
                 value = customUserAgent,
                 onValueChange = onCustomUserAgentChange,
-                label = { Text("自定义 User-Agent（可选）") },
+                label = { Text("自定义 User-Agent") },
                 placeholder = { Text("留空使用默认，或由客户端请求头模板填充") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
             GaliaisTextField(
                 value = passReplyHeadersText,
                 onValueChange = onPassReplyHeadersChange,
-                label = { Text("透传上游响应头（逗号分隔，可选）") },
+                label = { Text("透传的上游响应头，用逗号分隔") },
                 placeholder = { Text("x-oneapi-request-id, x-trace-id") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -206,63 +206,72 @@ internal fun ProviderBalanceConfigSection(
                 selected = mode,
                 onSelect = onModeChange,
             )
-            if (mode == "auto") {
-                Text(
-                    "将自动识别 DeepSeek / Kimi / OpenRouter / SiliconFlow / StepFun，并自动试探中转站的 /v1/usage（Sub2API）与 /api/usage/token（New-API / One-API，自动区分无限令牌）。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = G.inkMuted,
-                )
-            } else if (mode == "custom") {
-                GaliaisTextField(
-                    value = url,
-                    onValueChange = { onUrlChange(it.trim()) },
-                    label = { Text("余额查询接口 URL") },
-                    placeholder = { Text("https://relay.example.com/api/usage/token") },
-                    isError = urlError != null,
-                    supportingText = urlError?.let { msg -> { Text(msg, color = G.danger) } },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GaliaisTextField(
-                        value = jsonPath,
-                        onValueChange = onJsonPathChange,
-                        label = { Text("JSONPath 表达式（支持 +-*/）") },
-                        placeholder = { Text("\$data.total_available / 500000") },
-                        singleLine = true,
-                        shape = D.fieldShape,
-                        colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                        modifier = Modifier.weight(1.7f),
-                    )
-                    GaliaisTextField(
-                        value = currency,
-                        onValueChange = { onCurrencyChange(it.trim().take(8)) },
-                        label = { Text("币种") },
-                        placeholder = { Text("USD") },
-                        singleLine = true,
-                        shape = D.fieldShape,
-                        colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                        modifier = Modifier.weight(0.8f),
-                    )
+            AnimatedTabContent(
+                targetState = mode,
+                tabOrder = listOf("auto", "custom", "off"),
+                modifier = Modifier.fillMaxWidth(),
+                label = "providerBalanceMode",
+            ) { activeMode ->
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    if (activeMode == "auto") {
+                        Text(
+                            "自动识别 DeepSeek、Kimi、OpenRouter、SiliconFlow 和 StepFun，并尝试通过 /v1/usage 或 /api/usage/token 查询余额。",
+                            style = SolTheme.typography.labelSmall,
+                            color = G.inkMuted,
+                        )
+                    } else if (activeMode == "custom") {
+                        GaliaisTextField(
+                            value = url,
+                            onValueChange = { onUrlChange(it.trim()) },
+                            label = { Text("余额查询接口 URL") },
+                            placeholder = { Text("https://relay.example.com/api/usage/token") },
+                            isError = urlError != null,
+                            supportingText = urlError?.let { msg -> { Text(msg, color = G.danger) } },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GaliaisTextField(
+                                value = jsonPath,
+                                onValueChange = onJsonPathChange,
+                                label = { Text("JSONPath 表达式") },
+                                placeholder = { Text("\$data.total_available / 500000") },
+                                singleLine = true,
+                                shape = D.fieldShape,
+                                colors = galiaisTextFieldColors(),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                modifier = Modifier.weight(1.7f),
+                            )
+                            GaliaisTextField(
+                                value = currency,
+                                onValueChange = { onCurrencyChange(it.trim().take(8)) },
+                                label = { Text("币种") },
+                                placeholder = { Text("USD") },
+                                singleLine = true,
+                                shape = D.fieldShape,
+                                colors = galiaisTextFieldColors(),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                modifier = Modifier.weight(0.8f),
+                            )
+                        }
+                        SegmentedPillBar(
+                            options = listOf("GET" to "GET", "POST" to "POST"),
+                            selected = method,
+                            onSelect = onMethodChange,
+                        )
+                    }
                 }
-                SegmentedPillBar(
-                    options = listOf("GET" to "GET", "POST" to "POST"),
-                    selected = method,
-                    onSelect = onMethodChange,
-                )
             }
             if (mode != "off" && runtimeReady) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton("立即查询余额", enabled = !busy, onClick = onQueryNow)
                     balancePreview?.let { bal ->
                         Text(
-                            if (bal.ok) "${bal.display}（${bal.source}）" else bal.error.ifBlank { "未获取到余额" },
-                            style = MaterialTheme.typography.labelSmall,
+                            if (bal.ok) "${bal.display} · ${bal.source}" else bal.error.ifBlank { "未获取到余额" },
+                            style = SolTheme.typography.labelSmall,
                             color = if (bal.ok) G.success else G.inkMuted,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -300,33 +309,32 @@ internal fun ProviderKeyMetaItemEditor(
         border = BorderStroke(0.5.dp, if (!meta.enabled) G.warning.copy(alpha = 0.4f) else G.border),
     ) {
         Column(Modifier.padding(horizontal = 9.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        "#${index + 1} ${meta.label.ifBlank { if (index == 0) "主密钥" else "备用密钥" }} · $maskedKey",
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (meta.enabled) G.ink else G.inkSubtle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (summary.isNotBlank()) {
-                        Text(summary, style = MaterialTheme.typography.labelSmall, color = G.accent)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).heightIn(min = SolTouchTargets.StandardMinHeight).clip(D.shape(8.dp)).clickable(role = Role.Button) { expanded = !expanded },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            "#${index + 1} ${meta.label.ifBlank { if (index == 0) "主密钥" else "备用密钥" }} · $maskedKey",
+                            style = SolTextRole.CodeCaption.style(),
+                            fontWeight = FontWeight.Medium,
+                            color = if (meta.enabled) G.ink else G.inkSubtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (summary.isNotBlank()) {
+                            Text(summary, style = SolTheme.typography.labelSmall, color = G.accent)
+                        }
                     }
+                    Text(if (expanded) "收起" else "策略", style = SolTheme.typography.labelSmall, color = G.accent)
+                    AnimatedChevron(expanded, size = 14.dp)
                 }
-                Text(if (expanded) "收起" else "策略", style = MaterialTheme.typography.labelSmall, color = G.accent)
                 if (onRemove != null) {
-                    Box(
-                        modifier = Modifier.size(22.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onRemove),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(GaliaisIcons.Close, contentDescription = "移除备用密钥", tint = G.inkMuted, modifier = Modifier.size(12.dp))
-                    }
+                    SolIconButton(
+                        GaliaisIcons.Trash, "移除备用密钥", onClick = onRemove, tone = SolTone.Danger, size = SolSize.Sm,
+                    )
                 }
             }
             if (expanded) {
@@ -335,11 +343,11 @@ internal fun ProviderKeyMetaItemEditor(
                     GaliaisTextField(
                         value = meta.label,
                         onValueChange = { onChange(meta.copy(label = it.take(48))) },
-                        label = { Text("标签（如 Claude 分组）") },
+                        label = { Text("标签") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall,
+                        textStyle = SolTheme.typography.bodySmall,
                         modifier = Modifier.weight(1.4f),
                     )
                     GaliaisTextField(
@@ -349,13 +357,13 @@ internal fun ProviderKeyMetaItemEditor(
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.weight(0.6f),
                     )
                     GaliaisSwitch(checked = meta.enabled, onCheckedChange = { onChange(meta.copy(enabled = it)) })
                 }
                 AgentOptionChips(
-                    title = "限定协议（不选则支持全部）",
+                    title = "限定协议，留空不限",
                     options = listOf("" to "全部") + ProviderProtocol.entries.map { it.id to it.shortLabel },
                     selected = meta.protocol,
                     onSelect = { onChange(meta.copy(protocol = it.orEmpty())) },
@@ -366,21 +374,21 @@ internal fun ProviderKeyMetaItemEditor(
                         val parsed = raw.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
                         onChange(meta.copy(models = parsed))
                     },
-                    label = { Text("限定模型子集（逗号分隔，支持 *，留空不限）") },
+                    label = { Text("限定模型，用逗号分隔，支持 *，留空不限") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 GaliaisTextField(
                     value = meta.proxyUrl,
                     onValueChange = { onChange(meta.copy(proxyUrl = it.trim())) },
-                    label = { Text("该 Key 专属代理（留空继承服务商）") },
+                    label = { Text("密钥专用代理，留空继承服务商设置") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

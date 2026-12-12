@@ -149,7 +149,7 @@ export async function downloadText(url, {config = {}, env = process.env, signal,
     try {
       const {stdout} = await execFileAsync("curl", [
         ...downloadCurlArgs(config, {timeoutMs}), "--max-filesize", "33554432",
-        "--user-agent", "Solbraid-Toolchain-Studio/3.0", "--url", candidate,
+        "--user-agent", "PurrCat-Toolchain-Studio/3.0", "--url", candidate,
       ], {env: {...env, ...downloadEnvironment(config, env)}, signal, timeout: timeoutMs + 1500, maxBuffer: 32 * 1024 * 1024});
       return stdout;
     } catch (error) {

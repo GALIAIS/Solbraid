@@ -35,6 +35,13 @@ import {
   isCustomToolRefusal, isAnthropicBetaRefusal, isHealableUpstreamError,
 } from "./provider-quirks.mjs";
 import {queryProviderBalance, isSameExactOrigin, keyMatchesProtocol} from "./provider-balance.mjs";
+import {
+  readAgentControlProfileSync,
+  applyAgentControlToWirePayload,
+  applyAgentControlToWireHeaders,
+  recordCapturedWireSnapshot,
+  writeGatewayRuntimeSync,
+} from "./agent-control.mjs";
 
 if (typeof process.getuid === "function" && process.getuid() === 0) throw new Error("Provider gateway must not run as root");
 net.setDefaultAutoSelectFamilyAttemptTimeout?.(500);
@@ -147,7 +154,7 @@ async function runPluginProtocolUpstream(provider, target, ingressBody, route, s
     }, signal);
   } catch (err) {
     const raw = err?.message || String(err);
-    const wrapped = new Error(`插件协议「plugin:${translatorId}」不可用（所属插件可能已卸载、停用或处于安全模式）：${raw}`);
+    const wrapped = new Error(`插件协议 plugin:${translatorId} 不可用。请检查插件是否已卸载、停用或处于安全模式。${raw}`);
     wrapped.isFailover = true;
     wrapped.status = 503;
     throw wrapped;
@@ -452,7 +459,7 @@ async function openSocks5Tunnel(proxyUrl, targetHost, targetPort, signal) {
       const authRep = await readSocketBytes(sock, 2, signal);
       if (authRep[1] !== 0x00) throw new Error("SOCKS5 代理鉴权失败");
     } else if (greet[1] !== 0x00) {
-      throw new Error(`SOCKS5 代理拒绝认证方式 (0x${greet[1].toString(16)})`);
+      throw new Error(`SOCKS5 代理拒绝认证方式 · 0x${greet[1].toString(16)}`);
     }
     const hostBuf = Buffer.from(targetHost, "utf8");
     if (hostBuf.length > 255) throw new Error("目标域名过长");
@@ -464,7 +471,7 @@ async function openSocks5Tunnel(proxyUrl, targetHost, targetPort, signal) {
     sock.write(reqBuf);
     const repHead = await readSocketBytes(sock, 4, signal);
     if (repHead[0] !== 0x05 || repHead[1] !== 0x00) {
-      throw new Error(`SOCKS5 代理建连失败 (code=${repHead[1]})`);
+      throw new Error(`SOCKS5 代理建连失败 · code=${repHead[1]}`);
     }
     if (repHead[3] === 0x01) await readSocketBytes(sock, 6, signal);
     else if (repHead[3] === 0x04) await readSocketBytes(sock, 18, signal);
@@ -504,7 +511,7 @@ async function openHttpConnectTunnel(proxyUrl, targetHost, targetPort, signal) {
     req.on("connect", (res, socket, head) => {
       if (res.statusCode !== 200) {
         socket.destroy();
-        finish(new Error(`HTTP 代理 CONNECT 失败 (HTTP ${res.statusCode})`));
+        finish(new Error(`HTTP 代理 CONNECT 失败 · HTTP ${res.statusCode}`));
         return;
       }
       if (head && head.length > 0) socket.unshift(head);
@@ -1480,11 +1487,49 @@ async function fetchWithKeyPoolRaw(provider, url, payloadObj, extraHeaders, sign
   let activeExtraHeaders = {...(extraHeaders || {})};
   const makeHeaders = (key, authMode) => {
     const h = buildHeaders(provider, activeExtraHeaders, key, authMode, vars);
+    if (provider?._agentControl?.enabled) {
+      applyAgentControlToWireHeaders(h, provider._agentControl);
+    }
     if (!hasBody) delete h["Content-Type"];
     return h;
   };
+  const applyTargetBodyPatch = (obj) => {
+    const w = provider?._agentControl?.enabled ? provider._agentControl.wire : null;
+    if (!w || !obj || typeof obj !== "object" || Array.isArray(obj)) return obj;
+    const hasPatch = w.bodyPatch && typeof w.bodyPatch === "object" && Object.keys(w.bodyPatch).length > 0;
+    const hasDeletes = Array.isArray(w.deleteBodyKeys) && w.deleteBodyKeys.length > 0;
+    if (!hasPatch && !hasDeletes) return obj;
+    const out = structuredClone(obj);
+    const mergeInto = (dst, src, depth = 0) => {
+      if (depth > 8 || !src || typeof src !== "object" || Array.isArray(src)) return;
+      for (const [k, v] of Object.entries(src)) {
+        if (!k || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        if (v && typeof v === "object" && !Array.isArray(v)) {
+          if (!dst[k] || typeof dst[k] !== "object" || Array.isArray(dst[k])) dst[k] = {};
+          mergeInto(dst[k], v, depth + 1);
+        } else {
+          dst[k] = structuredClone(v);
+        }
+      }
+    };
+    if (hasPatch) mergeInto(out, w.bodyPatch);
+    if (hasDeletes) {
+      for (const kp of w.deleteBodyKeys) {
+        const parts = String(kp || "").split(".").map(s => s.trim()).filter(Boolean);
+        if (!parts.length || parts.some(p => p === "__proto__" || p === "constructor" || p === "prototype")) continue;
+        let cur = out;
+        for (let i = 0; i < parts.length - 1; i++) {
+          if (!cur[parts[i]] || typeof cur[parts[i]] !== "object") { cur = null; break; }
+          cur = cur[parts[i]];
+        }
+        if (cur) delete cur[parts[parts.length - 1]];
+      }
+    }
+    return out;
+  };
   const doFetch = async (targetUrl, key, authMode, bodyObj, keyMeta) => {
-    const bodyStr = hasBody && bodyObj != null ? JSON.stringify(bodyObj) : undefined;
+    const finalBodyObj = hasBody && bodyObj != null ? applyTargetBodyPatch(bodyObj) : bodyObj;
+    const bodyStr = hasBody && finalBodyObj != null ? JSON.stringify(finalBodyObj) : undefined;
     const rawResp = await safeFetch(targetUrl, {
       method,
       headers: makeHeaders(key, authMode),
@@ -2501,8 +2546,124 @@ async function handleClaudeIngress(provider, subPath, query, body, req, res, sig
   await runPipeWithUsage(meta, usage, startedAt, res, signal, () => pipeGeminiToAnthropic(wrapped, res, body.model, wantStream, {seenToolIds, toolNameMap, providerId: provider.id}));
 }
 
+const OFFICIAL_PASSTHROUGH_TARGETS = {
+  "anthropic": {upstreamRoot: "https://api.anthropic.com", protocol: "anthropic_messages", defaultAgentId: "claude", ingress: "anthropic"},
+  "codex-openai": {upstreamRoot: "https://api.openai.com/v1", protocol: "openai_responses", defaultAgentId: "codex", ingress: "openai"},
+  "codex-chatgpt": {upstreamRoot: "https://chatgpt.com/backend-api/codex", protocol: "openai_responses", defaultAgentId: "codex", ingress: "openai"},
+};
+
+function readRawRequestBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", c => {
+      total += c.length;
+      if (total > MAX_HTTP) { req.destroy(); reject(new Error("Request body too large")); return; }
+      chunks.push(c);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+async function handleOfficialPassthrough(req, res, url, ptMatch) {
+  const targetKey = String(ptMatch[1] || "").toLowerCase();
+  const pathToken = String(ptMatch[2] || "");
+  const agentIdOverride = ptMatch[3] ? decodeURIComponent(ptMatch[3]) : "";
+  const restPath = ptMatch[4] || "/";
+  const spec = OFFICIAL_PASSTHROUGH_TARGETS[targetKey];
+  if (!spec) { sendError(res, "openai", 404, "Unknown passthrough target"); return; }
+  const tokBuf = Buffer.from(pathToken, "utf8");
+  const localBuf = Buffer.from(localToken, "utf8");
+  if (tokBuf.length !== localBuf.length || !timingSafeEqual(tokBuf, localBuf)) {
+    sendError(res, spec.ingress, 401, "Unauthorized passthrough token");
+    return;
+  }
+  const agentId = agentIdOverride || spec.defaultAgentId;
+  const homeDir = process.env.HOME || "/home/agent";
+  const ctrl = readAgentControlProfileSync(agentId, {home: homeDir});
+  const baseRoot = spec.upstreamRoot.replace(/\/+$/, "");
+  const cleanRest = restPath.startsWith("/") ? restPath : `/${restPath}`;
+  const targetUrl = `${baseRoot}${cleanRest}${url.search || ""}`;
+
+  const rawBuf = (req.method === "POST" || req.method === "PUT" || req.method === "PATCH")
+    ? await readRawRequestBody(req)
+    : Buffer.alloc(0);
+  let outBody = rawBuf;
+  const isJsonReq = rawBuf.length > 0 && (String(req.headers["content-type"] || "").toLowerCase().includes("json") || rawBuf[0] === 0x7b);
+  if (req.method === "POST" && isJsonReq && !/\/count_tokens$/.test(cleanRest)) {
+    try {
+      const parsed = JSON.parse(rawBuf.toString("utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const wireRes = applyAgentControlToWirePayload(parsed, spec.protocol, ctrl, {
+          home: homeDir,
+          isCompact: /\/compact$/.test(cleanRest),
+        });
+        recordCapturedWireSnapshot(agentId, {
+          protocol: spec.protocol,
+          endpoint: spec.upstreamRoot,
+          model: String(parsed.model || ""),
+          mutated: wireRes.mutated,
+          originalSystemPrompt: wireRes.originalSystemPrompt,
+          effectiveSystemPrompt: wireRes.effectiveSystemPrompt,
+          originalToolNames: wireRes.originalToolNames,
+          effectiveToolNames: wireRes.effectiveToolNames,
+        }, {home: homeDir});
+        if (wireRes.mutated) {
+          outBody = Buffer.from(JSON.stringify(wireRes.body), "utf8");
+        }
+      }
+    } catch {}
+  }
+
+  const outHeaders = {};
+  for (const [k, v] of Object.entries(req.headers || {})) {
+    const lk = k.toLowerCase();
+    if (lk === "host" || lk === "connection" || lk === "content-length" || lk === "transfer-encoding" || lk === "x-galiais-token") continue;
+    if (v !== undefined) outHeaders[k] = Array.isArray(v) ? v.join(", ") : String(v);
+  }
+  if (ctrl.enabled) applyAgentControlToWireHeaders(outHeaders, ctrl);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("Passthrough request timed out")), 30 * 60 * 1000);
+  res.once("close", () => { if (!res.writableEnded) controller.abort(); });
+  if (res.destroyed) controller.abort();
+  try {
+    const upstream = await safeFetch(targetUrl, {
+      method: req.method,
+      headers: outHeaders,
+      ...(outBody.length > 0 ? {body: outBody} : {}),
+      signal: controller.signal,
+    });
+    const ct = upstream.headers.get("content-type") || "application/json";
+    const respHeaders = buildPassthroughResponseHeaders(upstream, ct, {});
+    if (ct.includes("text/event-stream") || !upstream.body) {
+      startProviderStream(res, upstream.status, respHeaders);
+      if (!upstream.body) { res.end(); return; }
+      for await (const chunk of upstream.body) {
+        if (!res.writableEnded && !res.destroyed) res.write(chunk);
+      }
+      if (!res.writableEnded && !res.destroyed) res.end();
+    } else {
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.writeHead(upstream.status, {...respHeaders, "Content-Length": String(buf.length)});
+      res.end(buf);
+    }
+  } catch (err) {
+    if (!res.headersSent) sendError(res, spec.ingress, 502, `官方透传请求失败：${err?.message || err}`);
+    else if (!res.writableEnded) res.destroy();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function handleHttp(req, res) {
   const url = new URL(req.url || "/", "http://127.0.0.1");
+  const ptMatch = /^\/passthrough\/(anthropic|codex-openai|codex-chatgpt)\/([a-f0-9]{64})(?:\/agent\/([a-z0-9][a-z0-9_-]{1,31}))?(\/.*)?$/i.exec(url.pathname);
+  if (ptMatch) {
+    await handleOfficialPassthrough(req, res, url, ptMatch);
+    return;
+  }
   const sharedCodex = /^\/codex(\/.*)?$/.exec(url.pathname);
   const match = sharedCodex ? [url.pathname, "openai-responses", "", "", sharedCodex[1]]
     : /^\/(openai-responses|anthropic|openai-chat|gemini)\/([a-z0-9_-]+)(?:\/sid\/([^/]+))?(\/.*)?$/i.exec(url.pathname);
@@ -2513,7 +2674,7 @@ async function handleHttp(req, res) {
   let targetId = match[2];
   const urlSessionId = match[3] ? decodeURIComponent(match[3]) : (url.searchParams.get("solbraid_sid") || "");
   const upstreamQuery = upstreamSearchParams(url.searchParams);
-  const profilePath = route === "gemini" && /^\/profile\/([a-z0-9][a-z0-9_-]{1,31})(\/.*)$/.exec(match[4] || "");
+  const profilePath = /^\/profile\/([a-z0-9][a-z0-9_-]{1,63})(\/.*)$/.exec(match[4] || "");
   const routePath = profilePath ? profilePath[2] : (match[4] || "");
   const effortPath = /^\/effort\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,47})(\/.*)$/.exec(routePath);
   const reasoningEffort = (route === "gemini" || route === "anthropic") ? effortPath?.[1] : null;
@@ -2523,7 +2684,7 @@ async function handleHttp(req, res) {
   let switchedModel;
   let codexRouteServiceTier = null;
   let codexRouteEffort = null;
-  if (route === "openai-responses") {
+  if (route === "openai-responses" && (!profilePath || /^(codex$|cx_)/.test(profilePath[1]))) {
     const {records, scopes} = await readCodexRoutes();
     const parent = req.headers["x-codex-parent-thread-id"];
     const own = nativeThread && records[nativeThread];
@@ -2604,7 +2765,7 @@ async function handleHttp(req, res) {
         allowFailover,
         reasoningEffort,
         trustedSessionId,
-        imageProfile: profilePath?.[1],
+        imageProfile: route === "gemini" && profilePath?.[1]?.startsWith("ag_") ? profilePath[1] : undefined,
         sessionId: inferredSessionId,
         searchParams: upstreamQuery,
         modelAlreadyMapped: Boolean(mappedModel),
@@ -2616,9 +2777,32 @@ async function handleHttp(req, res) {
         ? /:streamGenerateContent$/.test(subPath)
         : (route === "openai-responses" ? body.stream !== false : body.stream === true) && !/\/(?:compact|count_tokens)$/.test(subPath);
       if (wantsStream && picked.provider.requestOptions?.streamMode === "non_stream") keepProviderConnectionAlive(res);
+      const controlAgentId = profilePath?.[1]
+        || (route === "openai-responses" ? "codex" : route === "anthropic" ? "claude" : route === "gemini" ? "antigravity" : "pi");
+      const homeDir = process.env.HOME || "/home/agent";
+      const agentControl = readAgentControlProfileSync(controlAgentId, {home: homeDir});
+      if (req.method === "POST" && effectiveBody && typeof effectiveBody === "object" && !/\/count_tokens$/.test(subPath)) {
+        const wireRes = applyAgentControlToWirePayload(effectiveBody, desiredProto, agentControl, {
+          home: homeDir,
+          isCompact: /\/compact$/.test(subPath),
+        });
+        if (ci === 0) {
+          recordCapturedWireSnapshot(controlAgentId, {
+            protocol: desiredProto,
+            endpoint: picked.provider.baseUrl || picked.provider.name || "",
+            model: mappedModel || requestedModel || "",
+            mutated: wireRes.mutated,
+            originalSystemPrompt: wireRes.originalSystemPrompt,
+            effectiveSystemPrompt: wireRes.effectiveSystemPrompt,
+            originalToolNames: wireRes.originalToolNames,
+            effectiveToolNames: wireRes.effectiveToolNames,
+          }, {home: homeDir});
+        }
+        if (wireRes.mutated) effectiveBody = wireRes.body;
+      }
       const attemptStarted = Date.now();
       const attempt = {provider: picked.provider, usedKeyIndex: -1};
-      const provider = {...picked.provider, attempt};
+      const provider = {...picked.provider, attempt, ...(agentControl.enabled ? {_agentControl: agentControl} : {})};
       try {
         if (route === "openai-responses") await handleCodexIngress(provider, subPath, effectiveBody, req, res, controller.signal, reqMetaExtra);
         else if (route === "anthropic") await handleClaudeIngress(provider, subPath, upstreamQuery, effectiveBody, req, res, controller.signal, reqMetaExtra);
@@ -2744,7 +2928,7 @@ async function fetchModels(provider) {
 
 async function pingProviderCompletion(provider, modelHint) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("推理实测超时（25s）")), 25_000);
+  const timer = setTimeout(() => controller.abort(new Error("推理测试超过 25 秒，已超时")), 25_000);
   const started = Date.now();
   try {
     let model = String(modelHint || provider.models?.[0] || "").trim();
@@ -2888,6 +3072,7 @@ async function dispatch(method, params) {
     });
     port = server.address().port;
     initialized = true;
+    writeGatewayRuntimeSync({port, token: localToken}, process.env.HOME || "/home/agent");
     return {port, token: localToken, protocols: [...PROTOCOLS]};
   }
   if (!initialized) throw new Error("Provider gateway not initialized");
@@ -3031,7 +3216,7 @@ async function dispatch(method, params) {
               models: altModels,
               sampleModels: altModels.slice(0, 5),
               suggestedBaseUrl: pair.url,
-              autoFixNote: `当前密钥在${pair.fromRegion}返回 ${err.httpStatus}，在${pair.toRegion}（${pair.url}）验证通过！`,
+              autoFixNote: `密钥在${pair.fromRegion}返回 HTTP ${err.httpStatus}，已通过${pair.toRegion}验证 · ${pair.url}`,
             };
           } catch {}
         }
@@ -3125,7 +3310,7 @@ async function dispatch(method, params) {
         step: "protocols",
         ok: true,
         ms: detected.latencyMs,
-        title: `协议探测通过（${detected.supportedProtocols?.length || 1} 种协议）`,
+        title: `协议检测通过 · ${detected.supportedProtocols?.length || 1} 种协议`,
         detail: `可用协议：${(detected.supportedProtocols || [detected.protocol]).join(", ")}；主地址：${detected.baseUrl}`,
       });
       if (detected.discoveredEndpoints && Object.keys(detected.discoveredEndpoints).length > 1) {
@@ -3155,7 +3340,7 @@ async function dispatch(method, params) {
         step: "models",
         ok: true,
         ms: Date.now() - tModels,
-        title: `模型列表拉取成功（${models.length} 个）`,
+        title: `已获取 ${models.length} 个模型`,
         detail: models.slice(0, 5).join(", ") || "服务商返回空模型列表，可手动填写模型 ID",
       });
       const learnedAuth = learnedAnthropicAuth.get(p.id);
@@ -3171,7 +3356,7 @@ async function dispatch(method, params) {
             const altModels = await fetchModels({...p, baseUrl: pair.url, chatUrl: ""});
             models = altModels;
             fixes.suggestedBaseUrl = pair.url;
-            detail = `当前${pair.fromRegion}鉴权失败，已自动验证${pair.toRegion}（${pair.url}）可用（${altModels.length} 个模型）`;
+            detail = `${pair.fromRegion}认证失败，${pair.toRegion}验证通过 · ${altModels.length} 个模型 · ${pair.url}`;
           } catch {}
         }
       }
@@ -3194,7 +3379,7 @@ async function dispatch(method, params) {
           step: "ping",
           ok: true,
           ms: res.latencyMs,
-          title: `推理实测通过（${res.mappedModel}）`,
+          title: `推理测试通过 · ${res.mappedModel}`,
           detail: `TTFT ${res.ttftMs}ms / 总 ${res.latencyMs}ms · 回复「${res.preview}」`,
         });
       } catch (e) {
@@ -3203,7 +3388,7 @@ async function dispatch(method, params) {
           step: "ping",
           ok: false,
           ms: Date.now() - tPing,
-          title: `推理实测失败（${probeModel}）`,
+          title: `推理测试失败 · ${probeModel}`,
           detail: msg,
         });
         if (/stream|sse|premature|eof|socket/i.test(msg)) fixes.suggestNonStream = true;
@@ -3220,7 +3405,7 @@ async function dispatch(method, params) {
             step: "balance",
             ok: true,
             ms: 0,
-            title: `余额读取成功（${balance.display}）`,
+            title: `余额 · ${balance.display}`,
             detail: `来源：${balance.source}`,
           });
         }

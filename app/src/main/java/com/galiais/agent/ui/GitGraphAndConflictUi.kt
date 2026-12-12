@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,9 +24,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +43,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.FilePreview
 import com.galiais.agent.engine.GitCommit
 import com.galiais.agent.engine.WorkspaceFiles
@@ -152,7 +149,7 @@ internal fun GitCommitGraphList(
                             TagPill(row.commit.hash, fg = nodeColor, bg = nodeColor.copy(alpha = 0.14f))
                             Text(
                                 row.commit.subject,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = G.ink,
                                 maxLines = 1,
@@ -168,7 +165,7 @@ internal fun GitCommitGraphList(
                                 }
                             }
                         }
-                        Text("${row.commit.author} · ${row.commit.relTime}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("${row.commit.author} · ${row.commit.relTime}", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                     }
                 }
                 if (idx < rows.lastIndex) Hairline()
@@ -314,8 +311,8 @@ internal fun MergeConflictResolverSheet(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("合并冲突解决器", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                    Text("${conflictPaths.size} 个冲突文件 · 当前 ${blocks.size} 处冲突块", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("合并冲突解决器", style = SolTheme.typography.titleLarge, color = G.ink)
+                    Text("${conflictPaths.size} 个冲突文件 · 当前 ${blocks.size} 处冲突块", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 PrimaryPillButton(
                     text = if (saving) "保存中…" else "写入解决结果",
@@ -344,36 +341,36 @@ internal fun MergeConflictResolverSheet(
                     }
                 }
             }
-            statusMsg?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = G.accent) }
+            statusMsg?.let { Text(it, style = SolTheme.typography.labelSmall, color = G.accent) }
             Column(
                 Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (rawText == null) {
-                    Text("正在读取冲突文件…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("正在读取冲突文件…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 } else if (blocks.isEmpty()) {
-                    CrispCard { Text("当前文件已无未解决的冲突标记。", style = MaterialTheme.typography.bodySmall, color = G.success) }
+                    CrispCard { Text("当前文件已无未解决的冲突标记。", style = SolTheme.typography.bodySmall, color = G.success) }
                 } else {
                     blocks.forEach { block ->
                         val picked = choices[block.index]
                         CrispCard {
                             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("冲突 #${block.index + 1}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                                    Text("冲突 #${block.index + 1}", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                                     SelectableChip("保留当前", selected = picked == ConflictChoice.CURRENT, onClick = { choices[block.index] = ConflictChoice.CURRENT })
                                     SelectableChip("采用传入", selected = picked == ConflictChoice.INCOMING, onClick = { choices[block.index] = ConflictChoice.INCOMING })
                                     SelectableChip("两者保留", selected = picked == ConflictChoice.BOTH, onClick = { choices[block.index] = ConflictChoice.BOTH })
                                 }
                                 Surface(shape = D.shape(8.dp), color = G.successTint.copy(alpha = 0.55f), border = BorderStroke(1.dp, G.success.copy(alpha = 0.35f))) {
                                     Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("当前 (${block.currentLabel})", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = G.success)
-                                        Text(block.currentText.ifEmpty { "（空）" }, fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                                        Text("当前 · ${block.currentLabel}", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.success)
+                                        Text(block.currentText.ifEmpty { "空" }, style = SolTextRole.CodeCaption.style(), color = G.ink)
                                     }
                                 }
                                 Surface(shape = D.shape(8.dp), color = G.accentContainer.copy(alpha = 0.55f), border = BorderStroke(1.dp, G.accent.copy(alpha = 0.35f))) {
                                     Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("传入 (${block.incomingLabel})", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = G.accent)
-                                        Text(block.incomingText.ifEmpty { "（空）" }, fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                                        Text("传入 · ${block.incomingLabel}", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.accent)
+                                        Text(block.incomingText.ifEmpty { "空" }, style = SolTextRole.CodeCaption.style(), color = G.ink)
                                     }
                                 }
                             }

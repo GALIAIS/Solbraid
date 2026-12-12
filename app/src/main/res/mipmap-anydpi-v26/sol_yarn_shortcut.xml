@@ -1,0 +1,5 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/sol_yarn_shortcut_paper" />
+    <foreground android:drawable="@drawable/sol_yarn_launcher" />
+    <monochrome android:drawable="@drawable/sol_yarn_launcher_mono" />
+</adaptive-icon>

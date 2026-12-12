@@ -410,7 +410,7 @@ class DynamicIslandCoordinator(
     }
 
     private fun buildDeliverySignature(state: DynamicIslandState): String =
-        "${state.phase}|${state.chipText}|${state.title}|${state.subtitle}|${state.progressPercent}|${state.pendingRequestCount}|${state.approvalAction?.requestId}"
+        "${settings.state.value.theme.illustrationStyle}|${state.conversationKey?.engine?.id}|${state.phase}|${state.chipText}|${state.title}|${state.subtitle}|${state.progressPercent}|${state.pendingRequestCount}|${state.approvalAction?.requestId}"
 
     private fun cancelNativeNotificationIfShown() {
         throttledNotifyJob?.cancel()

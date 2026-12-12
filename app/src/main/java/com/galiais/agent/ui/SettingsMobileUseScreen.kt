@@ -14,10 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +61,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     val a11yConn by SolbraidAccessibilityService.connected.collectAsState()
     val notifConn by SolbraidNotificationListenerService.connected.collectAsState()
     val shizukuSt by app.mobileUse.shizuku.status.collectAsState()
+    var dhizukuStatus by remember { mutableStateOf(com.galiais.agent.engine.mobile.DhizukuBridge.queryStatus(context)) }
     val scope = rememberCoroutineScope()
 
     val cfg = settings.mobileUse
@@ -79,6 +76,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         val obs = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 app.mobileUse.refreshStatus()
+                dhizukuStatus = com.galiais.agent.engine.mobile.DhizukuBridge.queryStatus(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -103,10 +101,10 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 borderColor = G.danger.copy(alpha = 0.55f),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(if (stopping) "正在停止" else "已停止手机操控", style = MaterialTheme.typography.titleSmall, color = G.danger, fontWeight = FontWeight.SemiBold)
+                    Text(if (stopping) "正在停止" else "已停止手机操控", style = SolTheme.typography.titleSmall, color = G.danger, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (stopping) "等待驱动退出当前操作。" else "已暂停截屏、点击、滑动和输入。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.ink,
                     )
                     PrimaryPillButton("恢复操控", enabled = !stopping, onClick = {
@@ -119,7 +117,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
 
         // 2. 总开关与当前生效双后端卡片
         val ready = cfg.enabled && !status.emergencyStopped && status.activeBackend != MobileBackendKind.NONE && (cfg.allowForeground || status.displaySupported)
-        val modeLabel = if (settings.effectiveRuntimeMode == RUNTIME_MODE_PROOT) "免 Root（PRoot）" else "Root（chroot）"
+        val modeLabel = if (settings.effectiveRuntimeMode == RUNTIME_MODE_PROOT) "PRoot" else "Root"
         CrispCard(
             background = if (ready) G.accentContainer.copy(alpha = 0.22f) else G.surface,
             borderColor = if (ready) G.accent.copy(alpha = 0.45f) else G.border,
@@ -148,7 +146,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     onCheckedChange = { enabled -> updateCfg(cfg.copy(enabled = enabled)) },
                     icon = GaliaisIcons.Smartphone,
                 )
-                SettingsToggleRow(title = "控制当前屏幕", subtitle = "关闭则使用独立副屏（需 Android 14+ 且 Root/Shizuku）", checked = cfg.allowForeground,
+                SettingsToggleRow(title = "控制当前屏幕", subtitle = "关闭后使用独立副屏，需要 Android 14 或更高版本，并已授权 Root 或 Shizuku", checked = cfg.allowForeground,
                     onCheckedChange = { updateCfg(cfg.copy(allowForeground = it)) })
             }
         }
@@ -167,17 +165,22 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         "Shizuku",
                         status.shizukuAlive && status.shizukuGranted,
                         when {
-                            status.shizukuAlive && status.shizukuGranted -> "已授权（UID ${status.shizukuUid}）"
+                            status.shizukuAlive && status.shizukuGranted -> "已授权 · UID ${status.shizukuUid}"
                             status.shizukuAlive -> "服务已启动，等待授权"
                             status.shizukuInstalled -> "已安装，请打开 Shizuku 启动服务"
                             else -> "未安装"
                         },
                     ),
                     Triple(
+                        "Dhizuku 设备管理员安装",
+                        dhizukuStatus.active && dhizukuStatus.granted,
+                        dhizukuStatus.summary,
+                    ),
+                    Triple(
                         "无障碍服务",
                         status.accessibilityConnected,
                         when {
-                            status.accessibilityConnected -> "已连接（截屏需 Android 11+）"
+                            status.accessibilityConnected -> "已连接 · 截屏需要 Android 11 或更高版本"
                             status.accessibilitySettingEnabled -> "正在重连，持续失败请重新开启"
                             else -> "请在系统设置中开启无障碍服务"
                         },
@@ -197,13 +200,13 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         buildString {
                             append(
                                 when {
-                                    status.accessibilityConnected -> "胶囊就绪（无障碍浮层）"
-                                    status.overlayPermissionGranted -> "胶囊就绪（悬浮窗）"
+                                    status.accessibilityConnected -> "无障碍悬浮胶囊已就绪"
+                                    status.overlayPermissionGranted -> "悬浮窗胶囊已就绪"
                                     else -> "通知栏急停常驻"
                                 },
                             )
                             append(" · 系统设置写入：")
-                            append(if (status.writeSettingsGranted || status.rootAvailable) "已就绪" else "未授权（可选）")
+                            append(if (status.writeSettingsGranted || status.rootAvailable) "已就绪" else "未授权")
                         },
                     ),
                 )
@@ -218,8 +221,8 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                     modifier = Modifier.padding(top = 1.dp),
                                 )
                                 Column(Modifier.weight(1f)) {
-                                    Text(title, style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.Medium)
-                                    Text(detail, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text(title, style = SolTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.Medium)
+                                    Text(detail, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                             }
                         }
@@ -253,6 +256,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 onClick = {
                                     app.runtime.probeRoot(force = true)
                                     app.mobileUse.refreshStatus()
+                                    dhizukuStatus = com.galiais.agent.engine.mobile.DhizukuBridge.queryStatus(context)
                                 },
                             )
                         }
@@ -329,7 +333,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         SectionLabel("驱动与操作限制")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("首选驱动", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                Text("首选驱动", style = SolTheme.typography.labelMedium, color = G.ink)
                 SegmentedPillBar(
                     options = listOf(
                         MOBILE_BACKEND_AUTO to "自动路由",
@@ -342,11 +346,11 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 )
                 Text(
                     "自动选择可用驱动；副屏需 Root 或 Shizuku。",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                 )
                 Hairline()
-                Text("敏感界面操作", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                Text("敏感界面操作", style = SolTheme.typography.labelMedium, color = G.ink)
                 SegmentedPillBar(
                     options = listOf(
                         MOBILE_SAFETY_BALANCED to "标准保护",
@@ -362,7 +366,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         MOBILE_SAFETY_UNRESTRICTED -> "允许操作安装器与权限弹窗，可随时急停。"
                         else -> "自动拦截支付、银行、安装器与授权界面。"
                     },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                 )
                 Hairline()
@@ -387,7 +391,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     onCheckedChange = { updateCfg(cfg.copy(showOverlayPill = it)) },
                 )
                 Hairline()
-                Text("截屏最大宽度", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                Text("截屏最大宽度", style = SolTheme.typography.labelMedium, color = G.ink)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(540 to "540px · 省流", 720 to "720px · 均衡", 1080 to "1080px · 高清").forEach { (w, lbl) ->
                         SelectableChip(
@@ -416,8 +420,8 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                     val shot = app.mobileUse.execute("screenshot", JSONObject().put("includeImage", false).put("displayId", status.displayId))
                                     val tree = app.mobileUse.execute("ui_tree", JSONObject().put("maxNodes", 80).put("displayId", status.displayId))
                                     testSummary = buildString {
-                                        appendLine("驱动后端：${shot.optString("backend")}（运行模式：${settings.effectiveRuntimeMode}）")
-                                        appendLine("屏幕尺寸：${shot.optInt("screenWidth")}×${shot.optInt("screenHeight")} → 压缩 ${shot.optInt("width")}×${shot.optInt("height")}（${shot.optInt("bytes") / 1024} KB）")
+                                        appendLine("驱动后端：${shot.optString("backend")} · 运行模式：${settings.effectiveRuntimeMode}")
+                                        appendLine("屏幕尺寸：${shot.optInt("screenWidth")}×${shot.optInt("screenHeight")} → 压缩 ${shot.optInt("width")}×${shot.optInt("height")} · ${shot.optInt("bytes") / 1024} KB")
                                         appendLine("容器截屏路径：${shot.optString("guestPath")}")
                                         append("前台应用：${tree.optString("packageName").ifBlank { "未知" }} · 识别到 ${tree.optInt("nodeCount")} 个可交互/文本节点")
                                     }
@@ -447,7 +451,7 @@ fun MobileUseSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                         Text(
                             testSummary!!,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             fontFamily = Mono,
                             color = G.inkMuted,
                             modifier = Modifier.padding(10.dp),

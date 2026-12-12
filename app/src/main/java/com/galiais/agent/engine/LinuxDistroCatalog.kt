@@ -145,7 +145,7 @@ object LinuxDistroCatalog {
         LinuxDistroFamily(
             distroId = "arch",
             name = "Arch Linux",
-            summary = "滚动更新、前沿软件包与 pacman 高速管理",
+            summary = "采用滚动更新，使用 pacman 管理软件包",
             pkgManager = "pacman",
             defaultShell = "/bin/bash",
             lxcDistroKey = "archlinux",
@@ -232,7 +232,7 @@ object LinuxDistroCatalog {
         LinuxDistroFamily(
             distroId = "void",
             name = "Void Linux",
-            summary = "精简高速独立发行版，支持 glibc 与 musl 变体及 XBPS 包管理",
+            summary = "轻量发行版，支持 glibc 和 musl，使用 XBPS 管理软件包",
             pkgManager = "xbps",
             defaultShell = "/bin/sh",
             lxcDistroKey = "voidlinux",

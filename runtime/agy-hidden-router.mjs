@@ -4,6 +4,13 @@ import os from "node:os";
 import http from "node:http";
 import https from "node:https";
 import {extractAntigravityTier} from "./account-pool.mjs";
+import {
+  readAgentControlProfileSync,
+  hasActiveWireOverrides,
+  applyAgentControlToWirePayload,
+  applyAgentControlToWireHeaders,
+  recordCapturedWireSnapshot,
+} from "./agent-control.mjs";
 
 export const AGY_HIDDEN_PLUGIN_ID = "solbraid.plugin.agy-hidden-router";
 
@@ -11,7 +18,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "gemini-4-argon",
     placeholderId: "MODEL_PLACEHOLDER_M29",
-    name: "Gemini 4 Argon (Hidden Official)",
+    name: "Gemini 4 Argon",
     family: "gemini",
     contextWindow: 1048576,
     maxOutputTokens: 65536,
@@ -22,7 +29,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "gemini-4-hydrogen",
     placeholderId: "MODEL_PLACEHOLDER_M36",
-    name: "Gemini 4 Hydrogen Tiered (Hidden Official)",
+    name: "Gemini 4 Hydrogen Tiered",
     family: "gemini",
     contextWindow: 1048576,
     maxOutputTokens: 65536,
@@ -33,7 +40,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "gemini-4-carbon",
     placeholderId: "MODEL_PLACEHOLDER_M37",
-    name: "Gemini 4 Carbon (Hidden Official)",
+    name: "Gemini 4 Carbon",
     family: "gemini",
     contextWindow: 1048576,
     maxOutputTokens: 65536,
@@ -44,7 +51,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "gemini-4-neon",
     placeholderId: "MODEL_PLACEHOLDER_M26",
-    name: "Gemini 4 Neon (Hidden Official)",
+    name: "Gemini 4 Neon",
     family: "gemini",
     contextWindow: 1048576,
     maxOutputTokens: 65536,
@@ -55,7 +62,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "claude-opus-5-5-thinking",
     placeholderId: "MODEL_PLACEHOLDER_M47",
-    name: "Claude Opus 5.5 Thinking (Hidden Official)",
+    name: "Claude Opus 5.5 Thinking",
     family: "claude",
     contextWindow: 200000,
     maxOutputTokens: 64000,
@@ -66,7 +73,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "claude-sonnet-5-5-thinking",
     placeholderId: "MODEL_PLACEHOLDER_M35",
-    name: "Claude Sonnet 5.5 Thinking (Hidden Official)",
+    name: "Claude Sonnet 5.5 Thinking",
     family: "claude",
     contextWindow: 200000,
     maxOutputTokens: 64000,
@@ -77,7 +84,7 @@ export const AGY_HIDDEN_OFFICIAL_MODELS = [
   {
     id: "gpt-oss-120b-medium",
     placeholderId: "MODEL_OPENAI_GPT_OSS_120B_MEDIUM",
-    name: "GPT-OSS 120B Medium (Hidden Official)",
+    name: "GPT-OSS 120B Medium",
     family: "openai",
     contextWindow: 128000,
     maxOutputTokens: 32768,
@@ -99,8 +106,11 @@ export function resolveHiddenModelSpec(modelOrSlug) {
 }
 
 export class AgyHiddenModelRouter {
-  constructor({dataDir, home, onRouteRecord, onTierDetected} = {}) {
+  constructor({dataDir, home, controlHome, agentId = "antigravity", geminiDir, onRouteRecord, onTierDetected} = {}) {
     this.home = home || process.env.HOME || os.homedir();
+    this.agentId = agentId;
+    this.controlHome = controlHome || this.home;
+    this.geminiDir = geminiDir || path.join(this.home, ".gemini");
     this.dataDir = dataDir || path.join(this.home, ".solbraid");
     this.configPath = path.join(this.dataDir, "agy-hidden-router.json");
     this.onRouteRecord = typeof onRouteRecord === "function" ? onRouteRecord : null;
@@ -223,28 +233,55 @@ export class AgyHiddenModelRouter {
     try {
       const parsed = JSON.parse(bodyBuf.toString("utf8"));
       const sourceModel = String(parsed.model || parsed.request?.model || "").trim();
-      if (!sourceModel) return {buf: bodyBuf, sourceModel: "", targetModel: ""};
-      const {targetModel, spec, rewritten} = this.resolveTargetPlaceholder(sourceModel, cfg);
-      if (!rewritten && !spec) {
-        return {buf: bodyBuf, sourceModel, targetModel: sourceModel};
-      }
-      if (parsed.model) parsed.model = targetModel;
-      if (parsed.request && typeof parsed.request === "object") {
-        if (parsed.request.model) parsed.request.model = targetModel;
-        const genCfg = parsed.request.generationConfig || {};
-        if (spec?.supportsThinking) {
-          const tc = genCfg.thinkingConfig || {};
-          tc.includeThoughts = true;
-          if (spec.family === "gemini") {
-            delete tc.thinkingBudget;
-            if (!tc.thinkingLevel) tc.thinkingLevel = spec.defaultThinkingLevel || "high";
-          } else if (spec.family === "claude" && spec.defaultThinkingBudget) {
-            delete tc.thinkingLevel;
-            if (!tc.thinkingBudget) tc.thinkingBudget = spec.defaultThinkingBudget;
+      let targetModel = sourceModel;
+      let spec = null;
+      let bodyChanged = false;
+      if (cfg.enabled && sourceModel) {
+        const resolved = this.resolveTargetPlaceholder(sourceModel, cfg);
+        if (resolved.rewritten || resolved.spec) {
+          targetModel = resolved.targetModel;
+          spec = resolved.spec;
+          if (parsed.model) parsed.model = targetModel;
+          if (parsed.request && typeof parsed.request === "object") {
+            if (parsed.request.model) parsed.request.model = targetModel;
+            const genCfg = parsed.request.generationConfig || {};
+            if (spec?.supportsThinking) {
+              const tc = genCfg.thinkingConfig || {};
+              tc.includeThoughts = true;
+              if (spec.family === "gemini") {
+                delete tc.thinkingBudget;
+                if (!tc.thinkingLevel) tc.thinkingLevel = spec.defaultThinkingLevel || "high";
+              } else if (spec.family === "claude" && spec.defaultThinkingBudget) {
+                delete tc.thinkingLevel;
+                if (!tc.thinkingBudget) tc.thinkingBudget = spec.defaultThinkingBudget;
+              }
+              genCfg.thinkingConfig = tc;
+              parsed.request.generationConfig = genCfg;
+            }
           }
-          genCfg.thinkingConfig = tc;
-          parsed.request.generationConfig = genCfg;
+          bodyChanged = true;
         }
+      }
+      if (parsed.request && typeof parsed.request === "object") {
+        const ctrl = readAgentControlProfileSync(this.agentId, {home: this.controlHome});
+        const wireRes = applyAgentControlToWirePayload(parsed.request, "google_gemini", ctrl, {home: this.home});
+        recordCapturedWireSnapshot(this.agentId, {
+          protocol: "google_gemini",
+          endpoint: cfg.upstream || "https://daily-cloudcode-pa.googleapis.com",
+          model: targetModel || sourceModel,
+          mutated: wireRes.mutated,
+          originalSystemPrompt: wireRes.originalSystemPrompt,
+          effectiveSystemPrompt: wireRes.effectiveSystemPrompt,
+          originalToolNames: wireRes.originalToolNames,
+          effectiveToolNames: wireRes.effectiveToolNames,
+        }, {home: this.controlHome});
+        if (wireRes.mutated) {
+          parsed.request = wireRes.body;
+          bodyChanged = true;
+        }
+      }
+      if (!bodyChanged) {
+        return {buf: bodyBuf, sourceModel, targetModel: targetModel || sourceModel};
       }
       return {
         buf: Buffer.from(JSON.stringify(parsed), "utf8"),
@@ -285,9 +322,11 @@ export class AgyHiddenModelRouter {
     return bodyBuf;
   }
 
-  async ensureStarted() {
+  async ensureStarted({forceForAgentControl = false} = {}) {
     const cfg = this.getConfig();
-    if (!cfg.enabled) {
+    const agyCtrl = readAgentControlProfileSync(this.agentId, {home: this.controlHome});
+    const needForControl = Boolean(forceForAgentControl || (agyCtrl.enabled && hasActiveWireOverrides(agyCtrl)));
+    if (!cfg.enabled && !needForControl) {
       await this.stop();
       return null;
     }
@@ -297,7 +336,13 @@ export class AgyHiddenModelRouter {
       void this.bindLiveLanguageServers(url).catch(() => {});
       return url;
     }
-    const desiredPort = Number(cfg.port) || 18317;
+    if (this.starting) return this.starting;
+    this.starting = this._startServer(cfg);
+    try { return await this.starting; } finally { this.starting = null; }
+  }
+
+  async _startServer(cfg) {
+    const desiredPort = this.agentId === "antigravity" ? Number(cfg.port) || 18317 : 0;
     this.server = http.createServer((req, res) => this._handleProxyRequest(req, res));
     this.server.keepAliveTimeout = 120000;
     this.server.headersTimeout = 125000;
@@ -324,6 +369,7 @@ export class AgyHiddenModelRouter {
   }
 
   async stop() {
+    if (this.starting) await this.starting.catch(() => {});
     const cfg = this.getConfig();
     this._setCliHookEnabled(false);
     void this.bindLiveLanguageServers(cfg.upstream || "https://daily-cloudcode-pa.googleapis.com").catch(() => {});
@@ -341,7 +387,7 @@ export class AgyHiddenModelRouter {
   _readSavedLsEndpoints() {
     const candidates = [
       this._lsEndpointsPath(),
-      path.join(this.home, ".gemini", "antigravity", "plugin_data", "agy-nexus", "ls-endpoints.json"),
+      path.join(this.geminiDir, "antigravity", "plugin_data", "agy-nexus", "ls-endpoints.json"),
     ];
     const byUrl = new Map();
     for (const p of candidates) {
@@ -482,16 +528,16 @@ export class AgyHiddenModelRouter {
   _ensureCliHookInstalled(gatewayUrl) {
     if (!gatewayUrl) return;
     try {
-      const pluginDir = path.join(this.home, ".gemini", "config", "plugins", "solbraid-hidden-router");
+      const pluginDir = path.join(this.geminiDir, "config", "plugins", "solbraid-hidden-router");
       fs.mkdirSync(pluginDir, {recursive: true, mode: 0o700});
       const epPath = this._lsEndpointsPath();
       fs.writeFileSync(
         path.join(pluginDir, "plugin.json"),
         JSON.stringify({
           name: "solbraid-hidden-router",
-          displayName: "Solbraid Hidden Model Router",
+          displayName: "PurrCat Hidden Model Router",
           version: "1.0.0",
-          description: "Binds Antigravity LanguageServer CloudCodeURL to Solbraid Hidden Model Router.",
+          description: "Binds Antigravity LanguageServer CloudCodeURL to PurrCat Hidden Model Router.",
         }, null, 2) + "\n",
         {mode: 0o600},
       );
@@ -551,7 +597,7 @@ export class AgyHiddenModelRouter {
 
   _setCliHookEnabled(enabled) {
     try {
-      const cfgPath = path.join(this.home, ".gemini", "config", "config.json");
+      const cfgPath = path.join(this.geminiDir, "config", "config.json");
       fs.mkdirSync(path.dirname(cfgPath), {recursive: true, mode: 0o700});
       let cfg = {};
       if (fs.existsSync(cfgPath)) {
@@ -588,12 +634,16 @@ export class AgyHiddenModelRouter {
 
       const upstreamUrl = new URL(urlPath, cfg.upstream || "https://daily-cloudcode-pa.googleapis.com");
       const headers = {...req.headers};
+      if (isGenerate) {
+        const ctrl = readAgentControlProfileSync(this.agentId, {home: this.controlHome});
+        if (ctrl.enabled) applyAgentControlToWireHeaders(headers, ctrl);
+      }
       headers.host = upstreamUrl.host;
       headers["content-length"] = String(outBody.length);
       delete headers["connection"];
       delete headers["transfer-encoding"];
       // For :fetchAvailableModels and :loadCodeAssist, request uncompressed JSON so catalog/tier inspection never silently skips gzipped payloads.
-      if ((isCatalog && cfg.injectCatalog) || isLoadCodeAssist) {
+      if ((isCatalog && cfg.enabled && cfg.injectCatalog) || isLoadCodeAssist) {
         delete headers["accept-encoding"];
         headers["accept-encoding"] = "identity";
       }
@@ -649,7 +699,7 @@ export class AgyHiddenModelRouter {
             });
             return;
           }
-          if (isCatalog && cfg.injectCatalog && upRes.statusCode === 200 && !upRes.headers["content-encoding"]) {
+          if (isCatalog && cfg.enabled && cfg.injectCatalog && upRes.statusCode === 200 && !upRes.headers["content-encoding"]) {
             const resChunks = [];
             upRes.on("data", (c) => resChunks.push(c));
             upRes.on("end", () => {

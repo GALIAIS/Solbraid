@@ -115,7 +115,7 @@ export function classifyPcActionPolicy(toolAction, params = {}) {
       if (!act || act === "info" || act === "monitors" || act === "battery") return {tier: "observe", highRisk: false};
       if (act === "volume" || act === "mute") return {tier: "operate", highRisk: false};
       if (["lock", "sleep", "restart", "shutdown"].includes(act)) {
-        return {tier: "admin", highRisk: true, reason: `系统电源/锁屏操作 (${act}) 会中断电脑当前会话`};
+        return {tier: "admin", highRisk: true, reason: `执行 ${act} 会中断电脑当前会话`};
       }
       return {tier: "operate", highRisk: false};
     case "files":
@@ -137,7 +137,7 @@ export function classifyPcActionPolicy(toolAction, params = {}) {
       if (!act || ["os_info", "logs", "ports", "services", "containers", "network"].includes(act)) {
         return {tier: "observe", highRisk: false};
       }
-      return {tier: "admin", highRisk: true, reason: `电脑调试变更动作 (${act}) 需要管理员权限确认`};
+      return {tier: "admin", highRisk: true, reason: `调试操作 ${act} 需要管理员确认`};
     default:
       return {tier: "operate", highRisk: false};
   }
@@ -164,7 +164,7 @@ export function signPcRequest(token, bodyStr, nowMs = Date.now(), nonce = random
 /** 构造标准 Wake-on-LAN 魔术包（6 字节 0xFF + 16 遍 6 字节 MAC 地址）。 */
 export function buildWolPacket(macAddress) {
   const hex = String(macAddress || "").replace(/[^0-9a-fA-F]/g, "");
-  if (hex.length !== 12) throw new Error("无效的 MAC 地址（需 12 位十六进制，如 AA:BB:CC:DD:EE:FF）");
+  if (hex.length !== 12) throw new Error("MAC 地址应为 12 个十六进制数字，例如 AA:BB:CC:DD:EE:FF");
   const macBytes = Buffer.from(hex, "hex");
   const packet = Buffer.alloc(6 + 16 * 6, 0xff);
   for (let i = 0; i < 16; i++) {
@@ -257,7 +257,7 @@ export class PinnedTlsAgent extends https.Agent {
       const cert = sock.getPeerCertificate();
       const actualFp = String(cert?.fingerprint256 || "").replace(/:/g, "").toUpperCase();
       if (!actualFp || actualFp !== this.pinnedFp) {
-        const err = new Error(`TLS 证书指纹校验失败（预期 ${this.pinnedFp.slice(0, 16)}…，实际 ${actualFp.slice(0, 16) || "空"}）`);
+        const err = new Error(`TLS 证书指纹校验失败，预期 ${this.pinnedFp.slice(0, 16)}…，实际 ${actualFp.slice(0, 16) || "空"}`);
         if (typeof callback === "function") {
           // 尚未交接给 http.Agent，静默销毁 TLS socket 并把错误交给 callback，避免触发未捕获的 TLSSocket 'error' 事件崩溃进程
           sock.on("error", () => {});
@@ -335,7 +335,7 @@ function httpJsonRequest(urlStr, {method = "POST", headers = {}, body = "", time
         const actualFp = String(cert?.fingerprint256 || "").replace(/:/g, "").toUpperCase();
         if (!actualFp || actualFp !== pinnedFp) {
           req.destroy();
-          return reject(new Error(`TLS 证书指纹校验失败（预期 ${pinnedFp.slice(0, 16)}…，实际 ${actualFp.slice(0, 16) || "空"}）`));
+          return reject(new Error(`TLS 证书指纹校验失败，预期 ${pinnedFp.slice(0, 16)}…，实际 ${actualFp.slice(0, 16) || "空"}`));
         }
       }
       const chunks = [];
@@ -352,8 +352,8 @@ function httpJsonRequest(urlStr, {method = "POST", headers = {}, body = "", time
         resolve({status: res.statusCode || 0, raw, json});
       });
     });
-    req.on("timeout", () => req.destroy(new Error(`请求电脑代理超时 (${Math.round(timeoutMs / 1000)}s)`)));
-    req.on("error", err => reject(new Error(`无法连接电脑代理 (${parsed.host})：${err.message}`)));
+    req.on("timeout", () => req.destroy(new Error(`请求电脑代理超时 · ${Math.round(timeoutMs / 1000)}s`)));
+    req.on("error", err => reject(new Error(`无法连接电脑代理 · ${parsed.host}：${err.message}`)));
     const send = () => {
       try {
         beforeSend?.();
@@ -615,7 +615,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
       try {
         await waitTcpReady("127.0.0.1", localPort, 8000);
         if (spawnError) throw spawnError;
-        if (child.exitCode !== null) throw new Error(stderr.trim() || `ssh 进程提前退出 (${child.exitCode})`);
+        if (child.exitCode !== null) throw new Error(stderr.trim() || `ssh 进程提前退出 · ${child.exitCode}`);
         return localPort;
       } catch (err) {
         stopSshTunnel(host.id);
@@ -714,10 +714,10 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     catch { throw Object.assign(new Error("电脑代理响应格式无效"), {rpcPolicyError: true}); }
     if (res.json?.id !== requestId) throw Object.assign(new Error("电脑代理响应与请求不匹配"), {rpcPolicyError: true});
     if (res.status === 401 || res.status === 403) {
-      throw Object.assign(new Error(`电脑代理鉴权被拒绝 (HTTP ${res.status})：${res.json?.error || "请检查配对令牌或电脑端权限档位"}`), {rpcPolicyError: true, cachedOperationError: res.json?.cachedOperationError === true});
+      throw Object.assign(new Error(`电脑代理鉴权被拒绝 · HTTP ${res.status}：${res.json?.error || "请检查配对令牌或电脑端权限档位"}`), {rpcPolicyError: true, cachedOperationError: res.json?.cachedOperationError === true});
     }
     if (res.status < 200 || res.status >= 300 || !res.json) {
-      throw Object.assign(new Error(`电脑代理返回异常 (HTTP ${res.status})：${res.json?.error || res.raw.slice(0, 300)}`), {rpcPolicyError: true, cachedOperationError: res.json?.cachedOperationError === true});
+      throw Object.assign(new Error(`电脑代理返回异常 · HTTP ${res.status}：${res.json?.error || res.raw.slice(0, 300)}`), {rpcPolicyError: true, cachedOperationError: res.json?.cachedOperationError === true});
     }
     if (res.json.ok !== true) {
       throw Object.assign(new Error(res.json.error || "电脑端执行失败"), {rpcPolicyError: true});
@@ -749,7 +749,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
         usbFastPath.delete(host.id);
         if (!sent) delete operation.instanceId;
         recoverResult = sent && !readOnly;
-        if (recoverResult && !usbLink.opIdInstance) throw new Error("执行结果未知（连接中断）", {cause: err});
+        if (recoverResult && !usbLink.opIdInstance) throw new Error("连接中断，执行结果未知", {cause: err});
       }
     }
     if (recoverResult) {
@@ -758,7 +758,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
         return await callPcRpcDirect(host, ep, "agent/operationResult", {}, timeoutMs, beforeSend, "", operation);
       } catch (cause) {
         if (cause.cachedOperationError) throw cause;
-        throw new Error("执行结果未知（连接中断）", {cause});
+        throw new Error("连接中断，执行结果未知", {cause});
       }
     }
     const ep = await resolveEndpoint(host);
@@ -778,7 +778,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     }
     const firstSeg = rel.split(path.sep)[0];
     if (firstSeg === ".galiais" || firstSeg === ".ssh") {
-      throw new Error(`安全限制：禁止经由电脑控制通道读写敏感配置目录（~/${firstSeg}）`);
+      throw new Error(`电脑操控通道禁止读写敏感配置目录 ~/${firstSeg}`);
     }
     return resolved;
   }
@@ -790,7 +790,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     if (origin === "mcp") {
       if (MCP_FORBIDDEN_HOST_ACTIONS.has(act)) {
         await appendAudit({action: `host_${act}`, origin, blocked: "mcp_forbidden", ok: false});
-        throw new Error(`安全拦截：AI 工具调用无权执行主机配置、部署或权限变更 (${act})，请由用户在 App 界面手动操作`);
+        throw new Error(`主机配置、部署和权限变更只能由用户在应用内操作。已拒绝 ${act}`);
       }
       if (act === "emergency_stop" && params.enabled === false) {
         await appendAudit({action: "emergency_stop", origin, enabled: false, blocked: "mcp_forbidden", ok: false});
@@ -834,11 +834,11 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
       const existingIdx = st.hosts.findIndex(h => h.id === id);
       const prev = existingIdx >= 0 ? st.hosts[existingIdx] : null;
       const transport = String(params.transport || prev?.transport || "lan").toLowerCase();
-      if (!VALID_TRANSPORTS.has(transport)) throw new Error(`不支持的传输模式：${transport}（可选 lan / usb / ssh / public / relay）`);
+      if (!VALID_TRANSPORTS.has(transport)) throw new Error(`不支持的传输模式：${transport}，可选 lan / usb / ssh / public / relay`);
       const permissionLevel = String(params.permissionLevel || prev?.permissionLevel || "operate").toLowerCase();
-      if (!VALID_PERMISSIONS.has(permissionLevel)) throw new Error(`不支持的权限档位：${permissionLevel}（可选 observe / operate / admin）`);
+      if (!VALID_PERMISSIONS.has(permissionLevel)) throw new Error(`不支持的权限档位：${permissionLevel}，可选 observe / operate / admin`);
       const token = String(params.token || prev?.token || "").trim();
-      if (!token) throw new Error("必须提供电脑端生成的配对令牌 token（运行 solbraid-pc-agent.mjs 时会输出）");
+      if (!token) throw new Error("请提供电脑端生成的配对令牌。运行 solbraid-pc-agent.mjs 可查看令牌");
 
       const hostObj = {
         id,
@@ -1071,7 +1071,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
         mac = host.mac;
         if (host.broadcast) broadcast = host.broadcast;
       }
-      if (!mac) throw new Error("请提供电脑网卡 MAC 地址（或在主机配置中预填 mac 字段）");
+      if (!mac) throw new Error("请提供电脑网卡 MAC 地址，或在主机配置中填写 mac");
       const res = await sendWakeOnLan({mac, broadcast, port: params.port || 9, repeat: params.repeat || 3});
       await appendAudit({action: "wake", mac, broadcast, ok: true});
       return res;
@@ -1104,7 +1104,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
     const guardian = await reviewToolAction(`pc/${toolAction}`, params || {}).catch(() => null);
     if (guardian?.verdict === "denied") {
       await appendAudit({action: toolAction, hostId: host.id, origin, blocked: "guardian_denied", reason: guardian.rationale, params: redactParamsForAudit(params)});
-      throw new Error(`AI Guardian 安全拦截（${guardian.riskLevel}）：${guardian.rationale}`);
+      throw new Error(`AI Guardian 已拦截操作 · ${guardian.riskLevel} · ${guardian.rationale}`);
     }
     const effectiveHighRisk = policy.highRisk || tierCheck.requiresConfirm || guardian?.verdict === "require_confirm";
     const effectiveReason = policy.reason || tierCheck.reason || guardian?.rationale || "高危电脑操作";
@@ -1171,7 +1171,7 @@ export function createComputerUseHub({home = process.env.HOME || "/home/agent", 
         via = first.via;
         remotePath = first.data.path || remotePath;
         const totalSize = Number(first.data.totalSize ?? first.data.size ?? 0);
-        if (totalSize > MAX_STREAM_TRANSFER_BYTES) throw new Error(`远端文件超过流式拉取上限（256MB）`);
+        if (totalSize > MAX_STREAM_TRANSFER_BYTES) throw new Error(`远端文件超过 256 MB，无法流式下载`);
         const fh = await fs.open(tmpLocal, "w", 0o644);
         try {
           let curData = first.data;

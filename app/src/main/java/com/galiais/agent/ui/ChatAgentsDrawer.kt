@@ -12,11 +12,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -245,7 +240,6 @@ internal fun ChatAgentsDrawerOverlay(
                 .testTag("chat-agents-drawer"),
             color = G.surface,
             shadowElevation = 0.dp,
-            tonalElevation = 0.dp,
             border = BorderStroke(D.borderWidth, G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.58f)),
         ) {
             Column(
@@ -262,13 +256,13 @@ internal fun ChatAgentsDrawerOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(GaliaisIcons.Bot, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.Bot, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text("委派与子代理", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text("委派与子代理", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
                         Text(
                             if (snapshot.totalActiveCount > 0) "${snapshot.totalActiveCount} 个运行中"
                             else "无运行中子代理",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = if (snapshot.awaitingApprovalCount > 0) G.warning else G.inkMuted,
                         )
                     }
@@ -277,7 +271,7 @@ internal fun ChatAgentsDrawerOverlay(
                         onOpenDelegationConfig()
                     })
                     IconButton(onClick = { drawerState.close() }) {
-                        Icon(GaliaisIcons.Close, contentDescription = "关闭侧边栏", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = "关闭侧边栏", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                     }
                 }
                 Hairline()
@@ -308,12 +302,12 @@ internal fun ChatAgentsDrawerOverlay(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(GaliaisIcons.ArrowBack, contentDescription = null, tint = G.accent, modifier = Modifier.size(15.dp))
+                                    SolIcon(GaliaisIcons.ArrowBack, contentDescription = null, tint = G.accent, modifier = Modifier.size(15.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text("返回父会话", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.accent)
+                                        Text("返回父会话", style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.accent)
                                         Text(
                                             parentState?.summary?.title ?: parent.engine.label,
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = SolTheme.typography.bodySmall,
                                             color = G.ink,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -327,7 +321,7 @@ internal fun ChatAgentsDrawerOverlay(
 
                     if (!delegationEnabled) {
                         item(key = "delegation-disabled", contentType = "notice") {
-                            Text("跨 Agent 委派当前未开启，可在设置中启用。", style = MaterialTheme.typography.bodySmall, color = G.warning)
+                            Text("跨 Agent 委派当前未开启，可在设置中启用。", style = SolTheme.typography.bodySmall, color = G.warning)
                         }
                     }
 

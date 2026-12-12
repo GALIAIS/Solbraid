@@ -23,10 +23,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -137,7 +133,7 @@ private suspend fun imageBytes(app: GaliaisApplication, image: MessageImage, dir
     try {
         connection.connectTimeout = 10_000
         connection.readTimeout = 15_000
-        require(connection.responseCode in 200..299) { "图片请求失败（HTTP ${connection.responseCode}）" }
+        require(connection.responseCode in 200..299) { "图片请求失败 · HTTP ${connection.responseCode}" }
         require(connection.contentLengthLong <= IMAGE_BYTE_LIMIT) { "图片超过 8 MB，无法预览" }
         return connection.inputStream.use { it.readImageBytes() }
     } finally { connection.disconnect() }
@@ -260,10 +256,10 @@ internal fun MessageImageCard(
                     contentScale = if (compactTile) ContentScale.Crop else ContentScale.Fit,
                 )
                 else Text(if (result.error != null) "图片加载失败，点击查看详情" else "正在加载图片…",
-                    style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                    style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
             }
             if (showCaption && image.name.isNotBlank()) {
-                Text(image.name, style = MaterialTheme.typography.labelSmall, color = G.inkMuted,
+                Text(image.name, style = SolTheme.typography.labelSmall, color = G.inkMuted,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
             }
         }
@@ -491,12 +487,11 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                                     shape = CircleShape,
                                     color = Color.White.copy(alpha = 0.16f),
                                     shadowElevation = 0.dp,
-                                    tonalElevation = 0.dp,
                                 ) {
                                     Text(
                                         "重新加载",
                                         color = Color.White,
-                                        style = MaterialTheme.typography.labelLarge,
+                                        style = SolTheme.typography.labelLarge,
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                     )
                                 }
@@ -524,7 +519,7 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                     Text(
                         current.name.ifBlank { "图片" },
                         color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -537,12 +532,11 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                             color = Color.White.copy(alpha = 0.16f),
                             contentColor = Color.White,
                             shadowElevation = 0.dp,
-                            tonalElevation = 0.dp,
                         ) {
                             Text(
                                 "${String.format(Locale.US, "%.1f", scale)}× 复位",
                                 maxLines = 1,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SolTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                             )
                         }
@@ -556,7 +550,7 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                             .clickable(role = Role.Button, onClick = onDismiss),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(GaliaisIcons.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -588,7 +582,7 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
+                                SolIcon(
                                     GaliaisIcons.ChevronRight,
                                     contentDescription = null,
                                     tint = Color.White.copy(alpha = if (currentIndex > 0) 1f else 0.32f),
@@ -598,7 +592,7 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                             Text(
                                 "${currentIndex + 1} / ${images.size}",
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SolTheme.typography.labelMedium,
                                 modifier = Modifier.padding(horizontal = 6.dp),
                             )
                             Box(
@@ -611,7 +605,7 @@ internal fun MessageImagePreview(images: List<MessageImage>, initialIndex: Int =
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
+                                SolIcon(
                                     GaliaisIcons.ChevronRight,
                                     contentDescription = null,
                                     tint = Color.White.copy(alpha = if (currentIndex < images.lastIndex) 1f else 0.32f),

@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolSearchField
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import android.content.ClipData
@@ -10,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,11 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -125,7 +123,7 @@ internal fun peekParsedMarkdownCache(markdown: String, renderMath: Boolean = tru
 
 internal fun parseMarkdownDoc(markdown: String, renderMath: Boolean): ParsedMarkdownDoc {
     val safeLen = if (markdown.length > MarkdownGuards.MAX_SINGLE_DOC_CHARS) {
-        markdown.take(MarkdownGuards.MAX_SINGLE_DOC_CHARS) + "\n\n…（内容过长，已安全截断渲染）"
+        markdown.take(MarkdownGuards.MAX_SINGLE_DOC_CHARS) + "\n\n内容过长，已截断"
     } else markdown
     val safeDepth = MarkdownGuards.sanitizeMarkdownNesting(safeLen)
     val protected = protectMathInMarkdown(safeDepth, enabled = renderMath)
@@ -354,7 +352,7 @@ private fun MarkdownBody(
                     if (parsed == null && seg.markdown.isNotBlank()) {
                         Text(
                             seg.markdown.take(2000),
-                            style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                            style = if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.bodyLarge,
                             color = overrideTextColor ?: if (compact) G.inkMuted else G.ink,
                         )
                     } else if (blocks.size > 40) {
@@ -493,7 +491,7 @@ private fun DetailsBlockView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     AnimatedChevron(expanded = expanded, tint = overrideTextColor?.copy(alpha = 0.78f) ?: G.inkMuted, size = 14.dp)
-                    val summaryStyle = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium
+                    val summaryStyle = if (compact) SolTheme.typography.bodySmall else SolTheme.typography.bodyMedium
                     MarkdownRichText(
                         text = inline(summaryNode, overrideTextColor, mathContext = summaryParsed.second, baseFontSizeSp = summaryStyle.fontSize.value),
                         style = summaryStyle,
@@ -579,7 +577,7 @@ private fun Block(
     mathContext: ProtectedMarkdown? = null,
 ) {
     val prefs = RPrefs
-    val bodyStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+    val bodyStyle = if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.bodyLarge
     val textColor = overrideTextColor ?: if (compact) G.inkMuted else G.ink
     when (node) {
         is Paragraph -> {
@@ -694,16 +692,16 @@ private fun Block(
         is Heading -> {
             val headingStyle = if (compact) {
                 when (node.level) {
-                    1 -> MaterialTheme.typography.titleSmall
-                    2 -> MaterialTheme.typography.bodyLarge
-                    else -> MaterialTheme.typography.bodyMedium
+                    1 -> SolTheme.typography.titleSmall
+                    2 -> SolTheme.typography.bodyLarge
+                    else -> SolTheme.typography.bodyMedium
                 }
             } else {
                 when (node.level) {
-                    1 -> MaterialTheme.typography.titleLarge
-                    2 -> MaterialTheme.typography.titleMedium
-                    3 -> MaterialTheme.typography.titleSmall
-                    else -> MaterialTheme.typography.bodyLarge
+                    1 -> SolTheme.typography.titleLarge
+                    2 -> SolTheme.typography.titleMedium
+                    3 -> SolTheme.typography.titleSmall
+                    else -> SolTheme.typography.bodyLarge
                 }
             }
             val headingColor = overrideTextColor ?: if (node.level >= 4) G.inkMuted else G.ink
@@ -873,8 +871,8 @@ private fun Block(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-                            Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = accent)
+                            SolIcon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+                            Text(label, style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = accent)
                         }
                         val firstPara = node.firstChild as? Paragraph
                         val restBlocks = remember(node) { groupMarkdownBlocks(node.children().drop(1)) }
@@ -977,7 +975,7 @@ private fun HtmlBlockView(
     val rawHtml = node.literal
     val classified = remember(rawHtml) { classifyHtmlBlock(rawHtml) }
     val renderMath = RPrefs.renderMathFormulas
-    val bodyStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+    val bodyStyle = if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.bodyLarge
     val textColor = overrideTextColor ?: if (compact) G.inkMuted else G.ink
     when (classified) {
         ParsedHtmlBlock.Empty -> Unit
@@ -1003,7 +1001,7 @@ private fun HtmlBlockView(
                         val (capNode, capMath) = remember(classified.caption, renderMath) {
                             parseInlineMarkdownFragment(classified.caption, renderMath)
                         }
-                        val capStyle = MaterialTheme.typography.bodySmall
+                        val capStyle = SolTheme.typography.bodySmall
                         MarkdownRichText(
                             text = inline(capNode, overrideTextColor ?: G.inkMuted, mathContext = capMath, baseFontSizeSp = capStyle.fontSize.value),
                             style = capStyle,
@@ -1049,10 +1047,10 @@ private fun HtmlBlockView(
                         parseInlineMarkdownFragment(frag.inlineMarkdown, renderMath)
                     }
                     val fragStyle = when (frag.headingLevel) {
-                        1 -> if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
-                        2 -> if (compact) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.titleMedium
-                        3 -> if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall
-                        in 4..6 -> if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+                        1 -> if (compact) SolTheme.typography.titleSmall else SolTheme.typography.titleLarge
+                        2 -> if (compact) SolTheme.typography.bodyLarge else SolTheme.typography.titleMedium
+                        3 -> if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.titleSmall
+                        in 4..6 -> if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.bodyLarge
                         else -> bodyStyle
                     }
                     val fragWeight = when (frag.headingLevel) {
@@ -1135,14 +1133,14 @@ private fun ListBlock(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (checked) {
-                        Icon(GaliaisIcons.Check, contentDescription = "已完成", tint = Color.White, modifier = Modifier.size(10.dp))
+                        SolIcon(GaliaisIcons.Check, contentDescription = "已完成", tint = Color.White, modifier = Modifier.size(10.dp))
                     }
                 }
             } else if (ordered) {
                 Text(
                     "${start + index}.",
                     modifier = Modifier.width(24.dp).padding(end = 4.dp),
-                    style = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                    style = if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.End,
                     color = overrideTextColor?.copy(alpha = 0.72f) ?: G.inkSubtle,
@@ -1168,7 +1166,7 @@ private fun ListBlock(
                     if (childIdx == 0 && taskMarker != null && firstPara != null) {
                         val checked = taskMarker.first
                         val taskColor = if (checked) (overrideTextColor?.copy(alpha = 0.65f) ?: G.inkMuted) else (overrideTextColor ?: G.ink)
-                        val taskStyle = if (compact) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge
+                        val taskStyle = if (compact) SolTheme.typography.bodyMedium else SolTheme.typography.bodyLarge
                         val taskText = inline(
                             node = firstPara,
                             overrideTextColor = if (checked) (overrideTextColor?.copy(alpha = 0.65f) ?: G.inkMuted) else overrideTextColor,
@@ -1301,8 +1299,8 @@ private fun TableView(
                 mathContext = mathContext,
             )
             Text(
-                "表格规模较大（${rows.size} 行），已启用性能保护仅渲染前 ${clipped.size} 行以保持流畅滚动",
-                style = MaterialTheme.typography.labelSmall,
+                "表格共 ${rows.size} 行，仅显示前 ${clipped.size} 行",
+                style = SolTheme.typography.labelSmall,
                 color = overrideTextColor?.copy(alpha = 0.72f) ?: G.inkSubtle,
             )
         }
@@ -1327,17 +1325,16 @@ private fun UnifiedTableView(
     if (rows.isEmpty()) return
     val renderMath = RPrefs.renderMathFormulas
     val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.5f)
-    val colWidths = remember(rows, mathContext, perCellMathContexts, renderMath, fontScale) {
+    val rawColWidthsDp = remember(rows, mathContext, perCellMathContexts, renderMath, fontScale) {
         computeTableColumnWidthsDp(
             rows = rows,
             mathContext = mathContext,
             renderMath = renderMath,
             fontScale = fontScale,
             perCellMathContexts = perCellMathContexts,
-        ).map { it.dp }
+        )
     }
-    if (colWidths.isEmpty()) return
-    val totalTableWidth = remember(colWidths) { colWidths.fold(0.dp) { acc, w -> acc + w } }
+    if (rawColWidthsDp.isEmpty()) return
     val surfaceBg = overrideTextColor?.copy(alpha = 0.10f) ?: G.surface
     val borderColor = overrideTextColor?.copy(alpha = 0.28f) ?: G.border
     val headerBg = overrideTextColor?.copy(alpha = 0.18f) ?: G.surfaceSubtle
@@ -1346,8 +1343,8 @@ private fun UnifiedTableView(
     val cellInk = overrideTextColor ?: G.ink
     val padH = if (compact) 9.dp else 12.dp
     val padV = if (compact) 6.dp else 9.dp
-    val headerStyle = MaterialTheme.typography.labelMedium.copy(lineHeight = 18.sp)
-    val bodyCellStyle = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp)
+    val headerStyle = SolTheme.typography.labelMedium.copy(lineHeight = 18.sp)
+    val bodyCellStyle = SolTheme.typography.bodySmall.copy(lineHeight = 19.sp)
     val headerRowCount = remember(rows) { rows.indexOfFirst { !it.isHeaderRow }.let { if (it < 0) rows.size else it } }
     val dataRowCount = (rows.size - headerRowCount).coerceAtLeast(0)
     val interactive = !compact && overrideTextColor == null && headerRowCount == 1 && dataRowCount >= 2
@@ -1382,7 +1379,12 @@ private fun UnifiedTableView(
         }
     }
 
-    Surface(shape = D.shape(12.dp), color = surfaceBg, border = BorderStroke(D.borderWidth, borderColor)) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = D.shape(12.dp),
+        color = surfaceBg,
+        border = BorderStroke(D.borderWidth, borderColor),
+    ) {
         Column(Modifier.fillMaxWidth()) {
             if (interactive) {
                 Row(
@@ -1394,8 +1396,8 @@ private fun UnifiedTableView(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        "表格 · ${(displayedIndices.size - headerRowCount).coerceAtLeast(0)} 行 × ${colWidths.size} 列",
-                        style = MaterialTheme.typography.labelSmall,
+                        "表格 · ${(displayedIndices.size - headerRowCount).coerceAtLeast(0)} 行 × ${rawColWidthsDp.size} 列",
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkMuted,
                         modifier = Modifier.weight(1f),
                     )
@@ -1420,20 +1422,26 @@ private fun UnifiedTableView(
                 }
                 if (filterOpen) {
                     Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp)) {
-                        GaliaisTextField(
+                        SolSearchField(
                             value = filterQuery,
                             onValueChange = { filterQuery = it },
-                            placeholder = { Text("输入关键字筛选表格行…") },
-                            singleLine = true,
-                            shape = D.fieldShape,
-                            colors = galiaisTextFieldColors(),
+                            placeholder = "筛选表格行…",
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
                 HorizontalDivider(thickness = D.hairline, color = dividerColor)
             }
-        Box(Modifier.horizontalScroll(rememberScrollState())) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val containerWidthDp = maxWidth.value
+            val effectiveColWidths = remember(rawColWidthsDp, containerWidthDp) {
+                expandTableColumnWidthsToFill(rawColWidthsDp, containerWidthDp).map { it.dp }
+            }
+            val totalTableWidth = remember(effectiveColWidths, maxWidth) {
+                val sum = effectiveColWidths.fold(0.dp) { acc, w -> acc + w }
+                if (sum >= maxWidth) sum else maxWidth
+            }
+            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             val renderTableRow: @Composable (Int) -> Unit = { displayPos ->
                 val index = displayedIndices[displayPos]
                 val row = rows[index]
@@ -1444,7 +1452,7 @@ private fun UnifiedTableView(
                 }
                 Row(Modifier.width(totalTableWidth).background(rowBg)) {
                     row.cells.forEachIndexed { colIdx, cell ->
-                        val cellWidth = colWidths.getOrElse(colIdx) { (128f * fontScale).dp }
+                        val cellWidth = effectiveColWidths.getOrElse(colIdx) { (128f * fontScale).dp }
                         val cellStyle = if (cell.isHeader) headerStyle else bodyCellStyle
                         val cellMath = perCellMathContexts?.getOrNull(index)?.getOrNull(colIdx) ?: mathContext
                         val headerMod = if (interactive && row.isHeaderRow) {
@@ -1466,7 +1474,7 @@ private fun UnifiedTableView(
                                     mathContext = cellMath,
                                     baseFontSizeSp = cellStyle.fontSize.value,
                                 ),
-                                modifier = Modifier.weight(1f, fill = false),
+                                modifier = Modifier.weight(1f, fill = sortMark.isEmpty()),
                                 style = cellStyle,
                                 fontWeight = if (cell.isHeader) FontWeight.SemiBold else null,
                                 textAlign = cell.alignment,
@@ -1474,7 +1482,7 @@ private fun UnifiedTableView(
                                 overrideTextColor = overrideTextColor,
                             )
                             if (sortMark.isNotEmpty()) {
-                                Text(sortMark, fontSize = 10.sp, color = G.accent)
+                                Text(sortMark, style = SolTextRole.Metadata.style(), color = G.accent)
                             }
                         }
                     }
@@ -1495,6 +1503,7 @@ private fun UnifiedTableView(
                 LazyColumn(Modifier.width(totalTableWidth).heightIn(max = 420.dp)) {
                     items(displayedIndices.size, key = { displayedIndices[it] }, contentType = { if (rows[displayedIndices[it]].isHeaderRow) "header" else "row" }) { renderTableRow(it) }
                 }
+            }
             }
         }
         }
@@ -1544,18 +1553,17 @@ fun CodeBlock(
         color = G.codeBg,
         border = BorderStroke(1.dp, if (streaming) G.accent.copy(alpha = 0.45f) else G.codeBorder),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             DisableSelection {
             Row(
                 Modifier.fillMaxWidth().background(G.codeHeader).padding(horizontal = 12.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(GaliaisIcons.Code, contentDescription = null, tint = G.codeMuted, modifier = Modifier.size(13.dp))
+                SolIcon(GaliaisIcons.Code, contentDescription = null, tint = G.codeMuted, modifier = Modifier.size(13.dp))
                 Text(
                     language?.lowercase() ?: "text",
-                    fontFamily = Mono,
-                    fontSize = 11.5.sp,
+                    style = SolTextRole.Code.style(),
                     color = G.codeMuted,
                     maxLines = 1,
                     softWrap = false,
@@ -1577,8 +1585,8 @@ fun CodeBlock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.codeAccent, modifier = Modifier.size(11.5.dp))
-                        Text(previewLabel, fontSize = 11.sp, color = G.codeAccent, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.codeAccent, modifier = Modifier.size(11.5.dp))
+                        Text(previewLabel, style = SolTextRole.Caption.style(), color = G.codeAccent, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                     }
                 }
                 val copyTint = if (copied) G.codeSuccess else G.codeMuted
@@ -1592,10 +1600,10 @@ fun CodeBlock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = copyTint, modifier = Modifier.size(12.dp))
+                    SolIcon(if (copied) GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = copyTint, modifier = Modifier.size(12.dp))
                     Text(
                         if (copied) "已复制" else if (truncationNotice != null) "复制全文" else "复制",
-                        fontSize = 11.5.sp,
+                        style = SolTextRole.Supporting.style(),
                         color = copyTint,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -1617,11 +1625,11 @@ fun CodeBlock(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(truncationNotice, fontSize = 11.sp, color = noticeColor, modifier = Modifier.weight(1f))
+                    Text(truncationNotice, style = SolTextRole.Caption.style(), color = noticeColor, modifier = Modifier.weight(1f))
                     if (onViewFull != null) {
                         Text(
                             "查看完整内容",
-                            fontSize = 11.sp,
+                            style = SolTextRole.Caption.style(),
                             color = palette.ink,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier

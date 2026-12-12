@@ -22,7 +22,7 @@ class AuditBatch3M5FsTest {
         }
         assertTrue(e.message!!.contains("ISO-8859-1"))
         assertTrue(e.message!!.contains("U+1F600"))
-        assertTrue(e.message!!.contains("偏移 2"))
+        assertTrue(e.message!!.contains("UTF-16 偏移量 2"))
         assertThrows(TextEncodingException::class.java) {
             TextCodec.encodeText("\uD800", TextEncoding.UTF_8, LineEnding.LF)
         }

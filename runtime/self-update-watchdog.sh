@@ -149,13 +149,13 @@ await_worker() {
     _aw_max=100
     while [ ! -f "$WORK_DIR/.ready-$LOCK_TX" ]; do
         if ! kill -0 "$1" 2>/dev/null; then
-            echo "ERROR: 后台看门狗进程在握手前意外退出 (pid=$1)" >&2
+            echo "ERROR: 后台看门狗进程在握手前意外退出 · pid=$1" >&2
             return 1
         fi
         _aw_ticks=$((_aw_ticks + 1))
         if [ "$_aw_ticks" -gt "$_aw_max" ]; then
             kill -TERM "$1" 2>/dev/null || true
-            echo "ERROR: 等待后台看门狗握手超时 (pid=$1)" >&2
+            echo "ERROR: 等待后台看门狗握手超时 · pid=$1" >&2
             return 1
         fi
         if ! sleep 0.1 2>/dev/null; then
@@ -469,7 +469,7 @@ launch_and_verify() {
                 if post_pid=$(heartbeat_instance) && [ "$instance" = "$post_pid" ]; then
                     return 0
                 fi
-                VERIFY_FAIL_REASON="收到首帧心跳后进程异常退出或重启（原实例 $instance）"
+                VERIFY_FAIL_REASON="收到首帧心跳后进程异常退出或重启 · 原实例 $instance"
             fi
         fi
         sleep 1
@@ -560,7 +560,7 @@ check_free_space_for_update() {
     # 备份旧包 + 暂存候选包 + 64MB 安全余量
     _req_mb=$(( (_cand_sz * 2) / 1048576 + 64 ))
     if [ "$_avail_mb" -lt "$_req_mb" ]; then
-        LAST_ERR="存储空间不足（可用 ${_avail_mb}MB，至少需 ${_req_mb}MB）"
+        LAST_ERR="存储空间不足，可用 ${_avail_mb} MB，至少需要 ${_req_mb} MB"
         return 1
     fi
     return 0
@@ -572,7 +572,7 @@ verify_candidate_apk() {
     _sz=$(stat -c %s "$_apk" 2>/dev/null || wc -c < "$_apk" 2>/dev/null || echo 0)
     case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
     if [ "$_sz" -le 1024 ]; then
-        LAST_ERR="候选 APK 体积异常（${_sz} B）"
+        LAST_ERR="候选 APK 大小异常 · ${_sz} B"
         return 1
     fi
     _magic=$(head -c 2 "$_apk" 2>/dev/null || true)
@@ -644,27 +644,27 @@ do_rollback() {
             bak_meta="$(dirname "$BACKUP_APK")/meta.env"
             bak_ver=$(read_meta_num "$bak_meta" BACKUP_VERSION_CODE)
             TARGET_VERSION=$(detect_installed_version_code "$bak_ver")
-            write_status "verifying_rollback" "false" "true" "旧版包已恢复（v${TARGET_VERSION}），等待首帧健康验证"
+            write_status "verifying_rollback" "false" "true" "已恢复旧版 v${TARGET_VERSION}，正在验证首帧"
             if ! launch_and_verify; then
                 log_line "Rollback verification failed: ${VERIFY_FAIL_REASON:-unknown}"
-                write_status "rollback_launch_failed" "false" "true" "旧版包已恢复，未能确认首帧健康（${VERIFY_FAIL_REASON:-超时}）"
+                write_status "rollback_launch_failed" "false" "true" "已恢复旧版，未能确认首帧状态 · ${VERIFY_FAIL_REASON:-超时}"
                 exit 3
             fi
             if [ "$reason" = "用户手动触发回滚" ]; then
-                write_status "rolled_back" "true" "true" "已手动回滚至上一稳定版本（$post_pid）"
+                write_status "rolled_back" "true" "true" "已手动回滚至上一稳定版本 · $post_pid"
             else
-                write_status "rolled_back" "false" "true" "新版本启动异常（$reason），已自动回滚至上一稳定版本（$post_pid）"
+                write_status "rolled_back" "false" "true" "新版本启动异常，已自动回滚至上一稳定版本 · $reason · $post_pid"
             fi
             log_line "Rollback succeeded and previous APK relaunched ($post_pid)"
             exit 2
         else
-            write_status "rollback_failed" "false" "false" "自动回滚安装失败：${rb_out:-pm install 失败}（原原因：$reason）"
+            write_status "rollback_failed" "false" "false" "自动回滚安装失败 · ${rb_out:-pm install 失败} · 回滚原因 $reason"
             log_line "CRITICAL: Rollback pm install failed: $rb_out"
             relaunch_app_safe
             exit 3
         fi
     else
-        write_status "rollback_unavailable" "false" "false" "无可用旧版备份，无法回滚（$reason）"
+        write_status "rollback_unavailable" "false" "false" "无可用旧版备份，无法回滚 · $reason"
         relaunch_app_safe
         exit 3
     fi
@@ -692,7 +692,7 @@ do_apply() {
     fi
     if ! backup_current_apk; then
         log_line "backup_current_apk failed: ${LAST_ERR:-unknown}"
-        write_status "backup_failed" "false" "false" "旧版本备份失败（${LAST_ERR:-未知原因}），已取消安装"
+        write_status "backup_failed" "false" "false" "旧版本备份失败，已取消安装 · ${LAST_ERR:-未知原因}"
         exit 1
     fi
     log_line "Current APK backed up to $BACKUP_STAGE"
@@ -704,7 +704,7 @@ do_apply() {
     fi
     if ! verify_candidate_apk "$CANDIDATE_APK"; then
         log_line "Candidate APK verification failed: ${LAST_ERR:-unknown}"
-        write_status "stage_failed" "false" "false" "候选 APK 完整性校验失败（${LAST_ERR:-未知原因}），已取消安装"
+        write_status "stage_failed" "false" "false" "APK 完整性校验失败，已取消安装 · ${LAST_ERR:-未知原因}"
         exit 1
     fi
     src_dm="${src_apk%.apk}.dm"
@@ -743,10 +743,10 @@ do_apply() {
         TARGET_VERSION=$(detect_installed_version_code 0)
     fi
 
-    write_status "verifying" "false" "false" "已安装，等待新版本首帧健康心跳（超时 ${TIMEOUT_SEC}s）"
+    write_status "verifying" "false" "false" "已安装，等待新版本首帧响应 · 超时 ${TIMEOUT_SEC} 秒"
     if launch_and_verify; then
         log_line "Health verification passed: instance=$post_pid dmSubmitted=$dmSubmitted"
-        write_status "healthy" "true" "false" "新版本首帧与进程稳定性检查通过（$post_pid）"
+        write_status "healthy" "true" "false" "新版本首帧与进程稳定性检查通过 · $post_pid"
         (
             exec 9<&-
             sleep 25
@@ -772,7 +772,7 @@ do_install_direct() {
         exit 1
     fi
     log_line "=== Self-update direct install (watchdog disabled): tx=$TX_ID src=$src_apk ==="
-    write_status "preparing" "false" "false" "正在备份当前稳定版本并准备直接安装（看门狗已关闭）"
+    write_status "preparing" "false" "false" "启动保护已关闭，正在备份当前版本并准备安装"
     if ! check_free_space_for_update "$src_apk"; then
         log_line "Disk space preflight failed: $LAST_ERR"
         write_status "insufficient_space" "false" "false" "${LAST_ERR}，已取消安装"
@@ -780,7 +780,7 @@ do_install_direct() {
     fi
     if ! backup_current_apk; then
         log_line "backup_current_apk failed: ${LAST_ERR:-unknown}"
-        write_status "backup_failed" "false" "false" "旧版本备份失败（${LAST_ERR:-未知原因}），已取消安装"
+        write_status "backup_failed" "false" "false" "旧版本备份失败，已取消安装 · ${LAST_ERR:-未知原因}"
         exit 1
     fi
     if ! copy_regular "$src_apk" "$CANDIDATE_APK"; then
@@ -790,7 +790,7 @@ do_install_direct() {
     fi
     if ! verify_candidate_apk "$CANDIDATE_APK"; then
         log_line "Candidate APK verification failed: ${LAST_ERR:-unknown}"
-        write_status "stage_failed" "false" "false" "候选 APK 完整性校验失败（${LAST_ERR:-未知原因}），已取消安装"
+        write_status "stage_failed" "false" "false" "APK 完整性校验失败，已取消安装 · ${LAST_ERR:-未知原因}"
         exit 1
     fi
     src_dm="${src_apk%.apk}.dm"
@@ -807,7 +807,7 @@ do_install_direct() {
         fi
     fi
     cleanup_staged_src "$src_apk"
-    write_status "installing" "false" "false" "正在直接安装新版本 APK（看门狗已关闭）"
+    write_status "installing" "false" "false" "启动保护已关闭，正在安装新版 APK"
     install_out=$(pm_install_with_optional_dm "$CANDIDATE_APK" "$CANDIDATE_DM" -r -t 2>&1) || {
         rm -f "$CANDIDATE_APK" "$CANDIDATE_DM" 2>/dev/null || true
         log_line "pm install failed: $install_out"
@@ -824,7 +824,7 @@ do_install_direct() {
     rm -f "$CANDIDATE_APK" "$CANDIDATE_DM" 2>/dev/null || true
     log_line "pm install direct output: $install_out"
     relaunch_app_safe
-    write_status "installed_no_watchdog" "true" "false" "已完成直接安装并拉起应用（看门狗心跳检测已关闭）"
+    write_status "installed_no_watchdog" "true" "false" "已安装并启动应用，未启用首帧检测"
     exit 0
 }
 

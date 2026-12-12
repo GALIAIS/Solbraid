@@ -146,7 +146,7 @@ internal class DebugMultiOsExecutor(private val app: GaliaisApplication) {
             DebugMetricCard(
                 label = "权限与安全",
                 value = host.permissionLabel,
-                sub = if (ping.emergencyStopActive) "已触发急停" else "代理正常 (${info?.engine?.ifBlank { host.engine }.orEmpty().ifBlank { "desktop" }})",
+                sub = if (ping.emergencyStopActive) "已触发急停" else "代理正常 · ${info?.engine?.ifBlank { host.engine }.orEmpty().ifBlank { "desktop" }}",
                 accentTone = if (ping.emergencyStopActive) "danger" else "ok",
             ),
         )
@@ -169,7 +169,7 @@ internal class DebugMultiOsExecutor(private val app: GaliaisApplication) {
         if (ping == null || !ping.ok) {
             out += DebugHealthCheckItem(
                 category = "链路连通",
-                title = "${host.name} (${host.transportLabel})",
+                title = "${host.name} · ${host.transportLabel}",
                 status = DebugCheckStatus.FAIL,
                 summary = ping?.error?.ifBlank { "无法连接电脑代理" } ?: "心跳超时",
                 detail = "目标端点：${host.endpointSummary}",
@@ -209,7 +209,7 @@ internal class DebugMultiOsExecutor(private val app: GaliaisApplication) {
                 cpuPercent = p.cpu.toFloat(),
                 memMb = p.memPct.toFloat(),
                 name = p.name,
-                command = "${p.name} (MEM ${"%.1f".format(Locale.US, p.memPct)}%)",
+                command = "${p.name} · MEM ${"%.1f".format(Locale.US, p.memPct)}%",
             )
         }
     }
@@ -343,7 +343,7 @@ internal class DebugMultiOsExecutor(private val app: GaliaisApplication) {
         }
         val raw = runCatching { runPcReadOnlyShell(host.id, cmd) }.getOrElse { err ->
             val info = app.computerUse.getSystemInfo(host.id)
-            "主机: ${info.hostname}\n系统: ${info.platform} (${info.arch})\nCPU: ${info.cpus} 核 · 显示器: ${info.monitors.size}\n用户: ${info.user}\n(只读详情回退原因: ${err.message})"
+            "主机 · ${info.hostname}\n系统 · ${info.platform} · ${info.arch}\nCPU · ${info.cpus} 核 · ${info.monitors.size} 台显示器\n用户 · ${info.user}\n回退到只读详情的原因 · ${err.message}"
         }
         DebugRedactor.redact(raw, 6000)
     }
@@ -388,9 +388,9 @@ internal class DebugMultiOsExecutor(private val app: GaliaisApplication) {
             )
         }.orEmpty()
         val header = buildString {
-            appendLine("打开窗口 (${windows.size})：")
+            appendLine("打开的窗口 · ${windows.size}")
             windows.take(15).forEach { w ->
-                appendLine("- [${if (w.active) "活跃" else "后台"}] ${w.title} (${w.process})")
+                appendLine("- [${if (w.active) "活跃" else "后台"}] ${w.title} · ${w.process}")
             }
         }
         header to nodes
@@ -464,7 +464,7 @@ internal class DebugMultiOsExecutor(private val app: GaliaisApplication) {
         val out = mutableListOf(
             DebugHealthCheckItem(
                 category = "SSH 连通",
-                title = "$hostLabel (${host.host}:${host.port})",
+                title = "$hostLabel · ${host.host}:${host.port}",
                 status = if (test.ok) DebugCheckStatus.OK else DebugCheckStatus.FAIL,
                 summary = if (test.ok) "连接正常 · ${test.latencyMs}ms" else (test.error.ifBlank { "连接失败" }),
                 detail = test.remoteInfo,

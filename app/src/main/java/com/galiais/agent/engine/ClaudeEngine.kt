@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import com.galiais.agent.newId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -46,13 +47,27 @@ class ClaudeEngine(
     private val committedAssistantMsgIds = mutableMapOf<String, MutableSet<String>>()
     /** 追踪每个流式 API 消息里通过 content_block_start(tool_use) 提前插入的未确认工具卡（apiMsgId -> blockIdx -> toolUseId）。 */
     private val streamToolIdsByBlock = mutableMapOf<String, MutableMap<String, MutableMap<Int, String>>>()
+    /** 按会话对齐 stream_event、拆分 assistant 帧与历史回放的块 ID（彻底消除 thinking/text 同占 index 0 的覆盖）。 */
+    private val blockIdTrackers = mutableMapOf<String, ClaudeBlockIdTracker>()
+    /** 流式 tool_use 的参数输入预览缓冲（sessionId -> (apiMsgId:blockIdx) -> StreamToolPreviewState）。 */
+    private val streamToolPreviews = mutableMapOf<String, MutableMap<String, StreamToolPreviewState>>()
     /** 追踪本轮已开始流式传输但尚未收到正式 assistant 落盘确认的 API 消息 ID（防止 message_stop 清空 streaming 后漏回滚）。 */
     private val uncommittedStreamMsgIds = mutableMapOf<String, MutableSet<String>>()
+
+    private class StreamToolPreviewState(
+        val toolUseId: String,
+        val toolName: String,
+        val buf: StringBuilder = StringBuilder(),
+        var lastAppliedMs: Long = 0L,
+        var lastPreview: String = "",
+    )
     /** 追踪 SDK 消息 uuid 对应的主时间线条目 ID，供原生 supersedes / retracted_message_uuids / tombstone 精准撤回。 */
     private val claudeUuidToItemIds = mutableMapOf<String, LinkedHashMap<String, MutableSet<String>>>()
     private val networkRetryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val networkRetryJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val userInterruptedSessions = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    /** 记录当前运行轮次是否收到 Claude 发出的用户中断合成标记（如 `[Request interrupted by user]`），防止随后到达的 `[ede_diagnostic]` 被误判为失败报错。 */
+    private val turnSawUserInterruptMarker = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     /** 按会话记录每个 task_id 最新处理过的字典序 run_id，忽略恢复期迟到旧帧。 */
     private val lastRunIdByTask = mutableMapOf<String, MutableMap<String, String>>()
     /** 按会话记录每个 task_id 是否真正运行在后台（区分 Claude 2.1.336 前景 local_bash 的 task_started/task_notification）。 */
@@ -243,6 +258,7 @@ class ClaudeEngine(
                 }
             }
             val historyTaskTools = mutableMapOf<String, String>()
+            val historyBlockIds = ClaudeBlockIdTracker(maxTrackedMessages = 2048)
             val tasks = ClaudePlanTracker()
             var planExplanation: String? = null
             var localLatestPlan: Pair<String, String>? = null
@@ -283,8 +299,8 @@ class ClaudeEngine(
                             val post = meta?.optLong("post_tokens", 0L) ?: 0L
                             fun fmtK(n: Long) = if (n >= 1000L) "%.1fk".format(n / 1000.0) else n.toString()
                             val label = when {
-                                pre > 0L && post > 0L -> "$triggerLabel（${fmtK(pre)} → ${fmtK(post)} tokens）"
-                                pre > 0L -> "$triggerLabel（压缩前 ${fmtK(pre)} tokens）"
+                                pre > 0L && post > 0L -> "$triggerLabel · ${fmtK(pre)} → ${fmtK(post)} tokens"
+                                pre > 0L -> "$triggerLabel · 压缩前 ${fmtK(pre)} tokens"
                                 else -> triggerLabel
                             }
                             upsertLocal(TimelineItem.Notice(message.optString("uuid", newId()), label))
@@ -323,14 +339,20 @@ class ClaudeEngine(
                         val messageId = body.optString("id", message.optString("uuid"))
                         val isApiErr = isClaudeApiErrorMessage(message)
                         body.arr("content").objects().forEachIndexed { index, block ->
-                            val id = "$messageId:$index"
-                            when (block.optString("type")) {
+                            val blockType = block.optString("type")
+                            val id = when (blockType) {
+                                "text", "thinking" -> historyBlockIds.allocateCommittedBlock(messageId, msgUuid, blockType, index)
+                                else -> "$messageId:$index"
+                            }
+                            when (blockType) {
                                 "text" -> {
                                     val txt = block.optString("text")
-                                    if (isApiErr) {
-                                        if (txt.isNotBlank()) upsertLocal(TimelineItem.Notice(id, txt, error = true))
+                                    if (isSyntheticInterruptMarkerText(txt)) {
+                                        // 跳过纯合成中断/空响应占位文本（如 No response requested. / Request was aborted.）
+                                    } else if (isApiErr) {
+                                        if (txt.isNotBlank()) upsertLocal(TimelineItem.Notice(id, stripSoftErrorPrefix(txt).ifBlank { txt.trim() }, error = true))
                                     } else {
-                                        upsertLocal(TimelineItem.AgentMessage(id, txt))
+                                        normalizeSoftErrorAgentMessage(id, txt).forEach(::upsertLocal)
                                     }
                                 }
                                 "thinking" -> block.str("thinking")?.takeIf { it.isNotBlank() }?.let { thinkingText ->
@@ -413,7 +435,7 @@ class ClaudeEngine(
                         val body = message.optJSONObject("message") ?: continue
                         val content = body.opt("content")
                         val resultAgentId = extractClaudeToolUseResultAgentId(message)
-                        claudeUserMessage(message)?.takeUnless { isSyntheticNetworkContinuationPrompt(it.text) }
+                        claudeUserMessage(message)?.takeUnless { isSyntheticNonUserTimelineMessage(it.text) }
                             ?.let { upsertLocal(repo.restoreHistoryMessage(key, it)) }
                         val blocks = (content as? JSONArray)?.objects() ?: continue
                         for (result in blocks.filter { it.optString("type") == "tool_result" }) {
@@ -429,7 +451,8 @@ class ClaudeEngine(
                             items[existingIdx] = when (existing) {
                                 is TimelineItem.CommandRun -> existing.copy(output = output.takeLast(200_000), status = existing.status.afterClaudeResult(status), exitCode = result.str("exit_code")?.toIntOrNull() ?: existing.exitCode)
                                 is TimelineItem.FileEdit -> existing.copy(status = status)
-                                is TimelineItem.ToolCall -> existing.copy(result = output.take(20_000), status = existing.status.afterClaudeResult(status))
+                                is TimelineItem.ToolCall -> existing.copy(result = claudeToolResultText(existing.name, output, message, result),
+                                    status = existing.status.afterClaudeResult(status))
                                 is TimelineItem.Delegation -> existing.copy(result = output.take(20_000), status = status)
                                 else -> existing
                             }
@@ -467,7 +490,10 @@ class ClaudeEngine(
                 }
             }
             ClaudeHistory(
-                ConversationHistoryPage(deduplicateTurnReasoningAndReplies(items, allTurns = true), response.str("nextCursor")),
+                ConversationHistoryPage(
+                    normalizeSoftErrorTimelineItems(deduplicateTurnReasoningAndReplies(items, allTurns = true), allTurns = true),
+                    response.str("nextCursor"),
+                ),
                 tasks.steps,
                 planExplanation, localLatestPlan, curModel, curPermMode, curTokenUsage, tasks,
             )
@@ -491,12 +517,7 @@ class ClaudeEngine(
         val state = settings.state.value
         val resolvedMode = permissionMode ?: state.claudePermissionMode
         val effectiveSummary = reasoningSummary ?: state.defaultReasoningSummaryFor(kind)
-        val thinkingDisplay: String? = when (effectiveSummary) {
-            "none" -> "omitted"
-            "detailed" -> "summarized"
-            "highlights" -> "highlights"
-            else -> null
-        }
+        val thinkingDisplay: String = resolveClaudeThinkingDisplay(effectiveSummary)
         val extraDirsArr = JSONArray(additionalDirectories)
         if (providerId != null) {
             val provider = state.provider(providerId) ?: error("所选自定义服务商不存在")
@@ -698,9 +719,9 @@ class ClaudeEngine(
         val waitForNetwork = needsNetworkRecoveryWait(errorDetail)
         val reason = formatAgentNetworkReason(errorDetail)
         val statusText = if (waitForNetwork) {
-            "${reason}，等待网络恢复后自动重连 Claude Code（第 $nextAttempt/$MAX_AGENT_NETWORK_RETRIES 次）…"
+            "${reason}，等待网络恢复后自动重连 Claude Code · 第 $nextAttempt/$MAX_AGENT_NETWORK_RETRIES 次"
         } else {
-            "${reason}，${(delayMs / 1000L).coerceAtLeast(1L)}秒后自动重连 Claude Code（第 $nextAttempt/$MAX_AGENT_NETWORK_RETRIES 次）…"
+            "${reason}，${(delayMs / 1000L).coerceAtLeast(1L)} 秒后重连 Claude Code · 第 $nextAttempt/$MAX_AGENT_NETWORK_RETRIES 次"
         }
         repo.findItem(key, "")
         val abortedMsgId = streaming.remove(key.id)
@@ -755,7 +776,7 @@ class ClaudeEngine(
                     }
                     return@launch
                 }
-                repo.update(key) { it.copy(focusText = "正在重连 Claude Code 并继续任务（第 $nextAttempt/$MAX_AGENT_NETWORK_RETRIES 次）…") }
+                repo.update(key) { it.copy(focusText = "正在重连 Claude Code · 第 $nextAttempt/$MAX_AGENT_NETWORK_RETRIES 次") }
                 if (reconnectSession) {
                     runCatching { call("session/close", jsonOf("sessionId" to key.id)) }
                     connected -= key.id
@@ -861,6 +882,7 @@ class ClaudeEngine(
         repo.withEngineOperation(kind.id) {
             submission.checkPreparing()
             userInterruptedSessions.remove(key.id)
+            turnSawUserInterruptMarker.remove(key.id)
             cancelNetworkRetry(key.id)
             val content: Any = if (attachments.isEmpty()) text else JSONArray().apply {
                 for (att in attachments) {
@@ -891,6 +913,7 @@ class ClaudeEngine(
         repo.withEngineOperation(kind.id) {
             submission.checkPreparing()
             userInterruptedSessions.remove(key.id)
+            turnSawUserInterruptMarker.remove(key.id)
             cancelNetworkRetry(key.id)
             val refs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 repo.messageImages.saveDocuments(key, clientId, documents)
@@ -1020,6 +1043,7 @@ class ClaudeEngine(
 
     override suspend fun delete(key: ConversationKey) {
         userInterruptedSessions += key.id
+        turnSawUserInterruptMarker.remove(key.id)
         cancelNetworkRetry(key.id)
         runCatching { call("session/close", jsonOf("sessionId" to key.id)) }
         connected -= key.id
@@ -1444,8 +1468,8 @@ class ClaudeEngine(
             "mcp_tools_deferred" to "延迟加载 MCP 工具",
             "system_tools_deferred" to "延迟加载系统工具",
             "custom_agents" to "自定义子代理",
-            "memory_files" to "记忆文件 (CLAUDE.md)",
-            "skills" to "技能定义 (Skills)",
+            "memory_files" to "记忆文件 CLAUDE.md",
+            "skills" to "技能定义",
             "messages" to "对话消息与工具结果",
             "autocompact_buffer" to "自动压缩预留区",
             "compact_buffer" to "压缩缓冲区",
@@ -1523,7 +1547,7 @@ class ClaudeEngine(
             engine = kind,
             ok = ok,
             version = listOfNotNull(cliVer?.let { "CLI $it" }, sdkVer?.let { "SDK $it" }).joinToString(" · "),
-            summary = if (ok) "Claude Code 体检通过" else "Claude Code 体检发现待关注项",
+            summary = if (ok) "Claude Code 检查通过" else "Claude Code 检查发现问题",
             metrics = listOfNotNull(
                 cliVer?.let { "CLI 版本" to it },
                 sdkVer?.let { "Agent SDK 版本" to it },
@@ -1537,9 +1561,8 @@ class ClaudeEngine(
     suspend fun forkUpTo(key: ConversationKey, upToMessageId: String? = null, title: String? = null): ConversationKey {
         val current = repo.state(key)
         val cwd = current?.summary?.cwd
-        val baseTitle = current?.summary?.title?.removeSuffix("（分支）")?.trim().orEmpty()
         val resolvedTitle = title?.trim()?.takeIf { it.isNotEmpty() }
-            ?: if (baseTitle.isNotEmpty() && baseTitle != "新会话") "$baseTitle（分支）".take(120) else "分支会话"
+            ?: defaultForkTitle(current?.summary?.title, 120) ?: "分支会话"
         val params = jsonOf("sessionId" to key.id, "cwd" to cwd, "title" to resolvedTitle)
         if (upToMessageId != null) {
             requireForkTarget(upToMessageId) { cursor ->
@@ -1688,9 +1711,9 @@ class ClaudeEngine(
                     blocks.joinToString("\n\n") { b ->
                         when (b.optString("type")) {
                             "text" -> b.optString("text")
-                            "thinking" -> "【思考】\n${b.optString("thinking").take(2400)}"
-                            "tool_use" -> "【工具 ${b.optString("name")}】\n${b.optJSONObject("input")?.toString(2)?.take(1800) ?: ""}"
-                            "tool_result" -> "【结果】\n${blockText(b.opt("content")).take(2400)}"
+                            "thinking" -> "推理摘要\n${b.optString("thinking").take(2400)}"
+                            "tool_use" -> "工具 · ${b.optString("name")}\n${b.optJSONObject("input")?.toString(2)?.take(1800) ?: ""}"
+                            "tool_result" -> "执行结果\n${blockText(b.opt("content")).take(2400)}"
                             else -> ""
                         }
                     }.trim()
@@ -1806,7 +1829,7 @@ class ClaudeEngine(
         runCatching { call("session/close", jsonOf("sessionId" to key.id)) }
         connected -= key.id
         repo.update(key) { it.copy(additionalDirectories = next) }
-        repo.notify("已附加工作区目录 $dir（下次发送自动生效）")
+        repo.notify("已添加工作目录 $dir，下次发送时生效")
     }
 
     suspend fun mcpServers(key: ConversationKey? = null): List<McpServerSummary> {
@@ -1846,7 +1869,7 @@ class ClaudeEngine(
 
     override suspend fun startReview(key: ConversationKey, instructions: String?) {
         val prompt = if (instructions.isNullOrBlank()) {
-            "请检查当前工作区的未提交代码改动（git status 与 git diff），重点审查潜在 Bug、边界条件、安全风险和可维护性，给出具体改进建议。"
+            "请用 git status 和 git diff 检查未提交的改动，指出缺陷、边界条件、安全风险和维护问题，并给出具体建议。"
         } else {
             "请按以下要求进行代码审查：\n$instructions"
         }
@@ -2030,13 +2053,8 @@ class ClaudeEngine(
     }
 
     suspend fun setReasoningSummary(key: ConversationKey, summary: String) {
-        require(summary in setOf("auto", "detailed", "highlights", "none")) { "Claude Code 仅支持默认、显示、要点或隐藏推理摘要" }
-        val display: Any = when (summary) {
-            "none" -> "omitted"
-            "detailed" -> "summarized"
-            "highlights" -> "highlights"
-            else -> JSONObject.NULL
-        }
+        require(summary in CLAUDE_DISPLAY_TO_SUMMARY.values) { "Claude Code 推理摘要可选默认、显示、要点或隐藏" }
+        val display: Any = resolveClaudeThinkingDisplay(summary)
         if (key.id in connected) call("session/setThinkingDisplay", JSONObject().put("sessionId", key.id).put("display", display))
         repo.update(key) { it.copy(reasoningSummary = summary) }
     }
@@ -2103,7 +2121,7 @@ class ClaudeEngine(
                     message.arr("mcp_servers").objects().firstOrNull { it.optString("name") == "galiais" }?.let { server ->
                         android.util.Log.i("GALIAIS", "Claude 委派 MCP 状态：" + server.optString("status"))
                         if (live && server.optString("status") != "connected")
-                            repo.upsertItem(key, TimelineItem.Notice("mcp-galiais-${key.id}", "跨 Agent 委派工具未能启动（${server.optString("status")}）", error = true))
+                            repo.upsertItem(key, TimelineItem.Notice("mcp-galiais-${key.id}", "跨 Agent 委派工具未能启动 · ${server.optString("status")}", error = true))
                     }
                     if (live) {
                         val errs = repo.state(key)?.claudePluginErrors.orEmpty()
@@ -2141,7 +2159,7 @@ class ClaudeEngine(
                         else -> "权限拦截"
                     }
                     val detail = message.str("decision_reason")?.take(140)?.let { "：$it" } ?: ""
-                    repo.upsertItem(key, TimelineItem.Notice("denied-${message.optString("tool_use_id", newId())}", "$reasonType（$tool）$detail", error = true))
+                    repo.upsertItem(key, TimelineItem.Notice("denied-${message.optString("tool_use_id", newId())}", "$reasonType · ${tool}$detail", error = true))
                 }
                 "compact_boundary" -> {
                     val meta = message.optJSONObject("compact_metadata")
@@ -2150,8 +2168,8 @@ class ClaudeEngine(
                     val post = meta?.optLong("post_tokens", 0L) ?: 0L
                     fun fmtK(n: Long) = if (n >= 1000L) "%.1fk".format(n / 1000.0) else n.toString()
                     val label = when {
-                        pre > 0L && post > 0L -> "$triggerLabel（${fmtK(pre)} → ${fmtK(post)} tokens）"
-                        pre > 0L -> "$triggerLabel（压缩前 ${fmtK(pre)} tokens）"
+                        pre > 0L && post > 0L -> "$triggerLabel · ${fmtK(pre)} → ${fmtK(post)} tokens"
+                        pre > 0L -> "$triggerLabel · 压缩前 ${fmtK(pre)} tokens"
                         else -> triggerLabel
                     }
                     repo.upsertItem(key, TimelineItem.Notice(message.optString("uuid", newId()), label))
@@ -2242,7 +2260,7 @@ class ClaudeEngine(
                 }
                 "thinking_tokens" -> if (live) {
                     val n = message.optLong("thinking_tokens", message.optLong("tokens", 0L))
-                    if (n > 0L) repo.update(key) { it.copy(focusText = "深度思考中（${n} tokens）…") }
+                    if (n > 0L) repo.update(key) { it.copy(focusText = "正在思考 · $n tokens") }
                 }
                 "notification" -> if (live) {
                     val body = listOfNotNull(message.str("title"), message.str("message") ?: message.str("body")).joinToString("：").trim()
@@ -2256,11 +2274,11 @@ class ClaudeEngine(
                     }
                 }
                 "session_writes_lost" -> if (live) {
-                    val err = message.str("error") ?: message.str("reason") ?: "磁盘写入失败（可能空间不足）"
-                    repo.upsertItem(key, TimelineItem.Notice("writes-lost-${key.id}", "警告：Claude 会话记录落盘失败（$err）", error = true))
+                    val err = message.str("error") ?: message.str("reason") ?: "写入失败，请检查可用空间"
+                    repo.upsertItem(key, TimelineItem.Notice("writes-lost-${key.id}", "Claude 会话保存失败 · $err", error = true))
                 }
                 "worker_shutting_down" -> if (live) {
-                    val reason = message.str("reason")?.takeIf { it.isNotBlank() }?.let { "（$it）" } ?: ""
+                    val reason = message.str("reason")?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
                     repo.upsertItem(key, TimelineItem.Notice("worker-shutdown-${newId()}", "Claude 运行工作进程正在关闭$reason"))
                 }
                 "hook_started" -> if (live) {
@@ -2327,7 +2345,8 @@ class ClaudeEngine(
                     )
                     if (isBackgroundTask) bgMap[taskId] = true
 
-                    val desc = patch?.str("description")
+                    val progress = if (subtype == "task_progress") message.str("summary")?.trim()?.takeIf { it.isNotEmpty() } else null
+                    val desc = progress ?: patch?.str("description")
                         ?: message.str("description")
                         ?: message.str("summary")
                         ?: message.str("title")
@@ -2350,6 +2369,10 @@ class ClaudeEngine(
                     val nextStatus = if (subtype != "task_started" && previousStatus == "stopped") "stopped"
                         else canonicalClaudeTaskStatus(reportedStatus)
                     val settledStatus = claudeTaskStatus(nextStatus)
+                    if (live && subtype == "task_progress" && settledStatus == ItemStatus.RUNNING && currentState?.running == true) {
+                        val detail = progress ?: message.str("description") ?: message.str("last_tool_name")
+                        if (!detail.isNullOrBlank()) repo.update(key) { it.copy(focusText = "任务进度 · ${detail.take(160)}") }
+                    }
                     if (isBackgroundTask) {
                         repo.update(key) { st ->
                             val prevList = st.backgroundTasks
@@ -2381,8 +2404,12 @@ class ClaudeEngine(
                         }
                         // 仅对真正转入后台运行的任务记录轨迹通知；前景命令本身已有完整 CommandRun 行，不再重复误报「后台任务已失败」。
                         if (subtype == "task_notification" && live && isBackgroundTask && !message.optBoolean("skip_transcript", false)) {
-                            val durSuffix = durMs?.takeIf { it >= 1000L }?.let { "（${it / 1000}s）" } ?: ""
-                            val restartSuffix = if (message.str("reason") == "worker_restart") "（工作进程重启）" else ""
+                            val durSuffix = durMs?.takeIf { it >= 1000L }?.let { " · ${it / 1000}s" } ?: ""
+                            val restartSuffix = when (message.str("reason")) {
+                                "worker_restart" -> " · 工作进程重启"
+                                "unfinished_at_resume" -> " · 恢复时未找到结束记录"
+                                else -> ""
+                            }
                             val statusWord = when (settledStatus) {
                                 ItemStatus.FAILED -> "失败"
                                 ItemStatus.DECLINED -> "已停止"
@@ -2398,6 +2425,8 @@ class ClaudeEngine(
                 streaming.remove(key.id)
                 uncommittedStreamMsgIds.remove(key.id)
                 streamToolIdsByBlock.remove(key.id)
+                blockIdTrackers.remove(key.id)
+                streamToolPreviews.remove(key.id)
                 claudeUuidToItemIds.remove(key.id)
                 claudeTasks.remove(key.id)
                 lastRunIdByTask.remove(key.id)
@@ -2408,10 +2437,10 @@ class ClaudeEngine(
                 lastBilledCumulativeCostUsd.remove(key.id)
                 if (live) {
                     val trigger = when (message.str("trigger")) {
-                        "clear" -> "（/clear）"
-                        "plan_mode_exit" -> "（退出计划模式并清空上下文）"
-                        "fresh_session" -> "（进入全新实现会话）"
-                        "onboarding" -> "（引导初始化）"
+                        "clear" -> " · /clear"
+                        "plan_mode_exit" -> " · 已退出计划模式并清空上下文"
+                        "fresh_session" -> " · 已新建执行会话"
+                        "onboarding" -> " · 初始化"
                         else -> ""
                     }
                     val newConvId = message.str("new_conversation_id")?.takeIf { it.isNotBlank() }
@@ -2433,8 +2462,9 @@ class ClaudeEngine(
             "tool_progress" -> if (live) {
                 val tName = message.str("tool_name") ?: "工具"
                 val elapsed = message.optDouble("elapsed_time_seconds", Double.NaN).takeIf { !it.isNaN() && it >= 1.0 }
-                    ?.let { "（${it.toInt()}s）" } ?: ""
-                repo.update(key) { it.copy(focusText = "执行 $tName$elapsed…") }
+                    ?.let { " · ${it.toInt()}s" } ?: ""
+                val description = message.str("description")?.trim()?.takeIf { it.isNotBlank() }?.take(160)
+                repo.update(key) { it.copy(focusText = "工具进度 · ${description ?: tName}$elapsed") }
             }
             "tool_use_summary" -> if (live) {
                 val sum = message.str("summary")?.takeIf { it.isNotBlank() }
@@ -2488,21 +2518,33 @@ class ClaudeEngine(
                             }
                         }
                     } else {
+                        val tracker = blockIdTrackers.getOrPut(key.id) { ClaudeBlockIdTracker() }
                         body.arr("content").objects().forEachIndexed { index, block ->
                             if (block.optString("type") == "text") {
                                 val txt = block.optString("text")
-                                if (txt.isNotBlank()) repo.upsertItem(key, TimelineItem.Notice("$messageId:$index", txt, error = true))
+                                if (txt.isNotBlank() && !isSyntheticInterruptMarkerText(txt)) {
+                                    val errId = tracker.allocateCommittedBlock(messageId, msgUuid, "text", index)
+                                    repo.upsertItem(key, TimelineItem.Notice(errId, stripSoftErrorPrefix(txt).ifBlank { txt.trim() }, error = true))
+                                }
                             }
                         }
                     }
                     return
                 }
+                val tracker = blockIdTrackers.getOrPut(key.id) { ClaudeBlockIdTracker() }
                 body.arr("content").objects().forEachIndexed { index, block ->
-                    val id = "$messageId:$index"
-                    when (block.optString("type")) {
+                    val blockType = block.optString("type")
+                    val id = when (blockType) {
+                        "text", "thinking" -> tracker.allocateCommittedBlock(messageId, msgUuid, blockType, index)
+                        else -> "$messageId:$index"
+                    }
+                    when (blockType) {
                         "text" -> {
-                            repo.upsertItem(key, TimelineItem.AgentMessage(id, block.optString("text"), aborted = isAborted))
-                            if (live) recordClaudeUuidItem(key.id, msgUuid, id)
+                            val txt = block.optString("text")
+                            if (!isSyntheticInterruptMarkerText(txt)) {
+                                repo.upsertItem(key, TimelineItem.AgentMessage(id, txt, aborted = isAborted))
+                                if (live) recordClaudeUuidItem(key.id, msgUuid, id)
+                            }
                         }
                         "thinking" -> block.str("thinking")?.takeIf { it.isNotBlank() }?.let { thinkingText ->
                             val prev = repo.findItem(key, id) as? TimelineItem.Reasoning
@@ -2613,7 +2655,10 @@ class ClaudeEngine(
                 val body = message.optJSONObject("message") ?: return
                 val content = body.opt("content")
                 val resultAgentId = extractClaudeToolUseResultAgentId(message)
-                claudeUserMessage(message)?.takeUnless { isSyntheticNetworkContinuationPrompt(it.text) }
+                if (live && isUserInitiatedInterruptMarkerText(extractClaudeUserRawText(message))) {
+                    turnSawUserInterruptMarker += key.id
+                }
+                claudeUserMessage(message)?.takeUnless { isSyntheticNonUserTimelineMessage(it.text) }
                     ?.let { u ->
                         repo.upsertItem(key, u)
                         if (live) recordClaudeUuidItem(key.id, message.str("uuid"), u.id)
@@ -2640,7 +2685,8 @@ class ClaudeEngine(
                             )
                         }
                         is TimelineItem.FileEdit -> existing.copy(status = status)
-                        is TimelineItem.ToolCall -> existing.copy(result = output.take(20_000), status = existing.status.afterClaudeResult(status))
+                        is TimelineItem.ToolCall -> existing.copy(result = claudeToolResultText(existing.name, output, message, result),
+                            status = existing.status.afterClaudeResult(status))
                         is TimelineItem.Delegation -> existing.copy(result = output.take(20_000), status = status)
                         else -> existing
                     })
@@ -2651,8 +2697,11 @@ class ClaudeEngine(
                 if (!pred.isNullOrBlank()) repo.update(key) { it.copy(nextPromptPrediction = pred) }
             }
             "result" -> {
-                val isInterrupted = message.optBoolean("solbraidInterrupted") || message.optString("subtype").contains("interrupt", ignoreCase = true) ||
-                    message.optString("subtype").contains("cancel", ignoreCase = true)
+                val sawInterruptMarker = if (live) turnSawUserInterruptMarker.remove(key.id) else false
+                val isInterrupted = message.optBoolean("solbraidInterrupted") ||
+                    message.optString("subtype").contains("interrupt", ignoreCase = true) ||
+                    message.optString("subtype").contains("cancel", ignoreCase = true) ||
+                    (live && (userInterruptedSessions.contains(key.id) || sawInterruptMarker))
                 if (live && awaitingFirstResult.remove(key.id)) refreshTitle(key)
                 val resUsage = message.optJSONObject("usage")
                 // 注意：Claude SDK 的 `result.usage` 是本轮所有工具调用子回合的累加总和，绝不能覆写单次上下文窗口占用！
@@ -2705,7 +2754,7 @@ class ClaudeEngine(
                         if (nextUsage != null) st.copy(tokenUsage = nextUsage) else st
                     }
                 }
-                val failed = message.optBoolean("is_error") || message.optString("subtype") != "success"
+                val failed = !isInterrupted && (message.optBoolean("is_error") || message.optString("subtype") != "success")
                 val billedThisTurn = turnBilledMsgIds.remove(key.id)?.size ?: 0
                 if (live && repo.state(key)?.providerId == null) {
                     val st = repo.state(key)
@@ -2776,7 +2825,15 @@ class ClaudeEngine(
                     turnTtftSum.remove(key.id); turnTtftCount.remove(key.id); turnGenMsSum.remove(key.id)
                     msgStartedAt.remove(key.id); msgFirstTokenAt.remove(key.id); msgLastTokenAt.remove(key.id)
                 }
-                if (failed && live) {
+                if (isInterrupted && live) {
+                    repo.update(key) { st ->
+                        val cleaned = stripCurrentTurnInterruptAgentMessages(st.items)
+                        if (cleaned === st.items) st else st.copy(items = cleaned)
+                    }
+                    if (!hasCurrentTurnNotice(repo.state(key)?.items.orEmpty(), "已中断", error = false)) {
+                        repo.upsertItem(key, TimelineItem.Notice("interrupted-" + message.optString("uuid", newId()), "已中断"))
+                    }
+                } else if (failed && live) {
                     val detail = message.optJSONArray("errors")?.strings()?.joinToString("\n")?.ifBlank { null } ?: message.str("result") ?: message.optString("subtype")
                     val startupFailure = message.str("startup_failure_reason")?.takeIf { it.isNotBlank() }
                     val currentRetryCount = networkRetryCounts[key.id] ?: 0
@@ -2803,14 +2860,18 @@ class ClaudeEngine(
                         currentRetryCount > 0 -> "${formatAgentNetworkReason(detail)}，已自动重试 $currentRetryCount 次仍失败：$detail"
                         else -> "Claude Code 本轮失败：$detail"
                     }
-                    repo.upsertItem(key, TimelineItem.Notice("result-" + message.optString("uuid", newId()), noticeMsg, error = true))
+                    if (!hasCurrentTurnNotice(repo.state(key)?.items.orEmpty(), noticeMsg, error = true)) {
+                        repo.upsertItem(key, TimelineItem.Notice("result-" + message.optString("uuid", newId()), noticeMsg, error = true))
+                    }
                 }
                 if (live) {
                     networkRetryCounts.remove(key.id)
                     userInterruptedSessions.remove(key.id)
+                    turnSawUserInterruptMarker.remove(key.id)
                     streaming.remove(key.id)
                     uncommittedStreamMsgIds.remove(key.id)
                     streamToolIdsByBlock.remove(key.id)
+                    streamToolPreviews.remove(key.id)
                     val durMs = message.optLong("duration_ms", -1L).takeIf { it > 0L }
                     val endedAt = System.currentTimeMillis()
                     repo.update(key) { state ->
@@ -2823,14 +2884,14 @@ class ClaudeEngine(
                             focusText = null,
                             claudeBackgroundedToolIds = emptySet(),
                             turnDurations = nextDurs,
-                            items = deduplicateTurnReasoningAndReplies(state.items.map {
+                            items = normalizeSoftErrorTimelineItems(deduplicateTurnReasoningAndReplies(state.items.map {
                                 when {
                                     it is TimelineItem.AgentMessage -> it.copy(streaming = false)
                                     it is TimelineItem.Reasoning -> it.copy(streaming = false, completedAtMs = it.completedAtMs ?: endedAt)
                                     it is TimelineItem.UserMessage && lastUser != null && it.id == lastUser.id && resolvedDur != null -> it.copy(durationMs = resolvedDur)
                                     else -> it
                                 }
-                            }),
+                            })),
                         )
                     }
                     turnWaiters.remove(key.id)?.let { waiter ->
@@ -2952,6 +3013,10 @@ class ClaudeEngine(
         streamToolIdsByBlock.remove(key.id)?.forEach { (apiMsgId, byIdx) ->
             if (apiMsgId !in committedSet) uncommittedTools.addAll(byIdx.values)
         }
+        streamToolPreviews.remove(key.id)
+        blockIdTrackers[key.id]?.let { tracker ->
+            for (apiMsgId in uncommittedMsgs) uncommittedTools.addAll(tracker.removeMessage(apiMsgId))
+        }
         repo.update(key) { st ->
             var nextItems = st.items
             if (uncommittedMsgs.isNotEmpty() || uncommittedTools.isNotEmpty()) {
@@ -2977,10 +3042,16 @@ class ClaudeEngine(
             uncommittedStreamMsgIds.getOrPut(key.id) { mutableSetOf() }.add(outerApiMsgId)
         }
         val previousMessageId = streaming[key.id]
+        val tracker = blockIdTrackers.getOrPut(key.id) { ClaudeBlockIdTracker() }
         if (previousMessageId != null && eventType in setOf("message_start", "content_block_start", "content_block_stop", "message_stop")) {
             repo.finishStreamingItems(key) { item ->
-                claudeStreamBoundaryMatches(item.id, previousMessageId,
-                    if (eventType == "message_start") "message_stop" else eventType, event.optInt("index", -1))
+                claudeStreamBoundaryMatches(
+                    itemId = item.id,
+                    messageId = previousMessageId,
+                    eventType = if (eventType == "message_start") "message_stop" else eventType,
+                    index = event.optInt("index", -1),
+                    streamIndexResolver = { id -> tracker.streamIndexOf(previousMessageId, id) },
+                )
             }
         }
         when (eventType) {
@@ -2990,8 +3061,12 @@ class ClaudeEngine(
                     previousMessageId != nextMsgId &&
                     previousMessageId !in committedAssistantMsgIds[key.id].orEmpty()
                 ) {
-                    val droppedTools = streamToolIdsByBlock[key.id]?.remove(previousMessageId)?.values?.toSet().orEmpty()
+                    val droppedTools = LinkedHashSet<String>().apply {
+                        streamToolIdsByBlock[key.id]?.remove(previousMessageId)?.values?.let(::addAll)
+                        addAll(tracker.removeMessage(previousMessageId))
+                    }
                     uncommittedStreamMsgIds[key.id]?.remove(previousMessageId)
+                    streamToolPreviews[key.id]?.keys?.removeAll { it.startsWith("$previousMessageId:") }
                     repo.findItem(key, "")
                     repo.update(key) { st ->
                         st.copy(items = st.items.filterNot { it.id.startsWith("$previousMessageId:") || it.id in droppedTools })
@@ -3011,12 +3086,12 @@ class ClaudeEngine(
                 val block = event.optJSONObject("content_block") ?: return
                 val blockType = block.optString("type")
                 val idx = event.optInt("index")
-                val id = "$messageId:$idx"
                 val now = System.currentTimeMillis()
                 clearTransientNetworkFocusIfPresent(repo, key)
                 // 对齐 Claude Code 本体流式状态机：当 content_block_start 进入 tool_use 或 text 时立即完结前序思考块；
-                // 进入 tool_use 时同步展示进行中的工具卡片，并登记 (apiMsgId, blockIdx) -> toolUseId 供断连/abandoned_blocks 精准撤回。
+                // 使用类型隔离块 ID（thinking/text 分轨编号）确保后续拆分 assistant 帧 1:1 对齐永不覆盖思考块。
                 if (blockType == "thinking") {
+                    val id = tracker.allocateStreamBlock(messageId, idx, "thinking")
                     msgFirstTokenAt.putIfAbsent(key.id, now)
                     msgLastTokenAt[key.id] = now
                     val initialThinking = block.optString("thinking")
@@ -3039,15 +3114,32 @@ class ClaudeEngine(
                         streamToolIdsByBlock
                             .getOrPut(key.id) { mutableMapOf() }
                             .getOrPut(messageId) { mutableMapOf() }[idx] = toolUseId
+                        tracker.recordToolBlock(messageId, idx, toolUseId)
+                        streamToolPreviews.getOrPut(key.id) { mutableMapOf() }["$messageId:$idx"] =
+                            StreamToolPreviewState(toolUseId = toolUseId, toolName = tName)
                         repo.upsertItem(key, toolItem(block, live = true))
                     }
                 } else if (blockType == "text") {
+                    tracker.allocateStreamBlock(messageId, idx, "text")
                     repo.finishStreamingItems(key, now) { it is TimelineItem.Reasoning }
+                }
+            }
+            "content_block_stop" -> {
+                val messageId = streaming[key.id] ?: outerApiMsgId
+                if (messageId != null) {
+                    val idx = event.optInt("index", -1)
+                    val previewKey = "$messageId:$idx"
+                    streamToolPreviews[key.id]?.remove(previewKey)?.let { preview ->
+                        applyStreamingToolPreview(key, preview, force = true)
+                    }
                 }
             }
             "message_stop" -> {
                 val now = System.currentTimeMillis()
                 val msgId = streaming[key.id] ?: outerApiMsgId
+                if (!msgId.isNullOrBlank()) {
+                    streamToolPreviews[key.id]?.keys?.removeAll { it.startsWith("$msgId:") }
+                }
                 val abandoned = envelope.optJSONObject("abandoned_blocks")
                 if (abandoned != null) {
                     // 对齐 Claude Code 2.1.336 原生流式截断撤回：合成 message_stop 携带 abandoned_blocks(api_message_id, from_block_index)，
@@ -3055,15 +3147,19 @@ class ClaudeEngine(
                     val targetApiMsgId = abandoned.str("api_message_id")?.takeIf { it.isNotBlank() } ?: msgId
                     val fromBlockIndex = abandoned.optInt("from_block_index", 0).coerceAtLeast(0)
                     if (!targetApiMsgId.isNullOrBlank()) {
-                        val toolMap = streamToolIdsByBlock[key.id]?.get(targetApiMsgId)?.toMap().orEmpty()
+                        val combinedMap = LinkedHashMap<Int, String>().apply {
+                            putAll(tracker.streamItemIdsForMessage(targetApiMsgId))
+                            streamToolIdsByBlock[key.id]?.get(targetApiMsgId)?.let(::putAll)
+                        }
                         streamToolIdsByBlock[key.id]?.get(targetApiMsgId)?.keys?.removeAll { it >= fromBlockIndex }
+                        tracker.dropStreamBlocksFrom(targetApiMsgId, fromBlockIndex)
                         if (fromBlockIndex == 0) {
                             streamToolIdsByBlock[key.id]?.remove(targetApiMsgId)
                             uncommittedStreamMsgIds[key.id]?.remove(targetApiMsgId)
                         }
                         repo.findItem(key, "")
                         repo.update(key) { st ->
-                            val cleaned = evictClaudeAbandonedStreamBlocks(st.items, targetApiMsgId, fromBlockIndex, toolMap)
+                            val cleaned = evictClaudeAbandonedStreamBlocks(st.items, targetApiMsgId, fromBlockIndex, combinedMap)
                             if (cleaned === st.items) st else st.copy(items = cleaned)
                         }
                     }
@@ -3094,13 +3190,14 @@ class ClaudeEngine(
             }
             "content_block_delta" -> {
                 val messageId = streaming[key.id] ?: return
-                val id = "$messageId:${event.optInt("index")}"
+                val idx = event.optInt("index")
                 val delta = event.optJSONObject("delta") ?: return
                 clearTransientNetworkFocusIfPresent(repo, key)
                 when (delta.optString("type")) {
                     "text_delta" -> {
                         val chunk = delta.optString("text")
                         if (chunk.isEmpty()) return
+                        val id = tracker.resolveStreamBlock(messageId, idx, "text")
                         val now = System.currentTimeMillis()
                         msgFirstTokenAt.putIfAbsent(key.id, now)
                         msgLastTokenAt[key.id] = now
@@ -3115,11 +3212,70 @@ class ClaudeEngine(
                     "thinking_delta" -> {
                         val chunk = delta.optString("thinking")
                         if (chunk.isEmpty()) return
+                        val id = tracker.resolveStreamBlock(messageId, idx, "thinking")
                         val now = System.currentTimeMillis()
                         msgFirstTokenAt.putIfAbsent(key.id, now)
                         msgLastTokenAt[key.id] = now
                         repo.appendStreamingDelta(key, id, chunk, "reasoning") { TimelineItem.Reasoning(id, "", true, startedAtMs = now) }
                     }
+                    "input_json_delta" -> {
+                        val partial = delta.optString("partial_json")
+                        if (partial.isEmpty()) return
+                        val preview = streamToolPreviews[key.id]?.get("$messageId:$idx") ?: return
+                        if (preview.buf.length < 8192) {
+                            preview.buf.append(partial.take(8192 - preview.buf.length))
+                            applyStreamingToolPreview(key, preview, force = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyStreamingToolPreview(
+        key: ConversationKey,
+        preview: StreamToolPreviewState,
+        force: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        if (!force && now - preview.lastAppliedMs < 120L) return
+        val raw = preview.buf.toString()
+        if (raw.isBlank()) return
+        when (preview.toolName) {
+            "Bash" -> {
+                val cmd = extractPartialJsonStringField(raw, "command", "description") ?: return
+                if (cmd == preview.lastPreview) return
+                preview.lastPreview = cmd
+                preview.lastAppliedMs = now
+                repo.mutateItem(key, preview.toolUseId, { null }) { item ->
+                    if (item is TimelineItem.CommandRun && item.status == ItemStatus.RUNNING) item.copy(command = cmd) else item
+                }
+            }
+            "Edit", "MultiEdit", "Write", "NotebookEdit" -> {
+                val path = extractPartialJsonStringField(raw, "file_path", "notebook_path", "path") ?: return
+                if (path == preview.lastPreview) return
+                preview.lastPreview = path
+                preview.lastAppliedMs = now
+                val diffKind = if (preview.toolName == "Write") "add" else "update"
+                repo.mutateItem(key, preview.toolUseId, { null }) { item ->
+                    if (item is TimelineItem.FileEdit && item.status == ItemStatus.RUNNING && item.changes.all { it.path.isBlank() || it.diff.isBlank() }) {
+                        item.copy(changes = listOf(FileDiff(path, diffKind, "")))
+                    } else item
+                }
+            }
+            else -> {
+                val summary = extractPartialJsonStringField(raw, "file_path", "path", "pattern", "query", "url", "description", "prompt", "command")
+                    ?: return
+                if (summary == preview.lastPreview) return
+                preview.lastPreview = summary
+                preview.lastAppliedMs = now
+                val previewJson = jsonOf("summary" to summary, "path" to summary, "query" to summary).toString()
+                repo.mutateItem(key, preview.toolUseId, { null }) { item ->
+                    if (item is TimelineItem.ToolCall && item.status == ItemStatus.RUNNING &&
+                        (item.input.isBlank() || item.input.trim() == "{}" || item.input.startsWith("{\"summary\":"))
+                    ) {
+                        item.copy(input = previewJson)
+                    } else item
                 }
             }
         }
@@ -3130,7 +3286,7 @@ class ClaudeEngine(
         val sessionKey = params.str("sessionId")?.let(::key)
         if (event.isRequest) {
             val id = event.data.get("id")
-            if (event.method != "galiais/userRequest") { runtime.reject(kind, id, -32601, "Solbraid 不支持此请求"); return }
+            if (event.method != "galiais/userRequest") { runtime.reject(kind, id, -32601, "$APP_NAME 不支持此请求"); return }
             val request: PendingRequest? = when (params.optString("kind")) {
                 "permission" -> {
                     val tool = params.optString("toolName")
@@ -3192,7 +3348,7 @@ class ClaudeEngine(
                             conversation = sessionKey,
                             toolName = tool,
                             input = input,
-                            reason = params.str("decisionReason"),
+                            reason = if (params.optBoolean("autoModeUnchecked")) "自动检查不可用，请核对本次工具调用" else params.str("decisionReason"),
                             changes = fileDiffs(tool, input),
                             displayTitle = params.str("title"),
                             displayName = params.str("displayName"),
@@ -3242,7 +3398,7 @@ class ClaudeEngine(
                         raw = payload,
                         schemaFields = parseElicitationSchema(payload),
                         url = payload.str("url") ?: body.str("url"),
-                        serverName = payload.str("serverName") ?: body.str("serverName") ?: "Claude Code ($dialogKind)",
+                        serverName = payload.str("serverName") ?: body.str("serverName") ?: "Claude Code · $dialogKind",
                         mode = "form",
                     )
                 }
@@ -3293,12 +3449,21 @@ class ClaudeEngine(
                     scheduleNetworkRetry(key, rawReason, currentRetryCount, reconnectSession = true)
                     return
                 }
+                val isInterruptedClose = params.optBoolean("interrupted") || userInterruptedSessions.contains(key.id) || turnSawUserInterruptMarker.contains(key.id)
                 networkRetryCounts.remove(key.id)
                 userInterruptedSessions.remove(key.id)
+                turnSawUserInterruptMarker.remove(key.id)
                 val noticeMsg = if (currentRetryCount > 0) {
                     "${formatAgentNetworkReason(rawReason)}，已自动重试 $currentRetryCount 次仍失败：$rawReason"
                 } else rawReason
-                repo.upsertItem(key, TimelineItem.Notice("closed-" + newId(), noticeMsg, error = event.method == "claude/sessionError" || currentRetryCount > 0))
+                val isErrorNotice = !isInterruptedClose && (event.method == "claude/sessionError" || currentRetryCount > 0)
+                repo.update(key) { st ->
+                    val cleaned = if (isErrorNotice) stripDuplicateErrorAgentMessages(st.items, rawReason) else stripCurrentTurnInterruptAgentMessages(st.items)
+                    if (cleaned === st.items) st else st.copy(items = cleaned)
+                }
+                if (!hasCurrentTurnNotice(repo.state(key)?.items.orEmpty(), noticeMsg, error = isErrorNotice)) {
+                    repo.upsertItem(key, TimelineItem.Notice("closed-" + newId(), noticeMsg, error = isErrorNotice))
+                }
                 taskBackgroundedById.remove(key.id)
                 taskToolUseIdByTask.remove(key.id)
                 repo.update(key) { it.copy(running = false, turnStartedAt = null, focusText = null, claudeBackgroundedToolIds = emptySet()) }
@@ -3411,6 +3576,7 @@ class ClaudeEngine(
         networkRetryJobs.clear()
         networkRetryCounts.clear()
         userInterruptedSessions.clear()
+        turnSawUserInterruptMarker.clear()
         awaitingFirstResult.clear()
         newSessions.clear()
         brandNewLocalSessions.clear()
@@ -3419,11 +3585,32 @@ class ClaudeEngine(
         turnTtftSum.clear(); turnTtftCount.clear(); turnGenMsSum.clear()
         claudeTasks.clear(); latestPlanFile.clear(); committedAssistantMsgIds.clear()
         lastRunIdByTask.clear(); taskBackgroundedById.clear(); taskToolUseIdByTask.clear()
-        streamToolIdsByBlock.clear(); uncommittedStreamMsgIds.clear(); claudeUuidToItemIds.clear()
+        streamToolIdsByBlock.clear(); blockIdTrackers.clear(); streamToolPreviews.clear()
+        uncommittedStreamMsgIds.clear(); claudeUuidToItemIds.clear()
         val waiters = turnWaiters.values.toList()
         turnWaiters.clear()
         waiters.forEach { it.completeExceptionally(IllegalStateException("运行环境已停止")) }
     }
+}
+
+/**
+ * 将 Claude 推理摘要偏好解析为官方 `thinking_display` 模式：
+ * Claude Code 2.1.341 在 Opus 4.6/4.7/4.8、Sonnet 4.6 等新模型上默认 `omitted`（完全省略思考文本），
+ * 因此默认 `"auto"` 主动请求 `"summarized"`，确保 Claude 与 Antigravity 一样默认展示思考过程，
+ * 同时完整保留用户显式选择的 `"highlights"` 与 `"none"`（`"omitted"`）。
+ */
+internal fun resolveClaudeThinkingDisplay(effectiveSummary: String?): String = when (effectiveSummary?.trim()?.lowercase()) {
+    "none", "omitted" -> "omitted"
+    "highlights" -> "highlights"
+    else -> "summarized"
+}
+
+internal fun claudeToolResultText(name: String, output: String, message: JSONObject, result: JSONObject): String {
+    val body = output.take(20_000)
+    if (name != "Monitor") return body
+    val details = result.optJSONObject("tool_use_result") ?: message.optJSONObject("tool_use_result")
+    if (details?.optBoolean("endsWithFinalResponse") != true) return body
+    return listOf("监控将在调用方发出最终回复时结束", body).filter { it.isNotBlank() }.joinToString("\n")
 }
 
 private val CLAUDE_BG_CAPABLE_TOOL_NAMES = setOf("Agent", "Task", "Bash", "BashOutput", "Subagent")
@@ -3536,13 +3723,13 @@ internal fun formatClaudeApiRetryFocus(message: JSONObject): String {
         errKind.equals("rate_limit", ignoreCase = true) || status == 429 -> "上游服务触发限流"
         errKind.equals("overloaded", ignoreCase = true) || status == 529 -> "上游模型服务暂时过载"
         status in 500..599 || errKind.equals("server_error", ignoreCase = true) ->
-            if (status > 0) "服务端暂时异常（HTTP $status）" else "服务端暂时异常"
+            if (status > 0) "服务端暂时异常 · HTTP $status" else "服务端暂时异常"
         errKind.isNotBlank() && errKind != "unknown" -> formatAgentNetworkReason(errKind)
         else -> "网络连接波动"
     }
     val attemptText = if (maxRetries > 0) "第 $attempt/$maxRetries 次" else "第 $attempt 次"
     val delayText = if (delayMs >= 1000L) "，${((delayMs + 500L) / 1000L).coerceAtLeast(1L)}秒后" else ""
-    return "${reason}，Claude Code 正在自动重试（${attemptText}${delayText}）…"
+    return "${reason}，Claude Code 正在重试 · ${attemptText}${delayText}"
 }
 
 /** 收集一批 Claude 历史消息中被 `supersedes` / `retracted_message_uuids` / `tombstone` 显式撤回的消息 UUID。 */
@@ -3585,37 +3772,27 @@ internal fun isClaudeApiErrorMessage(message: JSONObject): Boolean {
             .filter { it.optString("type") == "text" }
             .joinToString("\n") { it.optString("text") }
             .trim()
-        if (text.startsWith("API Error:", ignoreCase = true)) return true
+        if (text.isEmpty() ||
+            isSoftAgentErrorMessage(text) ||
+            isSyntheticInterruptMarkerText(text) ||
+            text.startsWith("API Error:", ignoreCase = true) ||
+            text.startsWith("Invalid API key", ignoreCase = true) ||
+            text.startsWith("Prompt is too long", ignoreCase = true) ||
+            text.startsWith("Credit balance", ignoreCase = true) ||
+            text.startsWith("OAuth token", ignoreCase = true) ||
+            text.startsWith("Execution error", ignoreCase = true) ||
+            text.startsWith("Please run /login", ignoreCase = true) ||
+            text.startsWith("[ede_diagnostic]", ignoreCase = true)
+        ) return true
     }
     return false
 }
 
-/** 移除当前轮次（最后一条用户消息之后）中与本轮失败 detail 重复的普通助手文本气泡，保留正常中途输出。 */
+/** 移除当前轮次（最后一条用户消息之后）中与本轮失败 detail 重复或属软错/合成中断占位的普通助手文本气泡，保留正常中途输出。 */
 internal fun stripDuplicateErrorAgentMessages(
     items: List<TimelineItem>,
     errorDetail: String,
-): List<TimelineItem> {
-    val trimmedDetail = errorDetail.trim()
-    if (items.isEmpty() || trimmedDetail.isEmpty()) return items
-    val lastUserIdx = items.indexOfLast { it is TimelineItem.UserMessage }
-    val startIdx = lastUserIdx + 1
-    if (startIdx >= items.size) return items
-    var changed = false
-    val out = ArrayList<TimelineItem>(items.size)
-    for (idx in items.indices) {
-        val item = items[idx]
-        val shouldDrop = idx >= startIdx && item is TimelineItem.AgentMessage && run {
-            val t = item.text.trim()
-            t.isNotEmpty() && (
-                t == trimmedDetail ||
-                    (t.startsWith("API Error:", ignoreCase = true) &&
-                        (trimmedDetail.contains(t) || t.contains(trimmedDetail)))
-                )
-        }
-        if (shouldDrop) changed = true else out += item
-    }
-    return if (changed) out else items
-}
+): List<TimelineItem> = stripCurrentTurnSoftErrorAgentMessages(items, errorDetail)
 
 internal data class RemappedClaudeTimeline(
     val items: List<TimelineItem>,

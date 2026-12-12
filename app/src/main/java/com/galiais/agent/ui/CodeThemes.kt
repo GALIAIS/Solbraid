@@ -74,14 +74,14 @@ object CodePalettes {
         type = Color(0xFFB58900), function = Color(0xFF268BD2), key = Color(0xFFCB4B16),
     )
 
-    /** GALIAIS 编辑风默认：低饱和曜石底 + GitHub Dark 语法色。 */
+    /** 自动配色使用低饱和深色底和 GitHub Dark 语法色。 */
     private val galiaisLight = githubDark.copy(id = "auto", label = "自动", bg = Color(0xFF15161A), header = Color(0xFF1E2026), border = Color(0xFF2B2E36), ink = Color(0xFFE6E9EF), muted = Color(0xFF8B92A0))
     private val galiaisDark = githubDark.copy(id = "auto", label = "自动", bg = Color(0xFF101115), header = Color(0xFF181A20), border = Color(0xFF272A33), ink = Color(0xFFE6E9EF), muted = Color(0xFF88909E))
 
     val all = listOf(githubDark, oneDark, dracula, nord, solarizedDark, githubLight, solarizedLight)
 
     /** 深色界面下把浅色代码配色自动映射到同系深色版，避免暗底出现刺眼亮色命令卡/代码块。 */
-    fun resolve(id: String, material: Boolean, dark: Boolean): CodePalette {
+    fun resolve(id: String, dark: Boolean): CodePalette {
         val requested = all.firstOrNull { it.id == id }
         if (requested != null) {
             if (dark && !requested.dark) {
@@ -93,11 +93,6 @@ object CodePalettes {
             }
             return requested
         }
-        return when {
-            material && dark -> githubDark.copy(id = "auto", label = "自动")
-            material -> githubLight.copy(id = "auto", label = "自动")
-            dark -> galiaisDark
-            else -> galiaisLight
-        }
+        return if (dark) galiaisDark else galiaisLight
     }
 }

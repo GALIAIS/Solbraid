@@ -58,7 +58,7 @@ internal object MobileUseDeviceOps {
             "wifi", "data", "bluetooth", "airplane", "nfc", "dark_mode", "dnd", "wake", "sleep", "wm_size", "wm_density" ->
                 handlePrivilegedToggle(app, op, backend, hasPriv, params, privilegedExec)
             else -> throw IllegalArgumentException(
-                "不支持的 device 操作：$op（可选 telemetry / volume / torch / vibrate / media / brightness / auto_rotate / screen_timeout / wifi / data / bluetooth / airplane / nfc / dark_mode / dnd / wake / sleep / wm_size / wm_density）",
+                "不支持的 device 操作：$op。可选 telemetry / volume / torch / vibrate / media / brightness / auto_rotate / screen_timeout / wifi / data / bluetooth / airplane / nfc / dark_mode / dnd / wake / sleep / wm_size / wm_density",
             )
         }
     }
@@ -137,7 +137,7 @@ internal object MobileUseDeviceOps {
             "alarm" -> AudioManager.STREAM_ALARM
             "notification", "notif" -> AudioManager.STREAM_NOTIFICATION
             "call", "voice" -> AudioManager.STREAM_VOICE_CALL
-            else -> throw IllegalArgumentException("不支持的音量通道：$streamName（可选 music / ring / alarm / notification / call）")
+            else -> throw IllegalArgumentException("不支持的音量通道：$streamName。可选 music / ring / alarm / notification / call")
         }
         val max = audio.getStreamMaxVolume(stream)
         val showUi = if (params.optBoolean("showUi", false)) AudioManager.FLAG_SHOW_UI else 0
@@ -298,7 +298,7 @@ internal object MobileUseDeviceOps {
                     .put("panelAction", panelAction)
                     .put("message", "免 Root 模式无法静默改写 $op，已弹出系统设置面板，可继续结合 UI 树与点击完成切换")
             }
-            throw IllegalStateException("免 Root 无障碍模式无法静默执行 $op（请启用 Root 或接入 Shizuku 进阶驱动，或设置 openPanelFallback=true 弹出系统面板）")
+            throw IllegalStateException("无障碍模式无法静默执行 $op。请启用 Root 或 Shizuku，或设置 openPanelFallback=true 打开系统面板")
         }
 
         val cmd = when (op) {
@@ -313,7 +313,7 @@ internal object MobileUseDeviceOps {
             "sleep" -> "input keyevent 223"
             "wm_size" -> {
                 val spec = params.optString("value").trim()
-                require(spec == "reset" || Regex("^\\d{3,4}x\\d{3,4}$").matches(spec)) { "wm_size 须为 WxH（如 1080x2400）或 reset" }
+                require(spec == "reset" || Regex("^\\d{3,4}x\\d{3,4}$").matches(spec)) { "wm_size 请填写宽度x高度，如 1080x2400，或填写 reset" }
                 "wm size $spec"
             }
             "wm_density" -> {

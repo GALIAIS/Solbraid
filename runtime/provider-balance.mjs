@@ -401,14 +401,14 @@ export async function queryProviderBalance(provider, fetcher, {force = false} = 
     if (!customUrl) return {ok: false, mode: "custom", error: "请填写自定义余额查询地址"};
     if (!exactOriginOf(customUrl)) return {ok: false, mode: "custom", error: "自定义余额查询地址格式无效"};
     if (!isSameExactOrigin(customUrl, provider.baseUrl)) {
-      return {ok: false, mode: "custom", error: "自定义余额地址与服务商主地址不同源（协议/主机/端口必须一致），已拒绝发送主 API Key"};
+      return {ok: false, mode: "custom", error: "余额地址与服务商地址不同源，未发送主 API Key。请确认协议、主机和端口一致"};
     }
     const method = String(cfg.method || "GET").toUpperCase() === "POST" ? "POST" : "GET";
     const headers = authHeaderFor(provider, key);
     const data = await fetchBalanceJson(fetcher, customUrl, headers, method, 10_000, provider.baseUrl);
     if (!data) return {ok: false, mode: "custom", error: "余额接口未返回有效 JSON"};
     const val = formula ? evaluateBalanceFormula(data, formula) : null;
-    if (val === null) return {ok: false, mode: "custom", error: `无法按表达式「${formula || "(空)"}」解析数值`, sample: JSON.stringify(data).slice(0, 240)};
+    if (val === null) return {ok: false, mode: "custom", error: `无法按表达式「${formula || "空"}」解析数值`, sample: JSON.stringify(data).slice(0, 240)};
     const currency = cfg.currency || "USD";
     out = {ok: true, mode: "custom", source: "custom", amount: val, currency, display: formatMoney(val, currency), updatedAt: Date.now()};
   } else {

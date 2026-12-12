@@ -1,8 +1,8 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
 import android.view.KeyEvent
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -12,6 +12,7 @@ import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.*
 import com.galiais.agent.ui.ChatScreen
 import com.galiais.agent.ui.GaliaisTheme
+import com.galiais.agent.ui.WorkspaceSettingsScreen
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -70,15 +71,48 @@ class ReasoningEffortAcceptanceTest {
         compose.waitForIdle()
     }
 
+    @Test fun claudeHighlightsPersistForWorkspaceAndConversation() {
+        val application = compose.activity.application as GaliaisApplication
+        val previous = application.settings.state.value.claudeThinkingDisplay
+        val session = ConversationKey(EngineKind.CLAUDE, "highlights-${System.nanoTime()}")
+        try {
+            compose.setContent {
+                GaliaisTheme(dark = false) { WorkspaceSettingsScreen(application, SnackbarHostState(), onBack = {}) }
+            }
+            compose.onNodeWithText("要点").performScrollTo().performClick()
+            compose.waitUntil(5_000) { application.settings.state.value.claudeThinkingDisplay == "highlights" }
+            compose.waitForIdle()
+            choice("要点").assertIsSelected()
+            val settings = AppSettings(application)
+            assertEquals("highlights", settings.state.value.defaultReasoningSummaryFor(EngineKind.CLAUDE))
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+            screenshot("claude-summary-highlights")
+            compose.runOnUiThread {
+                application.conversations.update(session) { it.copy(loaded = true, reasoningSummary = "none") }
+                application.conversations.setReasoningSummary(session, "highlights")
+            }
+            compose.waitUntil(5_000) { settings.conversationOptions(session)?.reasoningSummary == "highlights" }
+        } finally {
+            compose.runOnUiThread {
+                application.settings.setClaudeThinkingDisplay(previous)
+                application.conversations.remove(session)
+                application.settings.removeConversationOptions(session)
+            }
+        }
+    }
+
     @Test fun highestEffortsAreSelectablePersistedAndSent() {
         show()
         openPicker()
         for ((value, label) in listOf("max" to "Max", "ultra" to "Ultra")) {
             val previous = fixture.sent("model/list").size
+            val routes = fixture.sent("providers/setCodexRoute").size
             choice(label).assertIsDisplayed().performClick()
-            choice(label).assertIsNotEnabled()
-            fixture.complete(awaitRequest("model/list", previous + 1), catalog())
+            val route = awaitRequest("providers/setCodexRoute", routes + 1)
+            assertEquals(value, route.getJSONObject("params").getString("effort"))
+            fixture.complete(route)
             compose.waitUntil(5_000) { app.conversations.state(key)?.effort == value }
+            assertEquals(previous, fixture.sent("model/list").size)
             choice(label).assertIsSelected().assertIsEnabled()
             assertEquals(value, app.settings.conversationOptions(key)?.effort)
             screenshot("reasoning-$value-selected")
@@ -91,9 +125,10 @@ class ReasoningEffortAcceptanceTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("Verify the selected reasoning effort.")
         val previous = fixture.sent("model/list").size
         compose.onNodeWithContentDescription("发送").performClick()
-        fixture.complete(awaitRequest("model/list", previous + 1), catalog())
         val start = awaitRequest("turn/start", 1)
+        assertEquals(previous, fixture.sent("model/list").size)
         assertEquals("ultra", start.getJSONObject("params").getString("effort"))
+        assertEquals("detailed", start.getJSONObject("params").getString("summary"))
         assertEquals("ultra", start.getJSONObject("params").getJSONObject("collaborationMode")
             .getJSONObject("settings").getString("reasoning_effort"))
         fixture.complete(start, JSONObject().put("turn", JSONObject().put("id", "effort-turn")))
@@ -104,6 +139,7 @@ class ReasoningEffortAcceptanceTest {
 
     @Test fun longModelListKeepsReasoningVisibleAndRetainsCapabilitiesOnRefreshFailure() {
         show(manyModels = true)
+        setField(app.conversations.codex, "cachedOpenAiCatalog", null)
         val previous = fixture.sent("model/list").size
         compose.onNodeWithTag("composer-model").performClick()
         fixture.complete(awaitRequest("model/list", previous + 1), error = "Model catalog temporarily unavailable")
@@ -130,14 +166,12 @@ class ReasoningEffortAcceptanceTest {
     private fun openPicker() {
         val previous = fixture.sent("model/list").size
         compose.onNodeWithTag("composer-model").performClick()
-        fixture.complete(awaitRequest("model/list", previous + 1), catalog())
         compose.waitForIdle()
+        assertEquals(previous, fixture.sent("model/list").size)
     }
     private fun closePicker() {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitForIdle()
-        // Closing the picker refreshes the model list as well.
-        fixture.sent("model/list").forEach { fixture.complete(it, catalog()) }
     }
     private fun choice(label: String) = compose.onNode(hasText(label) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected))
     private fun awaitRequest(method: String, count: Int): JSONObject {

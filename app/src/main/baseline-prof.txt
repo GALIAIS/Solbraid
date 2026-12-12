@@ -1,4 +1,4 @@
-# Solbraid ART Baseline Profile — 热启动、Compose 首帧、聊天时间线滚动与 Markdown 渲染关键路径
+# PurrCat ART Baseline Profile — 热启动、Compose 首帧、聊天时间线滚动与 Markdown 渲染关键路径
 # 由 AGP 打包至 assets/dexopt/baseline.prof 并通过 androidx.profileinstaller 自动编译预热。
 
 # 应用启动与主活动
@@ -33,6 +33,11 @@ HSPLcom/galiais/agent/ui/TurnBlock**;->**(**)**
 HSPLcom/galiais/agent/ui/TimelineItemsKt;->**(**)**
 HSPLcom/galiais/agent/ui/ConversationListScreenKt;->**(**)**
 HSPLcom/galiais/agent/ui/StreamingOutputKt;->**(**)**
+
+# 文字与交互控件
+HSPLcom/galiais/agent/ui/ds/SolTextAndProgressKt;->**(**)**
+HSPLcom/galiais/agent/ui/ds/SolCoreComponentsKt;->**(**)**
+HSPLcom/galiais/agent/ui/ds/SolPrimitivesKt;->**(**)**
 
 # Markdown / 代码高亮 / 原生数学 / 原生 SVG 渲染热路径
 HSPLcom/galiais/agent/ui/MarkdownKt;->**(**)**

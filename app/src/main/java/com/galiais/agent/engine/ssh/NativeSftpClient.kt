@@ -272,7 +272,7 @@ class NativeSftpClient(
             check(sftp.stat(tmpPath).size == bytes.size.toLong()) { "上传字节数不完整" }
             checkTarget()
             try { sftp.rename(tmpPath, path) } catch (e: com.jcraft.jsch.SftpException) {
-                throw IOException("无法原子替换远端文件（SFTP 状态 ${e.id}）", e)
+                throw IOException("无法原子替换远端文件 · SFTP 状态 ${e.id}", e)
             }
             stagedOk = true
         } finally {
@@ -318,7 +318,7 @@ class NativeSftpClient(
 
     suspend fun chmod(host: SshHostConfig, allHosts: List<SshHostConfig>, remotePath: String, octalMode: String) =
         withChannel(host, allHosts) { sftp ->
-            val mode = octalMode.trim().toIntOrNull(8) ?: error("八进制权限格式无效（例如 644 / 755）")
+            val mode = octalMode.trim().toIntOrNull(8) ?: error("请填写八进制权限值，如 644 或 755")
             sftp.chmod(mode, remotePath)
         }
 

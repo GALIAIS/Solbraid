@@ -123,10 +123,10 @@ class SolbraidAccessibilityService : AccessibilityService() {
 
                 override fun onFailure(errorCode: Int) {
                     val reason = when (errorCode) {
-                        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截屏过于频繁（系统限制约 1 秒 1 次），请稍候重试"
+                        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截屏过于频繁，请等待 1 秒后重试"
                         ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "无障碍截屏权限未生效，请重新开关无障碍服务"
                         ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前窗口受 FLAG_SECURE 隐私保护，系统禁止截屏"
-                        else -> "无障碍截屏失败（错误码 $errorCode）"
+                        else -> "无障碍截屏失败 · 错误码 $errorCode"
                     }
                     if (cont.isActive) cont.resumeWithException(IllegalStateException(reason))
                 }
@@ -187,7 +187,7 @@ class SolbraidAccessibilityService : AccessibilityService() {
         val activeRootPkg = activeRoot?.packageName?.toString()?.trim().orEmpty()
         if (windowPackageFilter != null) check(windowPackageFilter(activeRootPkg)) { "活动窗口缺少本次授权" }
         if (activeRootPkg.isNotEmpty() && MobileUseLogic.isHardDeniedPackage(activeRootPkg)) {
-            throw SecurityException("安全策略硬拒绝读取高敏感凭据/锁屏窗口（$activeRootPkg）")
+            throw SecurityException("禁止读取凭据或锁屏窗口 $activeRootPkg")
         }
         fun isWindowAllowed(pkgName: String): Boolean {
             val clean = pkgName.trim()
@@ -223,7 +223,7 @@ class SolbraidAccessibilityService : AccessibilityService() {
             val fallback = activeRoot
                 ?: throw IllegalStateException("无法获取当前活动窗口，请确保屏幕已亮起且无障碍服务处于开启状态")
             if (!isWindowAllowed(activeRootPkg)) {
-                throw SecurityException("安全策略拒绝读取未授权敏感或未知窗口（${activeRootPkg.ifBlank { "unknown" }}）")
+                throw SecurityException("未获授权，无法读取敏感或未知窗口 ${activeRootPkg.ifBlank { "unknown" }}")
             }
             roots += fallback
         }
@@ -432,7 +432,7 @@ class SolbraidAccessibilityService : AccessibilityService() {
             val root = displayRoot(displayId, targetPackage) ?: return@withContext false
             val rootPkg = root.packageName?.toString()?.trim().orEmpty()
             if (rootPkg.isNotEmpty() && MobileUseLogic.isHardDeniedPackage(rootPkg)) {
-                throw SecurityException("安全策略硬拒绝向高敏感凭据/锁屏窗口注入文本（$rootPkg）")
+                throw SecurityException("禁止向凭据或锁屏窗口输入文字 · $rootPkg")
             }
             val target = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                 ?.takeIf { it.isEditable && (displayId == null || it.windowId == root.windowId) }
@@ -451,7 +451,7 @@ class SolbraidAccessibilityService : AccessibilityService() {
                 }
             }
             if (target.isPassword) {
-                throw SecurityException("安全护栏拦截：当前焦点位于密码输入框，禁止自动化注入文本")
+                throw SecurityException("当前焦点位于密码输入框，已阻止自动输入")
             }
 
             if (!target.isFocused) {

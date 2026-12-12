@@ -1,5 +1,8 @@
 package com.galiais.agent.ui
 
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.galiais.agent.ui.ds.SolTextRole
 import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
@@ -21,9 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -33,9 +34,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +59,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.ui.ds.SolMotionTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -108,23 +105,6 @@ object GaliaisMotion {
     /** 多级弹窗按压栈深度缩放公式（对标 ChatGPT `Lyhx0`：每下沉一层微缩 3%，下限 0.80f）。 */
     fun popupMenuStackScale(depth: Int): Float =
         (1f - depth.coerceAtLeast(0) * 0.03f).coerceIn(0.80f, 1f)
-
-    /**
-     * 原生级不透明推入/推出转场：
-     * 进入子页从右侧完整滑入，底层页面微幅视差左移 -25%；
-     * 返回上页时顶层页向右侧顺滑退场，底层页面从 -25% 复位，全程不透明零闪烁。
-     */
-    val navEnter: EnterTransition =
-        slideInHorizontally(tween(NAV_ENTER_DURATION, easing = NavEasing)) { fullWidth -> fullWidth }
-
-    val navExit: ExitTransition =
-        slideOutHorizontally(tween(NAV_ENTER_DURATION, easing = NavEasing)) { fullWidth -> -(fullWidth * 0.25f).toInt() }
-
-    val navPopEnter: EnterTransition =
-        slideInHorizontally(tween(NAV_EXIT_DURATION, easing = NavEasing)) { fullWidth -> -(fullWidth * 0.25f).toInt() }
-
-    val navPopExit: ExitTransition =
-        slideOutHorizontally(tween(NAV_EXIT_DURATION, easing = NavEasing)) { fullWidth -> fullWidth }
 
     val popoverEnter: EnterTransition =
         slideInVertically(tween(150, easing = SnappyEaseOut)) { it / 4 } +
@@ -221,16 +201,17 @@ fun AnimatedChevron(
     modifier: Modifier = Modifier,
 ) {
     val dur = SolMotionTokens.resolveDuration(210, LocalReducedMotion.current)
-    val angle by animateFloatAsState(
-        targetValue = if (expanded) 90f else 0f,
+    val expandedAngle = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -90f else 90f
+    val angle = animateFloatAsState(
+        targetValue = if (expanded) expandedAngle else 0f,
         animationSpec = tween(dur, easing = GaliaisMotion.NavEasing),
         label = "chevronAngle",
     )
-    Icon(
+    SolIcon(
         imageVector = GaliaisIcons.ChevronRight,
         contentDescription = null,
         tint = tint,
-        modifier = modifier.size(size).graphicsLayer { rotationZ = angle },
+        modifier = modifier.size(size).graphicsLayer { rotationZ = angle.value },
     )
 }
 
@@ -518,7 +499,7 @@ internal fun ActivityStatusText(
     text: String,
     active: Boolean,
     modifier: Modifier = Modifier,
-    style: TextStyle = MaterialTheme.typography.labelMedium,
+    style: TextStyle = SolTheme.typography.labelMedium,
 ) {
     val base = G.inkMuted
     val highlight = G.ink
@@ -686,7 +667,7 @@ fun ElapsedTimerText(startedAt: Long, color: Color = G.inkMuted, modifier: Modif
     }
     Text(
         text = label,
-        style = TextStyle(fontFamily = Mono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
+        style = SolTextRole.Code.style().copy(fontFeatureSettings = "tnum"),
         color = color,
         maxLines = 1,
         modifier = modifier,

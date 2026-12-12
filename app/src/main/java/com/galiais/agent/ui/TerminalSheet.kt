@@ -1,5 +1,10 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolButton
+import com.galiais.agent.ui.ds.SolSize
+import com.galiais.agent.ui.ds.SolWorkspaceFrame
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -41,11 +46,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -75,7 +75,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import com.galiais.agent.GaliaisApplication
@@ -114,7 +113,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /**
- * Solbraid 100% 纯自研类 PowerShell / Windows Terminal 原生终端（零 WebView、零 JNI、零第三方终端库）：
+ * PurrCat 100% 纯自研类 PowerShell / Windows Terminal 原生终端（零 WebView、零 JNI、零第三方终端库）：
  * - 自研 VT500/xterm-256color/TrueColor 状态机 + 微软开源 CascadiaMonoNF 字体 + 自绘 120fps Compose Canvas；
  * - 支持 5 套 PowerShell/Windows Terminal 主题、`|`/`█`/`_` 光标、语义命令块徽章与一键复制、
  *   10,000 行全文搜索高亮、右侧拖拽滚动槽、PSReadLine 历史幽灵预测、SGR 1006 鼠标与双窗格分屏。
@@ -127,6 +126,7 @@ fun TerminalSheet(
     initialSessionId: String? = null,
     conversation: ConversationKey? = null,
     initialLinuxEnvId: String = com.galiais.agent.engine.DEFAULT_LINUX_ENV_ID,
+    allowNavigationBack: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val manager = app.envSsh.nativeTerminals
@@ -337,7 +337,9 @@ fun TerminalSheet(
         }
     }
 
-    BackHandler(enabled = !showSnippets && !showQuickConnect && !showAppearance && !showHistorySheet && !showMediaUrlDialog && sftpHost == null && detectedUrls == null && openingEditorFile == null && openingRichViewerFile == null && activeVideo == null && confirmEndTarget == null) {
+    // Search, session confirmation and close callbacks must run before a route pop.
+    val interceptBack = showSearchBar || conversation?.engine?.id == "codex" || !allowNavigationBack
+    BackHandler(enabled = interceptBack && !showSnippets && !showQuickConnect && !showAppearance && !showHistorySheet && !showMediaUrlDialog && sftpHost == null && detectedUrls == null && openingEditorFile == null && openingRichViewerFile == null && activeVideo == null && confirmEndTarget == null) {
         if (showSearchBar) { showSearchBar = false; searchQuery = "" }
         else returnToChatOrDismiss()
     }
@@ -505,7 +507,7 @@ fun TerminalSheet(
     val maskCopies = secretRedactionMode != com.galiais.agent.engine.terminal.SecretRedactionMode.OFF
 
     fun copyToClipboard(text: String, notice: String = "已复制到剪贴板") {
-        app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Solbraid Terminal", text))
+        app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("$APP_NAME Terminal", text))
         app.conversations.notify(notice)
     }
 
@@ -653,13 +655,12 @@ fun TerminalSheet(
     }
 
     CompositionLocalProvider(LocalGaliaisColors provides sheetColors) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(scheme.chromeColor)
-                .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
-        ) {
+        val terminalLayout = Modifier
+            .fillMaxSize()
+            .background(scheme.chromeColor)
+            .statusBarsPadding()
+            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+        SolWorkspaceFrame(terminalLayout, header = {
             // 1. 42dp 极简自适应标签顶栏（单会话铺满不裁切、多会话横向切换、图标色系统一克制）
             Row(
                 modifier = Modifier
@@ -671,7 +672,7 @@ fun TerminalSheet(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 IconButton(onClick = ::returnToChatOrDismiss, modifier = Modifier.size(34.dp)) {
-                    Icon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
+                    SolIcon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
                 }
 
                 val tabListState = rememberLazyListState()
@@ -681,8 +682,8 @@ fun TerminalSheet(
                 }
                 if (sessions.isEmpty()) {
                     Text(
-                        "Solbraid 终端",
-                        style = MaterialTheme.typography.titleSmall,
+                        "$APP_NAME 终端",
+                        style = SolTheme.typography.titleSmall,
                         color = scheme.fgColor,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
@@ -715,13 +716,12 @@ fun TerminalSheet(
                                     .background(chromePalette.accentSurface)
                                     .padding(horizontal = 4.dp, vertical = 1.dp),
                             ) {
-                                Text("SSH", fontFamily = Mono, fontSize = 9.sp, fontWeight = FontWeight.Bold, color = chromePalette.accentFgOnSurface)
+                                Text("SSH", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = chromePalette.accentFgOnSurface)
                             }
                         }
                         Text(
                             dynTitle.ifBlank { session.title },
-                            fontFamily = Mono,
-                            fontSize = 11.5.sp,
+                            style = SolTextRole.Code.style(),
                             fontWeight = FontWeight.Medium,
                             color = scheme.fgColor,
                             maxLines = 1,
@@ -738,8 +738,7 @@ fun TerminalSheet(
                         ) {
                             Text(
                                 "${focusedDims.first}×${focusedDims.second}",
-                                fontFamily = Mono,
-                                fontSize = 9.5.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = chromePalette.mutedFg,
                             )
                         }
@@ -747,7 +746,7 @@ fun TerminalSheet(
                             modifier = Modifier.size(24.dp).clip(CircleShape).clickable { requestCloseSession(session) },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = chromePalette.mutedFg, modifier = Modifier.size(12.dp))
+                            SolIcon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = chromePalette.mutedFg, modifier = Modifier.size(12.dp))
                         }
                     }
                 } else {
@@ -794,12 +793,11 @@ fun TerminalSheet(
                             ) {
                                 Box(Modifier.size(6.5.dp).clip(CircleShape).background(dotColor))
                                 if (session.isSsh) {
-                                    Text("SSH", fontFamily = Mono, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = chromePalette.accentFgOnSurface)
+                                    Text("SSH", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = chromePalette.accentFgOnSurface)
                                 }
                                 Text(
                                     dynTitle.ifBlank { session.title },
-                                    fontFamily = Mono,
-                                    fontSize = 11.sp,
+                                    style = SolTextRole.CodeCaption.style(),
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                     color = if (active) scheme.fgColor else chromePalette.mutedFg,
                                     maxLines = 1,
@@ -810,7 +808,7 @@ fun TerminalSheet(
                                     modifier = Modifier.size(22.dp).clip(CircleShape).clickable { requestCloseSession(session) },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = chromePalette.mutedFg, modifier = Modifier.size(12.dp))
+                                    SolIcon(GaliaisIcons.Close, contentDescription = "关闭会话", tint = chromePalette.mutedFg, modifier = Modifier.size(12.dp))
                                 }
                             }
                         }
@@ -839,7 +837,7 @@ fun TerminalSheet(
                             }
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
-                        Text("REC", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = chromePalette.danger)
+                        Text("REC", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = chromePalette.danger)
                     }
                 }
 
@@ -852,8 +850,7 @@ fun TerminalSheet(
                     }
                     Text(
                         "${focusedProgress.percent}%",
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         fontWeight = FontWeight.SemiBold,
                         color = pctColor,
                         modifier = Modifier.padding(horizontal = 3.dp),
@@ -866,7 +863,7 @@ fun TerminalSheet(
                     onClick = { showSearchBar = !showSearchBar; if (!showSearchBar) searchQuery = "" },
                     modifier = Modifier.size(32.dp),
                 ) {
-                    Icon(GaliaisIcons.Search, contentDescription = "搜索输出", tint = if (showSearchBar) scheme.accentColor else chromePalette.iconFg, modifier = Modifier.size(17.dp))
+                    SolIcon(GaliaisIcons.Search, contentDescription = "搜索输出", tint = if (showSearchBar) scheme.accentColor else chromePalette.iconFg, modifier = Modifier.size(17.dp))
                 }
 
                 // 当前为 SSH 会话时提供一键同主机 SFTP 按钮（与其余顶栏图标统一色阶，不再突兀亮蓝）
@@ -878,7 +875,7 @@ fun TerminalSheet(
                         },
                         modifier = Modifier.size(32.dp),
                     ) {
-                        Icon(GaliaisIcons.Folder, contentDescription = "打开 SFTP", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
+                        SolIcon(GaliaisIcons.Folder, contentDescription = "打开 SFTP", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
                     }
                 }
 
@@ -887,7 +884,7 @@ fun TerminalSheet(
                 val extraProjects = remember(appSettings.projects, cwd) { appSettings.projects.filter { it != cwd } }
                 Box {
                     IconButton(enabled = sessions.size < 8, onClick = { showNewMenu = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(GaliaisIcons.Add, contentDescription = "新建终端", tint = if (sessions.size < 8) chromePalette.iconFg else chromePalette.disabledFg, modifier = Modifier.size(17.dp))
+                        SolIcon(GaliaisIcons.Add, contentDescription = "新建终端", tint = if (sessions.size < 8) chromePalette.iconFg else chromePalette.disabledFg, modifier = Modifier.size(17.dp))
                     }
                     GaliaisDropdownMenu(expanded = showNewMenu, onDismissRequest = { showNewMenu = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -926,7 +923,7 @@ fun TerminalSheet(
                             }
                             if (runtime.ready && extraProjects.isNotEmpty()) {
                                 MenuDivider()
-                                Text("项目目录", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
+                                Text("项目目录", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
                                 extraProjects.take(4).forEach { dir ->
                                     GaliaisMenuRow(
                                         title = projectDisplayName(dir),
@@ -938,7 +935,7 @@ fun TerminalSheet(
                             }
                             if (sshHosts.isNotEmpty()) {
                                 MenuDivider()
-                                Text("SSH 主机簿", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
+                                Text("SSH 主机簿", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp))
                                 sshHosts.take(6).forEach { host ->
                                     GaliaisMenuRow(
                                         title = host.name,
@@ -955,7 +952,7 @@ fun TerminalSheet(
                 // 更多选项菜单（主题/排版、分屏控制、广播输入、导出日志、复制粘贴、URL、清屏与重置）
                 Box {
                     IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(32.dp)) {
-                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "终端选项", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
+                        SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "终端选项", tint = chromePalette.iconFg, modifier = Modifier.size(17.dp))
                     }
                     GaliaisDropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
                         Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -971,7 +968,7 @@ fun TerminalSheet(
                             if (focusedSession != null) {
                                 val recording = focusedTranscriptPath != null
                                 GaliaisMenuRow(
-                                    title = if (recording) "停止录制会话日志 (REC)" else "录制会话日志 (Transcript)",
+                                    title = if (recording) "停止录制会话日志" else "录制会话日志",
                                     subtitle = if (recording) "正在记录纯文本日志" else "将后续终端输出保存为 .log 文件",
                                     icon = if (recording) GaliaisIcons.Stop else GaliaisIcons.Play,
                                     selected = recording,
@@ -1022,7 +1019,7 @@ fun TerminalSheet(
                                 showMoreMenu = false
                                 focusedSession?.let { s ->
                                     val full = s.engine.exportFullTranscript(maskCopies)
-                                    if (full.isNotEmpty()) copyToClipboard(full, "已复制全部回滚输出（${full.length} 字符）")
+                                    if (full.isNotEmpty()) copyToClipboard(full, "已复制全部回滚输出 · ${full.length} 字符")
                                     else app.conversations.notify("当前会话尚无输出记录")
                                 }
                             })
@@ -1037,16 +1034,16 @@ fun TerminalSheet(
                                 })
                             }
                             GaliaisMenuRow("粘贴剪贴板", icon = GaliaisIcons.ClipboardPaste, enabled = usable, onClick = { showMoreMenu = false; triggerPaste() })
-                            GaliaisMenuRow("提取终端链接 (URL)", icon = GaliaisIcons.Link, enabled = focusedSession != null, onClick = {
+                            GaliaisMenuRow("提取终端链接", icon = GaliaisIcons.Link, enabled = focusedSession != null, onClick = {
                                 showMoreMenu = false
                                 val urls = focusedSession?.let { s -> s.engine.detectVisibleUrls(scrollOffsets[s.id] ?: 0).map { it.url }.distinct() }.orEmpty()
                                 if (urls.isEmpty()) app.conversations.notify("当前输出中未检测到 URL") else detectedUrls = urls
                             })
-                            GaliaisMenuRow("清屏 (Ctrl+L)", icon = GaliaisIcons.Eraser, enabled = usable, onClick = {
+                            GaliaisMenuRow("清屏 · Ctrl+L", icon = GaliaisIcons.Eraser, enabled = usable, onClick = {
                                 showMoreMenu = false
                                 focusedSession?.let { s -> scrollOffsets[s.id] = 0; s.sendUserRaw("\u000c") }
                             })
-                            GaliaisMenuRow("重置终端状态 (RIS)", icon = GaliaisIcons.Refresh, enabled = focusedSession != null, onClick = {
+                            GaliaisMenuRow("重置终端状态", icon = GaliaisIcons.Refresh, enabled = focusedSession != null, onClick = {
                                 showMoreMenu = false
                                 focusedSession?.let { s ->
                                     scrollOffsets[s.id] = 0
@@ -1069,14 +1066,14 @@ fun TerminalSheet(
                                 termPrefs.edit().putBoolean("keep_screen_on", keepScreenOn).apply()
                             })
                             if (focusedSession != null) {
-                                GaliaisMenuRow("原位重连 (${focusedDims.first}×${focusedDims.second})", icon = GaliaisIcons.Refresh, onClick = {
+                                GaliaisMenuRow("原位重连 · ${focusedDims.first}×${focusedDims.second}", icon = GaliaisIcons.Refresh, onClick = {
                                     showMoreMenu = false
                                     reconnectSession(focusedSession.id)
                                 })
                             }
                             if (sessions.isNotEmpty()) {
                                 MenuDivider()
-                                GaliaisMenuRow("结束全部终端 (${sessions.size})", icon = GaliaisIcons.Trash, danger = true, onClick = { showMoreMenu = false; confirmEndAll = true })
+                                GaliaisMenuRow("结束全部终端 · ${sessions.size}", icon = GaliaisIcons.Trash, danger = true, onClick = { showMoreMenu = false; confirmEndAll = true })
                             }
                         }
                     }
@@ -1130,7 +1127,7 @@ fun TerminalSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(msg, Modifier.weight(1f), color = chromePalette.danger, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(msg, Modifier.weight(1f), color = chromePalette.danger, style = SolTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     CompactActionButton(text = "关闭", ghost = true, onClick = { errorBanner = null })
                 }
             }
@@ -1142,24 +1139,17 @@ fun TerminalSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        focusedError ?: "会话已退出（退出码 ${focusedExitCode ?: 0}）",
+                        focusedError ?: "会话已退出 · 退出码 ${focusedExitCode ?: 0}",
                         Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = if (focusedStatus == TermSessionStatus.ERROR) chromePalette.danger else chromePalette.mutedFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Surface(
-                        onClick = { reconnectSession(focusedSession.id) },
-                        shape = RoundedCornerShape(6.dp),
-                        color = scheme.accentColor,
-                    ) {
-                        Text("重连", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = scheme.bgColor, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
-                    }
+                    SolButton("重连", { reconnectSession(focusedSession.id) }, size = SolSize.Sm)
                 }
             }
-
-            // 2. 纯 Compose PowerShell 终端画布区（显式稳定分屏轴向 + 可拖拽分割线 + 单一全局 IME 视图 + 悬浮预测条）
+        }) {
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
@@ -1357,12 +1347,12 @@ fun TerminalSheet(
                             verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("当前无活跃终端会话", style = MaterialTheme.typography.titleMedium, color = scheme.fgColor)
+                            Text("当前无活跃终端会话", style = SolTheme.typography.titleMedium, color = scheme.fgColor)
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 if (runtime.ready) "可新建本地 Linux 终端，或原生直连任意 SSH 主机。"
                                 else "本地 Linux 运行环境未启动，你仍可直接原生连接 SSH 主机，或先启动本地环境。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = chromePalette.mutedFg,
                             )
                             Spacer(Modifier.height(14.dp))
@@ -1565,8 +1555,8 @@ fun TerminalSheet(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            "输入本地/Linux 文件路径（如 /sdcard/demo.mp4、README.md、report.pdf）或在线视频流 URL（MP4/WebM/HLS .m3u8）。命令行也可直接输出 OSC 1338;play=<路径> 自动唤起。",
-                            style = MaterialTheme.typography.bodySmall,
+                            "输入手机或 Linux 文件路径，或 MP4、WebM、HLS 视频地址。终端可通过 OSC 1338;play=<路径> 打开播放器。",
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                         GaliaisTextField(
@@ -1594,7 +1584,7 @@ fun TerminalSheet(
         pasteDraft?.let { draft ->
             GaliaisConfirmDialog(
                 title = "粘贴多行内容？",
-                message = "包含换行符（共 ${draft.length} 字），将在终端中逐行执行：\n\n${draft.take(260)}",
+                message = "文本共 ${draft.length} 字，包含换行。粘贴后可能逐行执行。\n\n${draft.take(260)}",
                 confirmText = "粘贴",
                 onConfirm = {
                     val targets = inputTargets()
@@ -1698,14 +1688,13 @@ fun TerminalSheet(
         detectedUrls?.let { urls ->
             GaliaisAlertDialog(
                 onDismissRequest = { detectedUrls = null },
-                title = "终端中的链接 (${urls.size})",
+                title = "终端中的链接 · ${urls.size}",
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         urls.take(10).forEach { u ->
                             Text(
                                 u,
-                                fontFamily = Mono,
-                                fontSize = 12.sp,
+                                style = SolTextRole.Code.style(),
                                 color = scheme.accentColor,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

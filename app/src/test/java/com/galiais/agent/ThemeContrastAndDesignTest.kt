@@ -12,10 +12,12 @@ import com.galiais.agent.ui.ColorEngine
 import com.galiais.agent.ui.GaliaisColors
 import com.galiais.agent.ui.computePopoverSideBudget
 import com.galiais.agent.ui.designOf
+import com.galiais.agent.ui.ds.SolTone
+import com.galiais.agent.ui.ds.resolveCodeActionColors
 import com.galiais.agent.ui.galiaisColors
-import com.galiais.agent.ui.materialColors
 import com.galiais.agent.ui.parseHexColor
 import com.galiais.agent.ui.popoverVerticalPlacement
+import com.galiais.agent.ui.queueDockAccent
 import com.galiais.agent.ui.readableOn
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -121,25 +123,38 @@ class ThemeContrastAndDesignTest {
         for ((name, config) in configs) {
             for (dark in listOf(false, true)) {
                 assertAccentContrast("$name dark=$dark", galiaisColors(config, dark))
-                if (config.isMaterial) {
-                    val scheme = ColorEngine.scheme(config.seedColor, config.paletteStyle, dark)
-                    assertAccentContrast("$name Material dark=$dark", materialColors(scheme, config, dark))
-                }
             }
         }
     }
 
     @Test
-    fun materialSubtleTextIsOpaqueAndReadableAcrossPaletteStyles() {
-        for (style in ThemeConfig.PALETTE_STYLES) {
-            for (dark in listOf(false, true)) {
-                val config = ThemeConfig(style = ThemeConfig.STYLE_MATERIAL, paletteStyle = style)
-                val scheme = ColorEngine.scheme(config.seedColor, style, dark)
-                val colors = materialColors(scheme, config, dark)
-                assertEquals(1f, colors.inkSubtle.alpha, 0f)
-                assertContrast("Material $style canvas dark=$dark", colors.inkSubtle, colors.canvas, 3.1)
-                assertContrast("Material $style surface dark=$dark", colors.inkSubtle, colors.surface, 3.1)
-            }
+    fun legacyMaterialJsonMigratesGracefullyToSelfDevelopedTheme() {
+        val migrated = ThemeConfig.fromJson("""{"style":"material","navBarStyle":"m3_expressive","mode":"dark"}""")
+        assertEquals(ThemeConfig.STYLE_GALIAIS, migrated.style)
+        assertEquals("tonal_bar", migrated.navBarStyle)
+        assertEquals("dark", migrated.mode)
+        for (dark in listOf(false, true)) {
+            val colors = galiaisColors(migrated, dark)
+            assertEquals(1f, colors.inkSubtle.alpha, 0f)
+            assertContrast("Migrated subtle canvas dark=$dark", colors.inkSubtle, colors.canvas, 3.1)
+            assertContrast("Migrated subtle surface dark=$dark", colors.inkSubtle, colors.surface, 3.1)
+        }
+    }
+
+    @Test
+    fun legacyNavigationMatchesInPreviewSavedThemesAndRestoredSettings() {
+        for ((old, expected) in mapOf(
+            "m3_expressive" to "tonal_bar",
+            "editorial_bar" to "editorial_bar",
+            "invalid" to "floating_glass",
+        )) {
+            val raw = ThemeConfig(navBarStyle = old)
+            val restored = ThemeConfig.fromJson(raw.toJson().put("style", "material").toString())
+            assertEquals(expected, raw.sanitized().navBarStyle)
+            assertEquals(expected, restored.navBarStyle)
+            assertEquals(expected, designOf(raw, dark = false).navBarStyle)
+            assertEquals(expected, designOf(restored, dark = true).navBarStyle)
+            assertEquals(restored, ThemeConfig.fromJson(restored.toJson().toString()))
         }
     }
 
@@ -335,27 +350,25 @@ class ThemeContrastAndDesignTest {
 
     @Test
     fun darkModeAdaptsLightCodeThemesAndKeepsCodeSurfaceContrastAccessible() {
-        val solarizedInDark = CodePalettes.resolve("solarized-light", material = false, dark = true)
+        val solarizedInDark = CodePalettes.resolve("solarized-light", dark = true)
         assertTrue("Solarized Light in dark mode adapts to dark palette", solarizedInDark.dark)
         assertEquals("solarized-dark", solarizedInDark.id)
 
-        val githubInDark = CodePalettes.resolve("github-light", material = true, dark = true)
+        val githubInDark = CodePalettes.resolve("github-light", dark = true)
         assertTrue("GitHub Light in dark mode adapts to dark palette", githubInDark.dark)
         assertEquals("github-dark", githubInDark.id)
 
-        val solarizedInLight = CodePalettes.resolve("solarized-light", material = false, dark = false)
+        val solarizedInLight = CodePalettes.resolve("solarized-light", dark = false)
         assertTrue("Solarized Light stays light in light mode", !solarizedInLight.dark)
         assertEquals("solarized-light", solarizedInLight.id)
 
         for (codeTheme in ThemeConfig.CODE_THEMES) {
-            for (material in listOf(false, true)) {
-                val resolvedDark = CodePalettes.resolve(codeTheme, material = material, dark = true)
-                assertTrue("Dark UI never renders light code surface for $codeTheme (material=$material)", resolvedDark.dark)
-                assertTrue(
-                    "Dark UI code background stays dark for $codeTheme",
-                    ColorEngine.relativeLuminance(resolvedDark.bg) < 0.12,
-                )
-            }
+            val resolvedDark = CodePalettes.resolve(codeTheme, dark = true)
+            assertTrue("Dark UI never renders light code surface for $codeTheme", resolvedDark.dark)
+            assertTrue(
+                "Dark UI code background stays dark for $codeTheme",
+                ColorEngine.relativeLuminance(resolvedDark.bg) < 0.12,
+            )
         }
 
         val configs = listOf(
@@ -372,11 +385,6 @@ class ThemeContrastAndDesignTest {
                 if (dark) {
                     assertTrue("$name dark mode codeBg luminance stays low", ColorEngine.relativeLuminance(g.codeBg) < 0.12)
                 }
-                if (cfg.isMaterial) {
-                    val scheme = ColorEngine.scheme(cfg.seedColor, cfg.paletteStyle, dark)
-                    val m = materialColors(scheme, cfg, dark)
-                    assertCodeSurfaceContrast("$name/material dark=$dark", m)
-                }
             }
         }
 
@@ -384,6 +392,43 @@ class ThemeContrastAndDesignTest {
         assertEquals("solarized-light", sandPreset.codeTheme)
         val mixedFromSand = ThemePresetCatalog.randomHarmoniousMix(sandPreset.copy(mode = "dark"))
         assertEquals("auto", mixedFromSand.codeTheme)
+    }
+
+    @Test
+    fun queueIconsAndTextRemainLegibleAgainstTheActualDockBackground() {
+        val configs = listOf(ThemeConfig()) + ThemePresetCatalog.PRESETS.map { it.config }
+        for (cfg in configs) for (dark in listOf(false, true)) {
+            val g = galiaisColors(cfg, dark)
+            val dock = if (dark) g.surfaceElevated else g.surfaceSubtle
+            val accent = queueDockAccent(g, dock)
+            assertContrast("Dock icon and management link", accent, dock, 4.5)
+            assertContrast("Delivery hint", g.inkMuted, dock, 4.5)
+            if (ColorEngine.contrastRatio(g.accent, dock) >= 4.55) assertEquals(g.accent, accent)
+        }
+    }
+
+    @Test
+    fun commandButtonsUseTheCodePaletteForNormalPressedAndCopyFeedbackStates() {
+        val palettes = listOf("auto") + CodePalettes.all.map { it.id }
+        val configs = listOf(
+            ThemeConfig(), ThemeConfig(accent = 0L), ThemeConfig(accent = 0xFF6750A4L, paper = "lavender", darkTone = "dim"),
+            ThemePresetCatalog.PRESETS.single { it.id == ThemeConfig.YARN_CAT }.config,
+        )
+        for (base in configs) for (dark in listOf(false, true)) for (palette in palettes) {
+            val config = base.copy(codeTheme = palette)
+            val code = designOf(config, dark).code
+            val g = galiaisColors(config, dark)
+            for (tone in listOf(SolTone.Neutral, SolTone.Accent, SolTone.Success, SolTone.Danger)) {
+                val label = "$palette ${config.style} dark=$dark $tone"
+                val colors = resolveCodeActionColors(g, code.dark, tone)
+                assertTrue(label, colors.container != colors.pressedContainer)
+                for (fill in listOf(colors.container, colors.pressedContainer)) {
+                    assertEquals(label, 1f, fill.alpha, 0f)
+                    assertEquals(label, code.dark, ColorEngine.relativeLuminance(fill) < 0.18)
+                    assertContrast(label, colors.content, fill, 4.5)
+                }
+            }
+        }
     }
 
     private fun assertCodeSurfaceContrast(name: String, colors: GaliaisColors) {

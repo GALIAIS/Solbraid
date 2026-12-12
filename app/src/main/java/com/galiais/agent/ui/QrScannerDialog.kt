@@ -39,10 +39,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -286,7 +282,7 @@ private class Camera2QrController(
                         if (cameraDevice === camera) cameraDevice = null
                     }
                     runCatching { camera.close() }
-                    onError("摄像头打开失败（错误码 $error），可改用相册选图或粘贴链接")
+                    onError("无法打开摄像头，错误码 $error。请从相册选择或粘贴链接")
                 }
             }, bgHandler)
         } catch (e: Exception) {
@@ -556,11 +552,11 @@ fun QrScannerDialog(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 IconButton(onClick = onDismiss) {
-                    Icon(GaliaisIcons.Close, contentDescription = "关闭扫码", tint = Color.White, modifier = Modifier.size(20.dp))
+                    SolIcon(GaliaisIcons.Close, contentDescription = "关闭扫码", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
-                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = DarkOverlayTokens.inkMuted)
+                    Text(title, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Color.White)
+                    Text(subtitle, style = SolTheme.typography.labelSmall, color = DarkOverlayTokens.inkMuted)
                 }
             }
 
@@ -578,7 +574,7 @@ fun QrScannerDialog(
                         if (!showManual) {
                             Text(
                                 cameraError ?: "需要相机权限以实时扫描电脑端二维码",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.ink,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -591,7 +587,7 @@ fun QrScannerDialog(
                                 SecondaryPillButton("从相册选图", onClick = { galleryLauncher.launch("image/*") })
                             }
                         } else {
-                            Text("粘贴桌面端链接 / Session ID / 配对 JSON", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text("粘贴桌面端链接 / Session ID / 配对 JSON", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                             GaliaisTextField(
                                 value = manualInput,
                                 onValueChange = { manualInput = it; statusError = null },
@@ -630,7 +626,7 @@ fun QrScannerDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 statusError?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = DarkOverlayTokens.dangerSoft)
+                    Text(it, style = SolTheme.typography.labelSmall, color = DarkOverlayTokens.dangerSoft)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -690,7 +686,7 @@ fun QrCodeImageCard(
                 .aspectRatio(1f),
         )
         if (caption.isNotBlank()) {
-            Text(caption, style = MaterialTheme.typography.labelSmall, color = DarkOverlayTokens.qrCaptionOnWhite)
+            Text(caption, style = SolTheme.typography.labelSmall, color = DarkOverlayTokens.qrCaptionOnWhite)
         }
     }
 }

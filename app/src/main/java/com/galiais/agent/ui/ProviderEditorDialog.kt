@@ -1,5 +1,8 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolIconButton
+import com.galiais.agent.ui.ds.SolSize
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,12 +32,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -58,7 +55,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import android.content.ClipboardManager
 import android.content.Context
 import com.galiais.agent.GaliaisApplication
@@ -133,7 +129,7 @@ internal fun validateProviderForm(
         baseUrlError = baseUrlError,
         customProtocolError = if (missingTranslator) "请选择自定义协议转换器" else null,
         priceRateError = if (invalidPriceRate) "倍率须为大于等于 0 的数字" else null,
-        extraBodyJsonError = if (invalidExtraBody) "扩展请求体须为合法 JSON 对象（例如 {\"temperature\": 0.7}）" else null,
+        extraBodyJsonError = if (invalidExtraBody) "扩展请求体必须是有效的 JSON 对象" else null,
     )
 }
 
@@ -179,7 +175,6 @@ private fun parsePairs(text: String, sep: Char): Map<String, String> {
     return result
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProviderEditorDialog(
     app: GaliaisApplication,
@@ -361,8 +356,8 @@ fun ProviderEditorDialog(
         draft.priceRate?.let { priceRateText = it.toString() }
         statusError = false
         statusText = buildString {
-            append("已从「${draft.sourceLabel}」智能填入配置")
-            if (draft.warning.isNotBlank()) append("（${draft.warning}）")
+            append("已从「${draft.sourceLabel}」填入配置")
+            if (draft.warning.isNotBlank()) append(" · ${draft.warning}")
         }
     }
 
@@ -533,19 +528,19 @@ fun ProviderEditorDialog(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         if (initial == null) "添加自定义服务商" else "编辑服务商",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = SolTheme.typography.titleLarge,
                         color = G.ink,
                     )
                     Text(
-                        if (initial == null) "智能粘贴识别或完全自定义任意端点与协议" else formatProviderHost(initial.baseUrl),
-                        style = MaterialTheme.typography.labelSmall,
+                        if (initial == null) "粘贴配置以自动识别，或手动填写地址和协议" else formatProviderHost(initial.baseUrl),
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkSubtle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(onClick = { if (!busy) onDismiss() }) {
-                    Icon(GaliaisIcons.Close, contentDescription = "关闭", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.Close, contentDescription = "关闭", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
             }
             Hairline()
@@ -571,7 +566,7 @@ fun ProviderEditorDialog(
                 // 卡片 1：基础连接与认证
                 CrispCard(padding = PaddingValues(13.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                        Text("基础连接与鉴权", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                        Text("基础连接与鉴权", style = SolTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
                         GaliaisTextField(
                     value = name,
                     onValueChange = { name = it.take(80); nameEdited = true },
@@ -630,7 +625,7 @@ fun ProviderEditorDialog(
                                 pluginTranslators.forEach { tr ->
                                     val wire = "plugin:${tr.id}"
                                     GaliaisMenuRow(
-                                        title = "插件：${tr.name} ($wire)",
+                                        title = "插件：${tr.name} · $wire",
                                         subtitle = tr.description.ifBlank { "由插件 ${tr.pluginId} 热注册" },
                                         selected = customProtocolId == wire,
                                         onClick = {
@@ -646,22 +641,22 @@ fun ProviderEditorDialog(
                     }
                 }
                 customProtocolError?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                    Text(it, style = SolTheme.typography.bodySmall, color = G.danger)
                 }
                 val activePluginTranslator = remember(pluginTranslators, customProtocolId) {
                     pluginTranslators.firstOrNull { "plugin:${it.id}" == customProtocolId }
                 }
                 Text(
-                    if (customProtocolId.startsWith("plugin:")) "由插件协议转换（$customProtocolId）"
+                    if (customProtocolId.startsWith("plugin:")) "由 $customProtocolId 插件转换协议"
                     else if (autoDetectProtocol) "填写地址与 API Key 后自动匹配协议。" else protocol.hint,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkSubtle,
                 )
                 if (customProtocolId.startsWith("plugin:") && activePluginTranslator == null) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.warningTint) {
                         Text(
-                            "插件协议（$customProtocolId）未加载，请启用对应插件或切换协议。",
-                            style = MaterialTheme.typography.bodySmall,
+                            "协议插件 $customProtocolId 未加载，请启用插件或切换协议。",
+                            style = SolTheme.typography.bodySmall,
                             color = G.warning,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                         )
@@ -696,7 +691,7 @@ fun ProviderEditorDialog(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 val detected = detectedSetup?.takeIf { runCatching { it.first == setupSignature() }.getOrDefault(false) }?.second
@@ -718,8 +713,7 @@ fun ProviderEditorDialog(
                         ) {
                             Text(
                                 endpointPreview,
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = G.inkMuted,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -747,12 +741,12 @@ fun ProviderEditorDialog(
                         ) {
                             Text(
                                 "检测到该地址更匹配「${suggested.label}」，点击切换",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.onAccentContainer,
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier.weight(1f),
                             )
-                            Text("切换 →", style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
+                            Text("切换 →", style = SolTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -781,27 +775,19 @@ fun ProviderEditorDialog(
                     GaliaisTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it.trim(); if (it.isNotBlank()) clearKey = false },
-                        label = { Text(if (initial?.hasApiKey == true && !clearKey) "API Key（留空保留原密钥）" else "API Key") },
+                        label = { Text(if (initial?.hasApiKey == true && !clearKey) "API Key，留空保留原密钥" else "API Key") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
                             if (apiKey.isNotEmpty()) {
-                                IconButton(
+                                SolIconButton(
+                                    icon = if (showKey) GaliaisIcons.EyeOff else GaliaisIcons.Eye,
+                                    contentDescription = if (showKey) "隐藏 API Key" else "显示 API Key",
                                     onClick = { showKey = !showKey },
-                                    modifier = Modifier.sizeIn(minWidth = 44.dp, minHeight = 44.dp).semantics {
-                                        role = Role.Button
-                                        contentDescription = if (showKey) "隐藏 API Key" else "显示 API Key"
-                                    },
-                                ) {
-                                    Icon(
-                                        if (showKey) GaliaisIcons.EyeOff else GaliaisIcons.Eye,
-                                        contentDescription = null,
-                                        tint = G.inkMuted,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                                    size = SolSize.Xs,
+                                )
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -817,7 +803,7 @@ fun ProviderEditorDialog(
                                 .padding(horizontal = 4.dp, vertical = 6.dp),
                         ) {
                             GaliaisCheckbox(clearKey)
-                            Text("清除已保存的密钥", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("清除已保存的密钥", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                     }
                 }
@@ -828,9 +814,9 @@ fun ProviderEditorDialog(
                 CrispCard(padding = PaddingValues(13.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("已启用模型（${models.size}）", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
+                            Text("已启用模型 · ${models.size}", style = SolTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
                             if (models.isNotEmpty() || lastRemoteCatalog.isNotEmpty()) {
-                                CompactActionButton(text = if (lastRemoteCatalog.isNotEmpty()) "选择模型 (${models.size}/${lastRemoteCatalog.size})" else "管理已选 (${models.size})", tonal = true, onClick = { managingSelectedModels = true })
+                                CompactActionButton(text = if (lastRemoteCatalog.isNotEmpty()) "选择模型 · ${models.size}/${lastRemoteCatalog.size}" else "管理已选 · ${models.size}", tonal = true, onClick = { managingSelectedModels = true })
                             }
                             if (models.size >= 2) {
                                 CompactActionButton(text = "清空", onClick = { models.clear() })
@@ -846,7 +832,7 @@ fun ProviderEditorDialog(
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.weight(1f),
                     )
                     Box(
@@ -867,7 +853,7 @@ fun ProviderEditorDialog(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        SolIcon(
                             GaliaisIcons.Add,
                             contentDescription = null,
                             tint = if (newModel.isNotBlank()) G.onAccent else G.inkSubtle,
@@ -885,7 +871,7 @@ fun ProviderEditorDialog(
                     ) {
                         Text(
                             "尚未选择模型，可拉取列表勾选或手动添加。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         )
@@ -914,8 +900,7 @@ fun ProviderEditorDialog(
                                     Text(
                                         m,
                                         modifier = Modifier.weight(1f),
-                                        fontFamily = Mono,
-                                        fontSize = 12.sp,
+                                        style = SolTextRole.Code.style(),
                                         color = G.ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -927,7 +912,7 @@ fun ProviderEditorDialog(
                                             .clickable(role = Role.Button) { models.remove(m) },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(GaliaisIcons.Close, contentDescription = "移除模型 $m", tint = G.inkMuted, modifier = Modifier.size(11.dp))
+                                        SolIcon(GaliaisIcons.Close, contentDescription = "移除模型 $m", tint = G.inkMuted, modifier = Modifier.size(11.dp))
                                     }
                                 }
                             }
@@ -939,14 +924,14 @@ fun ProviderEditorDialog(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Text(
-                                        "另有 ${models.size - previewModels.size} 个已选模型（共 ${models.size} 个）",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        "共 ${models.size} 个已选模型，另有 ${models.size - previewModels.size} 个未显示",
+                                        style = SolTheme.typography.labelSmall,
                                         color = G.accent,
                                         fontWeight = FontWeight.Medium,
                                     )
                                     Text(
                                         "点击管理 / 勾选 →",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                         color = G.accent,
                                     )
                                 }
@@ -986,12 +971,12 @@ fun ProviderEditorDialog(
                                         }
                                     }
                                     if (list.isEmpty()) {
-                                        statusText = "连接正常（${ms}ms），未返回模型列表，可手动添加"
+                                        statusText = "连接正常，耗时 ${ms} 毫秒。未返回模型列表，可手动添加"
                                         statusError = false
                                     } else {
                                         lastRemoteCatalog = list
                                         fetchedModels = list
-                                        statusText = "已拉取 ${list.size} 个模型（${ms}ms），请按需勾选"
+                                        statusText = "获取 ${list.size} 个模型，耗时 ${ms} 毫秒。请选择所需模型"
                                         statusError = false
                                     }
                                 } catch (error: Exception) { statusText = "连接失败：${error.message}"; statusError = true }
@@ -1012,7 +997,7 @@ fun ProviderEditorDialog(
                                     val ttft = res.optInt("ttftMs")
                                     val ms = res.optInt("latencyMs")
                                     val prev = res.optString("preview")
-                                    statusText = "实测成功（$m）· TTFT ${ttft}ms / 总 ${ms}ms" + if (prev.isNotBlank()) " · 「$prev」" else ""
+                                    statusText = "$m 测试通过 · 首次响应 ${ttft} 毫秒 · 总耗时 ${ms} 毫秒" + if (prev.isNotBlank()) " · 「$prev」" else ""
                                     statusError = false
                                 } catch (error: Exception) { statusText = "推理实测失败：${error.message}"; statusError = true }
                                 busy = false
@@ -1023,7 +1008,7 @@ fun ProviderEditorDialog(
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryPillButton(
-                        text = "一键诊断与修复",
+                        text = "诊断与修复",
                         enabled = runtime.ready && !busy && baseUrl.isNotBlank(),
                         onClick = {
                             busy = true; statusText = null; diagnosticsReport = null
@@ -1094,8 +1079,8 @@ fun ProviderEditorDialog(
                         color = G.accentContainer,
                     ) {
                         Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(note, style = MaterialTheme.typography.labelSmall, color = G.onAccentContainer, modifier = Modifier.weight(1f))
-                            Text("应用 →", style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
+                            Text(note, style = SolTheme.typography.labelSmall, color = G.onAccentContainer, modifier = Modifier.weight(1f))
+                            Text("应用 →", style = SolTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -1125,7 +1110,7 @@ fun ProviderEditorDialog(
                 }
 
                 if (!runtime.ready) {
-                    Text("启动运行环境后可在线拉取模型与推理实测。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                    Text("启动运行环境后可在线拉取模型与推理实测。", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
                 }
                 if (busy) {
                     GaliaisProgressBar(thin = true)
@@ -1137,7 +1122,7 @@ fun ProviderEditorDialog(
                         shape = D.shape(10.dp),
                         color = if (isError) G.dangerTint else G.successTint,
                     ) {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = if (isError) G.danger else G.success, modifier = Modifier.padding(10.dp))
+                        Text(it, style = SolTheme.typography.bodySmall, color = if (isError) G.danger else G.success, modifier = Modifier.padding(10.dp))
                     }
                 }
                     }
@@ -1146,7 +1131,7 @@ fun ProviderEditorDialog(
                 // 卡片 3：默认绑定 Agent
                 CrispCard(padding = PaddingValues(13.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("设为默认服务商", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
+                        Text("设为默认服务商", style = SolTheme.typography.labelLarge, fontWeight = FontWeight.Medium, color = G.ink)
                         AgentRouteBindingRow(
                             isCodex = setCodexDefault,
                             isClaude = setClaudeDefault,
@@ -1161,13 +1146,13 @@ fun ProviderEditorDialog(
                 val mapCount = remember(modelMapText) { parseModelMap(modelMapText).size }
                 ProviderAccordionCard(
                     title = "模型别名映射",
-                    subtitle = "将请求模型名改写为上游模型（支持 *）",
+                    subtitle = "替换上游模型名，支持通配符 *",
                     badge = if (mapCount > 0) "已配 $mapCount 条" else null,
                     icon = GaliaisIcons.SwapHoriz,
                     initiallyOpen = modelMapText.isNotBlank(),
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("每行「原模型 -> 目标模型」，支持 *。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("每行「原模型 -> 目标模型」，支持 *。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         val firstModel = models.firstOrNull().orEmpty()
                         if (firstModel.isNotBlank()) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1184,10 +1169,10 @@ fun ProviderEditorDialog(
                         GaliaisTextField(
                             value = modelMapText,
                             onValueChange = { modelMapText = it },
-                            label = { Text("模型映射表（如 claude-sonnet-* -> deepseek-chat）") },
+                            label = { Text("模型映射") },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1201,27 +1186,27 @@ fun ProviderEditorDialog(
                     if (protocol == ProviderProtocol.GOOGLE_GEMINI) "" else geminiUrl,
                 ).count { it.isNotBlank() } + modelProtoCount
                 ProviderAccordionCard(
-                    title = "多协议直通端点与每模型协议",
-                    subtitle = "独立协议地址 + 按模型固定协议路由（支持 * 通配符）",
+                    title = "多协议端点与模型协议",
+                    subtitle = "按模型指定协议和地址，支持通配符 *",
                     badge = if (extraEndpointCount > 0) "已配 $extraEndpointCount 项" else null,
                     icon = GaliaisIcons.Link,
                     initiallyOpen = modelProtoCount > 0,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (protocol != ProviderProtocol.OPENAI_RESPONSES) {
-                            GaliaisTextField(value = responsesUrl, onValueChange = { responsesUrl = it.trim() }, label = { Text("OpenAI Responses 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = responsesUrl, onValueChange = { responsesUrl = it.trim() }, label = { Text("OpenAI Responses 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         if (protocol != ProviderProtocol.OPENAI_CHAT) {
-                            GaliaisTextField(value = chatUrl, onValueChange = { chatUrl = it.trim() }, label = { Text("OpenAI Chat 兼容地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = chatUrl, onValueChange = { chatUrl = it.trim() }, label = { Text("OpenAI Chat 兼容地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         if (protocol != ProviderProtocol.ANTHROPIC_MESSAGES) {
-                            GaliaisTextField(value = anthropicUrl, onValueChange = { anthropicUrl = it.trim() }, label = { Text("Anthropic Messages 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = anthropicUrl, onValueChange = { anthropicUrl = it.trim() }, label = { Text("Anthropic Messages 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         if (protocol != ProviderProtocol.GOOGLE_GEMINI) {
-                            GaliaisTextField(value = geminiUrl, onValueChange = { geminiUrl = it.trim() }, label = { Text("Google Gemini 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                            GaliaisTextField(value = geminiUrl, onValueChange = { geminiUrl = it.trim() }, label = { Text("Google Gemini 地址") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
                         }
                         Hairline()
-                        Text("单模型协议路由（每行「模型或通配符 -> 协议ID」，也可点击上方「单模型协议矩阵」自动探测）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("协议路由，每行填写 模型或通配符 -> 协议 ID", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             TagPill("claude-* -> anthropic", fg = G.claude, bg = G.claudeTint, onClick = {
                                 val line = "claude-* -> anthropic_messages"
@@ -1239,10 +1224,10 @@ fun ProviderEditorDialog(
                         GaliaisTextField(
                             value = modelProtocolsText,
                             onValueChange = { modelProtocolsText = it },
-                            label = { Text("每模型协议表（如 claude-* -> anthropic_messages）") },
+                            label = { Text("模型协议表") },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1265,7 +1250,7 @@ fun ProviderEditorDialog(
                         if (authMode != ProviderAuthMode.NONE) {
                             Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("密钥池精细策略（主 + ${backupKeys.size} 备，异常自动切换）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                                    Text("主密钥和 ${backupKeys.size} 个备用密钥，异常时自动切换", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                                     if (runtime.ready && backupKeys.isNotEmpty() && !busy) {
                                         CompactActionButton(text = "探测各 Key 模型", tonal = true, onClick = {
                                             busy = true; statusText = null
@@ -1291,7 +1276,7 @@ fun ProviderEditorDialog(
                                                         }
                                                     }
                                                     statusError = false
-                                                    statusText = if (bound > 0) "已为 $bound 个分组 Key 自动绑定其专属模型子集" else "所有 Key 返回的模型一致（无需拆分绑定）"
+                                                    statusText = if (bound > 0) "已为 $bound 个分组 Key 自动绑定其专属模型子集" else "所有密钥使用相同的模型列表"
                                                 } catch (e: Exception) {
                                                     statusError = true
                                                     statusText = "探测多 Key 模型失败：${e.message}"
@@ -1333,13 +1318,13 @@ fun ProviderEditorDialog(
                                     GaliaisTextField(
                                         value = newBackupKey,
                                         onValueChange = { newBackupKey = it },
-                                        label = { Text("新增备用 Key（支持多行粘贴）") },
+                                        label = { Text("新增备用密钥，支持多行粘贴") },
                                         singleLine = false,
                                         maxLines = 2,
                                         visualTransformation = PasswordVisualTransformation(),
                                         shape = D.fieldShape,
                                         colors = galiaisTextFieldColors(),
-                                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                         modifier = Modifier.weight(1f),
                                     )
                                     SecondaryPillButton("加入", enabled = newBackupKey.isNotBlank(), onClick = ::addBackupKeyInput)
@@ -1348,7 +1333,7 @@ fun ProviderEditorDialog(
                             Hairline()
                         }
                         AgentOptionChips(
-                            title = "计费类型（用于用量中心估算）",
+                            title = "计费类型",
                             options = listOf("" to "自动", "plan" to "订阅套餐", "payg" to "按量计费", "free" to "免费"),
                             selected = billingKind,
                             onSelect = { syncBillingDefaults(it ?: ""); priceRateEdited = true },
@@ -1357,13 +1342,13 @@ fun ProviderEditorDialog(
                             GaliaisTextField(
                                 value = priceRateText,
                                 onValueChange = { priceRateText = it.trim(); priceRateEdited = true },
-                                label = { Text("费用倍率（默认 1.0，中转折扣可填 0.5）") },
+                                label = { Text("费用倍率，默认 1.0") },
                                 isError = priceRateError != null,
                                 supportingText = if (priceRateError != null) { { Text(priceRateError, color = G.danger) } } else null,
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -1371,7 +1356,7 @@ fun ProviderEditorDialog(
                         GaliaisTextField(
                             value = extraBodyJson,
                             onValueChange = { extraBodyJson = it; extraBodyJsonEdited = true },
-                            label = { Text("默认请求体 JSON（支持 !key 强制覆写与变量）") },
+                            label = { Text("默认请求体 JSON，支持变量和 !key 覆写") },
                             isError = extraBodyJsonError != null,
                             supportingText = {
                                 Text(
@@ -1381,10 +1366,10 @@ fun ProviderEditorDialog(
                             },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("一键客户端请求头模板（应对校验指纹的中转站）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("请求头模板", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             PROVIDER_HEADER_TEMPLATES.forEach { tpl ->
                                 TagPill(tpl.label, fg = G.accent, bg = G.accentContainer, onClick = {
@@ -1396,19 +1381,19 @@ fun ProviderEditorDialog(
                         GaliaisTextField(
                             value = headersText,
                             onValueChange = { headersText = it },
-                            label = { Text("自定义请求头（每行 Key: Value，支持 \${sessionId} 变量）") },
+                            label = { Text("自定义请求头，每行填写 Key: Value，支持 \${sessionId}") },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = queryText,
                             onValueChange = { queryText = it },
-                            label = { Text("查询参数（每行 key=value，如 api-version）") },
+                            label = { Text("查询参数，每行填写 key=value") },
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -1474,7 +1459,7 @@ fun ProviderEditorDialog(
             validationSummary?.let { errSummary ->
                 Text(
                     errSummary.lineSequence().firstOrNull().orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.danger,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1541,7 +1526,7 @@ fun ProviderEditorDialog(
                 detectedSetup = null
                 showOriginRewriteDialog = false
                 statusError = false
-                statusText = "已批量将主机替换为 $newOrigin（保留各协议路径）"
+                statusText = "主机已替换为 $newOrigin，各协议路径已保留"
             },
         )
     }
@@ -1612,14 +1597,14 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
         title = "选择与管理模型",
         subtitle = buildString {
             append("已勾选 ${selected.size} / 共 ${uniqueRemote.size} 个模型")
-            if (noiseCount > 0 && hideNoise) append("（已隐藏 $noiseCount 个非对话模型）")
+            if (noiseCount > 0 && hideNoise) append("已隐藏 $noiseCount 个非对话模型")
         },
         onDismiss = onDismiss,
         scrollable = false,
         footer = {
             SecondaryPillButton("取消", onClick = onDismiss)
             PrimaryPillButton(
-                text = "保存所选 (${selected.size})",
+                text = "保存所选 · ${selected.size}",
                 modifier = Modifier.weight(1f),
                 enabled = true,
                 onClick = { onConfirm(selected.toList()) },
@@ -1638,7 +1623,7 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
         ) {
             item(key = "selected-only", contentType = "chip") {
                 SelectableChip(
-                    text = "仅看已选 (${selected.size})",
+                    text = "仅看已选 · ${selected.size}",
                     selected = selectedOnly,
                     onClick = { selectedOnly = !selectedOnly },
                 )
@@ -1646,7 +1631,7 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
             if (noiseCount > 0) {
                 item(key = "hide-noise", contentType = "chip") {
                     SelectableChip(
-                        text = if (hideNoise) "隐藏非对话 ($noiseCount)" else "含非对话 ($noiseCount)",
+                        text = if (hideNoise) "隐藏非对话 · $noiseCount" else "含非对话 · $noiseCount",
                         selected = hideNoise,
                         onClick = { hideNoise = !hideNoise },
                     )
@@ -1707,7 +1692,7 @@ internal fun RemoteModelPickerDialog(remote: List<String>, existing: Set<String>
                     Text(
                         id,
                         fontFamily = Mono,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
                         color = G.ink,
                         maxLines = 1,

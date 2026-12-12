@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,9 +15,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -122,7 +120,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
     ) {
         SegmentedPillBar(
             options = listOf(
-                "compilers" to "工具链 ($installedCount)",
+                "compilers" to "工具链 · $installedCount",
                 "deps" to "项目依赖",
                 "apt" to "系统包",
                 "build" to "编译与源",
@@ -142,7 +140,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                 if (!runtime.ready) {
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("运行环境未启动，启动后可管理多版本编译器、项目依赖与系统包。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                            Text("运行环境未启动，启动后可管理多版本编译器、项目依赖与系统包。", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                             if (!runtime.busy && runtime.bound) TagPill("启动环境", fg = G.onAccent, bg = G.accent, onClick = app.runtime::start)
                         }
                     }
@@ -181,7 +179,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                 }
                                 Text(
                                     p.message.ifBlank { p.stage },
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium,
                                     color = if (isError) G.danger else G.ink,
                                     modifier = Modifier.weight(1f),
@@ -189,7 +187,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 if (!isError && !isCancelled) {
-                                    Text("${p.percent.coerceIn(0, 100)}%", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = toneFg)
+                                    Text("${p.percent.coerceIn(0, 100)}%", fontFamily = Mono, style = SolTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = toneFg)
                                 }
                                 if (busyOp) {
                                     CompactActionButton(text = "终止", danger = true, onClick = { scope.launch { app.toolchains.cancelActive() } })
@@ -236,7 +234,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                             }
                             if (logLines.isNotEmpty()) {
                                 Column(Modifier.fillMaxWidth().clip(D.shape(8.dp)).background(G.surfaceSubtle).padding(8.dp)) {
-                                    Text(logLines.takeLast(6).joinToString("\n"), fontFamily = Mono, fontSize = 10.sp, lineHeight = 14.sp, color = G.inkMuted)
+                                    Text(logLines.takeLast(6).joinToString("\n"), style = SolTextRole.CodeCaption.style(), lineHeight = 14.sp, color = G.inkMuted)
                                 }
                             }
                         }
@@ -247,6 +245,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
 
         KeepAliveTabHost(
             activeTab = section,
+            tabOrder = listOf("compilers", "deps", "apt", "build"),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { activeSection ->
             val tabScrollState = rememberScrollState()
@@ -263,23 +262,23 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                         Text(
                             "管理多版本编译器、运行时与 SDK，校验后切换生效。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
                     SearchBar(
                         value = toolchainSearch,
                         onValueChange = { toolchainSearch = it },
-                        placeholder = "搜索工具链（如 Go / Rust / Python / JDK / Android）",
+                        placeholder = "搜索工具链",
                         modifier = Modifier.fillMaxWidth(),
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SelectableChip("全部 (${tcSnap.toolchains.size})", selected = categoryFilter == "all", onClick = { categoryFilter = "all" })
+                        SelectableChip("全部 · ${tcSnap.toolchains.size}", selected = categoryFilter == "all", onClick = { categoryFilter = "all" })
                         if (installedCount > 0) {
-                            SelectableChip("已安装 ($installedCount)", selected = categoryFilter == "installed", onClick = { categoryFilter = "installed" })
+                            SelectableChip("已安装 · $installedCount", selected = categoryFilter == "installed", onClick = { categoryFilter = "installed" })
                         }
-                        SelectableChip("编译器与运行时 ($compilerCount)", selected = categoryFilter == "compiler", onClick = { categoryFilter = "compiler" })
-                        SelectableChip("SDK 与构建 ($sdkCount)", selected = categoryFilter == "sdk", onClick = { categoryFilter = "sdk" })
+                        SelectableChip("编译器与运行时 · $compilerCount", selected = categoryFilter == "compiler", onClick = { categoryFilter = "compiler" })
+                        SelectableChip("SDK 与构建 · $sdkCount", selected = categoryFilter == "sdk", onClick = { categoryFilter = "sdk" })
                     }
                     CrispCard(padding = PaddingValues(0.dp)) {
                         visibleToolchains.forEachIndexed { idx, tc ->
@@ -288,7 +287,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(tc.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(tc.name, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (tc.category == "sdk") TagPill("SDK", fg = G.artifact, bg = G.artifactTint)
                                     else if (tc.rootless) TagPill("免 Root", fg = G.success, bg = G.successTint)
                                     if (tc.requiresJdk && !javaReady && !tc.installed) TagPill("需 JDK", fg = G.warning, bg = G.warningTint)
@@ -298,14 +297,14 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                         bg = if (tc.installed) G.successTint else G.surfaceSubtle,
                                     )
                                 }
-                                Text(tc.summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text(tc.summary, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 if (tc.installed && tc.version.isNotBlank()) {
                                     Text(
                                         buildString {
                                             append(tc.version)
                                             if (tc.diskBytes > 0) append(" · ${String.format("%.1f MB", tc.diskBytes / 1048576.0)}")
                                         },
-                                        fontFamily = Mono, fontSize = 11.sp, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = SolTextRole.CodeCaption.style(), color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                                 // 多版本快捷切换芯片
@@ -346,12 +345,12 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     if (hints.isNotEmpty()) {
                         CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("项目声明版本约束", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                Text("项目声明版本约束", style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     hints.forEach { h ->
                                         val tc = tcSnap.toolchains.find { it.id == h.toolchainId }
                                         val cleanReq = h.required.replace(Regex("[^0-9A-Za-z._-]"), "")
-                                        CompactActionButton(text = "${h.toolchainId} ${h.required} (${h.source})", tonal = true, onClick = { if (tc != null && runtime.ready) manageTarget = tc to cleanReq })
+                                        CompactActionButton(text = "${h.toolchainId} ${h.required} · ${h.source}", tonal = true, onClick = { if (tc != null && runtime.ready) manageTarget = tc to cleanReq })
                                     }
                                 }
                             }
@@ -360,7 +359,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     val ecos = projectScan?.ecosystems.orEmpty()
                     if (ecos.isEmpty()) {
                         CrispCard(background = G.surfaceSubtle) {
-                            Text("当前目录未检测到受支持的项目依赖清单。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("当前目录未检测到受支持的项目依赖清单。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                     } else {
                         ecos.forEach { eco ->
@@ -368,7 +367,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                             CrispCard(padding = PaddingValues(14.dp)) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(eco.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                                        Text(eco.label, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                                         TagPill(eco.manifest, fg = G.inkMuted, bg = G.surfaceSubtle)
                                         if (eco.lockfile.isNotBlank()) TagPill(eco.lockfile, fg = G.success, bg = G.successTint)
                                         TagPill("${eco.depCount} 项", fg = G.accent, bg = G.accentContainer)
@@ -376,7 +375,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                     if (eco.ecosystem == "python") {
                                         Text(
                                             if (eco.envReady) "虚拟环境：已检测到 .venv" else "虚拟环境：同步依赖时自动创建 .venv",
-                                            style = MaterialTheme.typography.labelSmall, color = G.inkMuted,
+                                            style = SolTheme.typography.labelSmall, color = G.inkMuted,
                                         )
                                     }
                                     if (reqTc != null && !reqTc.installed) {
@@ -415,8 +414,8 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                                         Hairline()
                                         eco.deps.take(30).forEach { d ->
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(d.name, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                Text(d.version, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                                                Text(d.name, fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(d.version, style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                                                 if (d.dev) TagPill("dev", fg = G.inkMuted, bg = G.surfaceSubtle)
                                                 if (eco.ecosystem in setOf("node", "rust", "python", "dart", "dotnet")) {
                                                     CompactActionButton(text = "移除", danger = true, onClick = {
@@ -534,7 +533,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
             GaliaisTextField(
                 value = pkgText,
                 onValueChange = { pkgText = it },
-                label = { Text("包名（如 axios / fastapi / serde）") },
+                label = { Text("包名") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
@@ -546,7 +545,7 @@ fun ToolchainStudioScreen(app: GaliaisApplication, snackbar: SnackbarHostState, 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Text("作为开发依赖（devDependencies）安装", style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                    Text("安装为开发依赖", style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
                     GaliaisSwitch(checked = isDev, onCheckedChange = { isDev = it })
                 }
             }

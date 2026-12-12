@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,9 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,7 +52,6 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -167,8 +164,7 @@ internal fun TerminalSearchBar(
                     if (query.isEmpty()) {
                         Text(
                             if (options.useRegex) "输入正则表达式…" else "搜索终端输出…",
-                            fontFamily = Mono,
-                            fontSize = 11.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             color = palette.placeholderFg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -178,7 +174,7 @@ internal fun TerminalSearchBar(
                         value = query,
                         onValueChange = onQueryChange,
                         singleLine = true,
-                        textStyle = TextStyle(color = scheme.fgColor, fontFamily = Mono, fontSize = 12.sp),
+                        textStyle = SolTextRole.Code.style().copy(color = scheme.fgColor),
                         cursorBrush = SolidColor(scheme.accentColor),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -198,7 +194,7 @@ internal fun TerminalSearchBar(
                             .semantics { contentDescription = "清除终端搜索" },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(GaliaisIcons.Close, contentDescription = null, tint = palette.placeholderFg, modifier = Modifier.size(13.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = null, tint = palette.placeholderFg, modifier = Modifier.size(13.dp))
                     }
                 }
             }
@@ -246,8 +242,7 @@ internal fun TerminalSearchBar(
                     matchCount == 0 -> "无匹配"
                     else -> "${activeIndex + 1} / $matchCount"
                 },
-                fontFamily = Mono,
-                fontSize = 10.sp,
+                style = SolTextRole.CodeCaption.style(),
                 color = if (regexError != null) palette.errorFg else palette.counterFg,
                 textAlign = TextAlign.End,
                 maxLines = 1,
@@ -276,7 +271,7 @@ private fun TerminalSearchButton(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(15.dp))
+        SolIcon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(15.dp))
     }
 }
 
@@ -307,8 +302,7 @@ private fun SearchFlagChip(
     ) {
         Text(
             label,
-            fontFamily = Mono,
-            fontSize = 10.sp,
+            style = SolTextRole.CodeCaption.style(),
             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
             color = if (active) palette.chipActiveFg else palette.chipInactiveFg,
         )
@@ -342,7 +336,7 @@ internal fun PsReadLineOverlayPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("PS>", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = scheme.accentColor)
+        Text("PS>", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = scheme.accentColor)
         Text(
             text = buildAnnotatedString {
                 val prefixLen = trimmed.length.coerceAtMost(prediction.length)
@@ -353,8 +347,7 @@ internal fun PsReadLineOverlayPill(
                 append(prediction.substring(prefixLen))
                 pop()
             },
-            fontFamily = Mono,
-            fontSize = 12.sp,
+            style = SolTextRole.Code.style(),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -366,7 +359,7 @@ internal fun PsReadLineOverlayPill(
                 .border(0.75.dp, scheme.accentColor.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
                 .padding(horizontal = 7.dp, vertical = 2.dp),
         ) {
-            Text("→ 补全", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = scheme.accentColor)
+            Text("→ 补全", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = scheme.accentColor)
         }
     }
 }
@@ -407,8 +400,7 @@ internal fun TerminalSplitPaneHeader(
         )
         Text(
             title,
-            fontFamily = Mono,
-            fontSize = 11.sp,
+            style = SolTextRole.CodeCaption.style(),
             fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Normal,
             color = if (focused) scheme.fgColor else mutedFg,
             maxLines = 1,
@@ -416,14 +408,14 @@ internal fun TerminalSplitPaneHeader(
             modifier = Modifier.weight(1f),
         )
         if (broadcastActive) {
-            Text("广播", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.warning)
+            Text("广播", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = palette.warning)
         }
-        Text("${dims.first}×${dims.second}", fontFamily = Mono, fontSize = 10.sp, color = mutedFg)
+        Text("${dims.first}×${dims.second}", style = SolTextRole.CodeCaption.style(), color = mutedFg)
         Box(
             modifier = Modifier.size(28.dp).clip(D.shape(4.dp)).clickable(onClick = onToggleAxis),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
+            SolIcon(
                 if (isHorizontalSplit) GaliaisIcons.SplitVertical else GaliaisIcons.SplitHorizontal,
                 contentDescription = if (isHorizontalSplit) "切为上下分屏" else "切为左右分屏",
                 tint = mutedFg,
@@ -434,7 +426,7 @@ internal fun TerminalSplitPaneHeader(
             modifier = Modifier.size(28.dp).clip(D.shape(4.dp)).clickable(onClick = onToggleZoom),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
+            SolIcon(
                 if (isZoomed) GaliaisIcons.Minimize else GaliaisIcons.Maximize,
                 contentDescription = if (isZoomed) "还原分屏" else "放大窗格",
                 tint = if (isZoomed) scheme.accentColor else mutedFg,
@@ -445,7 +437,7 @@ internal fun TerminalSplitPaneHeader(
             modifier = Modifier.size(28.dp).clip(D.shape(4.dp)).clickable(onClick = onClosePane),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GaliaisIcons.Close, contentDescription = "关闭此窗格", tint = mutedFg, modifier = Modifier.size(13.dp))
+            SolIcon(GaliaisIcons.Close, contentDescription = "关闭此窗格", tint = mutedFg, modifier = Modifier.size(13.dp))
         }
     }
 }
@@ -490,7 +482,7 @@ internal fun TerminalAppearanceSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("终端外观与自适应排版", style = MaterialTheme.typography.titleMedium, color = G.ink)
+            Text("终端外观与自适应排版", style = SolTheme.typography.titleMedium, color = G.ink)
 
             // 实时配色与语义高亮预览卡片
             TerminalThemePreviewCard(
@@ -501,7 +493,7 @@ internal fun TerminalAppearanceSheet(
                 layoutMode = layoutMode,
             )
 
-            Text("排版与列宽适配", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("排版与列宽适配", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             SegmentedPillBar(
                 options = TerminalLayoutMode.entries.map { it.id to it.label },
                 selected = layoutMode.id,
@@ -511,9 +503,9 @@ internal fun TerminalAppearanceSheet(
                 text = when (layoutMode) {
                     TerminalLayoutMode.AUTO_FIT -> "竖屏自动微调浮点字号以完整容纳 80 列，消除系统信息与表格断词折行；横屏自动恢复偏好字号。"
                     TerminalLayoutMode.WIDE_PAN -> "保持舒适大字号并维持 ≥100 列宽屏缓冲，可左右平滑拖览 docker ps / df -h 等宽表。"
-                    TerminalLayoutMode.MANUAL -> "严格按偏好字号渲染，并随双指缩放自动执行软折行重排 (Reflow)。"
+                    TerminalLayoutMode.MANUAL -> "按设定字号显示，双指缩放时自动调整换行。"
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
 
@@ -524,8 +516,8 @@ internal fun TerminalAppearanceSheet(
             ) {
                 val formattedSp = String.format(java.util.Locale.US, "%.1f", fontSizeSp)
                 Column(Modifier.weight(1f)) {
-                    Text("偏好字号 ${formattedSp}sp", style = MaterialTheme.typography.bodyMedium, color = G.ink)
-                    Text("当前视口 ${currentDims.first}×${currentDims.second}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("偏好字号 ${formattedSp}sp", style = SolTheme.typography.bodyMedium, color = G.ink)
+                    Text("当前视口 ${currentDims.first}×${currentDims.second}", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 CompactActionButton(text = "A−", onClick = { onFontDelta(-0.5f) })
                 CompactActionButton(
@@ -537,7 +529,7 @@ internal fun TerminalAppearanceSheet(
                 CompactActionButton(text = "A+", onClick = { onFontDelta(0.5f) })
             }
 
-            Text("配色方案（PowerShell / Warp 深浅 12 套 · CascadiaMonoNF）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("配色方案", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 TerminalThemes.ALL.forEach { preset ->
                     val selected = preset.id == currentTheme.id
@@ -560,7 +552,7 @@ internal fun TerminalAppearanceSheet(
                         )
                         Text(
                             preset.label,
-                            fontSize = 12.sp,
+                            style = SolTextRole.Supporting.style(),
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (selected) G.accent else G.ink,
                         )
@@ -568,14 +560,14 @@ internal fun TerminalAppearanceSheet(
                 }
             }
 
-            Text("光标形态", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("光标形态", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             SegmentedPillBar(
                 options = TerminalCursorStyle.entries.map { it.id to it.label },
                 selected = currentCursor.id,
                 onSelect = { id -> onSelectCursor(TerminalCursorStyle.fromId(id)) },
             )
 
-            Text("敏感凭据自动脱敏（点按单条可临时显隐）", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("自动隐藏敏感凭据，点按可临时显示", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             SegmentedPillBar(
                 options = SecretRedactionMode.entries.map { it.id to it.label },
                 selected = secretRedactionMode.id,
@@ -583,14 +575,14 @@ internal fun TerminalAppearanceSheet(
             )
 
             SettingsToggleRow(
-                title = "纯文本智能语义高亮",
+                title = "纯文本语义高亮",
                 subtitle = "为无 ANSI 着色的提示符、IP、URL、系统指标与告警自动分色，不覆盖远端显式颜色与 TUI",
                 checked = semanticHighlightEnabled,
                 onCheckedChange = onToggleSemanticHighlight,
             )
             SettingsToggleRow(
                 title = "最小对比度护眼增强",
-                subtitle = "保色度提升低对比 ANSI 文本至 ≥4.2:1，杜绝暗蓝/暗灰在深底隐身",
+                subtitle = "调整低对比度的 ANSI 文本颜色，目标对比度为 4.2:1",
                 checked = minContrastEnabled,
                 onCheckedChange = onToggleMinContrast,
             )
@@ -607,8 +599,8 @@ internal fun TerminalAppearanceSheet(
                 onCheckedChange = onToggleSafeGuard,
             )
             SettingsToggleRow(
-                title = "终端响铃触觉反馈 (BEL)",
-                subtitle = "收到远端响铃字符 (\\a) 时提供轻触震动提示",
+                title = "终端响铃振动",
+                subtitle = "收到远端响铃信号时轻微振动",
                 checked = bellHapticEnabled,
                 onCheckedChange = onToggleBellHaptic,
             )
@@ -657,7 +649,7 @@ private fun TerminalThemePreviewCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("${scheme.label} · ${layoutMode.shortLabel} ${dims.first}×${dims.second}", fontFamily = Mono, fontSize = 10.sp, color = cMuted)
+            Text("${scheme.label} · ${layoutMode.shortLabel} ${dims.first}×${dims.second}", style = SolTextRole.CodeCaption.style(), color = cMuted)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf(cRed, cYellow, cGreen, cCyan, cBlue, cMagenta).forEach { swatch ->
                     Box(Modifier.size(7.dp).clip(CircleShape).background(swatch))
@@ -682,8 +674,7 @@ private fun TerminalThemePreviewCard(
                 append("ACTIVE")
                 pop()
             },
-            fontFamily = Mono,
-            fontSize = 11.sp,
+            style = SolTextRole.CodeCaption.style(),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -714,8 +705,7 @@ private fun TerminalThemePreviewCard(
                 append(cursorGlyph)
                 pop()
             },
-            fontFamily = Mono,
-            fontSize = 11.sp,
+            style = SolTextRole.CodeCaption.style(),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -748,7 +738,7 @@ internal fun TerminalHistorySearchSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("命令历史模糊检索 (Ctrl+Shift+R)", style = MaterialTheme.typography.titleMedium, color = G.ink)
+            Text("搜索命令历史 · Ctrl+Shift+R", style = SolTheme.typography.titleMedium, color = G.ink)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -760,19 +750,19 @@ internal fun TerminalHistorySearchSheet(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (query.isEmpty()) {
-                    Text("输入关键字或通配符（如 doc*log / gitst）…", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                    Text("输入关键词或通配符…", style = SolTextRole.Code.style(), color = G.inkMuted)
                 }
                 BasicTextField(
                     value = query,
                     onValueChange = { query = it },
                     singleLine = true,
-                    textStyle = TextStyle(color = G.ink, fontFamily = Mono, fontSize = 12.sp),
+                    textStyle = SolTextRole.Code.style().copy(color = G.ink),
                     cursorBrush = SolidColor(scheme.accentColor),
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
                 )
             }
             if (results.isEmpty()) {
-                Text("未匹配到历史命令", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(vertical = 12.dp))
+                Text("未匹配到历史命令", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(vertical = 12.dp))
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
@@ -803,8 +793,7 @@ internal fun TerminalHistorySearchSheet(
                                         }
                                     }
                                 },
-                                fontFamily = Mono,
-                                fontSize = 12.sp,
+                                style = SolTextRole.Code.style(),
                                 color = G.ink,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,

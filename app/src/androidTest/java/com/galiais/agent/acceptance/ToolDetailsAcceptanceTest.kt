@@ -1,7 +1,7 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -84,8 +84,7 @@ class ToolDetailsAcceptanceTest {
     @Test fun recordsWithoutSourceDetailsExplainTheMissingContent() {
         show(EngineKind.of("antigravity"))
         acp(JSONObject().put("sessionUpdate", "tool_call").put("title", "read_file").put("status", "completed"))
-        compose.onNodeWithText("读取了文件 · read_file").performScrollTo().performClick()
-        compose.onNodeWithText("read_file").performScrollTo().performClick()
+        compose.onNodeWithTag("activity-toggle-$toolId").performScrollTo().performClick()
         compose.onNodeWithText("该记录未包含工具参数或结果。").performScrollTo().assertIsDisplayed()
     }
 
@@ -96,8 +95,7 @@ class ToolDetailsAcceptanceTest {
         assertTrue(tool.result!!.contains(output))
         assertEquals(ItemStatus.COMPLETED, tool.status)
         compose.onNodeWithTag("tool-details-$toolId").assertDoesNotExist()
-        compose.onNodeWithText("读取了文件 · sample.txt").performScrollTo().performClick()
-        compose.onNodeWithText("sample.txt").performScrollTo().performClick()
+        compose.onNodeWithTag("activity-toggle-$toolId").performScrollTo().performClick()
         compose.onNodeWithTag("tool-input-$toolId").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("tool-input-$toolId").assert(hasAnyDescendant(hasText("sample.txt", substring = true)))
         compose.onNodeWithTag("tool-output-$toolId").performScrollTo().assertIsDisplayed()

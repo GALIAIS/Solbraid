@@ -1,5 +1,6 @@
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
+import {isSoftAgentErrorReply, isSyntheticInterruptMessageText} from "./acp-driver.mjs";
 
 const ANSI_RE = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 
@@ -168,9 +169,18 @@ export class CliBridgeDriver {
       else if (typeof obj.sessionId === "string" && obj.sessionId) capturedRemoteId = obj.sessionId;
 
       const t = String(obj.type || obj.event || "").toLowerCase();
+      if (t === "user") return;
       if (t === "assistant" && Array.isArray(obj.message?.content)) {
+        const isSyntheticErr = obj.isApiErrorMessage === true || Boolean(obj.error);
+        const isSyntheticModel = obj.message?.model === "<synthetic>";
+        const textBlocks = obj.message.content.filter(b => b?.type === "text" && typeof b.text === "string").map(b => b.text);
+        if (isSyntheticErr || (isSyntheticModel && textBlocks.length > 0 && isSoftAgentErrorReply(textBlocks.join("\n")))) {
+          const errDetail = textBlocks.join("\n").trim() || String(obj.error?.message || obj.error || "Agent reported an error");
+          if (!isSyntheticInterruptMessageText(errDetail)) protocolError = new Error(errDetail);
+          return;
+        }
         for (const block of obj.message.content) {
-          if (block.type === "text" && block.text) emitChunk(block.text);
+          if (block.type === "text" && block.text && !isSyntheticInterruptMessageText(block.text)) emitChunk(block.text);
           else if (block.type === "thinking" && block.thinking) emitThought(block.thinking);
           else if (block.type === "tool_use") emitTool(block.id, block.name, "in_progress", block.input, null);
         }
@@ -179,7 +189,7 @@ export class CliBridgeDriver {
       if (t === "content_block_delta" || t === "text_delta" || t === "message" || t === "delta") {
         const delta = obj.delta?.text ?? obj.delta?.thinking ?? obj.text ?? obj.content ?? "";
         if (obj.delta?.type === "thinking_delta" || obj.delta?.thinking) emitThought(String(delta));
-        else if (typeof delta === "string") emitChunk(delta);
+        else if (typeof delta === "string" && !isSyntheticInterruptMessageText(delta)) emitChunk(delta);
         return;
       }
       if (t === "thought" || t === "reasoning" || t === "thinking") {
@@ -195,9 +205,12 @@ export class CliBridgeDriver {
         return;
       }
       if (t === "result" || t === "done" || t === "final") {
-        if (obj.is_error === true) protocolError = new Error(typeof obj.result === "string" ? obj.result : "Agent reported a failed result");
-        if (!fullText && typeof obj.result === "string") emitChunk(obj.result);
-        else if (!fullText && typeof obj.response === "string") emitChunk(obj.response);
+        if (obj.is_error === true) {
+          protocolError = new Error(typeof obj.result === "string" && obj.result.trim() ? obj.result.trim() : "Agent reported a failed result");
+          return;
+        }
+        if (!fullText && typeof obj.result === "string" && !isSyntheticInterruptMessageText(obj.result)) emitChunk(obj.result);
+        else if (!fullText && typeof obj.response === "string" && !isSyntheticInterruptMessageText(obj.response)) emitChunk(obj.response);
         return;
       }
       if (t === "error") {
@@ -208,7 +221,7 @@ export class CliBridgeDriver {
       }
       // 通用兜底字段抽取
       const generic = obj.text ?? obj.delta ?? obj.output ?? (typeof obj.content === "string" ? obj.content : null);
-      if (typeof generic === "string" && generic) emitChunk(generic);
+      if (typeof generic === "string" && generic && !isSyntheticInterruptMessageText(generic)) emitChunk(generic);
     };
 
     if (mode === "ndjson") {
@@ -253,14 +266,7 @@ export class CliBridgeDriver {
         }
         if (code !== 0) {
           const errText = stderrBuf.trim() || `退出码 ${code ?? signal}`;
-          this.onEvent({
-            agentId: this.agentId,
-            sessionId,
-            kind: "notice",
-            text: `进程非零退出（${code}）：${errText.slice(-300)}`,
-            error: true,
-          });
-          reject(new Error(errText));
+          reject(new Error(`进程非零退出 · ${code} · ${errText.slice(-300)}`));
           return;
         }
         resolve({stopReason: "end_turn", text: fullText, remoteSessionId: capturedRemoteId});

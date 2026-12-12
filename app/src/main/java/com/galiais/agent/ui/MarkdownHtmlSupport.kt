@@ -1288,3 +1288,64 @@ internal fun computeTableColumnWidthsDp(
         ((len * 7.4f * clampedScale) + 28f).coerceIn(72f * clampedScale, 260f * clampedScale)
     }
 }
+
+/**
+ * 纯文本表格（CSV / SDUI / SQLite）内容感知列宽计算（按 CJK=2、ASCII=1 视觉宽度估算）。
+ */
+internal fun computeStringTableColumnWidthsDp(
+    headers: List<String>,
+    rows: List<List<String>>,
+    minColDp: Float = 72f,
+    maxColDp: Float = 260f,
+    fontScale: Float = 1f,
+    sampleRows: Int = 120,
+): List<Float> {
+    val colCount = maxOf(headers.size, rows.take(sampleRows).maxOfOrNull { it.size } ?: 0)
+    if (colCount == 0) return emptyList()
+    val maxLens = IntArray(colCount)
+    fun observe(colIdx: Int, text: String) {
+        if (colIdx !in 0 until colCount) return
+        val w = text.lineSequence().maxOfOrNull { line ->
+            line.trim().take(160).sumOf(::visualCharWidth)
+        } ?: 0
+        if (w > maxLens[colIdx]) maxLens[colIdx] = w
+    }
+    headers.forEachIndexed { idx, h -> observe(idx, h) }
+    rows.take(sampleRows).forEach { row ->
+        row.forEachIndexed { idx, cell -> observe(idx, cell) }
+    }
+    val clampedScale = fontScale.coerceIn(0.85f, 1.5f)
+    val lo = minColDp * clampedScale
+    val hi = maxColDp * clampedScale
+    return maxLens.map { len ->
+        ((len * 7.4f * clampedScale) + 28f).coerceIn(lo, hi)
+    }
+}
+
+/**
+ * 当表格固有总宽窄于容器可用宽度时，按原始列宽比例将富余空间分配至各列以完整铺满卡片（杜绝右侧黑边/断层）；
+ * 当表格宽于容器时保持原始测量列宽，交由横向滚动容器平滑横滑。
+ */
+internal fun expandTableColumnWidthsToFill(
+    rawWidthsDp: List<Float>,
+    minTotalWidthDp: Float,
+): List<Float> {
+    if (rawWidthsDp.isEmpty() || !minTotalWidthDp.isFinite() || minTotalWidthDp <= 0f) return rawWidthsDp
+    val sanitized = rawWidthsDp.map { if (it.isFinite() && it > 0f) it else 72f }
+    val rawSum = sanitized.sum()
+    if (rawSum >= minTotalWidthDp - 0.5f) return sanitized
+    val surplus = minTotalWidthDp - rawSum
+    val out = ArrayList<Float>(sanitized.size)
+    var accumulated = 0f
+    for (i in sanitized.indices) {
+        val next = if (i == sanitized.lastIndex) {
+            (minTotalWidthDp - accumulated).coerceAtLeast(sanitized[i])
+        } else {
+            val share = if (rawSum > 0f) surplus * (sanitized[i] / rawSum) else surplus / sanitized.size
+            sanitized[i] + share
+        }
+        out += next
+        accumulated += next
+    }
+    return out
+}

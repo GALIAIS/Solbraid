@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,10 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -31,7 +28,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -121,13 +117,12 @@ fun DebugHudOverlay(
                     if (memText.isNotEmpty()) append(" · ").append(memText)
                     if (wiretapOn) append(" · RPC:${wiretapEntries.size}")
                 },
-                fontFamily = Mono,
-                fontSize = 10.sp,
+                style = SolTextRole.CodeCaption.style(),
                 fontWeight = FontWeight.Medium,
                 color = G.ink,
                 maxLines = 1,
             )
-            Icon(
+            SolIcon(
                 imageVector = GaliaisIcons.Close,
                 contentDescription = "关闭调试浮窗",
                 tint = G.inkMuted,

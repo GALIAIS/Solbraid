@@ -31,6 +31,70 @@ internal fun isSyntheticNetworkContinuationPrompt(text: String?): Boolean {
         s.startsWith("任务已恢复，请直接从刚才暂停的位置继续执行并完成上一条用户请求")
 }
 
+private val SYNTHETIC_USER_INTERRUPT_RE = Regex(
+    """^(?:\[Request interrupted(?:\s+by\s+user[^\]]*|:[^\]]*)\]|\[This turn ended before it finished\.?\]|\[(?:Agent|Tool) call (?:interrupted|did not complete|skipped|result not in this copy):[^\]]*\]|\[(?:Turn|Request|Response|Generation|Task|Execution)\s+(?:interrupted|aborted|cancelled|canceled)(?:\s+by\s+user)?\.?\]|\[(?:Interrupted|Aborted|Cancelled|Canceled)(?:\s+by\s+user)?\.?\]|The user doesn't want to take this action right now\.\s*STOP what you are doing and wait for the user to tell you how to proceed\.?)$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val USER_INITIATED_INTERRUPT_MARKER_RE = Regex(
+    """^\[(?:Request\s+)?(?:interrupted|aborted|cancelled|canceled)\s+by\s+user[^\]]*\]$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val SYNTHETIC_ASSISTANT_INTERRUPT_OR_PLACEHOLDER_RE = Regex(
+    """^(?:API\s+Error:\s*)?(?:Request\s+was\s+aborted|Request\s+(?:aborted|cancelled|canceled|interrupted)(?:\s+by\s+user)?|Operation\s+(?:aborted|cancelled|canceled)|Execution\s+(?:aborted|cancelled|canceled|interrupted)|Turn\s+(?:aborted|cancelled|canceled|interrupted)(?:\s+by\s+user)?|(?:Aborted|Cancelled|Canceled|Interrupted)\s+by\s+user|No\s+response\s+requested)\.?$""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val SYNTHETIC_WRAPPER_OPEN_TAG_RE = Regex(
+    """^<(local-command-caveat|local-command-stdout|local-command-stderr|task-notification|system-reminder|system-note|turn_aborted|environment_context|permissions instructions|collaboration_mode|skills_instructions|subagent_notification|user_shell_command|recommended_plugins_instructions|agent_message_board_notification|internal_model_context|hook_prompt|user_instructions|multi_agent_[a-z0-9_]+)(?:\s[^>]*)?>""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** 判断整条消息是否完全由一个或多个内部 Harness XML 包装块构成（不含真实用户文本）。 */
+internal fun isOnlySyntheticHarnessWrapperBlocks(text: String?): Boolean {
+    var rest = text?.trim().orEmpty()
+    if (rest.isEmpty() || rest[0] != '<') return false
+    var count = 0
+    while (rest.isNotEmpty()) {
+        val m = SYNTHETIC_WRAPPER_OPEN_TAG_RE.find(rest) ?: return false
+        val tagName = m.groupValues[1]
+        val closeTag = "</$tagName>"
+        val closeIdx = rest.indexOf(closeTag, startIndex = m.range.last + 1, ignoreCase = true)
+        if (closeIdx < 0) return false
+        rest = rest.substring(closeIdx + closeTag.length).trimStart()
+        count++
+    }
+    return count > 0
+}
+
+/** 识别 Claude Code / Codex / 通用 Agent 写入的「用户主动中断」合成标记（如 `[Request interrupted by user]`）。 */
+internal fun isUserInitiatedInterruptMarkerText(text: String?): Boolean {
+    val s = text?.trim().orEmpty()
+    return s.isNotEmpty() && USER_INITIATED_INTERRUPT_MARKER_RE.matches(s)
+}
+
+/** 识别各 Agent 写入的合成中断/中止/空响应占位文本（全句锚定，不误伤正常对话）。 */
+internal fun isSyntheticInterruptMarkerText(text: String?): Boolean {
+    val s = text?.trim().orEmpty()
+    if (s.isEmpty() || s.length > 480) return false
+    return SYNTHETIC_USER_INTERRUPT_RE.matches(s) || SYNTHETIC_ASSISTANT_INTERRUPT_OR_PLACEHOLDER_RE.matches(s)
+}
+
+/**
+ * 统一识别不应渲染为真实用户气泡的合成消息：
+ * 1) 断连自动续跑 / 暂停恢复的内部提示词；
+ * 2) Claude Code / 通用 Agent 在中断、工具跳过、会话异常终止时写入的合成 `user` 标记（如 `[Request interrupted by user]`）；
+ * 3) Claude Code / Codex 写入的纯内部 XML 包装块（如 `<turn_aborted>`、`<local-command-stdout>`、`<system-reminder>` 等）。
+ */
+internal fun isSyntheticNonUserTimelineMessage(text: String?): Boolean {
+    val s = text?.trim().orEmpty()
+    if (s.isEmpty()) return false
+    return isSyntheticNetworkContinuationPrompt(s) ||
+        SYNTHETIC_USER_INTERRUPT_RE.matches(s) ||
+        isOnlySyntheticHarnessWrapperBlocks(s)
+}
+
 private fun isCommittedTurnBoundaryItem(item: TimelineItem): Boolean =
     item is TimelineItem.CommandRun ||
         item is TimelineItem.FileEdit ||
@@ -214,7 +278,7 @@ private val NETWORK_WAIT_REQUIRED_RE = Regex(
 )
 
 private val TRANSIENT_NETWORK_FOCUS_RE = Regex(
-    """网络波动|正在重试|自动重试|自动重连|正在重连|等待网络|等待锁屏解除|切换至\s*HTTP/1\.1|重建连接|后台网络受限|HTTP/2\s*流|流式连接|连接超时|连接被|域名解析|网络不可达|上游服务|上游网关|服务端限流""",
+    """网络波动|正在重试|自动重试|自动重连|正在重连|秒后重连|连接已重建，正在继续生成|等待网络|等待锁屏解除|切换至\s*HTTP/1\.1|重建连接|后台网络受限|HTTP/2\s*流|流式连接|连接超时|连接被|域名解析|网络不可达|上游服务|上游网关|服务端限流""",
     RegexOption.IGNORE_CASE,
 )
 
@@ -229,7 +293,19 @@ private val GRPC_STATUS_WITH_CODE_RE = Regex(
     """^(?:FAILED_PRECONDITION|PERMISSION_DENIED|NOT_FOUND|INVALID_ARGUMENT|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|ABORTED|UNIMPLEMENTED)\s*\(\s*code\s*[45]\d{2}\s*\)\s*[:：]""",
     RegexOption.IGNORE_CASE,
 )
-private val API_ERROR_STATUS_PREFIX_RE = Regex("""^API\s+Error:\s*[45]\d{2}\b""", RegexOption.IGNORE_CASE)
+private val API_ERROR_STATUS_PREFIX_RE = Regex(
+    """^API\s+Error:\s*(?:[45]\d{2}\b|Request\s+was\s+aborted|Connection\b|Stream\b|Network\b|Timeout\b|Timed\s+out\b|Overloaded\b|Rate\s*limit\b|Terminated\b|Internal\b|Invalid\b|Unauthorized\b|Forbidden\b|Authentication\b|Permission\b|Quota\b|Billing\b|Execution\b|Unknown\b|Unexpected\b|Cannot\b|Could\s+not\b|Failed\b|Unable\b|Tool\b|Model\b|Prompt\b|Context\b|\{)""",
+    RegexOption.IGNORE_CASE,
+)
+private val EDE_DIAGNOSTIC_PREFIX_RE = Regex("""^\[ede_diagnostic\](?:\s|$)""", RegexOption.IGNORE_CASE)
+private val ENGINE_ERROR_NOTICE_PREFIX_RE = Regex(
+    """^(?:(?:Claude\s*Code|Codex|Antigravity|Pi)\s*(?:本轮失败|执行失败|出错|失败)\s*[:：]\s*|.*已自动重试\s*\d+\s*次仍失败\s*[:：]\s*|进程非零退出(?:（\d+）\s*[:：]|\s*·\s*\d+\s*·)\s*|消息未发送\s*[:：]\s*)""",
+    RegexOption.IGNORE_CASE,
+)
+private val SHORT_ERROR_SIGNAL_RE = Regex(
+    """^(?:(?:API\s+Error|Error|HTTP\s*[45]\d{2}|FAILED_PRECONDITION|PERMISSION_DENIED|NOT_FOUND|INVALID_ARGUMENT|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|ABORTED)\b|\[ede_diagnostic\](?:\s|$))|\b(?:400|401|402|403|404|408|422|429|500|502|503|504|529|unauthorized|forbidden|overloaded|timeout|timed\s*out|aborted|cancelled|canceled|rate\s*limit|invalid\s+api\s+key|credit\s+balance|prompt\s+is\s+too\s+long|context\s+length)\b|失败|错误|超时|中断|限流|无权限|未授权""",
+    RegexOption.IGNORE_CASE,
+)
 private val SOFT_UNPREFIXED_NETWORK_RE = Regex(
     """(?:^there\s+was\s+a\s+network\s+issue\s+connecting\s+to\s+the\s+server)|^(?:(?:error|rpc\s+error|internal\s+error)\s*[:：]\s*)?(?:failed\s+to\s+construct\s+executor\b[\s\S]*unknown\s+model\s+key|unknown\s+model\s+key\s+MODEL_[A-Z0-9_]+|failed\s+to\s+get\s+model\s+(?:config|infos)|failed\s+to\s+get\s+load\s+code\s+assist\s+response)|^(?:network\s+(?:error|issue)|connection\s+(?:reset|aborted|refused|closed|lost|error)|stream\s+(?:reading\s+error|disconnected|closed)|unexpected\s+eof|service\s+unavailable|bad\s+gateway|gateway\s+timeout)\b""",
     RegexOption.IGNORE_CASE,
@@ -264,8 +340,47 @@ internal fun isSoftAgentErrorMessage(text: String?): Boolean {
     }
     if (MARKDOWN_HEADING_RE.containsMatchIn(clean) || clean.contains("```")) return false
     if (GRPC_STATUS_WITH_CODE_RE.containsMatchIn(clean)) return true
-    if (clean.length <= 2000 && API_ERROR_STATUS_PREFIX_RE.containsMatchIn(clean)) return true
+    if (clean.length <= 2000 && (API_ERROR_STATUS_PREFIX_RE.containsMatchIn(clean) || EDE_DIAGNOSTIC_PREFIX_RE.containsMatchIn(clean))) return true
     if (clean.length <= 420 && SOFT_UNPREFIXED_NETWORK_RE.containsMatchIn(clean)) return true
+    return false
+}
+
+private fun normalizeErrorCompareText(raw: String?): String =
+    stripSoftErrorPrefix(raw.orEmpty())
+        .replace(WHITESPACE_COLLAPSE_RE, " ")
+        .trim()
+
+private fun unwrapEngineErrorNoticeCore(normalizedNotice: String): String {
+    var cur = normalizedNotice
+    repeat(2) {
+        val next = cur.replace(ENGINE_ERROR_NOTICE_PREFIX_RE, "").trim()
+        if (next == cur || next.isEmpty()) return cur
+        cur = next
+    }
+    return cur
+}
+
+/** 判断某条助手普通文本气泡是否与同轮次报错 Notice 内容重复（如 SDK / 上游网关既发错误文本又发失败事件）。 */
+internal fun isDuplicateErrorAgentText(agentText: String?, errorDetail: String?): Boolean {
+    val rawTrim = agentText?.trim().orEmpty()
+    if (rawTrim.isEmpty() || rawTrim.length > 4000) return false
+    if (MARKDOWN_HEADING_RE.containsMatchIn(rawTrim) || rawTrim.contains("```")) return false
+    val cleanAgent = normalizeErrorCompareText(rawTrim)
+    val cleanNotice = normalizeErrorCompareText(errorDetail)
+    if (cleanAgent.isEmpty() || cleanNotice.isEmpty()) return false
+    val coreNotice = unwrapEngineErrorNoticeCore(cleanNotice)
+    if (cleanAgent.equals(cleanNotice, ignoreCase = true) || cleanAgent.equals(coreNotice, ignoreCase = true)) {
+        return true
+    }
+    if (cleanNotice.contains(cleanAgent, ignoreCase = true) || coreNotice.contains(cleanAgent, ignoreCase = true)) {
+        if (cleanAgent.length >= 12 || SHORT_ERROR_SIGNAL_RE.containsMatchIn(cleanAgent)) return true
+    }
+    if (coreNotice.length >= 12 &&
+        cleanAgent.contains(coreNotice, ignoreCase = true) &&
+        cleanAgent.length <= coreNotice.length + 160
+    ) {
+        return true
+    }
     return false
 }
 
@@ -295,7 +410,7 @@ internal fun splitTrailingSoftAgentError(text: String): Pair<String, String>? {
     return body to stripSoftErrorPrefix(tail).ifBlank { tail }
 }
 
-/** 将一条静态 `AgentMessage` 规范化为正常回复或错误 `Notice`（含末尾拼接错误拆分为两条）。 */
+/** 将一条静态 `AgentMessage` 规范化为正常回复或错误 `Notice`（含末尾拼接错误拆分为两条；过滤纯合成中断/空响应占位文本）。 */
 internal fun normalizeSoftErrorAgentMessage(
     id: String,
     text: String,
@@ -306,6 +421,9 @@ internal fun normalizeSoftErrorAgentMessage(
 ): List<TimelineItem> {
     if (questions.isNotEmpty()) {
         return listOf(TimelineItem.AgentMessage(id, text, streaming = false, phase = phase, questions = questions, aborted = aborted, delivery = delivery))
+    }
+    if (isSyntheticInterruptMarkerText(text)) {
+        return emptyList()
     }
     if (isSoftAgentErrorMessage(text)) {
         return listOf(TimelineItem.Notice(id, stripSoftErrorPrefix(text).ifBlank { text.trim() }, error = true))
@@ -346,7 +464,13 @@ fun isMidTurnTraceNotice(notice: TimelineItem.Notice): Boolean {
     return trimmed.startsWith("后台任务")
 }
 
-/** 扫描最后一个回合或全部回合，将已定稿的软错误 `AgentMessage` 升级为错误 `Notice`，并去除重复告警前缀。 */
+/**
+ * 扫描最后一个回合或全部回合：
+ * 1) 移除纯合成中断/空响应占位 `AgentMessage`；
+ * 2) 将已定稿的软错误 `AgentMessage` 升级为错误 `Notice` 并去重告警前缀；
+ * 3) 对同回合内已有错误 `Notice` 的情形，剥离与之内容重复的普通 `AgentMessage`（杜绝「除提示外还有一条文本」）；
+ * 4) 对同回合内完全重复的 `Notice`（含重复的「已中断」/错误提示）幂等去重。
+ */
 internal fun normalizeSoftErrorTimelineItems(
     items: List<TimelineItem>,
     allTurns: Boolean = false,
@@ -355,57 +479,102 @@ internal fun normalizeSoftErrorTimelineItems(
     val startIdx = if (allTurns) 0 else (items.indexOfLast { it is TimelineItem.UserMessage } + 1)
     if (startIdx >= items.size) return items
     var changed = false
-    val out = ArrayList<TimelineItem>(items.size)
-    val seenTurnErrorTexts = HashSet<String>()
+    val pass1 = ArrayList<TimelineItem>(items.size)
+    val seenTurnNoticeKeys = HashSet<Pair<Boolean, String>>()
     for (idx in items.indices) {
         val item = items[idx]
         if (item is TimelineItem.UserMessage) {
-            seenTurnErrorTexts.clear()
-            out += item
+            seenTurnNoticeKeys.clear()
+            pass1 += item
             continue
         }
         if (idx < startIdx) {
-            if (item is TimelineItem.Notice && item.error) seenTurnErrorTexts.add(stripSoftErrorPrefix(item.text))
-            out += item
+            if (item is TimelineItem.Notice) {
+                val keyText = if (item.error) stripSoftErrorPrefix(item.text) else item.text.trim()
+                seenTurnNoticeKeys.add(item.error to keyText)
+            }
+            pass1 += item
             continue
         }
         when {
             item is TimelineItem.AgentMessage && !item.streaming && item.questions.isEmpty() -> {
-                if (isSoftAgentErrorMessage(item.text)) {
+                if (isSyntheticInterruptMarkerText(item.text)) {
+                    changed = true
+                } else if (isSoftAgentErrorMessage(item.text)) {
                     changed = true
                     val errText = stripSoftErrorPrefix(item.text).ifBlank { item.text.trim() }
-                    if (seenTurnErrorTexts.add(errText)) {
-                        out += TimelineItem.Notice(item.id, errText, error = true)
+                    if (seenTurnNoticeKeys.add(true to errText)) {
+                        pass1 += TimelineItem.Notice(item.id, errText, error = true)
                     }
                 } else {
                     val split = splitTrailingSoftAgentError(item.text)
                     if (split != null) {
                         changed = true
-                        out += item.copy(text = split.first)
-                        if (seenTurnErrorTexts.add(split.second)) {
-                            out += TimelineItem.Notice("${item.id}-err", split.second, error = true)
+                        pass1 += item.copy(text = split.first)
+                        if (seenTurnNoticeKeys.add(true to split.second)) {
+                            pass1 += TimelineItem.Notice("${item.id}-err", split.second, error = true)
                         }
                     } else {
-                        out += item
+                        pass1 += item
                     }
                 }
             }
-            item is TimelineItem.Notice && item.error -> {
-                val clean = stripSoftErrorPrefix(item.text).ifBlank { item.text }
-                if (clean != item.text) changed = true
-                if (seenTurnErrorTexts.add(clean)) {
-                    out += if (clean != item.text) item.copy(text = clean) else item
+            item is TimelineItem.Notice -> {
+                val clean = if (item.error) stripSoftErrorPrefix(item.text).ifBlank { item.text } else item.text.trim()
+                val normalizedItem = if (item.error && clean != item.text) {
+                    changed = true
+                    item.copy(text = clean)
+                } else item
+                if (seenTurnNoticeKeys.add(item.error to clean)) {
+                    pass1 += normalizedItem
                 } else {
                     changed = true
                 }
             }
-            else -> out += item
+            else -> pass1 += item
         }
     }
-    return if (changed) out else items
+    // 二次扫描：若同回合内存在错误 Notice，剔除该回合中与错误提示重复的非流式普通助手文本气泡。
+    val pass2Start = if (allTurns) 0 else (pass1.indexOfLast { it is TimelineItem.UserMessage } + 1)
+    if (pass2Start < pass1.size) {
+        val out = ArrayList<TimelineItem>(pass1.size)
+        var cursor = 0
+        while (cursor < pass1.size) {
+            val userItem = pass1[cursor] as? TimelineItem.UserMessage
+            if (userItem != null) {
+                out += userItem
+                cursor++
+            }
+            val segStart = cursor
+            while (cursor < pass1.size && pass1[cursor] !is TimelineItem.UserMessage) cursor++
+            if (cursor <= pass2Start) {
+                for (i in segStart until cursor) out += pass1[i]
+                continue
+            }
+            val turnErrorTexts = ArrayList<String>()
+            for (i in segStart until cursor) {
+                val it = pass1[i]
+                if (it is TimelineItem.Notice && it.error && !isMidTurnTraceNotice(it)) {
+                    turnErrorTexts += it.text
+                }
+            }
+            if (turnErrorTexts.isEmpty()) {
+                for (i in segStart until cursor) out += pass1[i]
+            } else {
+                for (i in segStart until cursor) {
+                    val it = pass1[i]
+                    val dup = it is TimelineItem.AgentMessage && !it.streaming && it.questions.isEmpty() &&
+                        turnErrorTexts.any { errText -> isDuplicateErrorAgentText(it.text, errText) }
+                    if (dup) changed = true else out += it
+                }
+            }
+        }
+        return if (changed) out else items
+    }
+    return if (changed) pass1 else items
 }
 
-/** 轮次失败（`sessions/failed`）时移除当前回合中残留的软错误/重复报错普通助手气泡，杜绝上下重复两块。 */
+/** 轮次失败时移除当前回合中残留的软错误、合成中断占位或与报错重复的普通助手气泡，杜绝除错误提示外再多出一条文本。 */
 internal fun stripCurrentTurnSoftErrorAgentMessages(
     items: List<TimelineItem>,
     errorDetail: String,
@@ -414,7 +583,6 @@ internal fun stripCurrentTurnSoftErrorAgentMessages(
     val lastUserIdx = items.indexOfLast { it is TimelineItem.UserMessage }
     val startIdx = lastUserIdx + 1
     if (startIdx >= items.size) return items
-    val cleanDetail = stripSoftErrorPrefix(errorDetail)
     var changed = false
     val out = ArrayList<TimelineItem>(items.size)
     for (idx in items.indices) {
@@ -423,9 +591,9 @@ internal fun stripCurrentTurnSoftErrorAgentMessages(
             out += item
             continue
         }
-        val cleanText = stripSoftErrorPrefix(item.text)
-        val isDupOrSoftErr = isSoftAgentErrorMessage(item.text) ||
-            (cleanDetail.isNotEmpty() && cleanText.isNotEmpty() && (cleanText == cleanDetail || cleanDetail.contains(cleanText) && cleanText.length >= 16))
+        val isDupOrSoftErr = isSyntheticInterruptMarkerText(item.text) ||
+            isSoftAgentErrorMessage(item.text) ||
+            isDuplicateErrorAgentText(item.text, errorDetail)
         if (isDupOrSoftErr) {
             changed = true
             continue
@@ -439,6 +607,54 @@ internal fun stripCurrentTurnSoftErrorAgentMessages(
         }
     }
     return if (changed) out else items
+}
+
+/** 轮次被用户中断时移除当前回合中残留的合成中断/空响应/软错误助手气泡，保留正常已生成的中途正文。 */
+internal fun stripCurrentTurnInterruptAgentMessages(items: List<TimelineItem>): List<TimelineItem> {
+    if (items.isEmpty()) return items
+    val lastUserIdx = items.indexOfLast { it is TimelineItem.UserMessage }
+    val startIdx = lastUserIdx + 1
+    if (startIdx >= items.size) return items
+    var changed = false
+    val out = ArrayList<TimelineItem>(items.size)
+    for (idx in items.indices) {
+        val item = items[idx]
+        if (idx < startIdx || item !is TimelineItem.AgentMessage) {
+            out += item
+            continue
+        }
+        if (isSyntheticInterruptMarkerText(item.text) || isSoftAgentErrorMessage(item.text)) {
+            changed = true
+            continue
+        }
+        val split = splitTrailingSoftAgentError(item.text)
+        if (split != null) {
+            changed = true
+            out += item.copy(text = split.first)
+        } else {
+            out += item
+        }
+    }
+    return if (changed) out else items
+}
+
+/** 判断当前轮次（最后一条用户消息之后）是否已存在同类型同文案的 Notice，防止多通道重复插入两条相同提示。 */
+internal fun hasCurrentTurnNotice(
+    items: List<TimelineItem>,
+    text: String,
+    error: Boolean,
+): Boolean {
+    val cleanTarget = if (error) normalizeErrorCompareText(text) else text.trim()
+    if (cleanTarget.isEmpty()) return false
+    val lastUserIdx = items.indexOfLast { it is TimelineItem.UserMessage }
+    for (idx in (lastUserIdx + 1) until items.size) {
+        val item = items[idx]
+        if (item is TimelineItem.Notice && item.error == error) {
+            val existing = if (error) normalizeErrorCompareText(item.text) else item.text.trim()
+            if (existing.equals(cleanTarget, ignoreCase = true)) return true
+        }
+    }
+    return false
 }
 
 /** 判断 [text] 是否属于瞬态网络波动/重连提示（恢复正常输出后必须立即清除，不得残留到后续步骤）。 */
@@ -479,7 +695,7 @@ internal fun formatAgentNetworkReason(raw: String?): String {
     val lower = s.lowercase()
     return when {
         lower.contains("eperm") || lower.contains("operation not permitted") ->
-            "网络访问被系统限制（可能处于锁屏省电或网络切换）"
+            "网络访问受限，请检查省电设置和网络连接"
         lower.contains("enetunreach") || lower.contains("ehostunreach") || lower.contains("network is unreachable") || lower.contains("no route to host") ->
             "当前网络不可达"
         lower.contains("enotfound") || lower.contains("eai_again") || lower.contains("getaddrinfo") || lower.contains("name resolution") ->
@@ -491,7 +707,7 @@ internal fun formatAgentNetworkReason(raw: String?): String {
         lower.contains("econnreset") || lower.contains("connection reset") || lower.contains("socket hang up") || lower.contains("broken pipe") ->
             "网络连接被对端重置"
         lower.contains("econnrefused") || lower.contains("connection refused") ->
-            "连接被拒绝（请检查代理或目标服务）"
+            "连接被拒绝，请检查代理或目标服务"
         lower.contains("tls") || lower.contains("ssl") ->
             "TLS 握手或加密连接异常"
         lower.contains("429") || lower.contains("rate limit") || lower.contains("too many requests") ->

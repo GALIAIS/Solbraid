@@ -1,8 +1,8 @@
-// Solbraid 核心内核服务集合：
+// PurrCat 核心内核服务集合：
 // 将 7 大核心子系统（含自进化控制内核）以标准 core 插件形态注册到 PluginKernel 服务总线，
 // 享有统一健康诊断、安全模式常驻、防覆写锁定与 Generation 生命周期；默认不预装冗余示范扩展插件。
 
-/** 将 Solbraid 核心内核服务注册到 PluginKernel。 */
+/** 将 PurrCat 核心内核服务注册到 PluginKernel。 */
 export function registerBuiltinHostPlugins(kernel, coreRefs) {
   const coreSpecs = [
     {
@@ -63,7 +63,7 @@ export function registerBuiltinHostPlugins(kernel, coreRefs) {
     {
       id: "solbraid.plugin.agy-hidden-router",
       name: "Antigravity 隐藏模型路由",
-      description: "通过本地 Cloud Code 路由网关解锁 Antigravity 隐藏官方模型（Gemini 4 Argon/Hydrogen/Carbon/Neon、Claude Opus/Sonnet 5.5 Thinking）。",
+      description: "通过本地 Cloud Code 网关访问当前账号可用的 Antigravity 模型。",
       serviceName: "agyHiddenRouter",
       kind: "builtin",
       impl: coreRefs.agyHiddenRouter || {getConfig: () => ({enabled: true})},
@@ -80,7 +80,7 @@ export function registerBuiltinHostPlugins(kernel, coreRefs) {
         name: spec.name,
         version: "1.0.0",
         description: spec.description,
-        author: "Solbraid Core",
+        author: "PurrCat Core",
         kind: spec.kind || "core",
         capabilities: {
           required: isAgentCore ? ["services.provide", "agent.driver"] : ["services.provide"],

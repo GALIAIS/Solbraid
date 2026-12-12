@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.terminal
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -106,9 +107,9 @@ object TerminalSafeGuard {
 
     private val RULES = listOf(
         DangerRule("强制递归删除根目录", "可能清空整个系统或主目录文件", Regex("""(^|[;&|]\s*)(sudo\s+)?rm\s+[^\n]*-[^\s]*r[^\s]*f[^\s]*\s+(/(\*|\s|$)|~/?(\s|$)|/\.\.)""")),
-        DangerRule("底层块设备写入 (dd)", "直接覆写磁盘分区或块设备不可恢复", Regex("""(^|[;&|]\s*)(sudo\s+)?dd\s+[^\n]*of=/dev/""")),
-        DangerRule("格式化磁盘 (mkfs)", "将格式化目标设备并清空全部数据", Regex("""(^|[;&|]\s*)(sudo\s+)?mkfs(\.[a-z0-9]+)?\s+""")),
-        DangerRule("全盘权限破坏 (chmod 777 /)", "递归开放根目录全部权限会破坏系统安全与 SSH 服务", Regex("""(^|[;&|]\s*)(sudo\s+)?chmod\s+[^\n]*-R[^\n]*\s+777\s+/""")),
+        DangerRule("用 dd 写入块设备", "直接覆写磁盘分区或块设备不可恢复", Regex("""(^|[;&|]\s*)(sudo\s+)?dd\s+[^\n]*of=/dev/""")),
+        DangerRule("用 mkfs 格式化磁盘", "将格式化目标设备并清空全部数据", Regex("""(^|[;&|]\s*)(sudo\s+)?mkfs(\.[a-z0-9]+)?\s+""")),
+        DangerRule("递归更改根目录权限", "递归开放根目录全部权限会破坏系统安全与 SSH 服务", Regex("""(^|[;&|]\s*)(sudo\s+)?chmod\s+[^\n]*-R[^\n]*\s+777\s+/""")),
         DangerRule("Fork 炸弹", "会迅速耗尽进程表导致系统卡死", Regex(""":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:""")),
         DangerRule("管道直连脚本执行", "直接把远端下载脚本管道喂给 Shell 执行存在高风险", Regex("""(curl|wget)\s+[^\n|]+\|\s*(sudo\s+)?(ba)?sh\b""")),
         DangerRule("远端主机关机/重启", "会立即断开当前 SSH 主机并重启/关闭服务器", Regex("""(^|[;&|]\s*)(sudo\s+)?(shutdown|reboot|poweroff|halt|init\s+[06])\b"""), sshOnly = true),
@@ -144,7 +145,7 @@ object TerminalAnsiUtils {
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         return buildString {
             appendLine("**********************")
-            appendLine("Solbraid Terminal Transcript Start")
+            appendLine("$APP_NAME Terminal Transcript Start")
             appendLine("Start time: $ts")
             appendLine("Session: $sessionTitle")
             appendLine("Target: $hostInfo")
@@ -158,7 +159,7 @@ object TerminalAnsiUtils {
         return buildString {
             appendLine()
             appendLine("**********************")
-            appendLine("Solbraid Terminal Transcript End")
+            appendLine("$APP_NAME Terminal Transcript End")
             appendLine("End time: $ts")
             appendLine("**********************")
         }

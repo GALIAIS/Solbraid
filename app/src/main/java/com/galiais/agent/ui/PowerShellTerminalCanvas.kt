@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.shape.CircleShape
 
 import kotlinx.coroutines.ensureActive
@@ -34,7 +35,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -1263,7 +1263,7 @@ internal fun PowerShellTerminalCanvas(
                     .border(0.75.dp, chromePalette.divider, CircleShape)
                     .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
-                Text(badge, fontFamily = Mono, fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = scheme.fgColor)
+                Text(badge, style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Medium, color = scheme.fgColor)
             }
         }
 
@@ -1278,7 +1278,7 @@ internal fun PowerShellTerminalCanvas(
                     .border(0.75.dp, scheme.accentColor.copy(alpha = 0.75f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
-                Text(composingText, fontFamily = Mono, fontSize = 11.sp, color = scheme.accentColor, maxLines = 1)
+                Text(composingText, style = SolTextRole.CodeCaption.style(), color = scheme.accentColor, maxLines = 1)
             }
         }
 
@@ -1297,7 +1297,7 @@ internal fun PowerShellTerminalCanvas(
             ) {
                 Text(
                     "复制选中",
-                    fontSize = 12.sp,
+                    style = SolTextRole.Supporting.style(),
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.accentColor,
                     modifier = Modifier.clickable {
@@ -1307,14 +1307,14 @@ internal fun PowerShellTerminalCanvas(
                         if (text.isNotEmpty()) onCopyText(text)
                     },
                 )
-                if (maskSecrets) Text("复制原文", fontSize = 12.sp, modifier = Modifier.clickable {
+                if (maskSecrets) Text("复制原文", style = SolTextRole.Supporting.style(), modifier = Modifier.clickable {
                     val norm = sel.normalized()
                     onCopyText(engine.extractText(norm[0], norm[1], norm[2], norm[3]))
                     selection = null
                 })
                 Text(
                     "取消",
-                    fontSize = 12.sp,
+                    style = SolTextRole.Supporting.style(),
                     color = chromePalette.mutedFg,
                     modifier = Modifier.clickable { selection = null },
                 )
@@ -1333,7 +1333,7 @@ internal fun PowerShellTerminalCanvas(
                     .clickable { onScrollOffsetChange(0) }
                     .padding(horizontal = 10.dp, vertical = 4.dp),
             ) {
-                Text("↓ 回到底部 (+${scrollOffsetLines}行)", fontFamily = Mono, fontSize = 11.sp, color = scheme.accentColor)
+                Text("回到底部 · ${scrollOffsetLines} 行", style = SolTextRole.CodeCaption.style(), color = scheme.accentColor)
             }
         }
     }

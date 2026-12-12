@@ -1214,7 +1214,7 @@ export class AccountPoolStore {
     // 单个原始凭据 JSON 直接导入为独立账号槽位
     const targetAg = cleanAccountText(agentId).toLowerCase();
     if (!SUPPORTED_POOL_AGENTS.includes(targetAg)) {
-      throw new Error("导入单个原始凭据时请指定目标 Agent（antigravity / claude / codex）");
+      throw new Error("导入单个凭据时，请指定 antigravity、claude 或 codex");
     }
     let fileKey = "";
     let email = "";

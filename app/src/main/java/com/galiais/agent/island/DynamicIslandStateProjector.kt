@@ -1,5 +1,6 @@
 package com.galiais.agent.island
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import com.galiais.agent.ui.hasPendingAsyncQuestion
 import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.ConversationState
@@ -13,6 +14,9 @@ import com.galiais.agent.ui.ToolCallKind
 import com.galiais.agent.ui.classifyCommandRun
 import com.galiais.agent.ui.describeToolCall
 import com.galiais.agent.ui.reasoningActivityLabel
+import com.galiais.agent.ui.commandActivityLabel
+import com.galiais.agent.ui.waitingActivityLabel
+import com.galiais.agent.ui.activityDetail
 
 /** Only active/running sessions can introduce a question. Keep an idle session
  * while its last turn still has an unanswered question. */
@@ -70,7 +74,7 @@ internal object DynamicIslandStateProjector {
         IslandPhase.QUESTION -> "有待回答问题，请解锁查看"
         IslandPhase.COMPLETED -> "任务已完成"
         IslandPhase.FAILED -> "任务已结束，请解锁查看"
-        else -> "Solbraid 正在运行任务"
+        else -> "$APP_NAME 正在运行任务"
     }
 
     private val whitespaceRe = Regex("\\s+")
@@ -98,7 +102,7 @@ internal object DynamicIslandStateProjector {
                     approval.engine.id in setOf("codex", "claude") ||
                     approval.permissionOptions.any { it.kind == "allow_once" }
                 val detail = requestDetail(approval)
-                val extraCount = if (requests.size > 1) "（共 ${requests.size} 项）" else ""
+                val extraCount = if (requests.size > 1) " · 共 ${requests.size} 项" else ""
                 return DynamicIslandState(
                     phase = IslandPhase.APPROVAL,
                     conversationKey = approval.conversation,
@@ -122,7 +126,7 @@ internal object DynamicIslandStateProjector {
             // 2a. 同步交互提问 / Elicitation 表单
             val questionReq = requests.first()
             val conv = questionReq.conversation?.let { conversations[it] }
-            val extraCount = if (requests.size > 1) "（共 ${requests.size} 项）" else ""
+            val extraCount = if (requests.size > 1) " · 共 ${requests.size} 项" else ""
             return DynamicIslandState(
                 phase = IslandPhase.QUESTION,
                 conversationKey = questionReq.conversation,
@@ -225,7 +229,7 @@ internal object DynamicIslandStateProjector {
             else -> rawChip
         }.take(7)
         val convTitle = conv.summary.title.ifBlank { "新会话" }
-        val countSuffix = if (runningCount > 1) "（$runningCount 个任务）" else ""
+        val countSuffix = if (runningCount > 1) " · $runningCount 个任务" else ""
         val stepPrefix = stepSummary?.let { "[$it] " }.orEmpty()
         return DynamicIslandState(
             phase = phase,
@@ -262,8 +266,7 @@ internal object DynamicIslandStateProjector {
             is TimelineItem.CommandRun -> {
                 val kind = classifyCommandRun(activeItem)
                 val chip = shortVerbForTool(kind)
-                val cmd = compactLine(activeItem.command, 60)
-                Triple(IslandPhase.TOOL_RUNNING, chip, if (cmd.isNotEmpty()) "正在执行：$cmd" else "正在运行命令")
+                Triple(IslandPhase.TOOL_RUNNING, chip, commandActivityLabel(activeItem))
             }
             is TimelineItem.FileEdit -> {
                 val file = activeItem.changes.firstOrNull()?.path?.substringAfterLast('/').orEmpty()
@@ -273,7 +276,7 @@ internal object DynamicIslandStateProjector {
             is TimelineItem.ToolCall -> {
                 val meta = describeToolCall(activeItem.name, activeItem.input, activeItem.kind)
                 val chip = shortVerbForTool(meta.kind)
-                val detail = if (meta.summary.isNotBlank()) "${meta.badge} · ${meta.summary}" else "正在调用 ${activeItem.name}"
+                val detail = activityDetail(meta.summary)?.let { "${meta.badge} · $it" } ?: "正在调用 ${activeItem.name}"
                 Triple(IslandPhase.TOOL_RUNNING, chip, detail)
             }
             is TimelineItem.Delegation -> {
@@ -287,13 +290,13 @@ internal object DynamicIslandStateProjector {
                 Triple(IslandPhase.RESPONDING, "生成中", snippet.ifBlank { "正在生成回复…" })
             }
             is TimelineItem.Reasoning -> {
-                val label = reasoningActivityLabel(activeItem.summaryText)
+                val label = activityDetail(reasoningActivityLabel(activeItem.summaryText))
                 Triple(IslandPhase.THINKING, "思考中", label ?: "正在深度推理…")
             }
             else -> {
-                val focus = conv.focusText?.let { compactLine(it, 68) }.orEmpty()
+                val focus = waitingActivityLabel(turnItems, conv.focusText)
                 val inProgressStep = conv.plan.firstOrNull { it.status == "in_progress" }?.step?.let { compactLine(it, 64) }
-                Triple(IslandPhase.THINKING, "执行中", inProgressStep ?: focus.ifBlank { "Agent 正在处理任务…" })
+                Triple(IslandPhase.THINKING, "执行中", activityDetail(inProgressStep) ?: focus)
             }
         }
     }

@@ -1,11 +1,14 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,16 +24,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -49,14 +50,65 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.galiais.agent.BuildConfig
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.engine.ThemeConfig
 import java.util.Locale
 
-/** 实时交互预览舞台：随当前分栏聚焦展示 7 维外观（含树形纵线/分组拼接、审批卡、底栏）或排版与代码配色。 */
 @Composable
-fun ThemePreview(activeTab: String = "presets") {
+internal fun ThemePreviewSheet(config: ThemeConfig, activeTab: String, onDismiss: () -> Unit) {
+    if (!BuildConfig.DESIGN_TOOLS || config.illustrationStyle != ThemeConfig.YARN_CAT) {
+        ThemePreviewFrame(config, onDismiss) { ThemePreview(activeTab) }
+        return
+    }
+    var catalog by rememberSaveable { mutableStateOf(false) }
+    ThemePreviewFrame(
+        config,
+        onDismiss,
+        headerAction = {
+            SecondaryPillButton(
+                if (catalog) "返回界面" else "图标图鉴",
+                onClick = { catalog = !catalog },
+            )
+        },
+    ) {
+        KeepAliveTabHost(activeTab = catalog, tabOrder = listOf(false, true)) { showCatalog ->
+            if (showCatalog) YarnCatalog() else ThemePreview(activeTab)
+        }
+    }
+}
+
+/** Preview choices stay inside the sheet. Its parent has already applied the user's font scale. */
+@Composable
+private fun ThemePreviewFrame(
+    config: ThemeConfig,
+    onDismiss: () -> Unit,
+    headerAction: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val dark = G.dark
+    val density = LocalDensity.current
+    var sampleDark by rememberSaveable { mutableStateOf(dark) }
+    GaliaisSheetScaffold(title = "主题预览", onDismiss = onDismiss, headerAction = headerAction) {
+        SegmentedPillBar(
+            options = listOf(false to "浅色", true to "深色"),
+            selected = sampleDark,
+            onSelect = { sampleDark = it },
+        )
+        val sample = remember(config) { config.copy(fontScale = 1f) }
+        CompositionLocalProvider(LocalDensity provides density, LocalFlatCardContext provides false) {
+            GaliaisTheme(sample, dark = sampleDark, reducedMotion = LocalReducedMotion.current) {
+                CompositionLocalProvider(LocalContentColor provides G.ink) {
+                    content()
+                    if (D.yarnCat) YarnShortcutButton()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePreview(activeTab: String) {
     var previewTab by remember { mutableIntStateOf(0) }
     var switchChecked by remember { mutableStateOf(true) }
     var approvalDecision by remember { mutableIntStateOf(0) } // 0=待确认, 1=已批准, 2=已拒绝
@@ -69,8 +121,18 @@ fun ThemePreview(activeTab: String = "presets") {
             .galiaisCanvasBackground()
             .border(1.dp, G.borderStrong, frameShape),
     ) {
+        if (D.yarnCat) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                YarnWordmark(Modifier.weight(1f))
+                YarnKitten(Modifier.size(100.dp, 55.dp), playful = true)
+            }
+        }
         KeepAliveTabHost(
             activeTab = activeTab == "typo",
+            tabOrder = listOf(false, true),
             modifier = Modifier.fillMaxWidth(),
         ) { typoMode ->
             if (typoMode) {
@@ -84,8 +146,8 @@ fun ThemePreview(activeTab: String = "presets") {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             EngineLabel(EngineKind.CODEX)
                             Text(
-                                "正文与代码排印",
-                                style = MaterialTheme.typography.titleSmall,
+                                "正文与代码",
+                                style = SolTheme.typography.titleSmall,
                                 color = G.ink,
                                 modifier = Modifier.weight(1f),
                                 maxLines = 1,
@@ -101,8 +163,8 @@ fun ThemePreview(activeTab: String = "presets") {
                                 border = if (G.userBubbleBorder == Color.Transparent) null else BorderStroke(0.75.dp, G.userBubbleBorder),
                             ) {
                                 Text(
-                                    "用户气泡与正文缩放实时联动",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    "展示一段 Kotlin 代码",
+                                    style = SolTheme.typography.bodyMedium,
                                     color = G.onUserBubble,
                                     modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
                                 )
@@ -111,14 +173,14 @@ fun ThemePreview(activeTab: String = "presets") {
                         Spacer(Modifier.height(7.dp))
                         CompositionLocalProvider(LocalFileLinkHandler provides { _, _ -> }) {
                             Markdown(
-                                text = "验证 `bash -n runtime/self-build-apk.sh` 与 `app/build.gradle.kts`，详见 [SettingsSelfBuildScreen.kt](file:///preview/SettingsSelfBuildScreen.kt) 与 [Theme.kt](file:///preview/Theme.kt)。",
+                                text = "在 [Theme.kt](file:///preview/Theme.kt) 中，`dark` 决定当前配色。",
                                 compact = true,
                                 sourceItemId = "theme-preview-typo-inline",
                             )
                         }
                         Spacer(Modifier.height(7.dp))
                         CodeBlock(
-                            code = "fun applyTheme(axes: Int = 7): String {\n    return \"Solbraid · \${axes}D\"\n}",
+                            code = "fun palette(dark: Boolean) =\n    if (dark) \"深色\" else \"浅色\"",
                             language = "kotlin",
                         )
                     }
@@ -157,8 +219,8 @@ fun ThemePreview(activeTab: String = "presets") {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     EngineLabel(EngineKind.CODEX)
                                     Text(
-                                        "实时主题舞台",
-                                        style = MaterialTheme.typography.titleSmall,
+                                        "项目测试",
+                                        style = SolTheme.typography.titleSmall,
                                         color = G.ink,
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1,
@@ -177,7 +239,7 @@ fun ThemePreview(activeTab: String = "presets") {
                                     val statusText = when (approvalDecision) {
                                         1 -> "已批准"
                                         2 -> "已拒绝"
-                                        else -> "运行中"
+                                        else -> "待确认"
                                     }
                                     TagPill(
                                         text = statusText,
@@ -190,7 +252,7 @@ fun ThemePreview(activeTab: String = "presets") {
                                 if (activeTab == "color") {
                                     CompositionLocalProvider(LocalFileLinkHandler provides { _, _ -> }) {
                                         Markdown(
-                                            text = "行内 `solbraid self-build` 与 `app-arm64-v8a-debug.apk` 以及 [ThemeSettingsScreen.kt](file:///preview/ThemeSettingsScreen.kt)",
+                                            text = "运行 `testDebugUnitTest` 检查 [主题设置](file:///preview/ThemeSettingsScreen.kt)。",
                                             compact = true,
                                             sourceItemId = "theme-preview-color-inline",
                                         )
@@ -204,8 +266,8 @@ fun ThemePreview(activeTab: String = "presets") {
                                         border = if (G.userBubbleBorder == Color.Transparent) null else BorderStroke(0.75.dp, G.userBubbleBorder),
                                     ) {
                                         Text(
-                                            "7 维外观与明暗即时预览",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            "运行单元测试",
+                                            style = SolTheme.typography.bodySmall,
                                             color = G.onUserBubble,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         )
@@ -222,14 +284,14 @@ fun ThemePreview(activeTab: String = "presets") {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     EngineLabel(EngineKind.CLAUDE)
                                     Text(
-                                        "首尾圆角拼接行",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        "检查测试结果",
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                         modifier = Modifier.weight(1f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    Text("刚刚", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                                    Text("刚刚", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                                 }
                             }
                         }
@@ -241,8 +303,7 @@ fun ThemePreview(activeTab: String = "presets") {
                         ) {
                             Text(
                                 "./gradlew :app:testDebugUnitTest",
-                                fontFamily = Mono,
-                                fontSize = 12.sp,
+                                style = SolTextRole.Code.style(),
                                 color = G.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -278,103 +339,21 @@ fun ThemePreview(activeTab: String = "presets") {
     }
 }
 
-/** 设计语言选择卡：带固定示意插图，不受当前主题影响以便直观对比。 */
-@Composable
-fun StyleOptionCard(
-    title: String,
-    subtitle: String,
-    material: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val dark = G.dark
-    val shape = D.shape(16.dp)
-    Column(
-        modifier = modifier
-            .clip(shape)
-            .background(G.surface)
-            .border(if (selected) 2.dp else 1.dp, if (selected) G.accent else G.border, shape)
-            .semantics { this.selected = selected }
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        StyleIllustration(material = material, dark = dark)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (selected) {
-                Box(Modifier.size(18.dp).background(G.accent, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(GaliaisIcons.Check, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(11.dp))
-                }
-            }
-        }
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, minLines = 2)
-    }
-}
-
-@Composable
-private fun StyleIllustration(material: Boolean, dark: Boolean) {
-    val bg: Color; val card: Color; val line: Color; val cta: Color; val ctaInk: Color; val cardBorder: Color?
-    if (material) {
-        bg = if (dark) Color(0xFF141218) else Color(0xFFFEF7FF)
-        card = if (dark) Color(0xFF211F26) else Color(0xFFF3EDF7)
-        line = if (dark) Color(0xFF49454F) else Color(0xFFCAC4D0)
-        cta = if (dark) Color(0xFF4F378B) else Color(0xFFEADDFF)
-        ctaInk = if (dark) Color(0xFFEADDFF) else Color(0xFF21005D)
-        cardBorder = null
-    } else {
-        bg = if (dark) Color(0xFF0D0D10) else Color(0xFFF9F8F6)
-        card = if (dark) Color(0xFF16161A) else Color.White
-        line = if (dark) Color(0xFF2E2E36) else Color(0xFFE5E2DC)
-        cta = if (dark) Color(0xFFF3F3F5) else Color(0xFF151514)
-        ctaInk = if (dark) Color(0xFF111114) else Color.White
-        cardBorder = if (dark) Color(0xFF2A2A32) else Color(0xFFE5E2DC)
-    }
-    val cardShape = RoundedCornerShape(if (material) 14.dp else 8.dp)
-    val frameShape = RoundedCornerShape(10.dp)
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(92.dp)
-            .clip(frameShape)
-            .background(bg)
-            .border(0.75.dp, line.copy(alpha = 0.7f), frameShape)
-            .padding(9.dp),
-    ) {
-        Column(
-            Modifier.fillMaxWidth().clip(cardShape).background(card)
-                .let { if (cardBorder != null) it.border(1.dp, cardBorder, cardShape) else it }
-                .padding(8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Box(Modifier.width(54.dp).height(6.dp).clip(CircleShape).background(line))
-            Box(Modifier.fillMaxWidth(0.85f).height(5.dp).clip(CircleShape).background(line.copy(alpha = 0.7f)))
-            Box(Modifier.fillMaxWidth(0.6f).height(5.dp).clip(CircleShape).background(line.copy(alpha = 0.7f)))
-        }
-        Box(
-            Modifier.align(Alignment.BottomEnd)
-                .clip(RoundedCornerShape(if (material) 10.dp else 99.dp))
-                .background(cta)
-                .padding(horizontal = if (material) 10.dp else 12.dp, vertical = if (material) 7.dp else 5.dp),
-        ) {
-            Text(if (material) "＋ 新建" else "新建", fontSize = 10.sp, color = ctaInk, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
 /** 圆形色板；[color] 为 null 时显示「自定义」加号。 */
 @Composable
 fun ColorSwatch(color: Color?, selected: Boolean, label: String, onClick: () -> Unit, size: Dp = 40.dp) {
     val ringColor by animateColorAsState(
         targetValue = if (selected) G.accent else G.border,
-        animationSpec = tween(150),
+        animationSpec = tween(if (LocalReducedMotion.current) 0 else 150),
         label = "swatchRing",
     )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.widthIn(min = 52.dp),
+        modifier = Modifier.widthIn(min = 52.dp)
+            .clip(D.shape(10.dp))
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(vertical = 2.dp),
     ) {
         Box(
             modifier = Modifier
@@ -383,14 +362,12 @@ fun ColorSwatch(color: Color?, selected: Boolean, label: String, onClick: () -> 
                 .border(if (selected) 2.dp else 1.dp, ringColor, CircleShape)
                 .padding(if (selected) 3.dp else 0.dp)
                 .clip(CircleShape)
-                .background(color ?: G.surfaceSubtle)
-                .semantics { contentDescription = label; this.selected = selected }
-                .clickable(role = Role.RadioButton, onClick = onClick),
+                .background(color ?: G.surfaceSubtle),
             contentAlignment = Alignment.Center,
         ) {
             when {
-                color == null -> Icon(GaliaisIcons.Add, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(17.dp))
-                selected -> Icon(
+                color == null -> SolIcon(GaliaisIcons.Add, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(17.dp))
+                selected -> SolIcon(
                     GaliaisIcons.Check,
                     contentDescription = null,
                     tint = readableOn(color),
@@ -400,11 +377,34 @@ fun ColorSwatch(color: Color?, selected: Boolean, label: String, onClick: () -> 
         }
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             color = if (selected) G.ink else G.inkMuted,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
         )
+    }
+}
+
+@Composable
+internal fun CompactColorChoice(color: Color, label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val haptics = rememberSolbraidHaptics()
+    Box(
+        Modifier.size(38.dp).clip(CircleShape)
+            .semantics { contentDescription = label }
+            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton) {
+                haptics.segmentTick()
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(28.dp)
+                .border(if (selected) 2.dp else D.hairline, if (selected) G.ink else G.border, CircleShape)
+                .padding(if (selected) 3.5.dp else 1.dp).background(color, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (selected) SolIcon(GaliaisIcons.Check, null, Modifier.size(14.dp), tint = readableOn(color))
+        }
     }
 }
 
@@ -414,7 +414,7 @@ fun ToneOptionCard(label: String, canvas: Color, surface: Color, border: Color, 
     val shape = D.shape(12.dp)
     val frameBorder by animateColorAsState(
         targetValue = if (selected) G.accent else G.border,
-        animationSpec = tween(140),
+        animationSpec = tween(if (LocalReducedMotion.current) 0 else 140),
         label = "toneBorder",
     )
     val inkHint = if (ColorEngine.relativeLuminance(surface) > 0.36) Color(0xFF18181B) else Color(0xFFF3F4F8)
@@ -459,13 +459,13 @@ fun ToneOptionCard(label: String, canvas: Color, surface: Color, border: Color, 
                         .background(G.accent, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(GaliaisIcons.Check, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(9.dp))
+                    SolIcon(GaliaisIcons.Check, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(9.dp))
                 }
             }
         }
         Text(
             label,
-            style = MaterialTheme.typography.labelMedium,
+            style = SolTheme.typography.labelMedium,
             color = if (selected) G.ink else G.inkMuted,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
@@ -505,9 +505,9 @@ fun CodeThemeCard(palette: CodePalette, label: String, selected: Boolean, onClic
             Modifier.fillMaxWidth().background(palette.header).padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, fontSize = 11.sp, color = palette.ink, fontWeight = FontWeight.Medium, maxLines = 1,
+            Text(label, style = SolTextRole.Caption.style(), color = palette.ink, fontWeight = FontWeight.Medium, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (selected) Icon(GaliaisIcons.Check, contentDescription = null, tint = palette.ink, modifier = Modifier.size(11.dp))
+            if (selected) SolIcon(GaliaisIcons.Check, contentDescription = null, tint = palette.ink, modifier = Modifier.size(11.dp))
         }
     }
 }
@@ -530,12 +530,13 @@ fun ThemePresetCard(
     val shape = D.shape(14.dp)
     val cardBorder by animateColorAsState(
         targetValue = if (selected) G.accent else G.border,
-        animationSpec = tween(140),
+        animationSpec = tween(if (LocalReducedMotion.current) 0 else 140),
         label = "presetBorder",
     )
     val bgLight = ColorEngine.relativeLuminance(bg) > 0.36
     val fgOnBg = if (bgLight) Color(0xFF18181B) else Color(0xFFF3F4F8)
     val isHardware = presetConfig?.cardStyle == "hardware_tactile"
+    val yarnCat = presetConfig?.illustrationStyle == ThemeConfig.YARN_CAT
     val texture = presetConfig?.canvasTexture ?: "clean"
     val backdropArt = presetConfig?.backdropArt ?: "none"
     val backdropThumb = rememberThemeBackdropImage(
@@ -614,85 +615,96 @@ fun ThemePresetCard(
                     .border(0.6.dp, fgOnBg.copy(alpha = 0.14f), previewShape)
                     .padding(6.dp),
             ) {
-                // Miniature card silhouette
-                Column(
-                    Modifier
-                        .fillMaxWidth(0.72f)
-                        .clip(RoundedCornerShape(miniCardRadius))
-                        .background(card)
-                        .border(
-                            width = if (isHardware) 0.9.dp else 0.55.dp,
-                            color = if (isHardware) fgOnBg.copy(alpha = 0.42f) else accent.copy(alpha = 0.32f),
-                            shape = RoundedCornerShape(miniCardRadius),
+                if (yarnCat) {
+                    YarnKitten(Modifier.matchParentSize())
+                    if (modeTag != null) {
+                        Text(
+                            modeTag,
+                            style = SolTextRole.Metadata.style(),
+                            color = fgOnBg,
+                            modifier = Modifier.align(Alignment.BottomStart),
                         )
-                        .padding(horizontal = 5.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.5.dp),
-                ) {
-                    Box(Modifier.fillMaxWidth(0.55f).height(2.8.dp).clip(CircleShape).background(accent))
-                    Box(Modifier.fillMaxWidth(0.88f).height(2.dp).clip(CircleShape).background(fgOnBg.copy(alpha = 0.28f)))
-                }
-                // Accent pill / dot indicator
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .size(10.dp)
-                        .clip(if (isHardware) RoundedCornerShape(2.5.dp) else CircleShape)
-                        .background(accent),
-                )
-                // Mode tag
-                if (modeTag != null) {
-                    Text(
-                        modeTag,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = fgOnBg.copy(alpha = 0.78f),
-                        modifier = Modifier.align(Alignment.BottomStart),
-                    )
-                }
-                // Miniature bottom nav dock silhouette
-                val dockMod = Modifier.align(Alignment.BottomEnd)
-                when (navStyle) {
-                    "hardware_slots" -> Row(dockMod, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Box(Modifier.width(12.dp).height(5.dp).background(accent, RoundedCornerShape(1.5.dp)))
-                        Box(Modifier.width(10.dp).height(5.dp).background(card, RoundedCornerShape(1.5.dp)).border(0.5.dp, fgOnBg.copy(alpha = 0.28f), RoundedCornerShape(1.5.dp)))
-                        Box(Modifier.width(10.dp).height(5.dp).background(card, RoundedCornerShape(1.5.dp)).border(0.5.dp, fgOnBg.copy(alpha = 0.28f), RoundedCornerShape(1.5.dp)))
                     }
-                    "split_fab" -> Row(dockMod, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.width(26.dp).height(6.dp).clip(CircleShape).background(card).border(0.5.dp, fgOnBg.copy(alpha = 0.2f), CircleShape))
-                        Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
-                    }
-                    else -> Box(
-                        dockMod
-                            .width(34.dp)
-                            .height(6.dp)
-                            .clip(if (navStyle == "editorial_bar") RoundedCornerShape(2.dp) else CircleShape)
+                } else {
+                    // Miniature card silhouette
+                    Column(
+                        Modifier
+                            .fillMaxWidth(0.72f)
+                            .clip(RoundedCornerShape(miniCardRadius))
                             .background(card)
-                            .border(0.5.dp, fgOnBg.copy(alpha = 0.2f), if (navStyle == "editorial_bar") RoundedCornerShape(2.dp) else CircleShape)
-                            .padding(horizontal = 3.dp, vertical = 1.5.dp),
-                        contentAlignment = Alignment.CenterStart,
+                            .border(
+                                width = if (isHardware) 0.9.dp else 0.55.dp,
+                                color = if (isHardware) fgOnBg.copy(alpha = 0.42f) else accent.copy(alpha = 0.32f),
+                                shape = RoundedCornerShape(miniCardRadius),
+                            )
+                            .padding(horizontal = 5.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.5.dp),
                     ) {
-                        Box(Modifier.width(11.dp).height(3.dp).clip(CircleShape).background(accent))
+                        Box(Modifier.fillMaxWidth(0.55f).height(2.8.dp).clip(CircleShape).background(accent))
+                        Box(Modifier.fillMaxWidth(0.88f).height(2.dp).clip(CircleShape).background(fgOnBg.copy(alpha = 0.28f)))
+                    }
+                    // Accent pill / dot indicator
+                    Box(
+                        Modifier
+                            .align(Alignment.TopEnd)
+                            .size(10.dp)
+                            .clip(if (isHardware) RoundedCornerShape(2.5.dp) else CircleShape)
+                            .background(accent),
+                    )
+                    // Mode tag
+                    if (modeTag != null) {
+                        Text(
+                            modeTag,
+                            style = SolTextRole.Metadata.style(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = fgOnBg.copy(alpha = 0.78f),
+                            modifier = Modifier.align(Alignment.BottomStart),
+                        )
+                    }
+                    // Miniature bottom nav dock silhouette
+                    val dockMod = Modifier.align(Alignment.BottomEnd)
+                    when (navStyle) {
+                        "hardware_slots" -> Row(dockMod, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Box(Modifier.width(12.dp).height(5.dp).background(accent, RoundedCornerShape(1.5.dp)))
+                            Box(Modifier.width(10.dp).height(5.dp).background(card, RoundedCornerShape(1.5.dp)).border(0.5.dp, fgOnBg.copy(alpha = 0.28f), RoundedCornerShape(1.5.dp)))
+                            Box(Modifier.width(10.dp).height(5.dp).background(card, RoundedCornerShape(1.5.dp)).border(0.5.dp, fgOnBg.copy(alpha = 0.28f), RoundedCornerShape(1.5.dp)))
+                        }
+                        "split_fab" -> Row(dockMod, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.width(26.dp).height(6.dp).clip(CircleShape).background(card).border(0.5.dp, fgOnBg.copy(alpha = 0.2f), CircleShape))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+                        }
+                        else -> Box(
+                            dockMod
+                                .width(34.dp)
+                                .height(6.dp)
+                                .clip(if (navStyle == "editorial_bar") RoundedCornerShape(2.dp) else CircleShape)
+                                .background(card)
+                                .border(0.5.dp, fgOnBg.copy(alpha = 0.2f), if (navStyle == "editorial_bar") RoundedCornerShape(2.dp) else CircleShape)
+                                .padding(horizontal = 3.dp, vertical = 1.5.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Box(Modifier.width(11.dp).height(3.dp).clip(CircleShape).background(accent))
+                        }
                     }
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(title, style = MaterialTheme.typography.labelLarge, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = SolTheme.typography.labelLarge, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (onDelete != null) {
             Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(4.dp)
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(G.surface.copy(alpha = 0.94f))
-                    .border(0.75.dp, G.borderStrong, CircleShape)
-                    .clickable(onClick = onDelete),
+                Modifier.align(Alignment.TopEnd).size(34.dp).clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onDelete),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GaliaisIcons.Close, contentDescription = "删除收藏主题", tint = G.inkMuted, modifier = Modifier.size(12.dp))
+                SolIcon(
+                    GaliaisIcons.Close, "删除收藏主题 $title",
+                    Modifier.size(22.dp).background(G.surface, CircleShape)
+                        .border(D.hairline, G.borderStrong, CircleShape).padding(4.5.dp),
+                    tint = G.ink,
+                )
             }
         } else if (selected) {
             Box(
@@ -704,28 +716,7 @@ fun ThemePresetCard(
                     .background(G.accent),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GaliaisIcons.Check, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(11.dp))
-            }
-        }
-    }
-}
-
-/** Material 3 色彩角色色带：展示当前方案的真实角色色。 */
-@Composable
-fun SchemeRolesStrip() {
-    val s = MaterialTheme.colorScheme
-    val roles = listOf(
-        Triple("主色", s.primary, s.onPrimary),
-        Triple("辅色", s.secondary, s.onSecondary),
-        Triple("三色", s.tertiary, s.onTertiary),
-        Triple("容器", s.primaryContainer, s.onPrimaryContainer),
-        Triple("表面", s.surfaceContainerHighest, s.onSurface),
-        Triple("错误", s.error, s.onError),
-    )
-    Row(Modifier.fillMaxWidth().clip(D.shape(12.dp)), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        roles.forEach { (name, bg, fg) ->
-            Box(Modifier.weight(1f).height(52.dp).background(bg).padding(6.dp), contentAlignment = Alignment.BottomStart) {
-                Text(name, fontSize = 10.sp, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                SolIcon(GaliaisIcons.Check, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(11.dp))
             }
         }
     }
@@ -748,7 +739,7 @@ private val quickHexPicks = listOf(
     0xFFFF4F1FL,
 )
 
-enum class HexColorPreviewMode { ACCENT, SEED, LINK, INLINE_CODE }
+enum class HexColorPreviewMode { ACCENT, LINK, INLINE_CODE }
 
 @Composable
 fun HexColorDialog(
@@ -756,8 +747,7 @@ fun HexColorDialog(
     initial: Long,
     onDismiss: () -> Unit,
     themeConfig: ThemeConfig? = null,
-    isSeed: Boolean = false,
-    previewMode: HexColorPreviewMode = if (isSeed) HexColorPreviewMode.SEED else HexColorPreviewMode.ACCENT,
+    previewMode: HexColorPreviewMode = HexColorPreviewMode.ACCENT,
     onConfirm: (Long) -> Unit,
 ) {
     var value by remember { mutableStateOf(initial.toHex()) }
@@ -766,30 +756,10 @@ fun HexColorDialog(
     val previewColors = remember(parsed, themeConfig, previewMode, dark) {
         if (parsed == null) null
         else {
-            val base = themeConfig ?: ThemeConfig()
+            val base = themeConfig ?: ThemeConfig.DEFAULT
             when (previewMode) {
-                HexColorPreviewMode.SEED -> {
-                    val scheme = ColorEngine.scheme(parsed, base.paletteStyle, dark)
-                    materialColors(scheme, base.copy(seedColor = parsed, dynamicColor = false), dark)
-                }
-                HexColorPreviewMode.LINK -> {
-                    val updated = base.copy(linkColor = parsed)
-                    if (updated.isMaterial) {
-                        val scheme = ColorEngine.scheme(updated.seedColor, updated.paletteStyle, dark)
-                        materialColors(scheme, updated, dark)
-                    } else {
-                        galiaisColors(updated, dark)
-                    }
-                }
-                HexColorPreviewMode.INLINE_CODE -> {
-                    val updated = base.copy(inlineCodeColor = parsed)
-                    if (updated.isMaterial) {
-                        val scheme = ColorEngine.scheme(updated.seedColor, updated.paletteStyle, dark)
-                        materialColors(scheme, updated, dark)
-                    } else {
-                        galiaisColors(updated, dark)
-                    }
-                }
+                HexColorPreviewMode.LINK -> galiaisColors(base.copy(linkColor = parsed), dark)
+                HexColorPreviewMode.INLINE_CODE -> galiaisColors(base.copy(inlineCodeColor = parsed), dark)
                 HexColorPreviewMode.ACCENT -> galiaisColors(base.copy(accent = parsed), dark)
             }
         }
@@ -818,26 +788,13 @@ fun HexColorDialog(
                     isError = parsed == null,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1f),
                 )
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            FlowRow(Modifier.fillMaxWidth().selectableGroup()) {
                 quickHexPicks.forEach { hex ->
-                    val swatch = Color(hex.toInt())
-                    val active = parsed == hex
-                    Box(
-                        Modifier
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(swatch)
-                            .border(if (active) 2.dp else 1.dp, if (active) G.ink else G.border, CircleShape)
-                            .clickable { value = hex.toHex() },
-                    )
+                    CompactColorChoice(Color(hex.toInt()), hex.toHex(), parsed == hex) { value = hex.toHex() }
                 }
             }
             if (parsed != null && previewColors != null) {
@@ -866,7 +823,7 @@ fun HexColorDialog(
                             ) {
                                 Text(
                                     "ThemeSettingsScreen.kt",
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = SolTheme.typography.bodyMedium,
                                     color = effectiveLink,
                                     fontWeight = FontWeight.Medium,
                                     textDecoration = if ((themeConfig?.linkStyle ?: "underline") == "underline") {
@@ -880,7 +837,7 @@ fun HexColorDialog(
                                 )
                                 Text(
                                     String.format(Locale.US, "%.1f:1 · %s", ratio, grade),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     fontFamily = Mono,
                                     color = previewColors.inkMuted,
                                 )
@@ -888,7 +845,7 @@ fun HexColorDialog(
                             if (calibrated) {
                                 Text(
                                     "已按 OKLCH 自动校准亮度以保证链接清晰可读",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = previewColors.inkMuted,
                                 )
                             }
@@ -926,15 +883,14 @@ fun HexColorDialog(
                                 ) {
                                     Text(
                                         "solbraid self-build",
-                                        fontFamily = Mono,
-                                        fontSize = 12.5.sp,
+                                        style = SolTextRole.CodeBody.style(),
                                         color = effectiveFg,
                                     )
                                 }
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     String.format(Locale.US, "%.1f:1 · %s", ratio, grade),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     fontFamily = Mono,
                                     color = previewColors.inkMuted,
                                 )
@@ -942,7 +898,7 @@ fun HexColorDialog(
                             if (effectiveFg != rawColor) {
                                 Text(
                                     "已按 OKLCH 自动校准对比度并生成配套淡底色",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = previewColors.inkMuted,
                                 )
                             }
@@ -958,7 +914,7 @@ fun HexColorDialog(
                             surfaceRatio >= 4.5 && buttonRatio >= 4.5 -> "AA"
                             else -> "AA+"
                         }
-                        val calibrated = previewMode != HexColorPreviewMode.SEED && effectiveAccent != rawColor
+                        val calibrated = effectiveAccent != rawColor
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -979,7 +935,7 @@ fun HexColorDialog(
                                         .background(effectiveAccent)
                                         .padding(horizontal = 10.dp, vertical = 5.dp),
                                 ) {
-                                    Text("主按钮", style = MaterialTheme.typography.labelMedium, color = onEffective, fontWeight = FontWeight.SemiBold)
+                                    Text("主按钮", style = SolTheme.typography.labelMedium, color = onEffective, fontWeight = FontWeight.SemiBold)
                                 }
                                 Box(
                                     Modifier
@@ -987,12 +943,12 @@ fun HexColorDialog(
                                         .background(previewColors.accentContainer)
                                         .padding(horizontal = 8.dp, vertical = 4.dp),
                                 ) {
-                                    Text("容器", style = MaterialTheme.typography.labelSmall, color = previewColors.onAccentContainer, fontWeight = FontWeight.Medium)
+                                    Text("容器", style = SolTheme.typography.labelSmall, color = previewColors.onAccentContainer, fontWeight = FontWeight.Medium)
                                 }
                                 Spacer(Modifier.weight(1f))
                                 Text(
                                     String.format(Locale.US, "%.1f:1 · %s", surfaceRatio, grade),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     fontFamily = Mono,
                                     color = previewColors.inkMuted,
                                 )
@@ -1003,11 +959,11 @@ fun HexColorDialog(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Box(Modifier.size(10.dp).clip(CircleShape).background(rawColor).border(0.5.dp, previewColors.borderStrong, CircleShape))
-                                    Text("→", style = MaterialTheme.typography.labelSmall, color = previewColors.inkSubtle)
+                                    Text("→", style = SolTheme.typography.labelSmall, color = previewColors.inkSubtle)
                                     Box(Modifier.size(10.dp).clip(CircleShape).background(effectiveAccent).border(0.5.dp, previewColors.borderStrong, CircleShape))
                                     Text(
                                         "已按 OKLCH 自动校准亮度以提高对比度",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                         color = previewColors.inkMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,

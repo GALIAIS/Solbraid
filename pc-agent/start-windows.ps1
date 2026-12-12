@@ -1,4 +1,4 @@
-﻿# Solbraid Windows 一键启动脚本（自动后台托盘驻留 + 零轮询 USB 手机自动识别）
+﻿# PurrCat Windows 一键启动脚本（自动后台托盘驻留 + 零轮询 USB 手机自动识别）
 param(
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 29840,
@@ -56,7 +56,7 @@ if (-not $SkipAdbReverse) {
         $devArgs = if ($AdbDevice) { @("-s", $AdbDevice) } else { @() }
         & $adb @devArgs reverse "tcp:$Port" "tcp:$Port" 2>$null
         if ($LASTEXITCODE -eq 0) {
-            Write-Host "[USB] 已建立 adb reverse tcp:$Port -> tcp:$Port（手机可通过 127.0.0.1:$Port 零延迟直连）" -ForegroundColor Green
+            Write-Host "[USB] 已建立 adb reverse tcp:$Port -> tcp:$Port，手机可连接 127.0.0.1:$Port" -ForegroundColor Green
         }
     }
 }
@@ -68,7 +68,7 @@ if ($SkipAdbReverse) { $nodeArgs += "--no-usb-watch" }
 
 if ($BackgroundTray) {
     Start-Process -FilePath (Get-Command node).Source -ArgumentList $nodeArgs -WindowStyle Hidden
-    Write-Host "Solbraid Node PC Agent 已在后台静默启动（:$Port）。" -ForegroundColor Green
+    Write-Host "PurrCat 电脑代理已在后台启动，端口为 $Port。" -ForegroundColor Green
 } else {
     & node @nodeArgs
 }

@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolControlSpec
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -17,11 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -40,7 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.EngineKind
@@ -69,11 +65,15 @@ internal fun ChatEmptyConversationWelcome(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        AgentAppIcon(engine = engine, size = 48.dp)
+        if (D.yarnCat) {
+            YarnKitten(Modifier.size(154.dp, 84.dp), playful = true)
+        } else {
+            AgentAppIcon(engine = engine, size = 48.dp)
+        }
         EngineLabel(engine)
         Text(
             "向 ${engine.label} 描述你的任务",
-            style = MaterialTheme.typography.titleMedium,
+            style = SolTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = G.ink,
             textAlign = TextAlign.Center,
@@ -90,11 +90,10 @@ internal fun ChatEmptyConversationWelcome(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(GaliaisIcons.Folder, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.5.dp))
+                    SolIcon(GaliaisIcons.Folder, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.5.dp))
                     Text(
                         projectDisplayName(cwd),
-                        fontFamily = Mono,
-                        fontSize = 12.sp,
+                        style = SolTextRole.Code.style(),
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -121,7 +120,7 @@ internal fun ChatEmptyConversationWelcome(
                 ) {
                     Text(
                         hint,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.ink,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
@@ -146,26 +145,26 @@ internal fun ChatMessageSearchBar(
     LaunchedEffect(Unit) { focus.requestFocus() }
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = D.shape(if (D.material) 20.dp else 12.dp),
-        color = if (D.material) MaterialTheme.colorScheme.surfaceContainerHigh else G.surface,
-        border = if (D.material) null else BorderStroke(D.borderWidth, G.border),
+        shape = D.shape(12.dp),
+        color = G.surface,
+        border = BorderStroke(D.borderWidth, G.border),
     ) {
         Column(Modifier.fillMaxWidth().padding(start = 11.dp, end = 4.dp)) {
             Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = SolControlSpec.SearchMinHeight),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(15.dp))
-                Box(Modifier.weight(1f).padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)) {
+                SolIcon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(15.dp))
+                Box(Modifier.weight(1f).padding(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)) {
                     if (query.isEmpty()) {
-                        Text("搜索已加载消息…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("搜索已加载消息…", style = SolTheme.typography.bodySmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = query,
                         onValueChange = onQueryChange,
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodySmall.copy(color = G.ink),
+                        textStyle = SolTheme.typography.bodySmall.copy(color = G.ink),
                         cursorBrush = SolidColor(G.accent),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = "搜索会话消息" },
                     )
@@ -173,8 +172,7 @@ internal fun ChatMessageSearchBar(
                 if (query.isNotEmpty()) {
                     Text(
                         if (matchCount > 0) "${activeIndex + 1}/$matchCount" else "无匹配",
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = if (matchCount > 0) G.inkMuted else G.inkSubtle,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -186,18 +184,18 @@ internal fun ChatMessageSearchBar(
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(Modifier.size(18.dp).clip(CircleShape).background(G.surfaceSubtle), contentAlignment = Alignment.Center) {
-                            Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(10.dp))
+                            SolIcon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(10.dp))
                         }
                     }
                 }
-                IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(38.dp)) {
-                    Icon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
+                IconButton(onClick = onPrevious, enabled = matchCount > 0, modifier = Modifier.size(32.dp)) {
+                    SolIcon(GaliaisIcons.ArrowUp, contentDescription = "上一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
                 }
-                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(38.dp)) {
-                    Icon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
+                IconButton(onClick = onNext, enabled = matchCount > 0, modifier = Modifier.size(32.dp)) {
+                    SolIcon(GaliaisIcons.ArrowDown, contentDescription = "下一处匹配", tint = if (matchCount > 0) G.ink else G.inkSubtle, modifier = Modifier.size(15.dp))
                 }
-                IconButton(onClick = onClose, modifier = Modifier.size(38.dp)) {
-                    Icon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(15.dp))
+                IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                    SolIcon(GaliaisIcons.Close, contentDescription = "关闭搜索", tint = G.inkMuted, modifier = Modifier.size(15.dp))
                 }
             }
             if (matchCount > 0 && !snippet.isNullOrBlank()) {
@@ -205,7 +203,7 @@ internal fun ChatMessageSearchBar(
                 Text(
                     snippet,
                     modifier = Modifier.fillMaxWidth().padding(end = 8.dp, top = 5.dp, bottom = 7.dp),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -254,8 +252,7 @@ internal fun ChatTopBarStatusRow(
         cwd?.let {
             Text(
                 projectDisplayName(it),
-                fontFamily = Mono,
-                fontSize = 11.sp,
+                style = SolTextRole.CodeCaption.style(),
                 color = G.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -265,21 +262,21 @@ internal fun ChatTopBarStatusRow(
         when (status) {
             ChatTopBarStatus.PROVIDER_DELETED -> Text(
                 "服务商已删",
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 color = G.danger,
                 maxLines = 1,
                 softWrap = false,
             )
             ChatTopBarStatus.PROVIDER_DISABLED -> Text(
                 "已停用",
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 color = G.warning,
                 maxLines = 1,
                 softWrap = false,
             )
             ChatTopBarStatus.AWAITING_APPROVAL -> {
                 Box(Modifier.size(5.5.dp).background(G.warning, CircleShape))
-                Text("等待确认", style = MaterialTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
+                Text("等待确认", style = SolTheme.typography.labelSmall, color = G.warning, maxLines = 1, softWrap = false)
             }
             ChatTopBarStatus.RUNNING -> {
                 val fallbackTurnStart = remember(key, running) { System.currentTimeMillis() }

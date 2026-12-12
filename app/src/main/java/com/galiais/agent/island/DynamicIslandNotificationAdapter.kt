@@ -1,5 +1,6 @@
 package com.galiais.agent.island
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,10 +8,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.Icon
@@ -18,6 +17,9 @@ import android.os.Build
 import android.os.Bundle
 import com.galiais.agent.MainActivity
 import com.galiais.agent.R
+import com.galiais.agent.statusIcon
+import com.galiais.agent.usesYarnIcons
+import com.galiais.agent.yarnBadge
 import com.galiais.agent.VmRuntimeActionReceiver
 import com.galiais.agent.VmRuntimeService
 import org.json.JSONObject
@@ -96,7 +98,7 @@ internal object DynamicIslandNotificationAdapter {
     }
 
     internal fun formatNativeCardCopy(state: DynamicIslandState): NativeCardCopy {
-        val engine = state.engineLabel.trim().ifBlank { "Solbraid" }
+        val engine = state.engineLabel.trim().ifBlank { APP_NAME }
         val stepRatio = state.stepSummary?.trim()
             ?.removeSuffix("步")
             ?.replace(" ", "")
@@ -105,7 +107,7 @@ internal object DynamicIslandNotificationAdapter {
         val strippedTitle = rawTitle
             .removePrefix("$engine · ")
             .removePrefix("$engine·")
-            .removePrefix("Solbraid · ")
+            .removePrefix("$APP_NAME · ")
             .trim()
             .ifBlank { state.conversationTitle.ifBlank { state.chipText.ifBlank { "运行中" } } }
 
@@ -207,11 +209,9 @@ internal object DynamicIslandNotificationAdapter {
         alertNow: Boolean,
     ): Notification {
         val channelId = if (state.isUrgent) CHANNEL_ISLAND_ALERT else CHANNEL_ISLAND_LIVE
-        val iconRes = if (state.phase == IslandPhase.APPROVAL || state.phase == IslandPhase.QUESTION) {
-            R.drawable.ic_notif_approval
-        } else {
-            R.drawable.ic_notif_runtime
-        }
+        val iconRes = context.statusIcon(
+            approval = state.phase == IslandPhase.APPROVAL || state.phase == IslandPhase.QUESTION,
+        )
         val accentColor = accentColorFor(state)
         val copy = formatNativeCardCopy(state)
         val openPi = PendingIntent.getActivity(
@@ -236,8 +236,8 @@ internal object DynamicIslandNotificationAdapter {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(
                 Notification.Builder(context, channelId)
-                    .setSmallIcon(R.drawable.ic_notif_runtime)
-                    .setContentTitle("Solbraid")
+                    .setSmallIcon(context.statusIcon())
+                    .setContentTitle(APP_NAME)
                     .setContentText(DynamicIslandStateProjector.publicStatus(state.phase))
                     .build(),
             )
@@ -306,7 +306,7 @@ internal object DynamicIslandNotificationAdapter {
                 val trackerIcon = createInvisibleTrackerIcon()
                 val hyperExtras = Bundle().apply {
                     putString("miui.focus.param", buildHyperIslandParamJson(state))
-                    putString("miui.focus.ticker", "Solbraid · ${copy.chipText}")
+                    putString("miui.focus.ticker", "$APP_NAME · ${copy.chipText}")
                     putBundle(
                         "miui.focus.pics",
                         Bundle().apply {
@@ -413,7 +413,7 @@ internal object DynamicIslandNotificationAdapter {
     }
 
     /**
-     * 渲染原生流体云 / 灵动岛左侧真实品牌图标（144×144，按引擎 + 圆角模式永久复用，零重复 PNG 解码与 Bitmap 分配）：
+     * 流体云与灵动岛按资源、底色和裁切模式复用引擎徽章。
      * - `preRounded = false` 时满幅填充柔和底色，交由 ColorOS 16 / Android 16 原生超椭圆裁切，边缘零黑缝；
      * - 保持 19% 光学留白让 Claude / Codex / Antigravity / Qwen 标志居中舒展呼吸。
      */
@@ -424,7 +424,13 @@ internal object DynamicIslandNotificationAdapter {
         preRounded: Boolean = false,
     ): Icon = runCatching {
         val engine = state.engineLabel.lowercase()
+        val yarn = context.usesYarnIcons
         val (drawableRes, tileBg, fullBleed) = when {
+            yarn -> Triple(
+                yarnBadge(state.conversationKey?.engine?.baseEngineId) ?: R.drawable.sol_yarn_mark,
+                0xFFF9F1E8.toInt(),
+                false,
+            )
             "claude" in engine -> Triple(R.drawable.agent_claude, 0xFFF6F0E8.toInt(), false)
             "codex" in engine -> Triple(R.drawable.agent_codex, 0xFFEEF3FF.toInt(), false)
             "antigravity" in engine -> Triple(R.drawable.agent_antigravity, 0xFFF2F5FA.toInt(), false)
@@ -446,14 +452,14 @@ internal object DynamicIslandNotificationAdapter {
         }
         canvas.drawColor(tileBg)
 
-        val src = BitmapFactory.decodeResource(context.resources, drawableRes)
-        if (src != null) {
-            val pad = if (fullBleed) 0f else size * 0.19f
-            val dst = RectF(pad, pad, size - pad, size - pad)
-            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-            canvas.drawBitmap(src, null, dst, paint)
-            src.recycle()
+        val art = requireNotNull(context.getDrawable(drawableRes)).mutate()
+        val pad = when {
+            fullBleed -> 0
+            yarn -> 10
+            else -> (size * 0.19f).toInt()
         }
+        art.setBounds(pad, pad, size - pad, size - pad)
+        art.draw(canvas)
         if (preRounded) canvas.restore()
         val icon = Icon.createWithBitmap(bmp)
         brandIconCache.putIfAbsent(cacheKey, icon) ?: icon
@@ -483,7 +489,7 @@ internal object DynamicIslandNotificationAdapter {
                     .put(
                         "textInfo",
                         JSONObject()
-                            .put("title", state.engineLabel.ifBlank { "Solbraid" }.take(10))
+                            .put("title", state.engineLabel.ifBlank { APP_NAME }.take(10))
                             .put("narrowFont", true),
                     ),
             )
@@ -508,7 +514,7 @@ internal object DynamicIslandNotificationAdapter {
             .put("picInfo", picRef)
             .put("title", copy.title)
             .put("content", copy.subtitle)
-            .put("subTitle", state.stepSummary ?: state.engineLabel.ifBlank { "Solbraid" })
+            .put("subTitle", state.stepSummary ?: state.engineLabel.ifBlank { APP_NAME })
             .put("colorTitle", "#111318")
             .put("colorTitleDark", "#F3F4F8")
             .put("colorContent", "#5D6475")
@@ -517,7 +523,7 @@ internal object DynamicIslandNotificationAdapter {
         val paramV2 = JSONObject()
             .put("protocol", 1)
             .put("business", "solbraid_agent")
-            .put("ticker", "Solbraid · $chip")
+            .put("ticker", "$APP_NAME · $chip")
             .put("tickerPic", "miui.focus.pic_app")
             .put("aodTitle", chip)
             .put("aodPic", "miui.focus.pic_app")

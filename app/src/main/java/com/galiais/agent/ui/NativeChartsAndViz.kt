@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,9 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -62,7 +60,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -149,8 +146,7 @@ fun NativeLineAreaChart(
             ) {
                 Text(
                     labels.getOrNull(selectedIdx).orEmpty().ifBlank { "#${selectedIdx + 1}" },
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.inkMuted,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -166,8 +162,7 @@ fun NativeLineAreaChart(
                             Box(Modifier.size(7.dp).clip(CircleShape).background(c))
                             Text(
                                 "${if (series.size > 1) "${s.name} " else ""}${formatChartCompactValue(v, unit)}",
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = G.ink,
                                 fontWeight = FontWeight.Medium,
                             )
@@ -253,11 +248,11 @@ fun NativeLineAreaChart(
         }
         if (labels.size >= 2) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(labels.first(), fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle, maxLines = 1)
+                Text(labels.first(), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1)
                 if (labels.size >= 3) {
-                    Text(labels[labels.size / 2], fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle, maxLines = 1)
+                    Text(labels[labels.size / 2], style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1)
                 }
-                Text(labels.last(), fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle, maxLines = 1)
+                Text(labels.last(), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1)
             }
         }
         if (series.size > 1) {
@@ -301,14 +296,14 @@ fun NativeBarChart(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (selectedIdx in 0 until count) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(labels.getOrNull(selectedIdx) ?: "#${selectedIdx + 1}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, fontWeight = FontWeight.SemiBold)
+                Text(labels.getOrNull(selectedIdx) ?: "#${selectedIdx + 1}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, fontWeight = FontWeight.SemiBold)
                 FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     series.forEachIndexed { idx, s ->
                         val c = s.color ?: palette[idx % palette.size]
                         val v = s.values.getOrNull(selectedIdx) ?: 0.0
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(Modifier.size(7.dp).clip(CircleShape).background(c))
-                            Text("${if (series.size > 1) "${s.name} " else ""}${formatChartCompactValue(v, unit)}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                            Text("${if (series.size > 1) "${s.name} " else ""}${formatChartCompactValue(v, unit)}", style = SolTextRole.CodeCaption.style(), color = G.ink)
                         }
                     }
                 }
@@ -366,7 +361,7 @@ fun NativeBarChart(
             val step = (labels.size / 6).coerceAtLeast(1)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 labels.filterIndexed { i, _ -> i % step == 0 || i == labels.lastIndex }.take(7).forEach { lbl ->
-                    Text(lbl.take(8), fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle, maxLines = 1)
+                    Text(lbl.take(8), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1)
                 }
             }
         }
@@ -446,15 +441,14 @@ fun NativeDonutChart(
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     if (selected != null) "${((selected.value / total) * 100).roundToInt()}%" else formatChartCompactValue(total, unit),
-                    fontFamily = Mono,
-                    fontSize = 15.sp,
+                    style = SolTextRole.CodeHeading.style(),
                     fontWeight = FontWeight.Bold,
                     color = G.ink,
                     maxLines = 1,
                 )
                 Text(
                     selected?.label?.take(8) ?: centerLabel,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -480,8 +474,8 @@ fun NativeDonutChart(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Box(Modifier.size(8.dp).clip(CircleShape).background(c))
-                    Text(s.label, style = MaterialTheme.typography.labelSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Text("${String.format("%.0f", pct)}%", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    Text(s.label, style = SolTheme.typography.labelSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("${String.format("%.0f", pct)}%", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                 }
             }
         }
@@ -548,8 +542,8 @@ fun NativeGaugeChart(
             drawArc(color, 180f, 180f * frac, false, topLeft, arcSize, style = Stroke(stroke, cap = StrokeCap.Round))
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(bottom = 2.dp)) {
-            Text(valueText, fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(valueText, style = SolTextRole.CodeBody.style(), fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1)
+            Text(label, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -719,7 +713,7 @@ fun NativeDagGraphView(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     node.title,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = SolTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = G.ink,
                                     maxLines = 1,
@@ -727,13 +721,13 @@ fun NativeDagGraphView(
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (node.badge.isNotBlank()) {
-                                    Text(node.badge, fontFamily = Mono, fontSize = 9.sp, color = statusColor, maxLines = 1)
+                                    Text(node.badge, style = SolTextRole.CodeCaption.style(), color = statusColor, maxLines = 1)
                                 }
                             }
                             if (node.subtitle.isNotBlank()) {
                                 Text(
                                     node.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = G.inkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -776,7 +770,7 @@ fun NativeSwimlaneTimeline(
         lanes.entries.forEachIndexed { laneIdx, (laneName, laneItems) ->
             val laneColor = palette[laneIdx % palette.size]
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(laneName, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = G.inkMuted)
+                Text(laneName, style = SolTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = G.inkMuted)
                 laneItems.forEach { item ->
                     val startFrac = ((item.startMs - minStart) / span).coerceIn(0f, 0.96f)
                     val endFrac = ((maxOf(item.endMs, item.startMs + 1L) - minStart) / span).coerceIn(startFrac + 0.04f, 1f)
@@ -820,14 +814,14 @@ fun NativeSwimlaneTimeline(
                             }
                             Text(
                                 item.label,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 8.dp),
                             )
                         }
-                        Text(durLabel, fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted, modifier = Modifier.widthIn(min = 40.dp))
+                        Text(durLabel, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, modifier = Modifier.widthIn(min = 40.dp))
                     }
                 }
             }
@@ -887,14 +881,14 @@ fun BeforeAfterImageSlider(
             color = Color.Black.copy(alpha = 0.58f),
             modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
         ) {
-            Text(beforeLabel, style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+            Text(beforeLabel, style = SolTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
         }
         Surface(
             shape = CircleShape,
             color = Color.Black.copy(alpha = 0.58f),
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
         ) {
-            Text(afterLabel, style = MaterialTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+            Text(afterLabel, style = SolTheme.typography.labelSmall, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
         }
     }
 }
@@ -972,8 +966,7 @@ fun InteractiveZoomPanBox(
             ) {
                 Text(
                     "${(scale * 100).roundToInt()}% · 复位",
-                    fontFamily = Mono,
-                    fontSize = 10.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.ink,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )

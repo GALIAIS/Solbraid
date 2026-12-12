@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -23,12 +24,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,6 +65,8 @@ import com.galiais.agent.engine.CliAuthStatus
 import com.galiais.agent.engine.FilePreview
 import com.galiais.agent.engine.ModelOption
 import com.galiais.agent.engine.WorkspaceFiles
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -84,7 +84,8 @@ fun UniversalAgentDetailScreen(
     val statuses by app.conversations.hub.statuses.collectAsState()
     val logsMap by app.conversations.hub.installLogs.collectAsState()
     val authMap by app.conversations.hub.authStates.collectAsState()
-    val authCompletedVersion by app.conversations.hub.authCompletedVersion.collectAsState()
+    val authCompletedVersion by app.conversations.hub.authCompletedVersion(agentId).collectAsState()
+    var appliedRefresh by remember(agentId) { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboard.current
     val context = LocalContext.current
@@ -92,7 +93,7 @@ fun UniversalAgentDetailScreen(
     val manifest = remember(agentId) { AgentCatalog.find(agentId) }
     if (manifest == null) {
         SubPageScaffold(title = "Agent 详情", onBack = onBack, snackbar = snackbar) {
-            Text("未找到 Agent：$agentId", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted, modifier = Modifier.padding(16.dp))
+            Text("未找到 Agent：$agentId", style = SolTheme.typography.bodyMedium, color = G.inkMuted, modifier = Modifier.padding(16.dp))
         }
         return
     }
@@ -136,26 +137,54 @@ fun UniversalAgentDetailScreen(
     var refreshTick by remember { mutableStateOf(0) }
     var loadingDetail by remember { mutableStateOf(false) }
 
-    LaunchedEffect(runtime.ready, agentId, refreshTick, authCompletedVersion, authState?.done, settings.hasAntigravityKey, selectedProviderId) {
+    val navSettled = rememberNavTransitionSettled(key = "agent-detail:$agentId")
+
+    LaunchedEffect(runtime.ready, agentId, refreshTick, authCompletedVersion, authState?.done, settings.hasAntigravityKey, selectedProviderId, navSettled) {
         if (runtime.ready) {
+            if (!navSettled) return@LaunchedEffect
             loadingDetail = true
             try {
-                try { app.conversations.hub.refreshStatuses(agentId) } catch (_: Exception) {}
-                authStatus = runCatching { app.conversations.hub.queryAuthStatus(agentId) }.getOrNull() ?: authStatus
-                if (isAgy) {
-                    val fetchedModels = runCatching { app.conversations.hub.fetchAgyCatalog(forceRefresh = refreshTick > 0 || authCompletedVersion > 0 || authState?.done == true) }.getOrElse { emptyList() }
-                    if (fetchedModels.isNotEmpty()) agyModels = fetchedModels
-                    val fetchedAgents = app.conversations.hub.agyAgents()
-                    if (fetchedAgents.isNotEmpty()) agyAgents = fetchedAgents
-                    agyPlugins = runCatching { app.conversations.hub.listAgyPlugins() }.getOrElse { agyPlugins }
-                    agyArtifacts = runCatching { app.conversations.hub.listAgyArtifacts() }.getOrElse { agyArtifacts }
-                    try {
-                        agyGrantsSnapshot = app.conversations.hub.listAgyGrants(agentId)
-                        agyGrantsError = null
-                    } catch (cancel: kotlinx.coroutines.CancellationException) {
-                        throw cancel
-                    } catch (err: Exception) {
-                        agyGrantsError = err.message ?: "读取持久化权限配置失败"
+                val tick = refreshTick
+                val version = authCompletedVersion
+                val forceRefresh = tick != appliedRefresh || app.conversations.hub.needsAuthRefresh(agentId, version)
+                val needStatusProbe = status == null || forceRefresh || app.conversations.hub.statusExpired(agentId)
+                coroutineScope {
+                    val statusDef = if (needStatusProbe) async { runCatching { app.conversations.hub.refreshStatuses(agentId) } } else null
+                    val authDef = async { runCatching { app.conversations.hub.queryAuthStatus(agentId) }.getOrNull() }
+                    val modelsDef = if (isAgy) async { runCatching { app.conversations.hub.fetchAgyCatalog(forceRefresh = forceRefresh) }.getOrElse { emptyList() } } else null
+                    val agentsDef = if (isAgy) async { runCatching { app.conversations.hub.agyAgents() }.getOrElse { emptyList() } } else null
+                    val pluginsDef = if (isAgy) async { runCatching { app.conversations.hub.listAgyPlugins() }.getOrNull() } else null
+                    val artifactsDef = if (isAgy) async { runCatching { app.conversations.hub.listAgyArtifacts() }.getOrNull() } else null
+                    val grantsDef = if (isAgy) async {
+                        try {
+                            app.conversations.hub.listAgyGrants(agentId) to null
+                        } catch (cancel: kotlinx.coroutines.CancellationException) {
+                            throw cancel
+                        } catch (err: Exception) {
+                            null to (err.message ?: "读取持久化权限配置失败")
+                        }
+                    } else null
+
+                    statusDef?.await()
+                    val nextAuth = authDef.await()
+                    val nextModels = modelsDef?.await().orEmpty()
+                    val nextAgents = agentsDef?.await().orEmpty()
+                    val nextPlugins = pluginsDef?.await()
+                    val nextArtifacts = artifactsDef?.await()
+                    val nextGrants = grantsDef?.await()
+                    appliedRefresh = tick
+                    if (nextAuth != null) app.conversations.hub.markAuthRefreshed(agentId, version)
+
+                    if (nextAuth != null) authStatus = nextAuth
+                    if (isAgy) {
+                        if (nextModels.isNotEmpty()) agyModels = nextModels
+                        if (nextAgents.isNotEmpty()) agyAgents = nextAgents
+                        if (nextPlugins != null) agyPlugins = nextPlugins
+                        if (nextArtifacts != null) agyArtifacts = nextArtifacts
+                        if (nextGrants != null) {
+                            nextGrants.first?.let { agyGrantsSnapshot = it }
+                            agyGrantsError = nextGrants.second
+                        }
                     }
                 }
             } finally {
@@ -178,15 +207,23 @@ fun UniversalAgentDetailScreen(
         onBack = onBack,
         snackbar = snackbar,
         loading = loadingDetail,
+        scrollable = false,
+        contentPadding = PaddingValues(0.dp),
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(D.space(10.dp)),
+        ) {
             // 状态与主操作卡
-            AgentConfigurationEntry(app, agentId)
-            ProviderModelEffortsCard(app, agentId)
+            item(key = "detail-config-entry") { AgentConfigurationEntry(app, agentId) }
+            item(key = "detail-model-efforts") { ProviderModelEffortsCard(app, agentId) }
+            item(key = "detail-status-card") {
             CrispCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AgentAppIcon(engine = manifest.engineKind, size = 42.dp)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(manifest.name, style = MaterialTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(manifest.name, style = SolTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             TagPill(manifest.vendor, fg = G.inkMuted, bg = G.surfaceSubtle)
                             TagPill(if (isAgy) "Antigravity 原生" else manifest.protocol.badge, fg = accent, bg = tint)
@@ -207,13 +244,13 @@ fun UniversalAgentDetailScreen(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(manifest.description, style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+                Text(manifest.description, style = SolTheme.typography.bodyMedium, color = G.inkMuted)
                 status?.version?.let {
                     Spacer(Modifier.height(6.dp))
-                    Text("版本：$it", fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+                    Text("版本：$it", style = SolTextRole.Code.style(), color = G.ink)
                 }
                 status?.binaryPath?.let {
-                    Text("路径：$it", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("路径：$it", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (status?.showInstallationProgress == true) {
                     Spacer(Modifier.height(12.dp))
@@ -221,7 +258,7 @@ fun UniversalAgentDetailScreen(
                 }
                 (status?.installError ?: status?.error)?.let {
                     Spacer(Modifier.height(8.dp))
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                    Text(it, style = SolTheme.typography.bodySmall, color = G.danger)
                 }
                 Spacer(Modifier.height(12.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,38 +294,45 @@ fun UniversalAgentDetailScreen(
                     }
                 }
             }
+            }
 
             if (logs.isNotEmpty() && (status?.showInstallationProgress == true || !status?.installError.isNullOrBlank())) {
+                item(key = "detail-install-logs") {
                 CrispCard(background = G.codeBg, borderColor = G.codeBorder, padding = PaddingValues(12.dp)) {
                     androidx.compose.runtime.key(installing, status.installError != null) {
-                        Collapsible("安装日志 (${logs.size} 行)", initiallyOpen = installing || status.installError != null) {
+                        Collapsible("安装日志 · ${logs.size} 行", initiallyOpen = installing || status.installError != null) {
                             Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
-                                Text(logs.joinToString("\n"), fontFamily = Mono, fontSize = 11.sp, lineHeight = 16.sp, color = G.codeInk)
+                                Text(logs.joinToString("\n"), style = SolTextRole.CodeCaption.style(), lineHeight = 16.sp, color = G.codeInk)
                             }
                         }
                     }
                 }
+                }
             }
 
             if (manifest.preinstalled) {
-                CrispCard { CliUpdateControls(app, agentId) }
+                item(key = "detail-cli-update") { CrispCard { CliUpdateControls(app, agentId) } }
             }
 
             if (isPi) {
+                item(key = "detail-pi-intro") {
                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Pi 多服务商与协议特性", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("Pi 多服务商与协议特性", style = SolTheme.typography.titleSmall, color = G.ink)
                         Text(
-                            "Pi 通过结构化 JSONL RPC 协议运行：自动复用 Solbraid 自定义服务商与本地网关，原生支持实时引导（steer）、队列续接（follow-up）、上下文压缩、多级推理强度切换及扩展目录（~/.pi/agent）。",
-                            style = MaterialTheme.typography.bodySmall,
+                            "Pi 通过 JSONL RPC 使用本地网关和自定义服务商，支持引导、排队、上下文压缩和推理强度设置。扩展目录为 ~/.pi/agent。",
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
+                }
                 }
             }
 
             // OAuth / 交互式账号登录与 API Key 凭据
             if (!manifest.launch.authLoginCommand.isNullOrBlank()) {
+                item(key = "detail-auth") {
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                 SectionLabel("账号登录与认证")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -313,7 +357,7 @@ fun UniversalAgentDetailScreen(
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 statusSummary,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = SolTheme.typography.bodyMedium,
                                 color = if (authStatus?.loggedIn == true || (isAgy && settings.hasAntigravityKey)) G.success else G.inkMuted,
                                 modifier = Modifier.weight(1f),
                             )
@@ -325,15 +369,15 @@ fun UniversalAgentDetailScreen(
                         }
                         if (isAgy && runtime.ready) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("认证方式", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text("认证方式", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     listOf(
-                                        "oauth-personal" to "Google 个人",
-                                        "oauth-business" to "Gemini Enterprise",
+                                        "oauth-personal" to "使用 Google 登录",
                                         "gemini-api-key" to "Gemini API Key",
                                         "agent-platform" to "Agent Platform",
                                     ).forEach { (methodId, label) ->
-                                        val active = (cleanAuthMethod == methodId || (methodId == "oauth-personal" && cleanAuthMethod == "consumer")) && authStatus?.loggedIn == true
+                                        val active = (cleanAuthMethod == methodId || (methodId == "oauth-personal" &&
+                                            cleanAuthMethod in setOf("consumer", "enterprise", "business", "oauth-business"))) && authStatus?.loggedIn == true
                                         TagPill(
                                             text = label,
                                             fg = if (active) G.onAccent else G.ink,
@@ -403,7 +447,7 @@ fun UniversalAgentDetailScreen(
                             Hairline()
                             Text(
                                 if (settings.hasAntigravityKey) "已保存 Gemini API Key" else "Gemini API Key",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = if (settings.hasAntigravityKey) G.success else G.inkMuted,
                             )
                             GaliaisTextField(
@@ -438,19 +482,27 @@ fun UniversalAgentDetailScreen(
                         }
                     }
                 }
+                }
+                }
+                item(key = "detail-account-pool") {
                 AgentMultiAccountPoolCard(
                     app = app,
                     agentId = agentId,
                     refreshTrigger = refreshTick + authCompletedVersion,
                     onAccountChanged = { refreshTick++ },
                 )
+                }
             }
 
             if (isAgy) {
+                item(key = "detail-agy-router") {
                 AgyHiddenModelRouterCard(
                     app = app,
                     onChanged = { refreshTick++ },
                 )
+                }
+                item(key = "detail-agy-perms") {
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                 SectionLabel("执行权限与推理强度")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -464,6 +516,7 @@ fun UniversalAgentDetailScreen(
                         )
                         AgentOptionChips(
                             title = "默认推理强度",
+                            icon = GaliaisIcons.Lightbulb,
                             options = listOf(null to "默认") + agyBaseEfforts.map { it to effortLabel(it) },
                             selected = settings.antigravityEffort,
                             enabled = true,
@@ -473,8 +526,8 @@ fun UniversalAgentDetailScreen(
                         if (showAgyCustomEffort) {
                             CustomModelOptionDialog(
                                 title = "自定义推理强度",
-                                placeholder = "例如：deep、turbo、xhigh",
-                                hint = "添加后全局可用，点击已添加标签可删除。",
+                                placeholder = "如 deep、turbo、xhigh",
+                                hint = "添加后所有模型均可选用。",
                                 customItems = settings.customReasoningEfforts,
                                 onAdd = { raw ->
                                     val added = app.settings.addCustomReasoningEffort(raw)
@@ -489,11 +542,11 @@ fun UniversalAgentDetailScreen(
                             )
                         }
                         Hairline()
-                        Text("默认权限模式", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("默认权限模式", style = SolTheme.typography.titleSmall, color = G.ink)
                         listOf(
                             Triple("default", "默认询问", "编辑文件与执行命令前确认"),
                             Triple("accept-edits", "自动允许编辑", "自动放行文件修改，命令仍确认"),
-                            Triple("auto", "智能自动", "自动放行安全操作，高风险前确认"),
+                            Triple("auto", "自动审批", "自动放行安全操作，高风险前确认"),
                             Triple("plan", "计划模式", "先制定计划，确认后再执行"),
                             Triple("bypass", "完全访问", "跳过全部权限确认"),
                         ).forEach { (modeId, title, desc) ->
@@ -512,8 +565,8 @@ fun UniversalAgentDetailScreen(
                                 ) {
                                     GaliaisRadio(active)
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Text(title, style = MaterialTheme.typography.bodyMedium, color = if (modeId == "bypass" && active) G.warning else G.ink, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-                                        Text(desc, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                        Text(title, style = SolTheme.typography.bodyMedium, color = if (modeId == "bypass" && active) G.warning else G.ink, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
+                                        Text(desc, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                     }
                                 }
                             }
@@ -529,8 +582,8 @@ fun UniversalAgentDetailScreen(
                         AgentOptionChips(
                             title = "通信协议",
                             options = listOf(
-                                "acp" to "ACP（默认，支持实时审批）",
-                                "stream-json" to "Headless (Stream-JSON)",
+                                "acp" to "ACP · 支持实时审批",
+                                "stream-json" to "Headless · Stream-JSON",
                             ),
                             selected = settings.antigravityTransport,
                             onSelect = { mode -> if (mode != null) app.settings.setAntigravityTransport(mode) },
@@ -546,15 +599,19 @@ fun UniversalAgentDetailScreen(
                         }
                     }
                 }
+                }
+                }
             }
 
             if (isAgy && runtime.ready) {
+                item(key = "detail-agy-db") {
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                 SectionLabel("会话库与原生同步")
                 CrispCard {
                     var dbBusy by remember { mutableStateOf(false) }
                     var dbOutput by remember { mutableStateOf<String?>(null) }
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("管理 Antigravity 原生 CLI 会话与 SQLite 存储库。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("管理 Antigravity 原生 CLI 会话与 SQLite 存储库。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SecondaryPillButton(
                                 text = "同步原生会话",
@@ -648,21 +705,24 @@ fun UniversalAgentDetailScreen(
                         dbOutput?.takeIf { it.isNotBlank() }?.let { out ->
                             Text(
                                 out.take(800),
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = G.inkMuted,
                                 modifier = Modifier.fillMaxWidth().clip(D.shape(8.dp)).background(G.surfaceSubtle).padding(8.dp),
                             )
                         }
                     }
                 }
+                }
+                }
+                item(key = "detail-agy-grants") {
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                 SectionLabel("持久化权限授权")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 if (agyGrants.isEmpty()) "暂无持久化授权规则" else "已保存 ${agyGrants.size} 条授权规则",
-                                style = MaterialTheme.typography.titleSmall,
+                                style = SolTheme.typography.titleSmall,
                                 color = G.ink,
                                 modifier = Modifier.weight(1f),
                             )
@@ -677,15 +737,15 @@ fun UniversalAgentDetailScreen(
                             CompactActionButton(text = "刷新", tonal = true, enabled = !grantsBusy, onClick = { refreshTick++ })
                         }
                         if (agyGrantsError != null) {
-                            Text(agyGrantsError!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                            Text(agyGrantsError!!, style = SolTheme.typography.bodySmall, color = G.danger)
                         } else if (agyGrants.isEmpty()) {
-                            Text("在审批弹窗选择「始终允许」后，规则会保存在这里，可随时按条撤销。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("在审批弹窗选择「始终允许」后，规则会保存在这里，可随时按条撤销。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
                             ScrollableItems(agyGrants, maxHeight = 240.dp, gap = 8.dp) { grant ->
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(grant.label, style = MaterialTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.Medium)
-                                        Text(grant.detail, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(grant.label, style = SolTheme.typography.labelMedium, color = G.ink, fontWeight = FontWeight.Medium)
+                                        Text(grant.detail, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                     TagPill(
                                         "撤销",
@@ -748,11 +808,15 @@ fun UniversalAgentDetailScreen(
                         onDismiss = { confirmClearGrants = false },
                     )
                 }
+                }
+                }
+                item(key = "detail-agy-plugins") {
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                 SectionLabel("Antigravity 插件与产物")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("插件（${agyPlugins.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
+                            Text("插件 · ${agyPlugins.size}", style = SolTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
                             TagPill("安装", fg = G.accent, bg = G.accentContainer, onClick = if (!pluginBusy) ({ installPluginDialog = true }) else null)
                             TagPill("导入", fg = G.inkMuted, bg = G.surfaceSubtle, onClick = if (!pluginBusy) ({
                                 pluginBusy = true
@@ -767,14 +831,14 @@ fun UniversalAgentDetailScreen(
                             CompactActionButton(text = "资源库", onClick = onOpenExtensions)
                         }
                         if (agyPlugins.isEmpty()) {
-                            Text("暂无已安装插件，资源库的 MCP 与技能会自动同步。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("暂无已安装插件，资源库的 MCP 与技能会自动同步。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         } else {
                             ScrollableItems(agyPlugins) { plugin ->
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text(plugin.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, fontWeight = FontWeight.Medium)
+                                        Text(plugin.name, style = SolTextRole.Code.style(), color = G.ink, fontWeight = FontWeight.Medium)
                                         if (plugin.description.isNotBlank()) {
-                                            Text(plugin.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            Text(plugin.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
                                     TagPill(
@@ -796,7 +860,7 @@ fun UniversalAgentDetailScreen(
                         }
                         if (agyArtifacts.isNotEmpty()) {
                             Hairline()
-                            Text("产物记录（${agyArtifacts.size}）", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                            Text("产物记录 · ${agyArtifacts.size}", style = SolTheme.typography.titleSmall, color = G.ink)
                             agyArtifacts.take(12).forEach { art ->
                                 Row(
                                     modifier = Modifier
@@ -819,7 +883,7 @@ fun UniversalAgentDetailScreen(
                                                                     content = res.content,
                                                                 ) to art.path
                                                             }
-                                                            is FilePreview.Binary -> app.conversations.notify("二进制产物（${res.bytes} 字节），暂不支持文本预览")
+                                                            is FilePreview.Binary -> app.conversations.notify("二进制文件共 ${res.bytes} 字节，无法预览为文本")
                                                         }
                                                     }
                                                     .onFailure { app.conversations.notify("读取产物失败：${it.message}") }
@@ -829,7 +893,7 @@ fun UniversalAgentDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(art.name, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text(art.name, style = SolTextRole.Code.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                     TagPill(formatBytes(art.size), fg = G.inkMuted, bg = G.surfaceSubtle)
                                     TagPill("预览", fg = G.accent, bg = G.accentContainer)
                                 }
@@ -837,8 +901,12 @@ fun UniversalAgentDetailScreen(
                         }
                     }
                 }
+                }
+                }
             }
 
+            item(key = "detail-ecosystem") {
+            Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
             UniversalAgentEcosystemSection(
                 app = app,
                 agentId = agentId,
@@ -850,18 +918,22 @@ fun UniversalAgentDetailScreen(
                 installed = installed,
                 onOpenExtensions = onOpenExtensions,
             )
+            }
+            }
 
             // 服务商透传与默认模型
             if (manifest.providerBridge != null) {
+                item(key = "detail-provider-model") {
+                Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
                 SectionLabel("服务商与默认模型")
                 CrispCard {
                     Box(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Column(Modifier.weight(1f)) {
-                                Text("默认服务商", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("默认服务商", style = SolTheme.typography.titleSmall, color = G.ink)
                                 Text(
-                                    selectedProvider?.let { "${it.name}（${it.displayTypeBadge()}）" } ?: if (isAgy) "Google 官方账号 / API Key" else "使用 Agent 自带配置",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    selectedProvider?.let { "${it.name} · ${it.displayTypeBadge()}" } ?: if (isAgy) "Google 官方账号 / API Key" else "使用 Agent 自带配置",
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )
                             }
@@ -894,7 +966,7 @@ fun UniversalAgentDetailScreen(
                     Spacer(Modifier.height(10.dp))
                     if (selectedProvider == null && isAgy && agyModels.isNotEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("可用模型（${agyModels.size}）", style = MaterialTheme.typography.labelMedium, color = G.success, modifier = Modifier.weight(1f))
+                            Text("可用模型 · ${agyModels.size}", style = SolTheme.typography.labelMedium, color = G.success, modifier = Modifier.weight(1f))
                             CompactActionButton(text = "刷新", tonal = true, onClick = { refreshTick++ })
                             CompactActionButton(text = "资源库", onClick = onOpenExtensions)
                         }
@@ -933,11 +1005,11 @@ fun UniversalAgentDetailScreen(
                     GaliaisTextField(
                         value = modelDraft,
                         onValueChange = { modelDraft = it.trim() },
-                        label = { Text("默认模型 ID（留空为默认）") },
+                        label = { Text("默认模型 ID") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (selectedProvider != null && selectedProvider.models.isNotEmpty()) {
@@ -959,12 +1031,16 @@ fun UniversalAgentDetailScreen(
                         })
                     }
                 }
+                }
+                }
             }
 
             // 能力矩阵与清单查看
+            item(key = "detail-capabilities") {
+            Column(verticalArrangement = Arrangement.spacedBy(D.space(10.dp))) {
             SectionLabel("协议与功能")
             CrispCard {
-                Text(manifest.protocol.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text(manifest.protocol.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 Spacer(Modifier.height(8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val c = manifest.capabilities
@@ -986,8 +1062,7 @@ fun UniversalAgentDetailScreen(
                         Surface(shape = D.shape(8.dp), color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
                             Text(
                                 pretty,
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 lineHeight = 16.sp,
                                 color = G.codeInk,
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(10.dp),
@@ -1002,7 +1077,9 @@ fun UniversalAgentDetailScreen(
                     }
                 }
             }
-
+            }
+            }
+        }
     }
 
     uninstallPluginTarget?.let { target ->

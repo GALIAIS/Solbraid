@@ -168,4 +168,90 @@ class DiffInspectionTest {
             fail("Expected invalid pagination to stop")
         } catch (_: IllegalStateException) { assertEquals(1, requests) }
     }
+
+    @Test fun syncedHorizontalScrollControllerPansMonotonicallyWithoutSnapBack() {
+        val ctrl = SyncedHorizontalScrollController(initialContentWidthPx = 200)
+        ctrl.reportViewportWidth(300)
+        assertEquals(0f, ctrl.maxScrollPx, 0.01f)
+        assertFalse(ctrl.canScrollForward)
+        assertFalse(ctrl.canScrollBackward)
+        assertEquals(0f, ctrl.consumeDelta(50f), 0.01f)
+
+        // Wide row enters viewport -> unlocks exact pan range
+        ctrl.reportContentWidth(900)
+        assertEquals(600f, ctrl.maxScrollPx, 0.01f)
+        assertTrue(ctrl.canScrollForward)
+        assertFalse(ctrl.canScrollBackward)
+
+        assertEquals(250f, ctrl.consumeDelta(250f), 0.01f)
+        assertEquals(250f, ctrl.scrollPx, 0.01f)
+        assertTrue(ctrl.canScrollForward)
+        assertTrue(ctrl.canScrollBackward)
+
+        // Short row enters LazyColumn -> MUST NOT shrink maxScrollPx or snap scroll back to 0
+        ctrl.reportContentWidth(120)
+        assertEquals(600f, ctrl.maxScrollPx, 0.01f)
+        assertEquals(250f, ctrl.clampedScrollPx(), 0.01f)
+
+        // Overscroll past right edge clamps cleanly and reports exact consumed delta
+        assertEquals(350f, ctrl.consumeDelta(500f), 0.01f)
+        assertEquals(600f, ctrl.scrollPx, 0.01f)
+        assertFalse(ctrl.canScrollForward)
+        assertTrue(ctrl.canScrollBackward)
+
+        // Scrolling back left clamps at 0
+        assertEquals(-600f, ctrl.consumeDelta(-999f), 0.01f)
+        assertEquals(0f, ctrl.scrollPx, 0.01f)
+        assertFalse(ctrl.canScrollBackward)
+
+        ctrl.consumeDelta(120f)
+        ctrl.reset()
+        assertEquals(0f, ctrl.scrollPx, 0.01f)
+    }
+
+    @Test fun diffColumnEstimatorsHandleTabsCjkAndIgnorePathologicalLines() {
+        assertEquals(4 + 3 + 4, estimateTextDisplayColumns("\tabc中文"))
+        val hugeLine = "x".repeat(MAX_SYNC_PAN_LINE_CHARS + 200)
+        val sampleLine = "    val codeSuccess = Color(0xFF2E7D32)"
+        val diff = "@@ -1,3 +1,3 @@ very long hunk context header that should not inflate code scroll width\n" +
+            "-short\n" +
+            "+$sampleLine\n" +
+            "+$hugeLine\n"
+        val indexed = indexDiff(diff)
+        assertEquals(sampleLine.length, estimateDiffMaxDisplayColumns(indexed, indexed.size))
+
+        val pairLines = listOf(
+            '-' to "val count = 1",
+            '+' to "val count = 42",
+            ' ' to "end",
+        )
+        assertEquals(14, estimatePairDiffMaxDisplayColumns(pairLines))
+        assertEquals(12..12, pairedInlineHighlightForPairRow(pairLines, 0))
+        assertEquals(12..13, pairedInlineHighlightForPairRow(pairLines, 1))
+        assertNull(pairedInlineHighlightForPairRow(pairLines, 2))
+    }
+
+    @Test fun allDiffAndLazyCodeViewersUseUnifiedSyncedHorizontalScrollInsteadOfPerRowScroll() {
+        val repoRoot = listOf(java.io.File("."), java.io.File("..")).first { java.io.File(it, "app/src/main/java").isDirectory }
+        val diffViewSrc = java.io.File(repoRoot, "app/src/main/java/com/galiais/agent/ui/DiffView.kt").readText()
+        val rowBlock = diffViewSrc.substringAfter("private fun DiffRowItem(")
+        assertFalse(
+            "DiffRowItem and LinePairDiffBox must never attach independent horizontalScroll(rememberScrollState()) per row",
+            rowBlock.contains("horizontalScroll("),
+        )
+        assertTrue("DiffView must wire container-level syncedHorizontalContainer", diffViewSrc.contains("syncedHorizontalContainer("))
+        assertTrue("DiffRowItem must pan via syncedHorizontalViewport", rowBlock.contains("syncedHorizontalViewport("))
+
+        val fileDialogsSrc = java.io.File(repoRoot, "app/src/main/java/com/galiais/agent/ui/files/FileDialogs.kt").readText()
+        assertTrue("TwoFileDiffSheet must delegate to LinePairDiffBox", fileDialogsSrc.contains("LinePairDiffBox("))
+        assertFalse("FileDialogs must not render per-line CodeContent inside diff rows", fileDialogsSrc.contains("CodeContent("))
+
+        val editorSrc = java.io.File(repoRoot, "app/src/main/java/com/galiais/agent/ui/files/CodeEditorScreen.kt").readText()
+        assertTrue("CodeEditorScreen conflict diff must delegate to LinePairDiffBox", editorSrc.contains("LinePairDiffBox("))
+        assertFalse("CodeEditorScreen must not render per-line CodeContent inside conflict diff", editorSrc.contains("CodeContent("))
+
+        val lazyCodeSrc = java.io.File(repoRoot, "app/src/main/java/com/galiais/agent/ui/LazyCodeContent.kt").readText()
+        assertTrue("LazyCodeContent must use SyncedHorizontalScrollController", lazyCodeSrc.contains("SyncedHorizontalScrollController("))
+        assertFalse("LazyCodeContent must not attach per-row horizontalScroll", lazyCodeSrc.contains(".horizontalScroll("))
+    }
 }

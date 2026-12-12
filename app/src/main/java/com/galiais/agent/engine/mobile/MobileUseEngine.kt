@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.mobile
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -175,7 +176,7 @@ internal object MobileUseSecurityPolicy {
         for (pkg in packages) {
             val clean = pkg?.trim().orEmpty()
             if (clean.isNotEmpty() && MobileUseLogic.isHardDeniedPackage(clean)) {
-                throw SecurityException("安全策略硬拒绝${context}高敏感凭据/锁屏认证应用（$clean）")
+                throw SecurityException("禁止${context}凭据或锁屏认证应用 $clean")
             }
         }
     }
@@ -224,7 +225,7 @@ internal object MobileUseSecurityPolicy {
 
     fun formatFilesApprovalDetails(resolved: MobileUseExtraOps.ResolvedHostFileOp): String = buildString {
         append("操作：").append(resolved.operation)
-        if (resolved.recursive) append("（递归删除目录及全部子项）")
+        if (resolved.recursive) append("，将递归删除目录及其全部内容")
         append("\n目标路径：").append(resolved.normalizedPath)
         if (resolved.canonicalPath != resolved.normalizedPath) {
             append("\n真实路径：").append(resolved.canonicalPath)
@@ -233,7 +234,7 @@ internal object MobileUseSecurityPolicy {
 }
 
 /**
- * Solbraid 双模式 Mobile-Use 手机操控引擎（chroot/Root 与 PRoot/无障碍统一接口）：
+ * PurrCat 双模式 Mobile-Use 手机操控引擎（chroot/Root 与 PRoot/无障碍统一接口）：
  * - chroot / Root 模式：复用常驻 `RootFsDaemon`（零重复 fork su），直接驱动 screencap / uiautomator / input / am / dumpsys；
  * - PRoot / 免 Root 模式：复用内置 `SolbraidAccessibilityService`（Android 11+ 无障碍截屏 + 毫秒级 UI 树 + 手势注入 + 原生中文输入）；
  * - 两个模式通过同一套 Agent Hub 反向 RPC 暴露给全部 Agent（Codex / Claude Code / Antigravity / ACP）。
@@ -425,7 +426,7 @@ class MobileUseEngine(
         val decision = CompletableDeferred<Boolean>()
         approvalDecision = decision
         approvalFlow.value = request
-        guardUi.showActive("等待操作确认，请打开 Solbraid", showPill = config.showOverlayPill, autoHideDelayMs = 0L, isApproval = true)
+        guardUi.showActive("等待操作确认，请打开 $APP_NAME", showPill = config.showOverlayPill, autoHideDelayMs = 0L, isApproval = true)
         try {
             val allowed = withTimeoutOrNull(timeoutMs) { decision.await() }
             check(allowed == true) { if (allowed == null) "操作确认已超时" else "用户拒绝了本次操作" }
@@ -510,10 +511,10 @@ class MobileUseEngine(
         val generation = stopGeneration.get()
         val cfg = config
         if (!cfg.enabled) {
-            throw IllegalStateException("手机操控（Mobile-Use）已在设置中关闭，请前往「设置 → 手机操控（Mobile-Use）」开启")
+            throw IllegalStateException("手机操控已关闭，请在「设置 → 手机操控」中开启")
         }
         if (emergencyStoppedFlag.get()) {
-            throw IllegalStateException("AI 手机操控已被用户紧急停止，请在「设置 → 手机操控（Mobile-Use）」中点击恢复后再试")
+            throw IllegalStateException("手机操控已紧急停止，请在「设置 → 手机操控」中恢复")
         }
 
         // 剪贴板、设备遥测/硬件、Intent、通知、文件与部分应用操作可由 Android 原生 API 零依赖执行
@@ -619,13 +620,13 @@ class MobileUseEngine(
                         SensitiveReadDecision.DENY_HARD_PACKAGE ->
                             MobileUseSecurityPolicy.assertNotHardDenied(fgPkg, context = "敏感读取")
                         SensitiveReadDecision.DENY_UNKNOWN_FOREGROUND ->
-                            throw SecurityException("无法确认当前前台应用，基于保守安全策略已拒绝敏感读取（${actionDisplayLabel(act, params)}），请解锁屏幕或检查权限后重试")
+                            throw SecurityException("无法确认前台应用，已阻止${actionDisplayLabel(act, params)}。请解锁屏幕或检查权限")
                         SensitiveReadDecision.REQUIRE_CONFIRMATION -> {
                             val targetDisplayPkg = fgPkg.ifBlank { "未知前台应用" }
                             val detailMsg = if (fgPkg.isBlank()) {
-                                "无法确认当前前台应用（未连接界面驱动），是否允许执行敏感读取（${actionDisplayLabel(act, params)}）？"
+                                "未连接界面驱动，无法确认前台应用。允许${actionDisplayLabel(act, params)}吗？"
                             } else {
-                                "当前前台为敏感/受保护应用（$fgPkg），是否允许读取屏幕、界面树、剪贴板或通知？"
+                                "前台应用 $fgPkg 受保护，允许读取屏幕、界面树、剪贴板或通知吗？"
                             }
                             requestUserConfirmation(
                                 Approval(
@@ -644,7 +645,7 @@ class MobileUseEngine(
                                     }
                                     true
                                 }
-                                check(returned == true) { "未返回目标应用（$fgPkg），本次读取授权已失效" }
+                                check(returned == true) { "未返回目标应用 $fgPkg，本次读取授权已失效" }
                                 authorizedReadPackages = setOf(fgPkg)
                             }
                         }
@@ -728,9 +729,9 @@ class MobileUseEngine(
             val hint = when {
                 cfg.preferredBackend == MOBILE_BACKEND_ROOT -> "当前强制使用 Root 驱动，但设备未获取 Root 权限"
                 cfg.preferredBackend == MOBILE_BACKEND_SHIZUKU -> "当前强制使用 Shizuku 驱动，请先启动 Shizuku 并在「设置 → 手机操控」完成授权"
-                cfg.preferredBackend == MOBILE_BACKEND_ACCESSIBILITY -> "当前强制使用无障碍服务，请前往系统无障碍设置开启「Solbraid AI 手机操控」"
+                cfg.preferredBackend == MOBILE_BACKEND_ACCESSIBILITY -> "当前强制使用无障碍服务，请前往系统无障碍设置开启「$APP_NAME 手机操控」"
                 runtimeMode == RUNTIME_MODE_PROOT -> "请在「设置 → 手机操控」检查驱动授权。副屏需要 Root 或 Shizuku。"
-                else -> "当前未检测到 Root、Shizuku 或无障碍服务，请在「设置 → 手机操控（Mobile-Use）」完成授权"
+                else -> "请在「设置 → 手机操控」中授权 Root、Shizuku 或无障碍服务"
             }
             throw IllegalStateException(hint)
         }
@@ -872,7 +873,7 @@ class MobileUseEngine(
                     check(svc.performTextInput(text, params.optBoolean("clearFirst"), params.optBoolean("submit"),
                         ::ensureOperationActive, display.id, pkg)) { "副屏没有可编辑的输入框" }
                 } else {
-                    require(text.isNotEmpty() && text.all { it.code in 32..126 } && !text.contains("%s")) { "副屏输入此文本需要开启 Solbraid 无障碍服务" }
+                    require(text.isNotEmpty() && text.all { it.code in 32..126 } && !text.contains("%s")) { "副屏输入此文本需要开启 $APP_NAME 无障碍服务" }
                     val commands = buildList {
                         if (params.optBoolean("clearFirst")) { add("$input keycombination 113 29"); add("$input keyevent 67") }
                         add("$input text ${shQuote(text.replace(" ", "%s"))}")
@@ -1205,7 +1206,7 @@ class MobileUseEngine(
                 // 通过 AIDL ParcelFileDescriptor 管道直接流式接收 screencap PNG，彻底消除 Binder 1MB 事务上限与 OOM 风险
                 val exitCode = shizuku.execToFile("screencap -p", readFile, timeoutSec = 20)
                 if (exitCode != 0) {
-                    throw IllegalStateException("Shizuku 流式截屏失败（exit=$exitCode）")
+                    throw IllegalStateException("Shizuku 截屏失败 · 退出码 $exitCode")
                 }
             } else {
                 // Redirect into the app-owned inode instead of creating a root-owned mode-600 file.
@@ -1248,12 +1249,12 @@ class MobileUseEngine(
         displayTarget: DisplayTarget = DisplayTarget.OPERATION,
     ): Pair<String, List<UiTreeNode>> {
         if (displayTarget.usesPrivateDisplay(operationForeground)) {
-            val service = SolbraidAccessibilityService.instance ?: error("读取副屏控件需要开启 Solbraid 无障碍服务")
+            val service = SolbraidAccessibilityService.instance ?: error("读取副屏控件需要开启 $APP_NAME 无障碍服务")
             val dump = service.dumpUiTree(maxNodes, displayId = requireNotNull(privateDisplay).id, targetPackage = displayPackage, windowPackageFilter = windowFilter, expectedWindows = expectedWindows)
             return dump.packageName to dump.nodes
         }
         if (expectedWindows != null || allWindows) {
-            val service = SolbraidAccessibilityService.instance ?: error("读取多窗口界面树需要开启 Solbraid 无障碍服务")
+            val service = SolbraidAccessibilityService.instance ?: error("读取多窗口界面树需要开启 $APP_NAME 无障碍服务")
             val dump = service.dumpUiTree(maxNodes, allWindows = allWindows, windowPackageFilter = windowFilter, expectedWindows = expectedWindows)
             return dump.packageName to dump.nodes
         }
@@ -1400,7 +1401,7 @@ class MobileUseEngine(
                 val targetIdx = params.getInt("nodeIndex")
                 val cached = lastUiNodes.firstOrNull { it.index == targetIdx }
                     ?: dumpNodesRaw(backend, 200).second.also { lastUiNodes = it }.firstOrNull { it.index == targetIdx }
-                    ?: throw IllegalStateException("未找到索引 #$targetIdx 对应的 UI 节点，请先重新截屏(annotate=true)或读取 UI 树")
+                    ?: throw IllegalStateException("未找到编号 #$targetIdx 的节点。请设置 annotate=true 重新截屏，或重新读取界面树")
                 matchedNode = cached
                 cached.centerX to cached.centerY
             }
@@ -1411,13 +1412,13 @@ class MobileUseEngine(
                 val cls = params.optString("className").trim().takeIf { it.isNotEmpty() }
                 val matchIndex = params.optInt("matchIndex", 0).coerceAtLeast(0)
                 if (text == null && desc == null && resId == null && cls == null) {
-                    throw IllegalArgumentException("点击操作需提供 (x, y) 坐标、nodeIndex 索引，或提供 text / contentDesc / resourceId")
+                    throw IllegalArgumentException("点击需要坐标 x 和 y、nodeIndex 或 text、contentDesc、resourceId 中的一项")
                 }
                 val (_, nodes) = dumpNodesRaw(backend, 200)
                 lastUiNodes = nodes
                 val hits = MobileUseLogic.findMatchingNodes(nodes, text = text, contentDesc = desc, resourceId = resId, className = cls)
                 val pick = hits.getOrNull(matchIndex)
-                    ?: throw IllegalStateException("未在当前界面找到匹配元素（text=$text, contentDesc=$desc, resourceId=$resId）")
+                    ?: throw IllegalStateException("未找到匹配元素 · text=$text · contentDesc=$desc · resourceId=$resId")
                 matchedNode = pick
                 pick.centerX to pick.centerY
             }
@@ -1464,7 +1465,7 @@ class MobileUseEngine(
         // 1. 双指缩放模式（pinch / scale）
         if (params.has("scale") || params.optBoolean("pinch", false)) {
             val svc = SolbraidAccessibilityService.instance
-                ?: throw IllegalStateException("双指缩放（pinch）需要开启「Solbraid 无障碍服务」以注入真多点触控手势")
+                ?: throw IllegalStateException("双指缩放需要启用 $APP_NAME 无障碍服务")
             val (sw, sh) = currentScreenSize()
             val cx = params.optInt("cx", sw / 2)
             val cy = params.optInt("cy", sh / 2)
@@ -1518,7 +1519,7 @@ class MobileUseEngine(
             intArrayOf(params.getInt("x1"), params.getInt("y1"), params.getInt("x2"), params.getInt("y2"))
         } else {
             val dir = params.optString("direction").trim()
-            if (dir.isEmpty()) throw IllegalArgumentException("滑动操作需提供 direction (up/down/left/right)、scrollUntilText、scale 或完整坐标 (x1,y1,x2,y2)")
+            if (dir.isEmpty()) throw IllegalArgumentException("请提供 direction、scrollUntilText、scale 或完整坐标 x1、y1、x2、y2。direction 可选 up、down、left 或 right")
             val ratio = params.optDouble("distanceRatio", 0.48).toFloat()
             val (sw, sh) = currentScreenSize()
             MobileUseLogic.computeSwipeCoords(dir, sw, sh, ratio)
@@ -1565,7 +1566,7 @@ class MobileUseEngine(
         val submit = params.optBoolean("submit", false)
         val isPureSafeAscii = text.all { it.code in 0x20..0x7E && it != '\'' && it != '"' && it != '\\' && it != '$' && it != '`' }
         if (lastUiNodes.any { it.focused && it.isPassword }) {
-            throw SecurityException("安全护栏拦截：当前焦点位于密码输入框，禁止自动化注入文本")
+            throw SecurityException("当前焦点位于密码输入框，已阻止自动输入")
         }
 
         var methodUsed = ""
@@ -1618,7 +1619,7 @@ class MobileUseEngine(
 
     private suspend fun doKey(backend: MobileBackendKind, params: JSONObject): JSONObject {
         val rawKey = params.optString("key").trim()
-        if (rawKey.isEmpty()) throw IllegalArgumentException("请指定要按下的系统按键（如 back / home / recents / enter）")
+        if (rawKey.isEmpty()) throw IllegalArgumentException("请指定系统按键，如 back、home、recents 或 enter")
         val canonical = MobileUseLogic.normalizeKeyName(rawKey)
         val ok = when (backend) {
             MobileBackendKind.ACCESSIBILITY -> {
@@ -1626,7 +1627,7 @@ class MobileUseEngine(
                 ensureMutationAllowed(backend)
                 val handled = svc.performSystemKey(canonical, ::ensureOperationActive)
                 if (!handled) {
-                    throw IllegalStateException("无障碍模式不支持按键「$rawKey」（支持 back / home / recents / notifications / quick_settings / power / screenshot）")
+                    throw IllegalStateException("无障碍模式不支持按键「$rawKey」。支持 back / home / recents / notifications / quick_settings / power / screenshot")
                 }
                 true
             }
@@ -1818,7 +1819,7 @@ class MobileUseEngine(
             }
             "uninstall" -> {
                 val pkg = params.optString("packageName").trim()
-                require(pkg.isNotEmpty() && pkg != app.packageName) { "请提供有效的目标 packageName（禁止卸载 Solbraid 自身）" }
+                require(pkg.isNotEmpty() && pkg != app.packageName) { "请填写有效的 packageName，不能卸载 $APP_NAME" }
                 val hasPriv = backend == MobileBackendKind.ROOT || backend == MobileBackendKind.SHIZUKU
                 if (hasPriv && params.optBoolean("silent", true)) {
                     val res = privilegedExec(backend, "pm uninstall ${shQuote(pkg)}", timeoutSec = 30, mutating = true)
@@ -1833,11 +1834,11 @@ class MobileUseEngine(
                 val pkg = params.optString("packageName").trim()
                 require(pkg.isNotEmpty()) { "请提供目标 packageName" }
                 if (pkg == app.packageName && op in setOf("stop", "clear_data", "freeze")) {
-                    throw IllegalStateException("禁止对 Solbraid 自身执行 $op")
+                    throw IllegalStateException("禁止对 $APP_NAME 自身执行 $op")
                 }
                 val hasPriv = backend == MobileBackendKind.ROOT || backend == MobileBackendKind.SHIZUKU
                 if (!hasPriv) {
-                    throw IllegalStateException("免 Root 无障碍模式无法静默执行 $op（请启用 Root 或接入 Shizuku 进阶驱动）")
+                    throw IllegalStateException("无障碍模式无法静默执行 $op，请启用 Root 或 Shizuku")
                 }
                 val cmd = when (op) {
                     "stop" -> "am force-stop ${shQuote(pkg)}"
@@ -1846,7 +1847,7 @@ class MobileUseEngine(
                     "unfreeze" -> "pm enable ${shQuote(pkg)}"
                     "grant", "revoke" -> {
                         val perm = params.optString("permission").trim()
-                        require(Regex("^[a-zA-Z0-9._]+$").matches(perm)) { "请提供合法 Android 权限名（如 android.permission.CAMERA）" }
+                        require(Regex("^[a-zA-Z0-9._]+$").matches(perm)) { "请填写有效的 Android 权限名，如 android.permission.CAMERA" }
                         "pm $op ${shQuote(pkg)} ${shQuote(perm)}"
                     }
                     else -> error("unreachable")
@@ -1856,7 +1857,7 @@ class MobileUseEngine(
                 return JSONObject().put("ok", true).put("backend", backend.id).put("operation", op).put("packageName", pkg).put("output", res.stdout.trim())
             }
             else -> throw IllegalArgumentException(
-                "不支持的 app 操作：$op（可选 list / launch / foreground / info / open_settings / extract_apk / install / uninstall / stop / clear_data / freeze / unfreeze / grant / revoke）",
+                "不支持的 app 操作：$op。可选 list / launch / foreground / info / open_settings / extract_apk / install / uninstall / stop / clear_data / freeze / unfreeze / grant / revoke",
             )
         }
     }
@@ -1877,7 +1878,7 @@ class MobileUseEngine(
                 }
                 JSONObject().put("ok", true).put("operation", "read").put("text", text)
             }
-            else -> throw IllegalArgumentException("不支持的剪贴板操作：$op（可选 read / write）")
+            else -> throw IllegalArgumentException("不支持的剪贴板操作：$op。可选 read / write")
         }
     }
 
@@ -1885,7 +1886,7 @@ class MobileUseEngine(
         ensureOperationActive()
         val cm = app.getSystemService(ClipboardManager::class.java)
             ?: throw IllegalStateException("系统剪贴板服务不可用")
-        cm.setPrimaryClip(ClipData.newPlainText("Solbraid Mobile-Use", text))
+        cm.setPrimaryClip(ClipData.newPlainText("$APP_NAME Mobile-Use", text))
     }
 
     suspend fun selfBuildHostStatus(): JSONObject = withContext(Dispatchers.IO) {
@@ -1898,12 +1899,12 @@ class MobileUseEngine(
     }
 
     suspend fun cleanupSelfBuildWatchdog(): JSONObject = withContext(Dispatchers.IO) {
-        check(runtimeMode != RUNTIME_MODE_PROOT) { "清理看门狗事务目录需要 Root 权限" }
+        check(runtimeMode != RUNTIME_MODE_PROOT) { "清理更新记录需要 Root 权限" }
         val result = fileManager.rootDaemon.exec(
             RuntimeKeepAliveManager.trustedHostScriptCommand(app, "self-update-watchdog.sh", listOf("--cleanup")),
             retryOnDisconnect = false,
         )
-        check(result.exitCode == 0) { "清理看门狗缓存失败：${result.stdout.take(300)}" }
+        check(result.exitCode == 0) { "清理更新缓存失败 · ${result.stdout.take(300)}" }
         extractLastJsonObject(result.stdout) ?: JSONObject().put("ok", true).put("cleaned", true)
     }
 
@@ -1968,7 +1969,7 @@ class MobileUseEngine(
             )
             check(result.exitCode == 0) { "启动版本回滚失败：${result.stdout.take(300)}" }
             val resp = extractLastJsonObject(result.stdout)
-                ?: throw IllegalStateException("回滚看门狗返回格式异常：${result.stdout.take(300)}")
+                ?: throw IllegalStateException("回滚服务返回格式异常 · ${result.stdout.take(300)}")
             val txId = resp.optString("txId").trim()
             if (txId.isNotEmpty()) {
                 startPostHandoffWatchdogMonitor(txId, settings.state.value.selfBuild.watchdogTimeoutSec)
@@ -2024,7 +2025,7 @@ class MobileUseEngine(
                         if (requireConfirmation) {
                             "已编译并通过签名校验，将在本轮回复结束后弹出安装确认窗口；请正常完成本轮总结回复。"
                         } else {
-                            "已编译并通过签名校验，将在本轮回复结束后自动触发看门狗安装并重启；请正常完成本轮总结回复。"
+                            "编译和签名校验已完成。应用将在本轮回复结束后自动安装并重启，请先完成本轮总结。"
                         },
                     )
             }
@@ -2077,12 +2078,12 @@ class MobileUseEngine(
     private fun buildDefaultSelfBuildDetails(guestApkPath: String, byteSize: Long, cfg: com.galiais.agent.engine.SelfBuildConfig): String = buildString {
         append(File(guestApkPath).name)
         val mb = byteSize / (1024.0 * 1024.0)
-        append("（%.1f MB）".format(mb))
+        append(" · %.1f MB".format(mb))
         append('\n')
         if (cfg.watchdogEnabled) {
-            append("已启用首帧心跳看门狗（${cfg.watchdogTimeoutSec}s），启动异常将自动回滚。")
+            append("已启用启动检查，${cfg.watchdogTimeoutSec} 秒内未显示首帧将自动回滚。")
         } else {
-            append("注意：看门狗已关闭，安装将重启应用。")
+            append("启动保护已关闭，安装后应用将重启。")
         }
     }
 
@@ -2145,7 +2146,7 @@ class MobileUseEngine(
                         error("启动自更新失败：${result.stdout.take(300)}")
                     }
                     val resp = extractLastJsonObject(result.stdout)
-                        ?: throw IllegalStateException("自更新看门狗返回格式异常：${result.stdout.take(300)}")
+                        ?: throw IllegalStateException("更新服务返回格式异常 · ${result.stdout.take(300)}")
                     val txId = resp.optString("txId").trim()
                     if (txId.isNotEmpty()) {
                         startPostHandoffWatchdogMonitor(txId, cfg.watchdogTimeoutSec)

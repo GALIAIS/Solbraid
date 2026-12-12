@@ -41,7 +41,7 @@ export function agyFailureMessage(resultError, stderr, exitCode) {
       if (detail) break;
     }
   }
-  return (toolValueText(detail) || String(stderr || "").trim() || `Antigravity Stream-JSON 退出（${exitCode}）`).slice(0, 1500);
+  return (toolValueText(detail) || String(stderr || "").trim() || `Antigravity Stream-JSON 退出 · ${exitCode}`).slice(0, 1500);
 }
 
 /** Native stream-json uses tool_info; older bridges used top-level tool fields. */

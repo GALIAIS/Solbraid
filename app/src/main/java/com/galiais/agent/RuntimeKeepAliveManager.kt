@@ -1,5 +1,7 @@
 package com.galiais.agent
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.refreshPinnedYarnShortcut
 import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -236,9 +238,9 @@ object RuntimeKeepAliveManager {
             test ! -L /data/local && test "${'$'}(stat -c %u /data/local)" = 0 || { echo "不可信的 /data/local 目录" >&2; exit 126; }
             _dl_gid=${'$'}(stat -c %g /data/local 2>/dev/null || echo 0)
             mode=${'$'}(stat -c %a /data/local)
-            case "${'$'}mode" in ''|*[!0-7]*|*[2367]) echo "不可信的 /data/local 权限(${'$'}mode)" >&2; exit 126 ;; esac
+            case "${'$'}mode" in ''|*[!0-7]*|*[2367]) echo "不可信的 /data/local 权限 · ${'$'}mode" >&2; exit 126 ;; esac
             if [ "${'$'}_dl_gid" != 0 ]; then
-                case "${'$'}mode" in *[2367]?) echo "不可信的 /data/local 组权限(${'$'}_dl_gid:${'$'}mode)" >&2; exit 126 ;; esac
+                case "${'$'}mode" in *[2367]?) echo "不可信的 /data/local 组权限 · ${'$'}_dl_gid:${'$'}mode" >&2; exit 126 ;; esac
             fi
             if [ ! -d "${'$'}dir" ]; then
                 mkdir -m 700 "${'$'}dir" && chown 0:0 "${'$'}dir" && chmod 700 "${'$'}dir" || test -d "${'$'}dir"
@@ -256,7 +258,7 @@ object RuntimeKeepAliveManager {
                 expected=${'$'}2
                 dst="${'$'}dir/${'$'}name"
                 test ! -L "${'$'}dst" && { test ! -e "${'$'}dst" || test -f "${'$'}dst"; } || {
-                    echo "宿主脚本路径异常(${'$'}name)" >&2
+                    echo "宿主脚本路径异常 · ${'$'}name" >&2
                     exit 126
                 }
                 if [ -f "${'$'}dst" ]; then
@@ -274,7 +276,7 @@ object RuntimeKeepAliveManager {
                 fi
                 actual=${'$'}(sha256sum "${'$'}tmp")
                 test "${'$'}{actual%% *}" = "${'$'}expected" || {
-                    echo "宿主脚本校验失败(${'$'}name)" >&2
+                    echo "宿主脚本校验失败 · ${'$'}name" >&2
                     exit 126
                 }
                 chown 0:0 "${'$'}tmp"
@@ -464,7 +466,7 @@ object RuntimeKeepAliveManager {
             if (hardenedCount > 0) add("已处理 $hardenedCount 通道")
         }
         return if (items.isNotEmpty()) {
-            "已执行守护配置（${items.joinToString("、")}），请以诊断结果为准"
+            "已调整${items.joinToString("、")}。请查看诊断结果"
         } else {
             "已执行守护配置，请查看诊断结果"
         }
@@ -486,7 +488,7 @@ object RuntimeKeepAliveManager {
         }
         val res = runRootScript(context, listOf("--disable-system-hardening"), timeoutSeconds = 15)
         check(res.code == 0) { formatKeepAliveScriptFailure("关闭后台守护失败", res.code, res.stdout, res.stderr) }
-        return "已停止加固并重置 OOM 优先级（已调整的 Cgroup 不会自动恢复）"
+        return "已停止进程保护并重置 OOM 优先级。控制组设置需手动恢复"
     }
 
     fun hardenHostOnlySync(context: Context): Boolean {
@@ -545,7 +547,7 @@ object RuntimeKeepAliveManager {
         }.getOrDefault(false)
         return when {
             mode == "privapp" && stagedUpdate -> "已暂存系统应用模块更新，重启设备后生效"
-            mode == "privapp" -> "已安装 Systemless 系统应用模块（白名单与 priv-app），重启设备后生效"
+            mode == "privapp" -> "已安装 Systemless 系统应用模块，重启设备后生效"
             stagedUpdate -> "已暂存系统白名单模块更新，重启设备后生效"
             else -> "已安装 Systemless 系统白名单模块，重启设备后生效"
         }
@@ -588,8 +590,8 @@ object RuntimeKeepAliveManager {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val notif = Notification.Builder(context, BOOT_CHANNEL)
-            .setSmallIcon(R.drawable.ic_notif_runtime)
-            .setContentTitle("Solbraid 运行环境待恢复")
+            .setSmallIcon(context.statusIcon())
+            .setContentTitle("$APP_NAME 运行环境待恢复")
             .setContentText("系统限制开机自动启动，点此打开恢复运行环境。")
             .setContentIntent(open)
             .setAutoCancel(true)
@@ -608,6 +610,7 @@ class RuntimeBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (action == Intent.ACTION_MY_PACKAGE_REPLACED) refreshPinnedYarnShortcut(context)
         val app = context.applicationContext as? GaliaisApplication ?: return
         val settings = app.settings.state.value
         val mode = settings.runtimeMode ?: return

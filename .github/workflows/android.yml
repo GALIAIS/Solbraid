@@ -48,6 +48,8 @@ jobs:
   android:
     needs: version
     runs-on: ubuntu-24.04
+    outputs:
+      brand: ${{ steps.package.outputs.brand }}
     # GitHub 仅向具有推送权限的调用者列出 Release 草稿。
     permissions:
       contents: write
@@ -92,6 +94,7 @@ jobs:
             node .github/scripts/fetch-components.cjs
           fi
       - name: 构建并校验 arm64 Release APK
+        id: package
         env:
           KEYSTORE_BASE64: ${{ secrets.SOLBRAID_RELEASE_KEYSTORE_BASE64 }}
           SIGNING_PROPERTIES: ${{ secrets.SOLBRAID_RELEASE_SIGNING_PROPERTIES }}
@@ -109,17 +112,25 @@ jobs:
           apk=app/build/outputs/apk/release/app-arm64-v8a-release.apk
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify --print-certs "$apk"
-          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/solbraid-badging"
-          if grep -q '^application-debuggable' "$RUNNER_TEMP/solbraid-badging"; then exit 1; fi
+          badging="$RUNNER_TEMP/apk-badging"
+          "$tools/aapt2" dump badging "$apk" > "$badging"
+          if grep -q '^application-debuggable' "$badging"; then exit 1; fi
+          brand=PurrCat
+          # 补建历史标签时沿用原文件名，避免向同一 Release 添加第二套安装包。
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && grep -Fxq "application-label:'Solbraid'" "$badging"; then
+            brand=Solbraid
+          fi
+          grep -Fxq "application-label:'$brand'" "$badging" || { echo '::error::安装包应用名与发布名称不符'; exit 1; }
+          echo "brand=$brand" >> "$GITHUB_OUTPUT"
           mkdir -p dist
-          filename="Solbraid-${RELEASE_TAG}-arm64-v8a.apk"
+          filename="${brand}-${RELEASE_TAG}-arm64-v8a.apk"
           mv "$apk" "dist/$filename"
           cd dist
           sha256sum "$filename" > "$filename.sha256"
       - name: 保存 arm64 APK 和 SHA-256
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: Solbraid-${{ env.RELEASE_TAG }}-arm64-v8a
+          name: ${{ steps.package.outputs.brand }}-${{ env.RELEASE_TAG }}-arm64-v8a
           path: dist/
           if-no-files-found: error
           compression-level: 0
@@ -140,13 +151,14 @@ jobs:
         if: needs.android.result == 'success'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: Solbraid-${{ env.RELEASE_TAG }}-arm64-v8a
+          name: ${{ needs.android.outputs.brand }}-${{ env.RELEASE_TAG }}-arm64-v8a
           path: dist
       - name: 发布对应标签的 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BUILD_RESULT: ${{ needs.android.result }}
+          BRAND: ${{ needs.android.outputs.brand }}
         shell: bash
         run: |
           tag="$RELEASE_TAG"
@@ -157,7 +169,7 @@ jobs:
           files=()
           if [[ "$BUILD_RESULT" == success ]]; then
             cd dist
-            apk="Solbraid-${tag}-arm64-v8a.apk"
+            apk="${BRAND}-${tag}-arm64-v8a.apk"
             sha256sum --check "$apk.sha256"
             files=("$apk" "$apk.sha256")
           fi
@@ -165,7 +177,7 @@ jobs:
           if ! metadata=$(gh release view "$tag" --json isDraft,assets); then
             note_options=(--generate-notes)
             if [[ -f "$notes" ]]; then note_options=(--notes-file "$notes"); fi
-            gh release create "$tag" --verify-tag --title "Solbraid $tag" --target "$target" "${note_options[@]}" "${options[@]}" "${files[@]}"
+            gh release create "$tag" --verify-tag --title "$BRAND $tag" --target "$target" "${note_options[@]}" "${options[@]}" "${files[@]}"
             exit 0
           fi
 
@@ -181,5 +193,5 @@ jobs:
             gh release edit "$tag" --draft=false "${options[@]}"
           fi
           if [[ -f "$notes" ]]; then
-            gh release edit "$tag" --title "Solbraid $tag" --target "$target" --notes-file "$notes"
+            gh release edit "$tag" --title "$BRAND $tag" --target "$target" --notes-file "$notes"
           fi

@@ -171,7 +171,7 @@ internal fun buildToolCallFallbackTranscript(item: TimelineItem.ToolCall): List<
 
     val metaLines = buildList {
         if (!role.isNullOrBlank()) add("角色 / 类型：$role")
-        if (!desc.isNullOrBlank() && desc != role && desc != prompt) add("说明：$desc")
+        if (!desc.isNullOrBlank() && desc != role && desc != prompt) add("$desc")
         if (!model.isNullOrBlank()) add("模型：$model")
         if (!recipient.isNullOrBlank()) add("目标代理：$recipient")
     }

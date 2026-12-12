@@ -140,7 +140,7 @@ class CliUpdateRepository(private val repo: ConversationRepository) {
                     performSingleEngineHotReload(id, automatic = true)
                 }
             } else {
-                repo.notify("更新已安装（${updated.installedVersion}），待重启生效；请在合适时机点击「重启生效」")
+                repo.notify("已安装 ${updated.installedVersion}，重启后生效")
             }
         } catch (cancel: CancellationException) { throw cancel }
         catch (error: Exception) {
@@ -164,7 +164,7 @@ class CliUpdateRepository(private val repo: ConversationRepository) {
                 performSingleEngineHotReload(id, automatic = true)
             }
         } else {
-            repo.notify("已选择内置版本（${updated.installedVersion}），待重启生效；请在合适时机点击「重启生效」")
+            repo.notify("已切换到内置版本 ${updated.installedVersion}，重启后生效")
         }
     }
 

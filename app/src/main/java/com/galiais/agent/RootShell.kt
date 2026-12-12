@@ -1,5 +1,6 @@
 package com.galiais.agent
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.IOException
@@ -12,10 +13,10 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class RootAccessStatus(val label: String, val message: String) {
     AVAILABLE("Root 环境权限可用", "Root 权限与运行环境要求一致"),
-    UNAVAILABLE("无法启动 su", "无法启动 su，请检查 Root 管理器是否正常安装并为 Solbraid 授权"),
-    UNCONFIRMED("Root 启动未确认", "su 未确认启动，请检查管理器中的 Solbraid 授权及 su 兼容性"),
+    UNAVAILABLE("无法启动 su", "无法启动 su，请检查 Root 管理器是否正常安装并为 $APP_NAME 授权"),
+    UNCONFIRMED("Root 启动未确认", "su 未确认启动，请检查管理器中的 $APP_NAME 授权及 su 兼容性"),
     TIMED_OUT("Root 授权超时", "Root 授权或启动超时，请在管理器中确认授权后重试"),
-    PROFILE_RESTRICTED("Root 配置权限不足", "Root 配置缺少运行环境所需权限，请为 Solbraid 恢复默认 Root 配置后重试"),
+    PROFILE_RESTRICTED("Root 配置权限不足", "Root 配置缺少运行环境所需权限，请为 $APP_NAME 恢复默认 Root 配置后重试"),
     NAMESPACE_UNAVAILABLE("Root 挂载空间不可用", "无法确认一致的 Root 挂载空间，请检查管理器的挂载配置并重新打开应用"),
     MISSING_TOOLS("系统命令不完整", "系统缺少运行环境所需命令，无法启动 Root 环境"),
     INVALID_RESPONSE("Root 响应无效", "Root 启动响应无效，请检查 su 或启动脚本是否修改了标准输入输出"),
@@ -23,7 +24,7 @@ enum class RootAccessStatus(val label: String, val message: String) {
 
 data class RootAccessResult(val status: RootAccessStatus, val detail: String? = null) {
     val available: Boolean get() = status == RootAccessStatus.AVAILABLE
-    val message: String get() = detail?.let { "${status.message}（$it）" } ?: status.message
+    val message: String get() = detail?.let { "${status.message} · $it" } ?: status.message
 }
 
 internal class RootAccessException(val result: RootAccessResult) : IOException(result.message)

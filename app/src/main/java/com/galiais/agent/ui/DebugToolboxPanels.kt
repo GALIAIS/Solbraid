@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -20,11 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -71,7 +70,7 @@ internal fun DebugSubTabChip(
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = if (active) G.onAccentContainer else G.inkMuted,
             maxLines = 1,
@@ -110,11 +109,11 @@ internal fun DebugDoctorPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("全景体检 · ${target.title}", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            Text("${target.osKind.label} · 权限：${target.privilege.label}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("运行检查 · ${target.title}", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text("${target.osKind.label} · 权限：${target.privilege.label}", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                         PrimaryPillButton(
-                            text = if (running) "体检中…" else "一键体检",
+                            text = if (running) "正在检查…" else "开始检查",
                             icon = GaliaisIcons.ShieldCheck,
                             enabled = !running,
                             onClick = onRunCheck,
@@ -133,15 +132,15 @@ internal fun DebugDoctorPanel(
             item(key = "doctor-empty") {
                 CrispCard {
                     Text(
-                        text = if (running) "正在扫描权限、运行环境、网络链路与资源状态…" else "点击「一键体检」扫描当前目标的健康状态。",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (running) "正在检查权限、运行环境、网络和资源…" else "点击「开始检查」查看当前目标的运行状态。",
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
             }
         } else {
             item(key = "doctor-section") {
-                SectionLabel("体检结果（正常 $okCount · 注意 $warnCount · 异常 $failCount）")
+                SectionLabel("检查结果 · 正常 $okCount · 注意 $warnCount · 异常 $failCount")
             }
             itemsIndexed(checks, key = { idx, item -> "chk-$idx-${item.category}-${item.title}" }) { _, item ->
                 val (fg, bg) = when (item.status) {
@@ -158,13 +157,13 @@ internal fun DebugDoctorPanel(
                     ) {
                         TagPill(text = item.status.badge, fg = fg, bg = bg)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("${item.category} · ${item.title}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
-                            Text(item.summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("${item.category} · ${item.title}", style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+                            Text(item.summary, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                             if (item.detail.isNotBlank()) {
-                                Text(item.detail, fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                                Text(item.detail, fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                             }
                             if (!item.actionHint.isNullOrBlank()) {
-                                Text("建议：${item.actionHint}", style = MaterialTheme.typography.labelSmall, color = G.accent)
+                                Text("建议：${item.actionHint}", style = SolTheme.typography.labelSmall, color = G.accent)
                             }
                         }
                     }
@@ -200,8 +199,8 @@ internal fun DebugPerfPanel(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("实时性能与能耗遥测", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            Text(metrics?.rawSummary?.ifBlank { target.subtitle } ?: target.subtitle, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("实时性能与能耗遥测", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text(metrics?.rawSummary?.ifBlank { target.subtitle } ?: target.subtitle, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                         CompactActionButton(text = "采样", icon = GaliaisIcons.Refresh, onClick = onRefresh)
                     }
@@ -209,7 +208,7 @@ internal fun DebugPerfPanel(
                         Hairline()
                         SettingsToggleRow(
                             title = "应用内性能/电量浮窗 HUD",
-                            subtitle = "在屏幕角落显示净电流、温度、刷新率档位与内存（仅应用前台生效，零后台耗电）",
+                            subtitle = "仅在前台显示电流、温度、刷新率和内存用量",
                             checked = settings.debugHudEnabled,
                             onCheckedChange = app.settings::setDebugHudEnabled,
                         )
@@ -219,12 +218,12 @@ internal fun DebugPerfPanel(
         }
         if (target.kind == DebugTargetKind.ANDROID_HOST) {
             item(key = "perf-sparkline") {
-                SectionLabel("充放电净电流趋势（mA，正值净充 / 负值净耗）")
+                SectionLabel("电流趋势 · 正值充电，负值放电，单位为 mA")
             }
             item(key = "perf-sparkline-card") {
                 CrispCard {
                     if (currentHistory.size < 2) {
-                        Text("正在采样电流趋势…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("正在采样电流趋势…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     } else {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val latest = currentHistory.last()
@@ -233,14 +232,14 @@ internal fun DebugPerfPanel(
                                 Text(
                                     text = "当前：${if (latest >= 0) "+" else ""}%.0f mA".format(Locale.US, latest),
                                     fontFamily = Mono,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = SolTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (latest >= 0) G.success else G.danger,
                                 )
                                 Text(
                                     text = "近 ${currentHistory.size} 次均值：${if (avg >= 0) "+" else ""}%.0f mA".format(Locale.US, avg),
                                     fontFamily = Mono,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = G.inkMuted,
                                 )
                             }
@@ -270,10 +269,10 @@ internal fun DebugPerfPanel(
             item(key = "perf-refresh-card") {
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("当前档位：${refreshDiag.tier.name}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink)
+                        Text("当前档位：${refreshDiag.tier.name}", fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.ink)
                         Text(
-                            "窗口聚焦：${refreshDiag.windowFocused} · 交互持有：${refreshDiag.interactiveHoldCount} · 动效订阅：${refreshDiag.hasAmbientSubscribers} (高速:${refreshDiag.hasSmoothAmbientSubscribers})",
-                            style = MaterialTheme.typography.bodySmall,
+                            "窗口聚焦：${refreshDiag.windowFocused} · 交互持有：${refreshDiag.interactiveHoldCount} · 动效订阅：${refreshDiag.hasAmbientSubscribers} · 高速订阅 ${refreshDiag.hasSmoothAmbientSubscribers}",
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
@@ -341,7 +340,7 @@ internal fun DebugLogsPanel(
                     GaliaisTextField(
                         value = keyword,
                         onValueChange = { keyword = it },
-                        placeholder = { Text("按关键字或 Tag 过滤日志…") },
+                        placeholder = { Text("按关键词或 Tag 过滤日志…") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -349,14 +348,14 @@ internal fun DebugLogsPanel(
             }
         }
         item(key = "logs-count") {
-            SectionLabel("日志输出（${filtered.size}/${logs.size} 条，已自动脱敏）")
+            SectionLabel("日志 · ${filtered.size}/${logs.size} 条 · 已脱敏")
         }
         if (filtered.isEmpty()) {
             item(key = "logs-empty") {
                 CrispCard {
                     Text(
                         text = if (loading) "正在采集日志…" else "暂无匹配日志，点击「刷新」获取最新日志。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -377,8 +376,7 @@ internal fun DebugLogsPanel(
                     ) {
                         Text(
                             text = entry.level,
-                            fontFamily = Mono,
-                            fontSize = 10.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             fontWeight = FontWeight.Bold,
                             color = lvlColor,
                             modifier = Modifier.width(12.dp),
@@ -387,8 +385,7 @@ internal fun DebugLogsPanel(
                             if (entry.timestamp.isNotBlank() || entry.tag.isNotBlank()) {
                                 Text(
                                     text = "${entry.timestamp} ${entry.tag}".trim(),
-                                    fontFamily = Mono,
-                                    fontSize = 10.sp,
+                                    style = SolTextRole.CodeCaption.style(),
                                     color = G.inkSubtle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -396,8 +393,7 @@ internal fun DebugLogsPanel(
                             }
                             Text(
                                 text = entry.message,
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 color = G.ink,
                                 lineHeight = 15.sp,
                             )
@@ -461,23 +457,26 @@ internal fun DebugProcPortPanel(
         }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = DebugPanelPadding,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "proc-toolbar") {
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf("procs" to "进程", "ports" to "监听端口", "services" to "系统服务").forEach { (id, label) ->
-                            DebugSubTabChip(text = label, active = subTab == id, onClick = { subTab = id })
-                        }
-                        Spacer(Modifier.weight(1f))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SegmentedPillBar(
+                            options = listOf("procs" to "进程", "ports" to "监听端口", "services" to "系统服务"),
+                            selected = subTab,
+                            onSelect = { subTab = it },
+                            compact = true,
+                            modifier = Modifier.weight(1f),
+                        )
                         CompactActionButton(text = if (loading) "读取中" else "刷新", icon = GaliaisIcons.Refresh, enabled = !loading, onClick = { reload() })
                     }
-                    if (subTab == "procs") {
+                    AnimatedExpandable(expanded = subTab == "procs") {
                         GaliaisTextField(
                             value = query,
                             onValueChange = { query = it },
@@ -487,93 +486,107 @@ internal fun DebugProcPortPanel(
                         )
                     }
                     errorMsg?.let { err ->
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                        Text(err, style = SolTheme.typography.bodySmall, color = G.danger)
                     }
                 }
             }
         }
 
-        when (subTab) {
-            "procs" -> {
-                item(key = "procs-sec") { SectionLabel("进程列表（${shownProcs.size}）") }
-                if (shownProcs.isEmpty()) {
-                    item(key = "procs-empty") {
-                        CrispCard { Text(if (loading) "正在读取进程…" else "未获取到进程列表", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+        KeepAliveTabHost(
+            activeTab = subTab,
+            tabOrder = listOf("procs", "ports", "services"),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { activeSub ->
+            val subListState = if (activeSub == "procs") listState else rememberLazyListState()
+            LazyColumn(
+                state = subListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (activeSub) {
+                    "procs" -> {
+                        item(key = "procs-sec") { SectionLabel("进程列表 · ${shownProcs.size}") }
+                        if (shownProcs.isEmpty()) {
+                            item(key = "procs-empty") {
+                                CrispCard { Text(if (loading) "正在读取进程…" else "未获取到进程列表", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
+                            }
+                        } else {
+                            itemsIndexed(shownProcs, key = { idx, p -> "p-${p.pid}-$idx" }) { _, p ->
+                                CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${p.name} · PID ${p.pid}", fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                            Text(
+                                                text = "CPU ${"%.1f".format(Locale.US, p.cpuPercent)}% · MEM ${"%.1f".format(Locale.US, p.memMb)} · ${p.user}",
+                                                fontFamily = Mono,
+                                                style = SolTheme.typography.labelSmall,
+                                                color = G.inkMuted,
+                                            )
+                                            if (p.command.isNotBlank() && p.command != p.name) {
+                                                Text(p.command, style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                        if (target.privilege.canMutate && target.kind != DebugTargetKind.LINUX_VM) {
+                                            CompactActionButton(text = "结束", danger = true, onClick = { killTarget = p })
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                } else {
-                    itemsIndexed(shownProcs, key = { idx, p -> "p-${p.pid}-$idx" }) { _, p ->
-                        CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("${p.name}  (PID ${p.pid})", fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                    "ports" -> {
+                        item(key = "ports-sec") { SectionLabel("监听端口 · ${ports.size}") }
+                        if (ports.isEmpty()) {
+                            item(key = "ports-empty") {
+                                CrispCard { Text(if (loading) "正在扫描监听端口…" else "未检测到监听端口或权限不足", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
+                            }
+                        } else {
+                            itemsIndexed(ports, key = { idx, pt -> "pt-${pt.protocol}-${pt.port}-${pt.pid}-$idx" }) { _, pt ->
+                                CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TagPill(text = pt.protocol.uppercase(Locale.US), fg = G.accent, bg = G.accentContainer)
+                                        Column(Modifier.weight(1f)) {
+                                            Text("${pt.localAddress}:${pt.port}", fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                            val owner = listOfNotNull(pt.processName.takeIf { it.isNotBlank() }, pt.pid?.let { "PID $it" }).joinToString(" · ")
+                                            if (owner.isNotBlank()) {
+                                                Text(owner, fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkMuted)
+                                            }
+                                        }
+                                        CompactActionButton(text = "探测", onClick = { onProbePort(pt.port) })
+                                        if (target.kind == DebugTargetKind.SSH_HOST) {
+                                            CompactActionButton(text = "转发", tonal = true, onClick = onOpenSshWorkspace)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        item(key = "svcs-sec") { SectionLabel("系统服务 · ${services.size}") }
+                        if (services.isEmpty()) {
+                            item(key = "svcs-empty") {
+                                CrispCard {
                                     Text(
-                                        text = "CPU ${"%.1f".format(Locale.US, p.cpuPercent)}% · MEM ${"%.1f".format(Locale.US, p.memMb)} · ${p.user}",
-                                        fontFamily = Mono,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        if (loading) "正在读取服务状态…" else "当前目标暂无可列出的系统服务",
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
-                                    if (p.command.isNotBlank() && p.command != p.name) {
-                                        Text(p.command, fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    }
-                                }
-                                if (target.privilege.canMutate && target.kind != DebugTargetKind.LINUX_VM) {
-                                    CompactActionButton(text = "结束", danger = true, onClick = { killTarget = p })
                                 }
                             }
-                        }
-                    }
-                }
-            }
-            "ports" -> {
-                item(key = "ports-sec") { SectionLabel("监听端口（${ports.size}）") }
-                if (ports.isEmpty()) {
-                    item(key = "ports-empty") {
-                        CrispCard { Text(if (loading) "正在扫描监听端口…" else "未检测到监听端口或权限不足", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
-                    }
-                } else {
-                    itemsIndexed(ports, key = { idx, pt -> "pt-${pt.protocol}-${pt.port}-${pt.pid}-$idx" }) { _, pt ->
-                        CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TagPill(text = pt.protocol.uppercase(Locale.US), fg = G.accent, bg = G.accentContainer)
-                                Column(Modifier.weight(1f)) {
-                                    Text("${pt.localAddress}:${pt.port}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                                    val owner = listOfNotNull(pt.processName.takeIf { it.isNotBlank() }, pt.pid?.let { "PID $it" }).joinToString(" · ")
-                                    if (owner.isNotBlank()) {
-                                        Text(owner, fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                                    }
-                                }
-                                CompactActionButton(text = "探测", onClick = { onProbePort(pt.port) })
-                                if (target.kind == DebugTargetKind.SSH_HOST) {
-                                    CompactActionButton(text = "转发", tonal = true, onClick = onOpenSshWorkspace)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            else -> {
-                item(key = "svcs-sec") { SectionLabel("系统服务（${services.size}）") }
-                if (services.isEmpty()) {
-                    item(key = "svcs-empty") {
-                        CrispCard {
-                            Text(
-                                if (loading) "正在读取服务状态…" else "当前目标暂无可列出的系统服务",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = G.inkMuted,
-                            )
-                        }
-                    }
-                } else {
-                    itemsIndexed(services, key = { idx, s -> "svc-${s.name}-$idx" }) { _, s ->
-                        val active = s.status.equals("running", true) || s.status.equals("active", true)
-                        CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.size(7.dp).clip(CircleShape).background(if (active) G.success else G.inkSubtle))
-                                Column(Modifier.weight(1f)) {
-                                    Text(s.name, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sub = listOf(s.status, s.subState, s.description).filter { it.isNotBlank() }.joinToString(" · ")
-                                    if (sub.isNotBlank()) {
-                                        Text(sub, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        } else {
+                            itemsIndexed(services, key = { idx, s -> "svc-${s.name}-$idx" }) { _, s ->
+                                val active = s.status.equals("running", true) || s.status.equals("active", true)
+                                CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(if (active) G.success else G.inkSubtle))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(s.name, fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val sub = listOf(s.status, s.subState, s.description).filter { it.isNotBlank() }.joinToString(" · ")
+                                            if (sub.isNotBlank()) {
+                                                Text(sub, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -599,8 +612,8 @@ internal fun DebugProcPortPanel(
             },
             onDismissRequest = { killTarget = null },
         ) {
-            Text("目标：${target.title} · ${p.name} (PID ${p.pid})", color = G.ink, fontWeight = FontWeight.SemiBold)
-            Text("强制结束进程可能导致未保存数据丢失，是否继续？", style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text("目标：${target.title} · ${p.name} · PID ${p.pid}", color = G.ink, fontWeight = FontWeight.SemiBold)
+            Text("强制结束进程可能导致未保存数据丢失，是否继续？", style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }

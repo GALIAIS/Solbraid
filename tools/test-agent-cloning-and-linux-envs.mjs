@@ -63,6 +63,8 @@ try {
     await profileMgr.cloneAgentProfile({profileId: cxId, baseEngineId: "codex", baseHome, profilesRoot, options: {copyConfig: true, copyAuth: false}});
     await profileMgr.cloneAgentProfile({profileId: ccId, baseEngineId: "claude", baseHome, profilesRoot, options: {copyConfig: true, copyAuth: false}});
     await profileMgr.cloneAgentProfile({profileId: agId, baseEngineId: "antigravity", baseHome, profilesRoot, options: {copyConfig: true, copyAuth: false}});
+    await assert.rejects(profileMgr.cloneAgentProfile({profileId: ccId, baseEngineId: "claude", baseHome, profilesRoot}), {code: "EEXIST"});
+    await fs.access(path.join(profilesRoot, ccId, "profile.meta.json"));
 
     // 修改三个克隆体的独立配置文件
     await profileMgr.writeProfileConfigFile({profileId: cxId, baseEngineId: "codex", relPath: "codex/config.toml", content: 'model = "cloned-codex"\n', profilesRoot});

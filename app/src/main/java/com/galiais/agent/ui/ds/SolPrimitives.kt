@@ -1,5 +1,8 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Text
+import androidx.compose.ui.layout.layout
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.InteractionSource
@@ -12,8 +15,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
@@ -53,10 +54,7 @@ import com.galiais.agent.ui.LocalReducedMotion
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * Solbraid 内置组件库 Layer 1：无样式行为原语与窄屏安全布局契约（吸收 Base UI + Cilo Core 思路）。
- * 全部状态机与判定函数均保持纯逻辑可测试，不耦合具体皮肤。
- */
+/** 交互状态、手势判定、绘制与单行排版。 */
 
 /** 长按防误触三态结果（适用于强制停止、删除、重置等高风险动作）。 */
 enum class SolHoldOutcome {
@@ -205,6 +203,7 @@ private class SolPressScaleNode(
 
     override fun onAttach() {
         startCollecting()
+        animateToTarget()
     }
 
     override fun onDetach() {
@@ -253,7 +252,7 @@ private class SolPressScaleNode(
         if (!isAttached) return
         val reducedMotion = runCatching { currentValueOf(LocalReducedMotion) }.getOrDefault(false)
         val target = if (!reducedMotion && enabled && activePresses > 0) pressedScale else 1f
-        if (scaleState.targetValue == target && (!scaleState.isRunning || scaleState.value == target)) return
+        if (scaleState.value == target && scaleState.targetValue == target && animJob?.isActive != true) return
         animJob?.cancel()
         animJob = coroutineScope.launch {
             if (reducedMotion) {
@@ -265,10 +264,11 @@ private class SolPressScaleNode(
     }
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val reducedMotion = currentValueOf(LocalReducedMotion)
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
             placeable.placeWithLayer(0, 0) {
-                val s = scaleState.value
+                val s = if (reducedMotion || !enabled) 1f else scaleState.value
                 scaleX = s
                 scaleY = s
             }
@@ -320,9 +320,10 @@ fun computeSlidingIndicatorBoundsPx(
     gapPx: Float,
     animatedIndex: Float,
 ): Pair<Float, Float> {
-    if (slotCount <= 0 || containerWidthPx <= 0f) return 0f to 0f
-    val clampedGap = gapPx.coerceAtLeast(0f)
+    if (slotCount <= 0 || !containerWidthPx.isFinite() || containerWidthPx <= 0f || !animatedIndex.isFinite()) return 0f to 0f
+    val clampedGap = gapPx.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
     val slotWidth = ((containerWidthPx - clampedGap * (slotCount - 1)) / slotCount).coerceAtLeast(0f)
+    if (slotWidth <= 0f) return 0f to 0f
     val clampedIdx = animatedIndex.coerceIn(0f, (slotCount - 1).toFloat())
     val left = (slotWidth + clampedGap) * clampedIdx
     return left to slotWidth
@@ -359,7 +360,7 @@ fun SolSingleLineText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = G.ink,
-    style: TextStyle = MaterialTheme.typography.labelMedium,
+    style: TextStyle = SolTheme.typography.labelMedium,
     fontWeight: FontWeight? = null,
     fontFamily: FontFamily? = null,
     tabularNumbers: Boolean = false,
@@ -389,7 +390,7 @@ fun SolAnimatedSingleLineText(
     text: String,
     colorState: State<Color>,
     modifier: Modifier = Modifier,
-    style: TextStyle = MaterialTheme.typography.labelMedium,
+    style: TextStyle = SolTheme.typography.labelMedium,
     fontWeight: FontWeight? = null,
     fontFamily: FontFamily? = null,
     tabularNumbers: Boolean = false,
@@ -413,6 +414,24 @@ fun SolAnimatedSingleLineText(
 }
 
 /**
+ * A horizontally scrolling parent offers infinite width. Row would assign zero
+ * to a weighted label there. Only measure intrinsic width in that case.
+ */
+internal fun Modifier.solNaturalRowWidth(): Modifier = layout { measurable, constraints ->
+    val bounds = if (constraints.hasBoundedWidth) constraints else {
+        val naturalWidth = measurable.maxIntrinsicWidth(constraints.maxHeight)
+        Constraints.fitPrioritizingHeight(
+            minWidth = constraints.minWidth,
+            maxWidth = maxOf(constraints.minWidth, naturalWidth),
+            minHeight = constraints.minHeight,
+            maxHeight = constraints.maxHeight,
+        )
+    }
+    val child = measurable.measure(bounds)
+    layout(child.width, child.height) { child.placeRelative(0, 0) }
+}
+
+/**
  * 抗挤压操作条布局原语：
  * - `wrap = false`（默认）：横向单行可滚动（`horizontalScroll`），永不挤压子按钮宽度；
  * - `wrap = true`：流式折行（`FlowRow`），适合大组标签或需要一次全览的筛选芯片。
@@ -427,21 +446,12 @@ fun SolAdaptiveActionRow(
 ) {
     val gap = D.space(spacing)
     if (wrap) {
-        val rowScopeAdapter = remember {
-            object : RowScope {
-                override fun Modifier.weight(weight: Float, fill: Boolean): Modifier = this
-                override fun Modifier.align(alignment: Alignment.Vertical): Modifier = this
-                override fun Modifier.alignBy(alignmentLineBlock: (androidx.compose.ui.layout.Measured) -> Int): Modifier = this
-                override fun Modifier.alignBy(alignmentLine: androidx.compose.ui.layout.HorizontalAlignmentLine): Modifier = this
-                override fun Modifier.alignByBaseline(): Modifier = this
-            }
-        }
         FlowRow(
             modifier = modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(gap),
             verticalArrangement = Arrangement.spacedBy(gap),
         ) {
-            rowScopeAdapter.content()
+            content()
         }
     } else {
         Row(

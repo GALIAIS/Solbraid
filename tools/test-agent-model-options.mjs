@@ -68,8 +68,12 @@ export async function testAgentModelOptions() {
   const body = {model: "gpt-6.1-sol", reasoning: {summary: "auto"}, output_config: {format: {type: "json_schema"}}};
   assert.deepEqual(applyGatewayEffort(body, "openai_responses", "xhigh").reasoning, {summary: "auto", effort: "xhigh"});
   assert.deepEqual(applyGatewayEffort(body, "openai_responses", "deep_think").reasoning, {summary: "auto", effort: "deep_think"});
+  assert.deepEqual(applyGatewayEffort({model: "gpt-6-astra", reasoning: {summary: "detailed"}}, "openai_responses", "high").reasoning, {summary: "detailed", effort: "high"});
+  assert.deepEqual(applyGatewayEffort({model: "gpt-6-astra"}, "openai_responses", "high").reasoning, {effort: "high"});
   assert.equal(applyGatewayEffort(body, "openai_chat", "xhigh").reasoning_effort, "xhigh");
   assert.equal(applyGatewayEffort(body, "openai_chat", "deep_think").reasoning_effort, "deep_think");
+  assert.deepEqual(applyGatewayEffort(body, "anthropic_messages", "max").thinking, {type: "adaptive", display: "summarized"});
+  assert.deepEqual(applyGatewayEffort({model: "claude-opus-4-7", thinking: {type: "adaptive", display: "omitted"}}, "anthropic_messages", "high").thinking, {type: "adaptive", display: "omitted"});
   assert.equal(applyGatewayEffort(body, "anthropic_messages", "max").output_config.effort, "max");
   assert.equal(applyGatewayEffort(body, "anthropic_messages", "minimal").output_config.effort, "low");
   assert.equal(applyGatewayEffort(body, "anthropic_messages", "ultra").output_config.effort, "max");

@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
@@ -12,8 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,7 +110,7 @@ internal fun PcHostEditorSheet(
             })
         },
     ) {
-        Text("连接模式", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        Text("连接模式", style = SolTheme.typography.labelMedium, color = G.inkMuted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 "usb" to "USB 直连",
@@ -135,7 +135,7 @@ internal fun PcHostEditorSheet(
                 value = idDraft, onValueChange = { idDraft = it.trim() },
                 label = { Text("主机 ID，留空自动生成") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
         }
         when (transport) {
@@ -143,7 +143,7 @@ internal fun PcHostEditorSheet(
                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                     Text(
                         "在电脑上运行 adb reverse tcp:${portText.ifBlank { "29840" }} tcp:${portText.ifBlank { "29840" }}，将手机端口转发到电脑。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -160,21 +160,21 @@ internal fun PcHostEditorSheet(
                     value = sshAlias, onValueChange = { sshAlias = it.trim() },
                     label = { Text("SSH 别名或 user@host") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
             }
             "relay" -> {
                 GaliaisTextField(
                     value = relayUrl, onValueChange = { relayUrl = it.trim() },
-                    label = { Text("公网中继地址（如 https://relay.example.com）") }, singleLine = true,
+                    label = { Text("公网中继地址") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
                 GaliaisTextField(
                     value = pairId, onValueChange = { pairId = it.trim() },
-                    label = { Text("中继配对 ID（需与电脑端 --pair-id 一致）") }, singleLine = true,
+                    label = { Text("中继配对 ID，须与电脑端一致") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
                 GaliaisTextField(
                     value = relaySecret, onValueChange = { relaySecret = it.trim() },
@@ -186,41 +186,41 @@ internal fun PcHostEditorSheet(
             "public" -> {
                 GaliaisTextField(
                     value = url, onValueChange = { url = it.trim() },
-                    label = { Text("完整公网代理地址（https://pc.example.com）") }, singleLine = true,
+                    label = { Text("公网代理完整地址") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
             }
             else -> {
                 GaliaisTextField(
                     value = address, onValueChange = { address = it.trim() },
-                    label = { Text("局域网 IP 或主机名（如 192.168.1.100）") }, singleLine = true,
+                    label = { Text("局域网 IP 或主机名") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
         if (transport != "relay" && transport != "public") {
             GaliaisTextField(
                 value = portText, onValueChange = { portText = it.filter { ch -> ch.isDigit() }.take(5) },
-                label = { Text("电脑代理端口（默认 29840）") }, singleLine = true,
+                label = { Text("电脑代理端口，默认 29840") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
         }
         GaliaisTextField(
             value = token, onValueChange = { token = it.trim() },
-            label = { Text(if (initial != null) "配对令牌（已保存，留空不变）" else "配对令牌 token（电脑启动时打印）") },
+            label = { Text(if (initial != null) "配对令牌，留空不变" else "电脑端显示的配对令牌") },
             singleLine = true, visualTransformation = PasswordVisualTransformation(),
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
-        Text("安全权限档位", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        Text("安全权限档位", style = SolTheme.typography.labelMedium, color = G.inkMuted)
         SegmentedPillBar(
             options = listOf("observe" to "只读观察", "operate" to "常规操控", "admin" to "完全管理"),
             selected = permissionLevel,
             onSelect = { permissionLevel = it },
         )
-        Text("目标操作系统", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        Text("目标操作系统", style = SolTheme.typography.labelMedium, color = G.inkMuted)
         SettingsToggleRow(title = "允许 Agent 控制当前桌面", subtitle = "关闭时使用后台浏览器，桌面操作需以 --dedicated-desktop 启动", checked = allowForeground, onCheckedChange = { allowForeground = it })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("auto" to "自动", "windows" to "Windows", "macos" to "macOS", "linux" to "Linux").forEach { (id, label) ->
@@ -229,9 +229,9 @@ internal fun PcHostEditorSheet(
         }
         GaliaisTextField(
             value = mac, onValueChange = { mac = it.trim() },
-            label = { Text("远程唤醒用 MAC 地址（可选）") }, singleLine = true,
+            label = { Text("唤醒用 MAC 地址") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
         )
         if (transport == "lan" || transport == "public" || transport == "usb") {
             SettingsToggleRow(
@@ -243,13 +243,13 @@ internal fun PcHostEditorSheet(
             if (tls) {
                 GaliaisTextField(
                     value = tlsFingerprint, onValueChange = { tlsFingerprint = it.trim() },
-                    label = { Text("自签证书 SHA-256 指纹（可选）") }, singleLine = true,
+                    label = { Text("自签名证书 SHA-256 指纹") }, singleLine = true,
                     shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+        error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
     }
 }
 
@@ -286,18 +286,18 @@ internal fun PcAgentSetupGuideDialog(app: GaliaisApplication, onDismiss: () -> U
     }
     val blocks = listOf(
         Triple(
-            "安装开机自启与系统托盘（原生版）",
-            "安装后随系统登录自动后台运行并最小化到托盘，插线自动识别运行 Solbraid 的手机",
+            "启用原生版自启动和系统托盘",
+            "安装后随系统登录自动后台运行并最小化到托盘，插线自动识别运行 $APP_NAME 的手机",
             "solbraid-desktop.exe --host 0.0.0.0 --port 29840 --auto-tls --permission operate --install",
         ),
         Triple(
-            "Windows 安装脚本（原生版 / Node 版）",
+            "Windows 安装脚本",
             "配置登录自启、无窗口后台驻留、托盘复制配对 JSON 与 USB 自动识别",
             "powershell -ExecutionPolicy Bypass -File pc-agent/install-windows.ps1 -BindHost 0.0.0.0 -Port 29840",
         ),
         Triple(
             "macOS / Linux 安装后台自启守护",
-            "注册 LaunchAgent 或 systemd/XDG 登录自启，支持 USB 自动识别（卸载使用 --uninstall-service）",
+            "注册登录自启动并启用 USB 识别。使用 --uninstall-service 卸载",
             "./solbraid-desktop --host 0.0.0.0 --port 29840 --auto-tls --install",
         ),
         Triple(
@@ -317,14 +317,14 @@ internal fun PcAgentSetupGuideDialog(app: GaliaisApplication, onDismiss: () -> U
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            Text(desc, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text(title, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text(desc, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                         CompactActionButton(text = "复制", tonal = true, onClick = { copyCmd(title, cmd) })
                     }
                     CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                         SelectionContainer {
-                            Text(cmd, fontFamily = Mono, fontSize = 11.sp, color = G.ink, lineHeight = 16.sp)
+                            Text(cmd, style = SolTextRole.CodeCaption.style(), color = G.ink, lineHeight = 16.sp)
                         }
                     }
                 }
@@ -345,7 +345,7 @@ internal fun PcWindowsListSheet(
 ) {
     val scope = rememberCoroutineScope()
     GaliaisSheetScaffold(
-        title = "$hostName · 桌面窗口 (${windows.size})",
+        title = "$hostName · 桌面窗口 · ${windows.size}",
         subtitle = "管理远程桌面窗口",
         onDismiss = onDismiss,
         footer = {
@@ -355,18 +355,18 @@ internal fun PcWindowsListSheet(
         },
     ) {
         if (loading) {
-            Text("正在读取窗口列表…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+            Text("正在读取窗口列表…", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
         } else if (windows.isEmpty()) {
-            CrispCard { Text("未检测到可见窗口，请确认电脑已解锁。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+            CrispCard { Text("未检测到可见窗口，请确认电脑已解锁。", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
         } else {
             CrispCard(padding = PaddingValues(0.dp)) {
                 windows.forEachIndexed { idx, w ->
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(w.title.ifBlank { "(无标题)" }, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(w.title.ifBlank { "无标题" }, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             if (w.active) TagPill("当前焦点", fg = G.success, bg = G.successTint)
                         }
-                        Text("${w.process} (PID ${w.pid}) · ${w.width}×${w.height}", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                        Text("${w.process} · PID ${w.pid} · ${w.width}×${w.height}", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             CompactActionButton(text = "聚焦", tonal = true, onClick = { scope.launch { onAction("focus", w) } })
                             CompactActionButton(text = "最大化", onClick = { scope.launch { onAction("maximize", w) } })

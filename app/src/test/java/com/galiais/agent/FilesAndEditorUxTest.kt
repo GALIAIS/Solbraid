@@ -118,6 +118,14 @@ class FilesAndEditorUxTest {
         assertNull(result.regexError)
     }
 
+    @Test(timeout = 2_000) fun longEmptyPrefixPreservesTheFirstEditableHitAndCap() {
+        val text = "b".repeat(300_000) + "aaaba"
+        val result = findEditorMatches(text, "a*", caseSensitive = true, useRegex = true, maxMatches = 1)
+        assertNull(result.regexError)
+        assertEquals(listOf(300_000..300_002), result.matches)
+        assertTrue(result.truncated)
+    }
+
     @Test fun findAndReplaceAllAgreeOnNonemptyRegexMatches() {
         val text = "baaacaa"
         val result = findEditorMatches(text, "a*", caseSensitive = true, useRegex = true)

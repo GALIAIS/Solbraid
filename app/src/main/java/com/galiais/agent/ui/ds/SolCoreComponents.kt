@@ -1,15 +1,12 @@
 package com.galiais.agent.ui.ds
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import com.galiais.agent.ui.Surface
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,11 +18,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -33,12 +26,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -54,26 +45,23 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.CardGroupPos
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.LocalFlatCardContext
 import com.galiais.agent.ui.LocalReducedMotion
-import com.galiais.agent.ui.StatusProgressArc
 import com.galiais.agent.ui.rememberSolbraidHaptics
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Solbraid 内置组件库 Layer 2（核心交互与表面组件）：
- * 吸收 shadcn/ui 变体矩阵、Base UI 状态语义与 beUI 触控反馈，全员遵循单行防挤压与减弱动效规范。
- */
+/** 基础表面、操作与标签。 */
 
 /** 语义表面容器：自动适配宿主 7 维外观与 `LocalFlatCardContext` 嵌套降级，杜绝杂乱投影。 */
 @Composable
@@ -85,6 +73,9 @@ fun SolSurface(
     borderColor: Color = Color.Unspecified,
     flat: Boolean = LocalFlatCardContext.current,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    containerColor: Color = Color.Unspecified,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val g = G
@@ -94,45 +85,19 @@ fun SolSurface(
         SolSurfaceRole.Card -> d.cardShapeFor(groupPosition)
         else -> d.cardShape
     }
-    val bg = when (role) {
-        SolSurfaceRole.Canvas -> g.canvas
-        SolSurfaceRole.Code -> g.codeBg
-        SolSurfaceRole.Subtle -> g.surfaceSubtle
-        SolSurfaceRole.Filled -> g.surfaceFilled
-        SolSurfaceRole.Elevated -> if (g.dark) g.surfaceElevated else Color.White
-        SolSurfaceRole.Card -> when {
-            flat -> if (d.cardStyle == "filled" || d.cardStyle == "grouped_expressive") g.surfaceFilled
-            else lerp(g.surface, g.surfaceSubtle, if (g.dark) 0.40f else 0.35f)
-            d.cardStyle == "filled" || d.cardStyle == "grouped_expressive" -> g.surfaceFilled
-            d.cardStyle == "outlined" -> g.canvas
-            d.cardStyle == "elevated" -> if (g.dark) g.surfaceElevated else Color.White
-            else -> g.surface
-        }
-    }
-    val resolvedBorder: Color? = when {
-        borderColor != Color.Unspecified -> borderColor
-        role == SolSurfaceRole.Canvas -> null
-        role == SolSurfaceRole.Code -> g.codeBorder
-        role == SolSurfaceRole.Subtle -> g.border.copy(alpha = if (g.dark) 0.62f else 0.56f)
-        role == SolSurfaceRole.Filled && d.cardStyle == "filled" -> null
-        d.cardStyle == "hardware_tactile" -> g.borderStrong
-        flat -> g.border.copy(alpha = if (g.dark) 0.78f else 0.72f)
-        else -> g.border.copy(alpha = if (g.dark) 0.86f else 0.80f)
-    }
-    val strokeWidth = if (d.cardStyle == "hardware_tactile") 1.25.dp else d.borderWidth
+    val tokens = resolveSolSurfaceTokens(g, d, role, flat, containerColor, borderColor)
     Surface(
         modifier = modifier,
         shape = resolvedShape,
-        color = bg,
-        border = resolvedBorder?.let { BorderStroke(strokeWidth, it) },
+        color = tokens.background,
+        border = tokens.border?.let { BorderStroke(tokens.width, it) },
         shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
     ) {
+        val input = if (onClick != null || onLongClick != null) {
+            Modifier.combinedClickable(onClick = onClick ?: {}, onLongClick = onLongClick)
+        } else Modifier
         CompositionLocalProvider(LocalFlatCardContext provides true) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content,
-            )
+            Column(input.padding(contentPadding), content = content)
         }
     }
 }
@@ -153,93 +118,17 @@ fun SolButton(
     hapticFeedback: Boolean = true,
     shape: Shape? = null,
 ) {
-    val g = G
-    val d = D
-    val reducedMotion = LocalReducedMotion.current
-    val haptics = rememberSolbraidHaptics()
-    val interactive = enabled && !loading
-    val resolvedTone = rememberSolToneColors(tone = tone, variant = variant, enabled = enabled)
-    val resolvedShape = shape ?: if (size == SolSize.Xs || size == SolSize.Sm) d.chipShape else d.buttonShape
-
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val colorDur = SolMotionTokens.resolveDuration(SolMotionTokens.PRESS_MS, reducedMotion)
-    val bgState = animateColorAsState(
-        targetValue = if (interactive && pressed) resolvedTone.pressedContainer else resolvedTone.container,
-        animationSpec = tween(colorDur),
-        label = "solBtnBg",
+    SolLabeledButton(
+        text = text, onClick = onClick, modifier = modifier,
+        variant = variant, tone = tone, enabled = enabled,
+        leadingIcon = leadingIcon, trailingIcon = trailingIcon,
+        layout = SolButtonLayout.Standard, size = size, loading = loading, shape = shape,
+        feedback = when {
+            !hapticFeedback -> SolActionFeedback.Silent
+            tone == SolTone.Danger -> SolActionFeedback.Reject
+            else -> SolActionFeedback.Confirm
+        },
     )
-    val borderState = animateColorAsState(
-        targetValue = resolvedTone.border ?: g.border.copy(alpha = 0f),
-        animationSpec = tween(colorDur),
-        label = "solBtnBorder",
-    )
-    val fgState = animateColorAsState(
-        targetValue = resolvedTone.content,
-        animationSpec = tween(colorDur),
-        label = "solBtnFg",
-    )
-    val textStyle = when (size) {
-        SolSize.Xs -> MaterialTheme.typography.labelSmall
-        SolSize.Sm, SolSize.Md -> MaterialTheme.typography.labelMedium
-        SolSize.Lg -> MaterialTheme.typography.labelLarge
-    }
-
-    Row(
-        modifier = modifier
-            .solPressScale(interaction, enabled = interactive, pressedScale = if (size == SolSize.Lg) 0.97f else 0.955f)
-            .defaultMinSize(minHeight = d.space(size.minHeight).coerceAtLeast(size.minHeight - 2.dp))
-            .alpha(if (enabled) 1f else 0.54f)
-            .solAnimatedSurface(shape = resolvedShape, backgroundColor = bgState, borderColor = borderState, borderWidth = d.hairline)
-            .semantics {
-                if (!enabled) disabled()
-                if (loading) stateDescription = "处理中"
-            }
-            .clickable(
-                enabled = interactive,
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = {
-                    if (hapticFeedback) {
-                        if (tone == SolTone.Danger) haptics.reject() else haptics.confirm()
-                    }
-                    onClick()
-                },
-            )
-            .padding(horizontal = d.space(size.horizontalPadding), vertical = size.verticalPadding),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(size.contentGap, Alignment.CenterHorizontally),
-    ) {
-        if (loading) {
-            StatusProgressArc(
-                color = fgState.value,
-                size = size.iconSize,
-                strokeWidth = 1.7.dp,
-            )
-        } else if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = fgState.value,
-                modifier = Modifier.size(size.iconSize),
-            )
-        }
-        SolAnimatedSingleLineText(
-            text = text,
-            colorState = fgState,
-            style = textStyle,
-            fontWeight = FontWeight.SemiBold,
-        )
-        if (!loading && trailingIcon != null) {
-            Icon(
-                imageVector = trailingIcon,
-                contentDescription = null,
-                tint = fgState.value,
-                modifier = Modifier.size(size.iconSize),
-            )
-        }
-    }
 }
 
 /** 语义图标按钮：强制触控下限、无障碍 `contentDescription` 与统一按压微反馈。 */
@@ -256,65 +145,24 @@ fun SolIconButton(
     hapticFeedback: Boolean = false,
     shape: Shape? = null,
 ) {
-    val g = G
-    val d = D
-    val reducedMotion = LocalReducedMotion.current
-    val haptics = rememberSolbraidHaptics()
-    val resolvedTone = rememberSolToneColors(tone = tone, variant = variant, enabled = enabled)
-    val resolvedShape = shape ?: d.chipShape
     val boxSize = when (size) {
-        SolSize.Xs -> 28.dp
-        SolSize.Sm -> 34.dp
+        SolSize.Xs -> SolTouchTargets.MicroIconButtonSize
+        SolSize.Sm -> SolTouchTargets.SmallIconButtonSize
         SolSize.Md -> SolTouchTargets.IconButtonSize
-        SolSize.Lg -> 46.dp
+        SolSize.Lg -> SolSize.Lg.minHeight
     }
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val colorDur = SolMotionTokens.resolveDuration(SolMotionTokens.PRESS_MS, reducedMotion)
-    val bgState = animateColorAsState(
-        targetValue = if (enabled && pressed) resolvedTone.pressedContainer else resolvedTone.container,
-        animationSpec = tween(colorDur),
-        label = "solIconBtnBg",
-    )
-    val borderState = animateColorAsState(
-        targetValue = resolvedTone.border ?: g.border.copy(alpha = 0f),
-        animationSpec = tween(colorDur),
-        label = "solIconBtnBorder",
-    )
-    val fg by animateColorAsState(
-        targetValue = resolvedTone.content,
-        animationSpec = tween(colorDur),
-        label = "solIconBtnFg",
-    )
-
-    Box(
-        modifier = modifier
-            .solPressScale(interaction, enabled = enabled, pressedScale = 0.93f)
-            .size(boxSize)
-            .alpha(if (enabled) 1f else 0.50f)
-            .solAnimatedSurface(shape = resolvedShape, backgroundColor = bgState, borderColor = borderState, borderWidth = d.hairline)
-            .semantics {
-                this.contentDescription = contentDescription
-                if (!enabled) disabled()
-            }
-            .clickable(
-                enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = {
-                    if (hapticFeedback) haptics.clockTick()
-                    onClick()
-                },
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = fg,
-            modifier = Modifier.size(size.iconSize + 2.dp),
-        )
+    SolActionSurface(
+        modifier = modifier,
+        visualModifier = Modifier.size(boxSize),
+        onClick = onClick,
+        state = SolActionState(enabled, loading = false),
+        colors = rememberSolToneColors(tone, variant, enabled),
+        shape = shape ?: D.chipShape,
+        feedback = if (hapticFeedback) SolActionFeedback.Tick else SolActionFeedback.Silent,
+        pressedScale = 0.93f, padding = PaddingValues(0.dp), gap = 0.dp,
+        description = contentDescription,
+    ) { fg ->
+        SolIcon(icon, contentDescription = null, tint = fg.value, modifier = Modifier.size(size.iconSize + 1.5.dp))
     }
 }
 
@@ -343,7 +191,6 @@ fun SolHoldActionButton(
     val d = D
     val reducedMotion = LocalReducedMotion.current
     val haptics = rememberSolbraidHaptics()
-    val scope = rememberCoroutineScope()
     val latestOnHold by rememberUpdatedState(onHoldComplete)
     val latestOnTap by rememberUpdatedState(onTap)
     val latestOnProgress by rememberUpdatedState(onProgressChange)
@@ -361,16 +208,11 @@ fun SolHoldActionButton(
     }
 
     val activeFg = if (progress > 0.55f) solidColors.content else tonalColors.content
-    val textStyle = when (size) {
-        SolSize.Xs -> MaterialTheme.typography.labelSmall
-        SolSize.Sm, SolSize.Md -> MaterialTheme.typography.labelMedium
-        SolSize.Lg -> MaterialTheme.typography.labelLarge
-    }
+    val textStyle = size.labelRole.style()
 
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = d.space(size.minHeight).coerceAtLeast(size.minHeight - 2.dp))
-            .alpha(if (enabled) 1f else 0.52f)
+            .defaultMinSize(minHeight = d.space(size.minHeight).coerceAtLeast(size.minHeight))
             .clip(shape)
             .background(tonalColors.container)
             .let { mod ->
@@ -380,7 +222,11 @@ fun SolHoldActionButton(
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 if (!enabled) disabled()
-                stateDescription = if (holding) "长按确认中 ${(progress * 100).toInt()}%" else "轻按或长按确认"
+                stateDescription = when {
+                    holding -> "长按确认中 ${(progress * 100).toInt()}%"
+                    latestOnTap != null -> "轻按操作，长按确认"
+                    else -> "长按确认"
+                }
                 latestOnTap?.let { tap ->
                     onClick(label = text) {
                         if (latestEnabled) {
@@ -392,7 +238,7 @@ fun SolHoldActionButton(
                         }
                     }
                 }
-                customActions = listOf(
+                if (enabled) customActions = listOf(
                     CustomAccessibilityAction(accessibilityHoldLabel) {
                         if (latestEnabled) {
                             haptics.reject()
@@ -407,16 +253,17 @@ fun SolHoldActionButton(
             .pointerInput(spec, enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures(
-                    onPress = {
+                    onPress = { coroutineScope {
                         holding = true
                         progress = 0f
                         latestOnProgress?.invoke(0f)
                         val startNs = System.nanoTime()
                         var completed = false
                         var lastTickBucket = 0L
-                        val ticker = scope.launch {
+                        val ticker = launch {
                             while (true) {
-                                delay(spec.frameStepMs)
+                                delay(spec.frameStepMs.coerceAtMost(spec.holdDurationMs))
+                                if (!latestEnabled) break
                                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
                                 val frac = (elapsedMs.toFloat() / spec.holdDurationMs.toFloat()).coerceIn(0f, 1f)
                                 progress = frac
@@ -449,7 +296,7 @@ fun SolHoldActionButton(
                             releasedInside = releasedInside,
                             holdDurationMs = spec.holdDurationMs,
                         )
-                        when (outcome) {
+                        if (latestEnabled) when (outcome) {
                             SolHoldOutcome.HOLD_COMPLETED -> if (!completed) {
                                 haptics.reject()
                                 latestOnHold()
@@ -460,7 +307,7 @@ fun SolHoldActionButton(
                             }
                             SolHoldOutcome.CANCELLED -> Unit
                         }
-                    },
+                    } },
                 )
             },
         contentAlignment = Alignment.Center,
@@ -481,7 +328,7 @@ fun SolHoldActionButton(
             horizontalArrangement = Arrangement.spacedBy(size.contentGap),
         ) {
             if (icon != null) {
-                Icon(
+                SolIcon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = activeFg,
@@ -509,38 +356,79 @@ fun SolBadge(
     leadingIcon: ImageVector? = null,
     tabularNumbers: Boolean = false,
 ) {
+    val colors = rememberSolToneColors(tone, variant)
+    SolBadgeLabel(text, modifier, colors.content, colors.container, colors.border, leadingIcon, tabularNumbers)
+}
+
+/** Static badges have no interaction source or animation state. */
+@Composable
+internal fun SolBadgeLabel(
+    text: String,
+    modifier: Modifier,
+    foreground: Color,
+    background: Color,
+    border: Color?,
+    leadingIcon: ImageVector? = null,
+    tabularNumbers: Boolean = false,
+    weight: FontWeight = FontWeight.SemiBold,
+    alignment: Alignment.Horizontal = Alignment.Start,
+) {
     val d = D
-    val resolved = rememberSolToneColors(tone = tone, variant = variant, enabled = true)
     val shape = d.microShape
+    val container = modifier
+        .clip(shape)
+        .background(background)
+        .let { if (border != null && border.alpha > 0f) it.border(d.hairline, border, shape) else it }
+        .padding(horizontal = 7.dp, vertical = 2.5.dp)
+    if (leadingIcon == null && alignment == Alignment.Start) {
+        SolSingleLineText(
+            text, modifier = container.wrapContentSize(Alignment.CenterStart), color = foreground,
+            style = SolTextRole.Caption.style(), fontWeight = weight, tabularNumbers = tabularNumbers,
+        )
+        return
+    }
     Row(
-        modifier = modifier
-            .clip(shape)
-            .background(resolved.container)
-            .let { mod ->
-                val border = resolved.border
-                if (border != null) mod.border(d.hairline, border, shape) else mod
-            }
-            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+        modifier = container,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(SolSpacing.Xxs, alignment),
     ) {
         if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = resolved.content,
-                modifier = Modifier.size(12.dp),
-            )
+            SolIcon(leadingIcon, contentDescription = null, tint = foreground, modifier = Modifier.size(12.dp))
         }
         SolSingleLineText(
-            text = text,
-            color = resolved.content,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            tabularNumbers = tabularNumbers,
+            text, color = foreground, style = SolTextRole.Caption.style(),
+            fontWeight = weight, tabularNumbers = tabularNumbers,
         )
     }
 }
+
+@Composable
+internal fun SolTagAction(
+    text: String,
+    modifier: Modifier,
+    foreground: Color,
+    background: Color,
+    border: Color?,
+    onClick: () -> Unit,
+) {
+    val g = G
+    val colors = SolResolvedToneColors(
+        background, foreground, border, lerp(background, if (g.dark) Color.White else g.ink, 0.08f),
+    )
+    SolActionSurface(
+        modifier = modifier, visualModifier = Modifier.defaultMinSize(minHeight = SolTouchTargets.MicroHeight), onClick = onClick,
+        state = SolActionState(enabled = true, loading = false),
+        colors = colors, shape = D.chipShape, feedback = SolActionFeedback.Tick,
+        pressedScale = 0.96f, padding = PaddingValues(horizontal = 8.dp, vertical = 3.5.dp), gap = 0.dp,
+    ) { fg ->
+        SolAnimatedSingleLineText(
+            text, fg, style = SolTextRole.Caption.style(),
+            fontWeight = FontWeight.SemiBold, tabularNumbers = true,
+        )
+    }
+}
+
+enum class SolChipStyle { Standard, Filter }
 
 /** 可交互紧凑动作/筛选芯片（强制单行防挤压，统一用于操作条、筛选栏与多选标签）。 */
 @Composable
@@ -555,91 +443,34 @@ fun SolChip(
     enabled: Boolean = true,
     role: Role = Role.Button,
     tabularNumbers: Boolean = false,
+    style: SolChipStyle = SolChipStyle.Standard,
 ) {
-    val g = G
     val d = D
-    val reducedMotion = LocalReducedMotion.current
-    val variant = if (selected) SolButtonVariant.Tonal else SolButtonVariant.Outline
-    val resolved = rememberSolToneColors(tone = tone, variant = variant, enabled = enabled)
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val dur = SolMotionTokens.resolveDuration(SolMotionTokens.PRESS_MS, reducedMotion)
-    val bgState = animateColorAsState(
-        targetValue = if (enabled && pressed) resolved.pressedContainer else resolved.container,
-        animationSpec = tween(dur),
-        label = "solChipBg",
-    )
-    val borderState = animateColorAsState(
-        targetValue = resolved.border ?: g.border.copy(alpha = 0f),
-        animationSpec = tween(dur),
-        label = "solChipBorder",
-    )
-    val fgState = animateColorAsState(
-        targetValue = resolved.content,
-        animationSpec = tween(dur),
-        label = "solChipFg",
-    )
-    val shape = d.chipShape
-    val clickModifier = when (role) {
-        Role.Checkbox, Role.Switch -> Modifier
-            .semantics { if (!enabled) disabled() }
-            .toggleable(
-                value = selected,
-                enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
-                role = role,
-                onValueChange = { onClick() },
-            )
-        Role.Tab, Role.RadioButton -> Modifier
-            .semantics {
-                this.selected = selected
-                if (!enabled) disabled()
-            }
-            .selectable(
-                selected = selected,
-                enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
-                role = role,
-                onClick = onClick,
-            )
-        else -> Modifier
-            .semantics { if (!enabled) disabled() }
-            .clickable(
-                enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
-                role = role,
-                onClick = onClick,
-            )
+    val filter = style == SolChipStyle.Filter
+    val variant = when {
+        selected && filter && d.buttonStyle != "tonal_soft" -> SolButtonVariant.Solid
+        selected || filter -> SolButtonVariant.Tonal
+        else -> SolButtonVariant.Outline
     }
-
-    Row(
-        modifier = modifier
-            .solPressScale(interaction, enabled = enabled, pressedScale = 0.96f)
-            .defaultMinSize(minHeight = size.minHeight.coerceAtMost(34.dp))
-            .alpha(if (enabled) 1f else 0.52f)
-            .solAnimatedSurface(shape = shape, backgroundColor = bgState, borderColor = borderState, borderWidth = d.hairline)
-            .then(clickModifier)
-            .padding(horizontal = size.horizontalPadding, vertical = size.verticalPadding),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(size.contentGap),
-    ) {
+    val colors = rememberSolToneColors(tone, variant, enabled)
+    val minHeight = size.minHeight.coerceIn(SolTouchTargets.MicroHeight, SolTouchTargets.StandardMinHeight)
+    val padding = if (filter) PaddingValues(horizontal = 10.dp, vertical = 4.5.dp)
+        else PaddingValues(horizontal = size.horizontalPadding, vertical = size.verticalPadding)
+    SolActionSurface(
+        modifier = modifier,
+        visualModifier = Modifier.defaultMinSize(minWidth = if (filter) 38.dp else Dp.Unspecified, minHeight = minHeight),
+        onClick = onClick, state = SolActionState(enabled, loading = false), colors = colors,
+        shape = d.chipShape, feedback = if (filter) SolActionFeedback.Select else SolActionFeedback.Silent,
+        pressedScale = if (filter) 0.965f else 0.96f, padding = padding, gap = size.contentGap,
+        role = role, selected = selected, alignment = if (filter) Alignment.CenterHorizontally else Alignment.Start,
+    ) { fg ->
         if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = fgState.value,
-                modifier = Modifier.size(size.iconSize),
-            )
+            SolIcon(leadingIcon, contentDescription = null, tint = fg.value, modifier = Modifier.size(size.iconSize))
         }
         SolAnimatedSingleLineText(
-            text = text,
-            colorState = fgState,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            tabularNumbers = tabularNumbers,
+            text, fg,
+            style = SolTextRole.Caption.style(),
+            fontWeight = FontWeight.Medium, tabularNumbers = tabularNumbers,
         )
     }
 }

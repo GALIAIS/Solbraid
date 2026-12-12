@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -19,11 +20,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,7 +35,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.DiscoveredDesktopItem
 import com.galiais.agent.engine.EngineDiscoveryState
@@ -75,7 +70,7 @@ fun DesktopConnectScreen(
                 modifier = Modifier.size(38.dp),
                 onClick = { scope.launch { app.remoteConnections.discoverDesktops() } },
             ) {
-                Icon(
+                SolIcon(
                     GaliaisIcons.Refresh,
                     contentDescription = "刷新同账号桌面",
                     tint = if (runtime.ready && !state.discovery.loading) G.inkMuted else G.inkSubtle,
@@ -88,8 +83,8 @@ fun DesktopConnectScreen(
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("本地运行环境未启动", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                        Text("启动后即可扫码或同账号连接电脑端 Codex、Claude 与 Antigravity。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("本地运行环境未启动", style = SolTheme.typography.titleSmall, color = G.ink)
+                        Text("启动后即可扫码或同账号连接电脑端 Codex、Claude 与 Antigravity。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                     PrimaryPillButton("启动", onClick = app.runtime::start, enabled = runtime.bound && !runtime.busy)
                 }
@@ -166,10 +161,10 @@ fun RemoteConnectionsPanel(
         CrispCard(background = G.surface, padding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("手机连电脑桌面端", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                    Text("手机连电脑桌面端", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                     Text(
                         "扫码或复用同账号连接电脑版 Claude Code、Codex 与 Antigravity，自动屏蔽本机高危工具。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -212,7 +207,7 @@ fun RemoteConnectionsPanel(
                 if (state.tampered) {
                     Text(
                         "安全告警：远端端点策略 HMAC 验签失败，已按 Fail-Closed 保护，请重新保存端点。",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = G.danger,
                     )
                 }
@@ -267,7 +262,7 @@ fun RemoteConnectionsPanel(
         }
 
         // Section 2: 已保存桌面端点
-        SectionLabel("已保存桌面端点（${state.endpoints.size}）")
+        SectionLabel("已保存桌面端点 · ${state.endpoints.size}")
         if (state.endpoints.isEmpty()) {
             CrispCard(background = G.surface, padding = PaddingValues(horizontal = 14.dp, vertical = 14.dp)) {
                 Row(
@@ -281,13 +276,13 @@ fun RemoteConnectionsPanel(
                             .background(G.surfaceSubtle),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(GaliaisIcons.Monitor, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.Monitor, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(18.dp))
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("暂未保存桌面端点", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+                        Text("暂未保存桌面端点", style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
                         Text(
                             "可通过扫码、同账号连接或手动添加导入。",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkMuted,
                         )
                     }
@@ -451,7 +446,7 @@ private fun EngineDiscoveryRow(
                 ) {
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = G.ink,
                         maxLines = 1,
@@ -481,7 +476,7 @@ private fun EngineDiscoveryRow(
                 }
                 Text(
                     accountLine,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -510,7 +505,7 @@ private fun EngineDiscoveryRow(
         if (discovery.error.isNotBlank()) {
             Text(
                 discovery.error,
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 color = G.danger,
                 modifier = Modifier.padding(start = 48.dp),
             )
@@ -535,7 +530,7 @@ private fun EngineDiscoveryRow(
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 item.title,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 fontWeight = FontWeight.Medium,
                                 color = G.ink,
                                 maxLines = 1,
@@ -547,7 +542,7 @@ private fun EngineDiscoveryRow(
                                 item.repo.takeIf { it.isNotBlank() },
                             ).joinToString(" · ")
                             if (meta.isNotBlank()) {
-                                Text(meta, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(meta, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         if (item.connectable) {
@@ -577,7 +572,7 @@ private fun EngineDiscoveryRow(
             ) {
                 Text(
                     "同 Google 账号可在网页端远控电脑",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.inkMuted,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -604,7 +599,7 @@ private fun EngineDiscoveryRow(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 if (discovery.setupHint.isNotBlank()) {
-                    Text(discovery.setupHint, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text(discovery.setupHint, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -612,8 +607,7 @@ private fun EngineDiscoveryRow(
                 ) {
                     Text(
                         discovery.setupCommand,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.ink,
                         modifier = Modifier.weight(1f),
                     )
@@ -638,7 +632,7 @@ private fun SavedEndpointCard(
     CrispCard(background = G.surface, padding = PaddingValues(13.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(ep.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ep.name, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 TagPill(ep.kind.label, fg = G.accent, bg = G.accentContainer)
                 if (isActive && ep.kind !in setOf(RemoteEndpointKind.ANTIGRAVITY_REMOTE_CONTROL, RemoteEndpointKind.ANTIGRAVITY_DESKTOP_HOST)) TagPill("当前连桌面", fg = G.success, bg = G.successTint)
             }
@@ -659,7 +653,7 @@ private fun SavedEndpointCard(
                 ).joinToString(" · ")
             }
             if (targetDesc.isNotBlank()) {
-                Text(targetDesc, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                Text(targetDesc, style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 CompactActionButton(
@@ -709,10 +703,10 @@ private fun ReverseRemoteControlSection(
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("高级：反向远控本机（电脑连手机）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = G.ink)
+                        Text("允许电脑远程控制手机", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.Medium, color = G.ink)
                         if (runningCount > 0) TagPill("$runningCount 运行中", fg = G.success, bg = G.successTint)
                     }
-                    Text("默认收起；开启后可在电脑浏览器扫码连接本机", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("默认收起；开启后可在电脑浏览器扫码连接本机", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 AnimatedChevron(expanded = expanded, tint = G.inkMuted, size = 16.dp)
             }
@@ -724,14 +718,14 @@ private fun ReverseRemoteControlSection(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         RemoteControlRow(
-                            title = "Claude Code Remote (CCR)",
+                            title = "Claude Code Remote",
                             daemon = claudeDaemon,
                             enabled = runtimeReady,
                             onToggle = { onToggleDaemon("claude", it) },
                         )
                         Hairline()
                         RemoteControlRow(
-                            title = "Antigravity Remote Control (Boq Mesh)",
+                            title = "Antigravity Remote Control",
                             daemon = antigravityDaemon,
                             enabled = runtimeReady,
                             onToggle = { onToggleDaemon("antigravity", it) },
@@ -753,13 +747,13 @@ private fun RemoteControlRow(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink)
+                Text(title, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink)
                 val sub = buildString {
-                    append(if (daemon.running) "运行中 (${daemon.status})" else "未启动")
+                    append(if (daemon.running) "运行中 · ${daemon.status}" else "未启动")
                     if (daemon.sessionId.isNotBlank()) append(" · ${daemon.sessionId}")
                     if (daemon.bridgeUrl.isNotBlank()) append("\n${daemon.bridgeUrl}")
                 }
-                Text(sub, fontFamily = Mono, fontSize = 11.sp, color = if (daemon.running) G.success else G.inkMuted)
+                Text(sub, style = SolTextRole.CodeCaption.style(), color = if (daemon.running) G.success else G.inkMuted)
             }
             CompactActionButton(
                 text = if (daemon.running) "停止" else "启动",

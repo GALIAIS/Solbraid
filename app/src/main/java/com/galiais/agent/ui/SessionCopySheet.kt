@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -115,8 +113,8 @@ fun SessionCopyDialog(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AgentAppIcon(engine = source.key.engine, size = 20.dp)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(source.title, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${source.key.engine.label} · $sourceEnvName", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(source.title, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${source.key.engine.label} · $sourceEnvName", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
         }
@@ -169,7 +167,7 @@ fun SessionCopyDialog(
                         ) {
                             Text(
                                 mode.label,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = SolTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (enabled) G.ink else G.inkSubtle,
                             )
@@ -179,7 +177,7 @@ fun SessionCopyDialog(
                                 TagPill("已选择", fg = G.accent, bg = G.accentContainer)
                             }
                         }
-                        Text(mode.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(mode.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 }
                 if (idx == 0) Hairline()
@@ -193,7 +191,7 @@ fun SessionCopyDialog(
             singleLine = true,
             shape = D.fieldShape,
             colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+            textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
             modifier = Modifier.fillMaxWidth(),
         )
         GaliaisTextField(
@@ -216,7 +214,7 @@ fun SessionCopyDialog(
         }
 
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }

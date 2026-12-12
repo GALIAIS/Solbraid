@@ -146,7 +146,7 @@ func (b *linuxBackend) CaptureScreen(params map[string]any) (*ScreenCaptureResul
 	case hasBin("import"):
 		cmd = exec.Command("import", "-window", "root", tmp)
 	default:
-		return nil, fmt.Errorf("未检测到截屏工具，请安装 grim（Wayland）或 scrot / imagemagick（X11）")
+		return nil, fmt.Errorf("未找到截屏工具。Wayland 请安装 grim，X11 请安装 scrot 或 ImageMagick")
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("Linux 截屏失败: %s", string(out))
@@ -271,7 +271,7 @@ func detectActiveX11WindowID() string {
 func (b *linuxBackend) WindowAction(params map[string]any) (map[string]any, error) {
 	act := strings.ToLower(strings.TrimSpace(paramStr(params, "action", "list")))
 	if !hasBin("wmctrl") {
-		return nil, fmt.Errorf("Linux 窗口管理需要安装 wmctrl（sudo apt install wmctrl）")
+		return nil, fmt.Errorf("窗口管理需要 wmctrl，可运行 sudo apt install wmctrl 安装")
 	}
 	if act == "list" || act == "active" {
 		out, err := exec.Command("wmctrl", "-lGp").Output()
@@ -411,7 +411,7 @@ func (b *linuxBackend) MouseAction(params map[string]any) (map[string]any, error
 		return map[string]any{"ok": true, "backend": "ydotool", "action": act, "x": x, "y": y}, nil
 	}
 	if !hasBin("xdotool") {
-		return nil, fmt.Errorf("请安装 xdotool（X11）或 ydotool（Wayland）")
+		return nil, fmt.Errorf("操控鼠标需要额外工具。X11 请安装 xdotool，Wayland 请安装 ydotool")
 	}
 	xs, ys := strconv.Itoa(x), strconv.Itoa(y)
 	switch act {
@@ -520,7 +520,7 @@ func (b *linuxBackend) KeyboardAction(params map[string]any) (map[string]any, er
 		}
 	}
 	if !hasBin("xdotool") {
-		return nil, fmt.Errorf("请安装 xdotool（X11）或 wtype（Wayland）")
+		return nil, fmt.Errorf("键盘输入需要额外工具。X11 请安装 xdotool，Wayland 请安装 wtype")
 	}
 	switch act {
 	case "type":

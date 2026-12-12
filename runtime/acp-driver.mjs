@@ -102,6 +102,92 @@ const GRPC_STATUS_WITH_CODE_RE = /^(?:FAILED_PRECONDITION|PERMISSION_DENIED|NOT_
 const SOFT_WARNING_ERROR_BODY_RE = /^(?:(?:api|http|rpc|grpc|transport|internal|server|network|request|stream|model|auth(?:entication)?|permission|quota|rate\s*limit|billing|execution|executor|agent|provider|upstream|gateway|proxy|client|system|runtime|unknown)\s+)*error\b|^(?:http|status|code)\s*[45]\d{2}\b|^(?:failed\s+to\b|unable\s+to\b|could\s+not\b|cannot\b|invalid\b|unauthorized\b|forbidden\b|unauthenticated\b|permission\s+denied\b|access\s+denied\b|rate\s*limit|too\s+many\s+requests|quota\b|insufficient\b|overloaded\b|service\s+unavailable|bad\s+gateway|gateway\s+timeout|request\s+(?:failed|timed?\s*out|rejected|cancelled|canceled|blocked|denied|exceeded)|model\s+(?:not\s+found|is\s+not|unavailable|overloaded|capacity|error)|user\s+location|your\s+(?:location|region|account|quota|limit|plan|api\s*key)|you\s+have\s+(?:reached|exceeded)|context\s+(?:length|window|limit)|token\s+limit|prompt\s+(?:is\s+too\s+long|too\s+long)|there\s+was\s+(?:a|an)\s+|an\s+error\s+occurred|something\s+went\s+wrong|high\s+traffic|temporarily\s+unavailable|unexpected\s+eof|connection\s+|stream\s+|network\s+|timed?\s*out\b|timeout\b|safety\s+filter|content\s+blocked|policy\s+violation)/i;
 const SOFT_WARNING_ERROR_DETAIL_RE = /\((?:code|status|http)\s*[45]\d{2}\)|not\s+supported\s+for\s+(?:the\s+)?api|not\s+eligible\s+for\s+this\s+service|requested\s+entity\s+was\s+not\s+found|invalid\s+api\s+key|api\s+key\s+(?:is\s+)?(?:invalid|expired|missing|revoked)|quota\s+exceeded|rate\s+limit\s+exceeded|model\s+not\s+found|unknown\s+model\s+key|please\s+try\s+again|try\s+again\s+later/i;
 const SOFT_WARNING_BARE_ZH_ERROR_RE = /失败|错误|异常|超时|不可用|受限|不支持|配额|额度|限流|无权限|未授权|已过期|被拒绝/;
+const API_ERROR_SOFT_RE = /^API\s+Error:\s*(?:[45]\d{2}\b|Request\s+was\s+aborted|Connection\b|Stream\b|Network\b|Timeout\b|Timed\s+out\b|Overloaded\b|Rate\s*limit\b|Terminated\b|Internal\b|Invalid\b|Unauthorized\b|Forbidden\b|Authentication\b|Permission\b|Quota\b|Billing\b|Execution\b|Unknown\b|Unexpected\b|Cannot\b|Could\s+not\b|Failed\b|Unable\b|Tool\b|Model\b|Prompt\b|Context\b|\{)/i;
+const EDE_DIAGNOSTIC_PREFIX_RE = /^\[ede_diagnostic\](?:\s|$)/i;
+const SYNTHETIC_USER_INTERRUPT_RE = /^(?:\[Request interrupted(?:\s+by\s+user[^\]]*|:[^\]]*)\]|\[This turn ended before it finished\.?\]|\[(?:Agent|Tool) call (?:interrupted|did not complete|skipped|result not in this copy):[^\]]*\]|\[(?:Turn|Request|Response|Generation|Task|Execution)\s+(?:interrupted|aborted|cancelled|canceled)(?:\s+by\s+user)?\.?\]|\[(?:Interrupted|Aborted|Cancelled|Canceled)(?:\s+by\s+user)?\.?\]|The user doesn't want to take this action right now\.\s*STOP what you are doing and wait for the user to tell you how to proceed\.?)$/i;
+const USER_INITIATED_INTERRUPT_MARKER_RE = /^\[(?:Request\s+)?(?:interrupted|aborted|cancelled|canceled)\s+by\s+user[^\]]*\]$/i;
+const SYNTHETIC_ASSISTANT_INTERRUPT_OR_PLACEHOLDER_RE = /^(?:API\s+Error:\s*)?(?:Request\s+was\s+aborted|Request\s+(?:aborted|cancelled|canceled|interrupted)(?:\s+by\s+user)?|Operation\s+(?:aborted|cancelled|canceled)|Execution\s+(?:aborted|cancelled|canceled|interrupted)|Turn\s+(?:aborted|cancelled|canceled|interrupted)(?:\s+by\s+user)?|(?:Aborted|Cancelled|Canceled|Interrupted)\s+by\s+user|No\s+response\s+requested)\.?$/i;
+const SYNTHETIC_WRAPPER_OPEN_TAG_RE = /^<(local-command-caveat|local-command-stdout|local-command-stderr|task-notification|system-reminder|system-note|turn_aborted|environment_context|permissions instructions|collaboration_mode|skills_instructions|subagent_notification|user_shell_command|recommended_plugins_instructions|agent_message_board_notification|internal_model_context|hook_prompt|user_instructions|multi_agent_[a-z0-9_]+)(?:\s[^>]*)?>/i;
+const ENGINE_ERROR_NOTICE_PREFIX_RE = /^(?:(?:Claude\s*Code|Codex|Antigravity|Pi)\s*(?:本轮失败|执行失败|出错|失败)\s*[:：]\s*|.*已自动重试\s*\d+\s*次仍失败\s*[:：]\s*|进程非零退出(?:（\d+）\s*[:：]|\s*·\s*\d+\s*·)\s*|消息未发送\s*[:：]\s*)/i;
+const SHORT_ERROR_SIGNAL_RE = /^(?:(?:API\s+Error|Error|HTTP\s*[45]\d{2}|FAILED_PRECONDITION|PERMISSION_DENIED|NOT_FOUND|INVALID_ARGUMENT|RESOURCE_EXHAUSTED|UNAUTHENTICATED|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|ABORTED)\b|\[ede_diagnostic\](?:\s|$))|\b(?:400|401|402|403|404|408|422|429|500|502|503|504|529|unauthorized|forbidden|overloaded|timeout|timed\s*out|aborted|cancelled|canceled|rate\s*limit|invalid\s+api\s+key|credit\s+balance|prompt\s+is\s+too\s+long|context\s+length)\b|失败|错误|超时|中断|限流|无权限|未授权/i;
+
+export function isSyntheticContinuationPromptText(text) {
+  const s = String(text || "").trim();
+  return s.startsWith("上一轮请求因网络波动中断，请直接从中断处继续完成上一条用户请求") ||
+    s.startsWith("上一轮请求在流式传输或生成大工具调用时连接中断") ||
+    s.startsWith("任务已恢复，请直接从刚才暂停的位置继续执行并完成上一条用户请求");
+}
+
+export function isOnlySyntheticHarnessWrapperBlocks(text) {
+  let rest = String(text || "").trim();
+  if (!rest || rest[0] !== "<") return false;
+  let count = 0;
+  while (rest.length > 0) {
+    const m = SYNTHETIC_WRAPPER_OPEN_TAG_RE.exec(rest);
+    if (!m) return false;
+    const closeTag = `</${m[1].toLowerCase()}>`;
+    const lowerRest = rest.toLowerCase();
+    const closeIdx = lowerRest.indexOf(closeTag, m[0].length);
+    if (closeIdx < 0) return false;
+    rest = rest.slice(closeIdx + closeTag.length).trimStart();
+    count++;
+  }
+  return count > 0;
+}
+
+export function isUserInitiatedInterruptMarkerText(text) {
+  const s = String(text || "").trim();
+  return Boolean(s && USER_INITIATED_INTERRUPT_MARKER_RE.test(s));
+}
+
+export function isSyntheticInterruptMessageText(text) {
+  const s = String(text || "").trim();
+  if (!s || s.length > 480) return false;
+  return SYNTHETIC_USER_INTERRUPT_RE.test(s) || SYNTHETIC_ASSISTANT_INTERRUPT_OR_PLACEHOLDER_RE.test(s);
+}
+
+export function isSyntheticNonUserMessageText(text) {
+  const s = String(text || "").trim();
+  if (!s) return false;
+  return isSyntheticContinuationPromptText(s) ||
+    SYNTHETIC_USER_INTERRUPT_RE.test(s) ||
+    isOnlySyntheticHarnessWrapperBlocks(s);
+}
+
+function normalizeErrorCompareText(raw) {
+  return stripSoftErrorPrefix(raw).replace(/\s+/g, " ").trim();
+}
+
+function unwrapEngineErrorNoticeCore(normalizedNotice) {
+  let cur = normalizedNotice;
+  for (let i = 0; i < 2; i++) {
+    const next = cur.replace(ENGINE_ERROR_NOTICE_PREFIX_RE, "").trim();
+    if (!next || next === cur) return cur;
+    cur = next;
+  }
+  return cur;
+}
+
+export function isDuplicateErrorAgentText(agentText, errorDetail) {
+  const rawTrim = String(agentText || "").trim();
+  if (!rawTrim || rawTrim.length > 4000) return false;
+  if (/^#{1,6}\s/m.test(rawTrim) || rawTrim.includes("```")) return false;
+  const cleanAgent = normalizeErrorCompareText(rawTrim);
+  const cleanNotice = normalizeErrorCompareText(errorDetail);
+  if (!cleanAgent || !cleanNotice) return false;
+  const coreNotice = unwrapEngineErrorNoticeCore(cleanNotice);
+  const aLow = cleanAgent.toLowerCase();
+  const nLow = cleanNotice.toLowerCase();
+  const cLow = coreNotice.toLowerCase();
+  if (aLow === nLow || aLow === cLow) return true;
+  if (nLow.includes(aLow) || cLow.includes(aLow)) {
+    if (cleanAgent.length >= 12 || SHORT_ERROR_SIGNAL_RE.test(cleanAgent)) return true;
+  }
+  if (coreNotice.length >= 12 && aLow.includes(cLow) && cleanAgent.length <= coreNotice.length + 160) {
+    return true;
+  }
+  return false;
+}
 
 export function stripSoftErrorPrefix(text) {
   return String(text || "").trim().replace(/^⚠\uFE0F?[ \t]*/, "").trim();
@@ -157,7 +243,7 @@ export function isSoftAgentErrorReply(text) {
   const hasMarkdownStructure = /^#{1,6}\s/m.test(clean) || clean.includes("```");
   if (hasMarkdownStructure) return false;
   if (GRPC_STATUS_WITH_CODE_RE.test(clean)) return true;
-  if (clean.length <= 2000 && /^API\s+Error:\s*[45]\d{2}\b/i.test(clean)) return true;
+  if (clean.length <= 2000 && (API_ERROR_SOFT_RE.test(clean) || EDE_DIAGNOSTIC_PREFIX_RE.test(clean))) return true;
   return false;
 }
 
@@ -572,7 +658,7 @@ export class AcpDriver {
       this.closed = true;
       this.child = null;
       const tail = this.stderrTail.trim();
-      this.failAll(new Error(tail ? `${this.manifest.name} 已退出（${code ?? signal}）：${tail.slice(-400)}` : `${this.manifest.name} 已退出（${code ?? signal}）`));
+      this.failAll(new Error(tail ? `${this.manifest.name} 已退出 · ${code ?? signal}：${tail.slice(-400)}` : `${this.manifest.name} 已退出 · ${code ?? signal}`));
       if (this.onExit) this.onExit(code, signal);
     });
 
@@ -583,7 +669,7 @@ export class AcpDriver {
         terminal: true,
         elicitation: {form: {}, url: {}},
       },
-      clientInfo: {name: "galiais_android", title: "Solbraid Agent Harness", version: "1.0.0"},
+      clientInfo: {name: "galiais_android", title: "PurrCat Agent Harness", version: "1.0.0"},
     }, 30_000);
 
     this.initialized = true;
@@ -938,6 +1024,10 @@ export class AcpDriver {
 
   async authenticate(methodId) {
     await this.start();
+    if (this.agentId === "antigravity" && methodId === "oauth-business" &&
+        !this.authMethods.some(m => m.id === methodId) && this.authMethods.some(m => m.id === "oauth-personal")) {
+      throw new Error("此版 Antigravity 仅提供统一 Google 登录入口，请使用 Google 登录并选择账号。");
+    }
     return await this.request("authenticate", {methodId}, 30_000);
   }
 
@@ -964,13 +1054,14 @@ export class AcpDriver {
     }
   }
 
-  async newSession(cwd, mcpServers = [], additionalDirectories = []) {
+  async newSession(cwd, mcpServers = [], additionalDirectories = [], meta = null) {
     await this.start();
     const extraDirs = Array.isArray(additionalDirectories) ? additionalDirectories.filter(Boolean) : [];
     const params = {
       cwd: cwd || this.cwd,
       mcpServers,
       ...(extraDirs.length && this.agentCapabilities?.sessionCapabilities?.additionalDirectories ? {additionalDirectories: extraDirs} : {}),
+      ...(meta && typeof meta === "object" ? {_meta: meta} : {}),
     };
     return await this.request("session/new", params, 60_000);
   }

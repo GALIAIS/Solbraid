@@ -138,7 +138,7 @@ func (b *windowsBackend) WindowAction(params map[string]any) (map[string]any, er
 		}
 	}
 	if target == nil {
-		return nil, fmt.Errorf("未找到匹配窗口 (hwnd=%s, title=%s)", hwndStr, titleQ)
+		return nil, fmt.Errorf("未找到匹配窗口 · hwnd=%s · title=%s", hwndStr, titleQ)
 	}
 	hwndVal, _ := strconv.ParseUint(target.Hwnd, 10, 64)
 	hwnd := uintptr(hwndVal)
@@ -173,7 +173,7 @@ func (b *windowsBackend) ClipboardAction(params map[string]any) (map[string]any,
 	defer b.mu.Unlock()
 	act := strings.ToLower(strings.TrimSpace(paramStr(params, "action", "get")))
 	if ret, _, _ := pOpenClipboard.Call(0); ret == 0 {
-		return nil, fmt.Errorf("无法打开 Windows 剪贴板（可能正被其他进程占用）")
+		return nil, fmt.Errorf("无法打开 Windows 剪贴板，可能正被其他进程占用")
 	}
 	defer pCloseClipboard.Call()
 
@@ -275,7 +275,7 @@ func (b *windowsBackend) ProcessAction(params map[string]any) (map[string]any, e
 		if pid > 0 {
 			h, _, _ := pOpenProcess.Call(0x0001, 0, uintptr(pid)) // PROCESS_TERMINATE
 			if h == 0 {
-				return nil, fmt.Errorf("无法打开进程 PID=%d（权限不足或进程已退出）", pid)
+				return nil, fmt.Errorf("无法打开进程 %d，可能权限不足或进程已退出", pid)
 			}
 			defer pCloseHandle.Call(h)
 			if ok, _, err := pTerminateProcess.Call(h, 1); ok == 0 {
@@ -492,7 +492,7 @@ func (w *winUiaWorker) query(params map[string]any) (map[string]any, error) {
 		line = res.line
 	case <-timer.C:
 		w.closeLocked()
-		return nil, fmt.Errorf("Windows UIA 查询超时（12s），已重启工作进程")
+		return nil, fmt.Errorf("Windows UIA 查询超过 12 秒，已重启工作进程")
 	}
 	var out map[string]any
 	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &out); err != nil {

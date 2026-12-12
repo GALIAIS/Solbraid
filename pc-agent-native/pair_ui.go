@@ -51,7 +51,7 @@ func (a *DesktopAgent) localPairUIURL() string {
 }
 
 // handleUsbHello serves non-secret host metadata strictly over loopback (127.0.0.1 / ::1)
-// so a USB-connected Solbraid phone (via adb reverse) can auto-recognize this PC instantly.
+// so a USB-connected PurrCat phone (via adb reverse) can auto-recognize this PC instantly.
 func (a *DesktopAgent) handleUsbHello(w http.ResponseWriter, r *http.Request) {
 	if !isLoopbackRemoteAddr(r.RemoteAddr) {
 		http.Error(w, `{"ok":false,"error":"loopback only"}`, http.StatusForbidden)
@@ -119,9 +119,9 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
 			}
 			badge := "已连接"
 			if d.SolbraidRunning && d.Reversed {
-				badge = "Solbraid 运行中 · USB 直连就绪"
+				badge = "PurrCat 运行中 · USB 直连就绪"
 			} else if d.SolbraidInstalled && d.Reversed {
-				badge = "已安装 Solbraid · 通道就绪"
+				badge = "已安装 PurrCat · 通道就绪"
 			} else if d.Reversed {
 				badge = "USB 通道已建立"
 			} else {
@@ -137,7 +137,7 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
 
 	autostartLabel := "未开启"
 	if isAutostartInstalled() {
-		autostartLabel = "已开启（登录自动后台驻留）"
+		autostartLabel = "已开启，登录后在后台运行"
 	}
 	stopLabel := "正常待命"
 	if a.stopFileExists() {
@@ -154,7 +154,7 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Solbraid 电脑代理 · %s</title>
+<title>PurrCat 电脑代理 · %s</title>
 <style>
   :root { color-scheme: light; --bg:#FBF9F4; --card:#FFFFFF; --subtle:#F4EFE6; --ink:#1F1A14; --muted:#6D6357; --accent:#D4603C; --border:#E5DDD0; --ok:#237A4B; --okbg:#E8F5EE; }
   * { box-sizing:border-box; }
@@ -182,7 +182,7 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
 <body>
 <div class="wrap">
   <div class="card">
-    <h1>Solbraid 电脑代理</h1>
+    <h1>PurrCat 电脑代理</h1>
     <p class="sub">主机 %s · 版本 %s (%s/%s)</p>
     <div class="grid">
       <div class="kv"><div class="k">监听地址</div><div class="v">%s</div></div>
@@ -196,7 +196,7 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
     %s
   </div>
   <div class="card">
-    <h2>配对令牌（Token）</h2>
+    <h2>配对令牌</h2>
     <pre id="token">%s</pre>
     <div class="actions">
       <button onclick="copyToken()">复制配对令牌</button>
@@ -216,7 +216,7 @@ func (a *DesktopAgent) handlePairUI(w http.ResponseWriter, r *http.Request) {
 function copyToken() {
   var txt = document.getElementById('token').textContent;
   navigator.clipboard.writeText(txt).then(function() {
-    document.getElementById('tokmsg').textContent = '已复制配对令牌，可直接粘贴到手机「配对令牌」输入框';
+    document.getElementById('tokmsg').textContent = '令牌已复制，请粘贴到手机端的配对令牌栏';
   }).catch(function() {
     document.getElementById('tokmsg').textContent = '复制失败，请手动选中上方令牌复制';
   });
@@ -224,7 +224,7 @@ function copyToken() {
 function copyPair() {
   var txt = document.getElementById('pair').textContent;
   navigator.clipboard.writeText(txt).then(function() {
-    document.getElementById('msg').textContent = '已复制，可直接粘贴到手机 Solbraid「电脑操控 → 粘贴配对 JSON」';
+    document.getElementById('msg').textContent = '已复制。请在手机端选择「电脑操控 → 粘贴配对 JSON」';
   }).catch(function() {
     document.getElementById('msg').textContent = '复制失败，请手动选中上方 JSON 复制';
   });

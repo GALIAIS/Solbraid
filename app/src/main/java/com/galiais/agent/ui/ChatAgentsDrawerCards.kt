@@ -1,13 +1,10 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,7 +13,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.*
 
 @Composable
@@ -36,7 +32,7 @@ internal fun PendingDelegationDrawerCard(
                 AgentAppIcon(engine = request.target, size = 18.dp)
                 Text(
                     request.description?.takeIf { it.isNotBlank() } ?: "待审批委派 · ${request.target.label}",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -46,7 +42,7 @@ internal fun PendingDelegationDrawerCard(
             }
             Text(
                 request.task.trim(),
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -87,14 +83,14 @@ internal fun RunningDelegationDrawerCard(
                 horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 if (run.awaitingApproval) {
-                    Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.warning, modifier = Modifier.size(14.dp))
+                    SolIcon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.warning, modifier = Modifier.size(14.dp))
                 } else {
                     PulsingDot(accent, size = 7.dp)
                 }
                 AgentAppIcon(engine = run.target, size = 18.dp)
                 Text(
                     run.description?.takeIf { it.isNotBlank() } ?: run.task.take(64),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -102,8 +98,7 @@ internal fun RunningDelegationDrawerCard(
                 )
                 Text(
                     formatDelegationDuration((nowMs - run.startedAtMs).coerceAtLeast(0L)),
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.inkMuted,
                 )
             }
@@ -118,7 +113,7 @@ internal fun RunningDelegationDrawerCard(
                 run.effort?.takeIf { it.isNotBlank() }?.let { TagPill(effortLabel(it), fg = G.inkMuted, bg = G.surfaceSubtle, border = G.border) }
             }
             if (!parentTitle.isNullOrBlank()) {
-                Text("来自：$parentTitle", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("来自：$parentTitle", style = SolTheme.typography.labelSmall, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val statusLine = when {
                 run.awaitingApproval -> "子代理正在等待审批确认"
@@ -127,7 +122,7 @@ internal fun RunningDelegationDrawerCard(
             }
             Text(
                 statusLine,
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = if (run.awaitingApproval) G.warning else G.inkMuted,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -135,8 +130,7 @@ internal fun RunningDelegationDrawerCard(
             if (run.toolCount > 0 || run.fileEditCount > 0) {
                 Text(
                     "工具 ${run.toolCount} 次 · 文件 ${run.fileEditCount} 个",
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.inkSubtle,
                 )
             }
@@ -197,7 +191,7 @@ internal fun NativeSubagentDrawerCard(
                 if (running) PulsingDot(accent, size = 7.dp) else StatusMark(entry.status)
                 Text(
                     entry.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -213,7 +207,7 @@ internal fun NativeSubagentDrawerCard(
             if (entry.summary.isNotBlank()) {
                 Text(
                     entry.summary,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                     maxLines = if (expanded) 8 else 2,
                     overflow = TextOverflow.Ellipsis,
@@ -224,8 +218,7 @@ internal fun NativeSubagentDrawerCard(
                     entry.result?.takeIf { it.isNotBlank() }?.let { res ->
                         Text(
                             res.trim().take(600),
-                            fontFamily = Mono,
-                            fontSize = 11.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             color = G.inkMuted,
                             maxLines = 8,
                             overflow = TextOverflow.Ellipsis,
@@ -271,7 +264,7 @@ internal fun ChildSessionDrawerRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     child.summary.title.ifBlank { "子会话" },
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -285,10 +278,10 @@ internal fun ChildSessionDrawerRow(
                         else -> "已结束"
                     },
                 ).joinToString(" · ")
-                Text(meta, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(meta, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!isCurrent) {
-                Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.dp))
+                SolIcon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(14.dp))
             }
         }
     }

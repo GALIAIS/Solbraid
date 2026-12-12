@@ -1,6 +1,9 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Text
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -9,12 +12,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,14 +26,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -47,25 +49,29 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.password
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisIcons
 import com.galiais.agent.ui.LocalReducedMotion
 import com.galiais.agent.ui.Mono
 import com.galiais.agent.ui.rememberSolbraidHaptics
-import java.util.Locale
-import kotlin.math.roundToInt
+import java.math.BigDecimal
 
 /**
  * Solbraid 扩展包 A（Part 1）：表单、数值微调、OTP 验证码、可搜索组合选择与锚定浮层。
@@ -82,31 +88,24 @@ fun stepSolNumber(
 ): Double {
     val safeMin = if (min.isNaN()) Double.NEGATIVE_INFINITY else min
     val safeMax = if (max.isNaN()) Double.POSITIVE_INFINITY else max
-    val lo = minOf(safeMin, safeMax)
-    val hi = maxOf(safeMin, safeMax)
-    val base = when {
-        current.isFinite() -> current
-        lo.isFinite() -> lo
-        hi.isFinite() -> hi
-        else -> 0.0
-    }
+    val lo = minOf(safeMin, safeMax).coerceAtLeast(-Double.MAX_VALUE).coerceAtMost(Double.MAX_VALUE)
+    val hi = maxOf(safeMin, safeMax).coerceAtMost(Double.MAX_VALUE).coerceAtLeast(-Double.MAX_VALUE)
+    val base = if (current.isFinite()) current.coerceIn(lo, hi) else 0.0.coerceIn(lo, hi)
     val safeStep = if (step > 0.0 && step.isFinite()) step else 1.0
-    val raw = base + deltaSteps * safeStep
-    val snapped = if (safeStep < 1.0) {
-        val factor = 1.0 / safeStep
-        val scaled = raw * factor
-        if (scaled.isFinite()) scaled.roundToInt() / factor else raw
-    } else {
-        raw
-    }
-    return if (snapped.isNaN()) lo else snapped.coerceIn(lo, hi)
+    // Decimal arithmetic preserves non-zero origins and avoids Int saturation for small steps.
+    return BigDecimal.valueOf(base).add(BigDecimal.valueOf(safeStep).multiply(BigDecimal.valueOf(deltaSteps.toLong())))
+        .toDouble().coerceIn(lo, hi)
 }
 
 /** 纯函数清洗 OTP 验证码输入：默认仅保留数字并截断至指定位数。 */
 fun sanitizeSolOtp(raw: String, length: Int, digitsOnly: Boolean = true): String {
     val safeLen = length.coerceIn(1, 12)
-    val filtered = if (digitsOnly) raw.filter { it.isDigit() } else raw.filter { it.isLetterOrDigit() }
-    return filtered.take(safeLen)
+    return buildString(safeLen) {
+        for (ch in raw) {
+            if (if (digitsOnly) ch.isDigit() else ch.isLetterOrDigit()) append(ch)
+            if (this.length >= safeLen) break
+        }
+    }
 }
 
 @Immutable
@@ -164,15 +163,16 @@ fun SolField(
             ) {
                 SolSingleLineText(
                     text = label,
+                    modifier = Modifier.weight(1f, fill = false),
                     color = if (!errorText.isNullOrBlank()) g.danger else g.ink,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = SolTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (required) {
                     SolSingleLineText(
                         text = "*",
                         color = g.danger,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                     )
                 }
@@ -182,16 +182,32 @@ fun SolField(
         control()
         val message = errorText?.takeIf { it.isNotBlank() } ?: helperText?.takeIf { it.isNotBlank() }
         if (message != null) {
-            Text(
+            SolText(
                 text = message,
+                role = SolTextRole.Caption,
                 color = if (!errorText.isNullOrBlank()) g.danger else g.inkMuted,
-                style = MaterialTheme.typography.labelSmall,
             )
         }
     }
 }
 
-/** 主题感知轻量输入框：支持前后图标、清除按钮、聚焦高亮描边、错误态与单/多行模式。 */
+enum class SolInputStyle { Standard, Search }
+
+@Composable
+fun SolSearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    SolTextInput(
+        value, onValueChange, modifier, placeholder,
+        leadingIcon = GaliaisIcons.Search, clearable = true,
+        enabled = enabled, inputStyle = SolInputStyle.Search,
+    )
+}
+
 @Composable
 fun SolTextInput(
     value: String,
@@ -209,70 +225,97 @@ fun SolTextInput(
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    accessibilityLabel: String = placeholder,
+    inputStyle: SolInputStyle = SolInputStyle.Standard,
 ) {
     val g = G
     val d = D
     var focused by remember { mutableStateOf(false) }
-    val shape = d.fieldShape
-    val borderColor = when {
-        isError -> g.danger
-        focused -> g.accent
-        else -> g.borderStrong.copy(alpha = if (g.dark) 0.72f else 0.78f)
-    }
+    val search = inputStyle == SolInputStyle.Search
+    val shape = if (search) d.shape(SolControlSpec.SearchRadius) else d.fieldShape
+    val duration = SolMotionTokens.resolveDuration(SolMotionTokens.MICRO_MS, LocalReducedMotion.current)
+    val background = animateColorAsState(
+        when {
+            !search -> if (g.dark) g.surfaceSubtle.copy(alpha = 0.72f) else g.surface
+            focused -> g.surface
+            else -> g.solFieldIdleFill()
+        }, tween(duration), label = "inputBackground",
+    )
+    val borderColor = animateColorAsState(
+        when {
+            isError -> g.danger
+            focused -> g.accent
+            !search -> g.borderStrong.copy(alpha = if (g.dark) 0.72f else 0.78f)
+            else -> g.border.copy(alpha = if (g.dark) 0.85f else 0.88f)
+        }, tween(duration), label = "inputBorder",
+    )
+    val padding = if (search) PaddingValues(start = SolSpacing.Md, end = SolSpacing.Xs)
+        else PaddingValues(horizontal = d.space(11.dp), vertical = d.space(7.dp))
     val strokeW = if (focused || isError) d.borderFocused else d.borderWidth
-    val textStyle = (if (monospace) MaterialTheme.typography.bodySmall.copy(fontFamily = Mono) else MaterialTheme.typography.bodyMedium)
+    val textStyle = (if (monospace) SolTextRole.Code else SolTextRole.Body).style()
         .copy(color = if (enabled) g.ink else g.inkSubtle)
 
+    val minHeight = if (search) SolControlSpec.SearchMinHeight else SolControlSpec.InputMinHeight
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = SolTouchTargets.StandardMinHeight)
             .alpha(if (enabled) 1f else 0.56f)
-            .clip(shape)
-            .background(if (g.dark) g.surfaceSubtle.copy(alpha = 0.72f) else g.surface)
-            .border(strokeW, borderColor, shape)
-            .padding(horizontal = d.space(11.dp), vertical = d.space(9.dp)),
+            .solAnimatedSurface(shape, background, borderColor, strokeW),
         verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
     ) {
-        if (leadingIcon != null) {
-            Icon(
-                imageVector = leadingIcon,
-                contentDescription = null,
-                tint = if (focused) g.accent else g.inkMuted,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-            if (value.isEmpty() && placeholder.isNotEmpty()) {
-                Text(
-                    text = placeholder,
-                    color = g.inkSubtle,
-                    style = textStyle,
-                    maxLines = if (singleLine) 1 else maxLines,
-                )
-            }
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = singleLine,
-                maxLines = maxLines,
-                textStyle = textStyle,
-                cursorBrush = SolidColor(g.accent),
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                visualTransformation = visualTransformation,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { focused = it.isFocused },
-            )
-        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = singleLine,
+            maxLines = if (singleLine) 1 else maxLines.coerceAtLeast(1),
+            textStyle = textStyle,
+            cursorBrush = SolidColor(g.accent),
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            visualTransformation = visualTransformation,
+            modifier = Modifier.weight(1f)
+                .onFocusChanged { focused = it.isFocused }
+                .semantics {
+                    if (accessibilityLabel.isNotBlank()) contentDescription = accessibilityLabel
+                    if (isError) error("输入有误")
+                },
+            decorationBox = { editor ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = minHeight).padding(padding),
+                    verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
+                ) {
+                    if (leadingIcon != null) {
+                        SolIcon(
+                            imageVector = leadingIcon,
+                            contentDescription = null,
+                            tint = if (focused) g.accent else g.inkMuted,
+                            modifier = Modifier.size(if (search) SolControlSpec.SearchIconSize else SolControlSpec.InputIconSize),
+                        )
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                            Text(
+                                text = placeholder,
+                                color = rememberSolToneColors(SolTone.Neutral, SolButtonVariant.Ghost).content,
+                                style = textStyle,
+                                maxLines = if (singleLine) 1 else maxLines.coerceAtLeast(1),
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.clearAndSetSemantics { },
+                            )
+                        }
+                        editor()
+                    }
+                }
+            },
+        )
         if (clearable && enabled && value.isNotEmpty()) {
             SolIconButton(
                 icon = GaliaisIcons.Close,
-                contentDescription = "清空输入",
+                contentDescription = if (search) "清除搜索" else "清空输入",
                 onClick = { onValueChange("") },
+                modifier = Modifier.padding(end = SolSpacing.Xxs),
                 size = SolSize.Xs,
                 variant = SolButtonVariant.Ghost,
             )
@@ -294,15 +337,17 @@ fun SolNumberField(
     enabled: Boolean = true,
     formatValue: (Double) -> String = { v ->
         if (!v.isFinite()) "0"
-        else if (v % 1.0 == 0.0) v.toLong().toString()
-        else String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+        else BigDecimal.valueOf(v).stripTrailingZeros().toPlainString()
     },
 ) {
     val g = G
     val d = D
     val haptics = rememberSolbraidHaptics()
-    val canDec = enabled && value > min + 1e-9
-    val canInc = enabled && value < max - 1e-9
+    val current = stepSolNumber(value, 0, min, max, step)
+    val previous = stepSolNumber(current, -1, min, max, step)
+    val next = stepSolNumber(current, 1, min, max, step)
+    val canDec = enabled && previous < current
+    val canInc = enabled && next > current
     val shape = d.fieldShape
 
     Row(
@@ -311,7 +356,7 @@ fun SolNumberField(
             .clip(shape)
             .background(if (g.dark) g.surfaceSubtle.copy(alpha = 0.72f) else g.surface)
             .border(d.borderWidth, g.borderStrong.copy(alpha = 0.72f), shape)
-            .padding(horizontal = 4.dp, vertical = 3.dp),
+            .padding(horizontal = 3.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(SolSpacing.Xs),
     ) {
@@ -320,7 +365,7 @@ fun SolNumberField(
             contentDescription = "减少",
             onClick = {
                 haptics.segmentTick()
-                onValueChange(stepSolNumber(value, -1, min, max, step))
+                onValueChange(previous)
             },
             enabled = canDec,
             size = SolSize.Sm,
@@ -334,7 +379,7 @@ fun SolNumberField(
             contentAlignment = Alignment.Center,
         ) {
             val display = buildString {
-                append(formatValue(value))
+                append(formatValue(current))
                 if (unit.isNotBlank()) {
                     append(" ")
                     append(unit)
@@ -343,7 +388,7 @@ fun SolNumberField(
             SolSingleLineText(
                 text = display,
                 color = if (enabled) g.ink else g.inkSubtle,
-                style = MaterialTheme.typography.labelLarge,
+                style = SolTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 tabularNumbers = true,
             )
@@ -353,7 +398,7 @@ fun SolNumberField(
             contentDescription = "增加",
             onClick = {
                 haptics.segmentTick()
-                onValueChange(stepSolNumber(value, +1, min, max, step))
+                onValueChange(next)
             },
             enabled = canInc,
             size = SolSize.Sm,
@@ -382,55 +427,64 @@ fun SolOtpField(
 
     BasicTextField(
         value = sanitized,
+        visualTransformation = if (masked) PasswordVisualTransformation() else VisualTransformation.None,
         onValueChange = { onValueChange(sanitizeSolOtp(it, safeLen, digitsOnly)) },
         enabled = enabled,
         singleLine = true,
         keyboardOptions = KeyboardOptions(
-            keyboardType = if (digitsOnly) KeyboardType.NumberPassword else KeyboardType.Ascii,
+            keyboardType = if (digitsOnly) KeyboardType.NumberPassword else if (masked) KeyboardType.Password else KeyboardType.Ascii,
         ),
         modifier = modifier
             .fillMaxWidth()
             .onFocusChanged { focused = it.isFocused }
-            .semantics { contentDescription = "验证码输入框，共 $safeLen 位" },
-        decorationBox = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SolSpacing.Xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for (i in 0 until safeLen) {
-                    val ch = sanitized.getOrNull(i)
-                    val isActive = focused && (i == sanitized.length || (sanitized.length == safeLen && i == safeLen - 1))
-                    val border = when {
-                        isError -> g.danger
-                        isActive -> g.accent
-                        ch != null -> g.borderStrong
-                        else -> g.border
-                    }
-                    val shape = d.shape(10.dp)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .defaultMinSize(minHeight = 44.dp)
-                            .clip(shape)
-                            .background(if (g.dark) g.surfaceSubtle else g.surface)
-                            .border(if (isActive || isError) d.borderFocused else d.borderWidth, border, shape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = when {
-                                ch == null -> ""
-                                masked -> "•"
-                                else -> ch.toString()
-                            },
-                            color = g.ink,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = Mono,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                            ),
-                            maxLines = 1,
-                        )
+            .semantics {
+                contentDescription = "验证码，共 $safeLen 位"
+                if (masked) password()
+                if (isError) error("验证码有误")
+            },
+        decorationBox = { editor ->
+            Box(Modifier.fillMaxWidth()) {
+                // The real editable node owns focus, IME input, selection and accessibility.
+                Box(Modifier.matchParentSize().alpha(0f)) { editor() }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clearAndSetSemantics { },
+                    horizontalArrangement = Arrangement.spacedBy(SolSpacing.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (i in 0 until safeLen) {
+                        val ch = sanitized.getOrNull(i)
+                        val isActive = focused && (i == sanitized.length || (sanitized.length == safeLen && i == safeLen - 1))
+                        val border = when {
+                            isError -> g.danger
+                            isActive -> g.accent
+                            ch != null -> g.borderStrong
+                            else -> g.border
+                        }
+                        val shape = d.shape(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = SolControlSpec.OtpCellHeight)
+                                .clip(shape)
+                                .background(if (g.dark) g.surfaceSubtle else g.surface)
+                                .border(if (isActive || isError) d.borderFocused else d.borderWidth, border, shape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when {
+                                    ch == null -> ""
+                                    masked -> "•"
+                                    else -> ch.toString()
+                                },
+                                color = g.ink,
+                                style = SolTheme.typography.titleMedium.copy(
+                                    fontFamily = Mono,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                ),
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -449,6 +503,7 @@ fun SolCombobox(
     placeholder: String = "搜索或选择…",
     emptyTitle: String = "未找到匹配项",
     maxListHeightDp: Int = 220,
+    enabled: Boolean = true,
 ) {
     val g = G
     val d = D
@@ -470,6 +525,7 @@ fun SolCombobox(
                         tone = SolTone.Accent,
                         size = SolSize.Xs,
                         leadingIcon = GaliaisIcons.Close,
+                        enabled = enabled,
                         onClick = {
                             haptics.clockTick()
                             onSelectionChange(selectedIds - opt.id)
@@ -484,35 +540,41 @@ fun SolCombobox(
             placeholder = placeholder,
             leadingIcon = GaliaisIcons.Search,
             clearable = true,
+            enabled = enabled,
             singleLine = true,
         )
         SolSurface(role = SolSurfaceRole.Subtle, shape = d.shape(12.dp)) {
             if (filtered.isEmpty()) {
                 SolEmptyState(title = emptyTitle, icon = GaliaisIcons.Search)
             } else {
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = maxListHeightDp.dp)
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 4.dp),
+                        .heightIn(max = maxListHeightDp.coerceAtLeast(48).dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 4.dp),
                 ) {
-                    filtered.forEach { opt ->
+                    items(filtered) { opt ->
                         val isSelected = opt.id in selectedIds
+                        val choice = if (multiSelect) {
+                            Modifier.toggleable(value = isSelected, role = Role.Checkbox, enabled = enabled) { want ->
+                                haptics.segmentTick()
+                                onSelectionChange(if (want) selectedIds + opt.id else selectedIds - opt.id)
+                            }
+                        } else {
+                            Modifier.selectable(selected = isSelected, role = Role.RadioButton, enabled = enabled) {
+                                if (!isSelected) {
+                                    haptics.segmentTick()
+                                    onSelectionChange(setOf(opt.id))
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(role = if (multiSelect) Role.Checkbox else Role.RadioButton) {
-                                    haptics.segmentTick()
-                                    val next = if (multiSelect) {
-                                        if (isSelected) selectedIds - opt.id else selectedIds + opt.id
-                                    } else {
-                                        setOf(opt.id)
-                                    }
-                                    onSelectionChange(next)
-                                }
+                                .defaultMinSize(minHeight = SolControlSpec.ComboboxRowMinHeight)
+                                .then(choice)
                                 .background(if (isSelected) g.accentContainer.copy(alpha = 0.45f) else Color.Transparent)
-                                .padding(horizontal = d.space(12.dp), vertical = d.space(9.dp)),
+                                .padding(horizontal = d.space(12.dp), vertical = d.space(7.dp)),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
                         ) {
@@ -520,14 +582,14 @@ fun SolCombobox(
                                 SolSingleLineText(
                                     text = opt.label,
                                     color = if (isSelected) g.accent else g.ink,
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = SolTheme.typography.labelLarge,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                                 )
                                 if (opt.description.isNotBlank()) {
                                     SolSingleLineText(
                                         text = opt.description,
                                         color = g.inkMuted,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                     )
                                 }
                             }
@@ -535,9 +597,9 @@ fun SolCombobox(
                                 SolBadge(text = opt.badge, tone = SolTone.Neutral)
                             }
                             if (isSelected) {
-                                Icon(
+                                SolIcon(
                                     imageVector = GaliaisIcons.Check,
-                                    contentDescription = "已选中",
+                                    contentDescription = null,
                                     tint = g.accent,
                                     modifier = Modifier.size(16.dp),
                                 )
@@ -584,6 +646,7 @@ fun SolPopover(
                 role = SolSurfaceRole.Elevated,
                 shape = d.popupShape,
                 borderColor = popTokens.border,
+                containerColor = popTokens.background,
                 content = content,
             )
         }

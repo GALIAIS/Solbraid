@@ -631,7 +631,7 @@ func browserCDPAt(params map[string]any, defaultPort int, isolated bool, home st
 	} else {
 		tabs, err = fetchCdpTargets(port, act == "tabs" || act == "open" || act == "close")
 		if err != nil {
-			return nil, fmt.Errorf("未检测到本机 CDP 浏览器 (127.0.0.1:%d): %w", port, err)
+			return nil, fmt.Errorf("无法连接本机 CDP 浏览器 127.0.0.1:%d · %w", port, err)
 		}
 	}
 	if act == "tabs" {
@@ -697,7 +697,7 @@ func browserCDPAt(params map[string]any, defaultPort int, isolated bool, home st
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("关闭标签页失败 (HTTP %d)", resp.StatusCode)
+			return nil, fmt.Errorf("关闭标签页失败 · HTTP %d", resp.StatusCode)
 		}
 		return map[string]any{"ok": true, "closedId": closeID}, nil
 	}
@@ -811,7 +811,7 @@ func browserCDPAt(params map[string]any, defaultPort int, isolated bool, home st
 				}
 			}
 		}
-		return nil, fmt.Errorf("等待超时 (%ds)", waitMs/1000)
+		return nil, fmt.Errorf("等待超过 %d 秒，已超时", waitMs/1000)
 	case "snapshot":
 		maxItems := paramInt(params, "maxElements", 80)
 		if maxItems < 10 {
@@ -902,7 +902,7 @@ func browserCDPAt(params map[string]any, defaultPort int, isolated bool, home st
 			y = float64(paramInt(params, "y", 0))
 		} else {
 			if ref == "" && sel == "" {
-				return nil, fmt.Errorf("click 需提供 ref、selector 或 (x, y) 坐标")
+				return nil, fmt.Errorf("click 需要 ref、selector 或坐标 x 和 y")
 			}
 			var lookup string
 			if ref != "" {

@@ -572,6 +572,19 @@ export function maybeFixUnsupportedParamBody(payload, protocol, status, errorTex
     }
   }
 
+  // 4b. OpenAI Responses reasoning.summary compatibility on third-party relays
+  if (protocol === "openai_responses" && payload.reasoning?.summary &&
+      /(?:reasoning[._]summary|summary).*(?:not supported|unsupported|invalid|unknown|not allowed|must be)|(?:unsupported|invalid|unknown).*(?:reasoning[._]summary|summary)/i.test(err)) {
+    const clone = {...payload, reasoning: {...payload.reasoning}};
+    if (clone.reasoning.summary === "detailed") {
+      clone.reasoning.summary = "auto";
+      return {body: clone, reason: "downgrade_reasoning_summary_auto"};
+    }
+    delete clone.reasoning.summary;
+    if (Object.keys(clone.reasoning).length === 0) delete clone.reasoning;
+    return {body: clone, reason: "strip_reasoning_summary"};
+  }
+
   // 5. Gemini thoughtSignature (native Gemini, Gemini-in-Anthropic bridges like anthropic-genai-bridge, & OpenAI Chat bridges)
   if (/(?:invalid|corrupted) thought[ _]signature|missing a thought_signature/i.test(err)) {
     if (protocol === "google_gemini") {

@@ -14,7 +14,7 @@ const DEFAULT_MCP_WAIT_SEC = 90;
 const optionalSubagentProperties = {
   description: {
     type: "string",
-    description: "简短的任务标题（3-12 个字），用于时间线卡片和子会话命名（可选）",
+    description: "任务标题，建议 3 至 12 个字，用于时间线和子会话名称",
   },
   model: {
     type: "string",
@@ -22,11 +22,11 @@ const optionalSubagentProperties = {
   },
   effort: {
     type: "string",
-    description: "可选：推理强度（如 none、minimal、low、medium、high、xhigh、max、ultra 或自定义档位）；省略或 inherit 遵循继承配置",
+    description: "推理强度，可选 none、minimal、low、medium、high、xhigh、max、ultra 或自定义值。省略或传 inherit 时沿用继承配置",
   },
   service_tier: {
     type: "string",
-    description: "可选：Codex 速度档位（如 priority、ultrafast、flex 或自定义档位）；省略或 inherit 遵循继承配置",
+    description: "Codex 速度档位，可选 priority、ultrafast、flex 或自定义值。省略或传 inherit 时沿用继承配置",
   },
   resume_session_id: {
     type: "string",
@@ -37,13 +37,13 @@ const optionalSubagentProperties = {
 export const DELEGATE_TOOLS = [
   {
     name: "delegate_to_agent",
-    description: "把一个独立、边界清晰的子任务委派给子代理在当前工作区完成并返回结果（支持多子代理并行、无总时长限制）。省略 agent_id 或传 \"inherit\" 时默认继承当前父会话的 Agent、模型与推理强度（或沿用用户设置的默认子代理）；也可显式指定 codex、claude、antigravity 与 model/effort，或用 resume_session_id 续跑已有子代理。若任务预计超过 2 分钟，推荐改用异步 delegate_start + delegate_wait 以防客户端超时。",
+    description: "在当前工作区委派独立子任务并返回结果，支持并行执行。省略 agent_id 或传 inherit 时，沿用父会话的 Agent、模型和推理强度或用户指定的默认子代理。可指定 codex、claude、antigravity 及 model、effort，或用 resume_session_id 继续已有任务。预计超过 2 分钟时，建议使用 delegate_start 和 delegate_wait，避免客户端超时。",
     inputSchema: {
       type: "object",
       properties: {
         agent_id: {
           type: "string",
-          description: "可选：目标 Agent 标识（如 codex、claude、antigravity；留空或传 inherit 则默认继承父会话 Agent 与模型）",
+          description: "目标 Agent 可选 codex、claude 或 antigravity。省略或传 inherit 时沿用父会话配置",
         },
         task: {
           type: "string",
@@ -58,7 +58,7 @@ export const DELEGATE_TOOLS = [
   },
   {
     name: "delegate_to_codex",
-    description: "把一个独立、边界清晰的子任务交给 OpenAI Codex 在同一工作区完成，并返回它的最终回答（支持多子代理并行、无总时长限制，可指定模型/推理强度或续跑已有子代理）。若为深度审查或 xhigh 长推理任务，推荐使用 delegate_start + delegate_wait。不要用于简单问题。",
+    description: "在当前工作区将独立子任务交给 OpenAI Codex 并返回最终回答。支持并行执行、指定模型和推理强度、继续已有任务。深度审查或长时间推理建议用 delegate_start 和 delegate_wait。不要用于简单问题。",
     inputSchema: {
       type: "object",
       properties: {
@@ -72,13 +72,13 @@ export const DELEGATE_TOOLS = [
   },
   {
     name: "delegate_start",
-    description: "异步启动子代理任务并立即返回 jobId（毫秒级返回，彻底规避 MCP 超时限制；支持多子代理并行后分别 delegate_wait 汇总）。",
+    description: "异步启动子任务并返回 jobId。可并行启动多个任务，再分别调用 delegate_wait 获取结果。",
     inputSchema: {
       type: "object",
       properties: {
         agent_id: {
           type: "string",
-          description: "可选：目标 Agent 标识（如 codex、claude、antigravity；留空或 inherit 继承父会话）",
+          description: "目标 Agent 可选 codex、claude 或 antigravity。省略或传 inherit 时沿用父会话配置",
         },
         task: {
           type: "string",
@@ -93,12 +93,12 @@ export const DELEGATE_TOOLS = [
   },
   {
     name: "delegate_wait",
-    description: "等待异步委派任务完成并返回结果；若在 timeout_sec（默认 90 秒，上限 150 秒）内尚未完成，会无损返回 running 状态，可继续再次等待而不丢失子代理。",
+    description: "等待子任务完成并返回结果。timeout_sec 默认为 90 秒，最长 150 秒。超时返回 running，子任务继续执行，可再次等待。",
     inputSchema: {
       type: "object",
       properties: {
         job_id: {type: "string", description: "由 delegate_start 返回的 jobId"},
-        timeout_sec: {type: "number", description: "本次等待秒数（默认 90，范围 1~150）"},
+        timeout_sec: {type: "number", description: "等待时间为 1 至 150 秒，默认 90 秒"},
       },
       required: ["job_id"],
       additionalProperties: false,
@@ -120,7 +120,7 @@ export const DELEGATE_TOOLS = [
   },
   {
     name: "delegate_list",
-    description: "列出所有会话与 Agent 正在运行及最近完成的异步委派任务（支持跨会话/跨 Agent 读取）。",
+    description: "列出各会话和 Agent 正在运行及最近完成的异步委派任务。",
     inputSchema: {
       type: "object",
       properties: {},
@@ -226,7 +226,7 @@ export function createDelegateMcpHandler(opts) {
           return {
             jsonrpc: "2.0",
             id,
-            result: {content: [{type: "text", text: result?.text || "（没有返回文字结果）"}], isError: result?.ok !== true},
+            result: {content: [{type: "text", text: result?.text || "未返回文本"}], isError: result?.ok !== true},
           };
         }
         if (name === "delegate_start") {

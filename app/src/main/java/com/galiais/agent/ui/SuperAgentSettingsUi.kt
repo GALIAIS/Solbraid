@@ -2,13 +2,10 @@ package com.galiais.agent.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
+import com.galiais.agent.ui.ds.SolChoiceGrid
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -76,10 +73,10 @@ fun SuperAgentSettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("多工单并行闭环", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                        Text("并行处理工单", style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "总控拆解目标 → 工匠在独立分支并行实现 → 审查员交叉验收 → 返工或一键合并",
-                            style = MaterialTheme.typography.bodySmall,
+                            "总控拆分任务，各工单在独立分支执行。审查后可返工或合并。",
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
@@ -94,17 +91,17 @@ fun SuperAgentSettingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (!runtime.ready) {
-                    Text("启动运行环境后即可使用智能拆解与并行工单。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("启动运行环境后，可自动拆分任务并并行执行工单。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
             }
         }
 
         CrispCard(padding = PaddingValues(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("并行槽位上限", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                Text("并行槽位上限", style = SolTheme.typography.titleSmall, color = G.ink)
                 Text(
                     "同时运行的工单数量上限，超出部分自动排队。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
                 SegmentedPillBar(
@@ -209,78 +206,48 @@ private fun RoleRouteConfigCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
-                    Text(desc, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                    Text(desc, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
                 TagPill(resolveSuperAgentEngineLabel(route.engineId, settings), fg = G.accent, bg = G.accentContainer)
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                availableAgents.forEach { (id, name) ->
-                    SelectableChip(
-                        text = name,
-                        selected = route.engineId == id,
-                        onClick = {
-                            if (route.engineId != id) {
-                                app.settings.setRoleRoute(roleId, route.copy(engineId = id, model = null, effort = null))
-                            }
-                        },
-                    )
+            SolChoiceGrid(availableAgents, isSelected = { it == route.engineId }) { id ->
+                if (route.engineId != id) {
+                    app.settings.setRoleRoute(roleId, route.copy(engineId = id, model = null, effort = null))
                 }
             }
 
             if (selectableProviders.isNotEmpty() || route.providerId != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("服务商", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SelectableChip(
-                            text = "跟随默认",
-                            selected = route.providerId == null,
-                            onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = null, model = null, effort = null)) },
-                        )
-                        SelectableChip(
-                            text = "官方服务商",
-                            selected = route.providerId == "",
-                            onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = "", model = null, effort = null)) },
-                        )
-                        selectableProviders.forEach { p ->
-                            SelectableChip(
-                                text = p.name,
-                                selected = route.providerId == p.id,
-                                onClick = { app.settings.setRoleRoute(roleId, route.copy(providerId = p.id, model = null, effort = null)) },
-                            )
-                        }
-                    }
+                AgentOptionChips(
+                    "服务商", listOf(null to "跟随默认", "" to "官方服务商") + selectableProviders.map { it.id to it.name },
+                    route.providerId, enabled = true, icon = GaliaisIcons.Server,
+                ) { id ->
+                    if (id != route.providerId) app.settings.setRoleRoute(roleId, route.copy(providerId = id, model = null, effort = null))
                 }
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("模型", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+                    Text("模型", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
                     if (runtimeReady) {
                         CompactActionButton(text = if (loadingModels) "读取中…" else "刷新模型", enabled = !loadingModels, onClick = { refreshTick++ })
                     }
                 }
                 if (models.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        SelectableChip(
-                            text = "引擎默认",
-                            selected = route.model.isNullOrBlank(),
-                            onClick = {
-                                modelDraft = ""
-                                app.settings.setRoleRoute(roleId, route.copy(model = null, effort = null))
-                            },
+                    val applyModel: (String?) -> Unit = { id ->
+                        modelDraft = id.orEmpty()
+                        if (id != route.model) app.settings.setRoleRoute(roleId, route.copy(model = id, effort = null))
+                    }
+                    val catalog = remember(models) { deduplicateModelOptions(models) }
+                    val current = route.model?.takeIf(String::isNotBlank)
+                    if (catalog.size > 5) {
+                        ModelPickerRow("", current, catalog, onSelect = applyModel)
+                    } else {
+                        SolChoiceGrid(
+                            listOf(null to "引擎默认") + catalog.map { it.id to it.label },
+                            isSelected = { it == current }, onSelect = applyModel,
                         )
-                        models.take(10).forEach { opt ->
-                            SelectableChip(
-                                text = opt.label,
-                                selected = route.model == opt.id,
-                                onClick = {
-                                    modelDraft = opt.id
-                                    app.settings.setRoleRoute(roleId, route.copy(model = opt.id, effort = null))
-                                },
-                            )
-                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -292,7 +259,7 @@ private fun RoleRouteConfigCard(
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.weight(1f),
                     )
                     SecondaryPillButton("应用", onClick = {
@@ -302,23 +269,10 @@ private fun RoleRouteConfigCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("推理强度", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectableChip(
-                        text = "自动",
-                        selected = route.effort == null,
-                        onClick = { app.settings.setRoleRoute(roleId, route.copy(effort = null)) },
-                    )
-                    efforts.forEach { eff ->
-                        SelectableChip(
-                            text = effortLabel(eff),
-                            selected = route.effort == eff,
-                            onClick = { app.settings.setRoleRoute(roleId, route.copy(effort = eff)) },
-                        )
-                    }
-                }
-            }
+            AgentOptionChips(
+                "推理强度", listOf(null to "自动") + efforts.map { it to effortLabel(it) }, route.effort,
+                enabled = true, icon = GaliaisIcons.Lightbulb,
+            ) { app.settings.setRoleRoute(roleId, route.copy(effort = it)) }
         }
     }
 }

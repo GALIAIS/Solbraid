@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,12 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -94,30 +91,34 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_solbraid_brand),
-                            contentDescription = "Solbraid",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(36.dp).clip(D.shape(10.dp)).border(0.75.dp, G.border, D.shape(10.dp)),
-                        )
-                        Text(
-                            "Solbraid",
-                            fontSize = 24.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.6).sp,
-                            color = G.ink,
-                        )
+                    if (D.yarnCat) {
+                        YarnWordmark()
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_solbraid_brand),
+                                contentDescription = APP_NAME,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size(36.dp).clip(D.shape(10.dp)).border(0.75.dp, G.border, D.shape(10.dp)),
+                            )
+                            Text(
+                                APP_NAME,
+                                style = SolTextRole.Display.style(),
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.6).sp,
+                                color = G.ink,
+                            )
+                        }
                     }
                     Text(
                         "选择运行模式",
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = SolTheme.typography.headlineSmall,
                         color = G.ink,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
                         "系统与内置 Agent 可离线安装，在线模型需联网。",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = SolTheme.typography.bodyMedium,
                         color = G.inkMuted,
                     )
                 }
@@ -147,8 +148,8 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                     StatusGlyph(visual = probeVisual, color = probeDot, size = 15.dp)
                     Text(
                         probeText,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (rootAvailable == false && !requestingRoot && D.material) G.onAccentContainer else G.ink,
+                        style = SolTheme.typography.labelLarge,
+                        color = G.ink,
                         modifier = Modifier.weight(1f),
                     )
                     if (rootAvailable != null && !requestingRoot) {
@@ -198,7 +199,7 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
 
                 Text(
                     "两种模式数据隔离，可在「设置 → 运行环境」切换。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkSubtle,
                 )
             }
@@ -215,8 +216,8 @@ fun ModeSelectionScreen(app: GaliaisApplication) {
                 if (rootDeniedHint && selected == RUNTIME_MODE_ROOT && rootAvailable == false) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.warningTint) {
                         Text(
-                            rootAccess?.message ?: "请检查 Root 管理器中的 Solbraid 授权后重试",
-                            style = MaterialTheme.typography.bodySmall,
+                            rootAccess?.message ?: "请检查 Root 管理器中的 $APP_NAME 授权后重试",
+                            style = SolTheme.typography.bodySmall,
                             color = G.ink,
                             modifier = Modifier.padding(10.dp),
                         )
@@ -264,14 +265,14 @@ private fun ModeOptionCard(
     CrispCard(
         onClick = onClick,
         borderColor = if (selected) G.accent else Color.Unspecified,
-        background = if (selected && D.material) G.accentContainer.copy(alpha = 0.22f) else Color.Unspecified,
+        background = Color.Unspecified,
         padding = PaddingValues(16.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GaliaisRadio(selected = selected)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold)
+                    Text(title, style = SolTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         TagPill(
                             text = badge,
@@ -284,12 +285,12 @@ private fun ModeOptionCard(
                     }
                 }
             }
-            Text(description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text(description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 bullets.forEach { item ->
                     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("•", style = MaterialTheme.typography.bodySmall, color = if (selected) G.accent else G.inkSubtle)
-                        Text(item, style = MaterialTheme.typography.bodySmall, color = G.ink)
+                        Text("•", style = SolTheme.typography.bodySmall, color = if (selected) G.accent else G.inkSubtle)
+                        Text(item, style = SolTheme.typography.bodySmall, color = G.ink)
                     }
                 }
             }

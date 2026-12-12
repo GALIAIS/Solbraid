@@ -1,4 +1,4 @@
-// Solbraid 插件与宿主自进化运维 MCP 服务器 v2.0（零第三方依赖；基于统一 solbraid-ctl-client.mjs）。
+// PurrCat 插件与宿主自进化运维 MCP 服务器 v2.0（零第三方依赖；基于统一 solbraid-ctl-client.mjs）。
 // 支持作为轻量兼容 stdio MCP 运行，亦导出 createPluginControlMcpHandler() 供 Claude SDK 进程内零子进程挂载。
 import path from "node:path";
 import {fileURLToPath} from "node:url";
@@ -7,7 +7,7 @@ import {callHostControl} from "./solbraid-ctl-client.mjs";
 export const PLUGIN_MCP_TOOLS = [
   {
     name: "solbraid_plugin_list",
-    description: "列出 Solbraid 当前全部 Host 插件（核心/内置/本地/社区）、运行代际、状态、能力授权、命令、面板、输入栏动作槽位、覆写标记与快照数量。",
+    description: "列出核心、内置、本地和社区插件，返回运行代际、状态、授权、命令、面板、输入栏槽位、覆盖标记和快照数。",
     inputSchema: {type: "object", properties: {}, additionalProperties: false},
   },
   {
@@ -22,11 +22,11 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_scaffold",
-    description: "一键创建一个新的 Solbraid 本地运行时插件脚手架并立即热激活。",
+    description: "创建本地插件模板并立即激活。",
     inputSchema: {
       type: "object",
       properties: {
-        id: {type: "string", description: "插件 ID（小写字母、数字、点、横线，如 local.git.summary）"},
+        id: {type: "string", description: "插件 ID 由小写字母、数字、点、短横线和下划线组成，例如 local.git.summary"},
         name: {type: "string", description: "插件展示名称"},
         description: {type: "string", description: "插件功能简介"},
       },
@@ -36,7 +36,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_validate",
-    description: "预检候选插件清单与源码（不写入磁盘）：校验非核心红线、Manifest 契约、路径防穿越、14 条静态安全审计与真实 node --check 语法校验。",
+    description: "只读预检插件清单和源码。校验核心插件保护、Manifest、路径和静态安全规则，并用 node --check 检查语法。",
     inputSchema: {
       type: "object",
       properties: {
@@ -50,14 +50,14 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_apply",
-    description: "安全热升级插件（原子流水线）：先执行语法与静态安全预检 → 自动归档旧源码快照 → 原子写入 → 单插件增量热重载；若激活失败自动回滚到升级前快照并返回报错堆栈。",
+    description: "预检插件语法和安全规则，保存旧版快照后原子写入并重载插件。激活失败时自动回滚并返回错误堆栈。",
     inputSchema: {
       type: "object",
       properties: {
-        pluginId: {type: "string", description: "目标插件 ID（支持本地/社区插件及非 core 内置插件覆写）"},
+        pluginId: {type: "string", description: "目标插件 ID，允许更新本地、社区和非 core 内置插件"},
         manifest: {type: "object", description: "完整 solbraid-plugin.json 对象"},
-        files: {type: "object", description: "相对路径到文本源码的映射（至少包含 entrypoint 声明的入口文件）"},
-        note: {type: "string", description: "本次修改/升级说明（写入源码快照元数据）"},
+        files: {type: "object", description: "相对路径到源码文本的映射，须包含 entrypoint 指定的入口文件"},
+        note: {type: "string", description: "写入快照元数据的变更说明"},
         dryRun: {type: "boolean", description: "为 true 时仅执行预检不落盘"},
       },
       required: ["pluginId", "manifest", "files"],
@@ -66,7 +66,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_reload",
-    description: "触发单插件增量热重载（传 pluginId）或整代重载（不传 pluginId），免重启 App 立即生效。",
+    description: "传入 pluginId 重载指定插件，省略时重载全部插件，无需重启应用。",
     inputSchema: {
       type: "object",
       properties: {pluginId: {type: "string", description: "可选；指定时仅增量重载该插件"}},
@@ -75,7 +75,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_test",
-    description: "现场烟测已激活插件的命令（command）、交互面板渲染（panel）或自定义 RPC（rpc），返回耗时、实测输出与最近日志。",
+    description: "测试已激活插件的 command 命令、panel 面板或 rpc 接口，返回耗时、输出和最近日志。",
     inputSchema: {
       type: "object",
       properties: {
@@ -102,7 +102,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_snapshots",
-    description: "列出指定插件的历史源码快照（按时间倒序），可用于选择回滚目标。",
+    description: "按时间从新到旧列出指定插件的源码快照，供回滚时选择。",
     inputSchema: {
       type: "object",
       properties: {pluginId: {type: "string", description: "目标插件 ID"}},
@@ -112,7 +112,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_rollback",
-    description: "将插件一键回滚至指定源码快照（或最近一次快照），或将已覆写的内置插件恢复为 APK 原版。",
+    description: "回滚到指定快照，默认使用最近一次快照。已覆盖的内置插件可恢复到 APK 原版。",
     inputSchema: {
       type: "object",
       properties: {
@@ -126,7 +126,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_install_deps",
-    description: "为指定磁盘插件受控安装第三方 npm 依赖（强制 --ignore-scripts 防安装期恶意脚本，遵循 Solbraid 镜像与代理配置；需插件声明 deps.npm 能力）。",
+    description: "为本地插件安装 npm 依赖。插件须声明 deps.npm。使用已配置的镜像和代理，强制启用 --ignore-scripts 禁止安装脚本。",
     inputSchema: {
       type: "object",
       properties: {
@@ -140,7 +140,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_test_sdui",
-    description: "现场渲染并校验插件的声明式原生 Jetpack Compose SDUI 页面（ctx.ui.registerSurface），返回节点数、AST 校验结果与完整结构。",
+    description: "渲染并校验通过 ctx.ui.registerSurface 注册的 Compose SDUI 页面，返回节点数、AST 校验结果和完整结构。",
     inputSchema: {
       type: "object",
       properties: {
@@ -155,7 +155,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_studio_override",
-    description: "安全管理 Artifact Studio 离线渲染器热覆写（~/.galiais/studio-overrides/）：白名单文件列表、读取、语法校验后自动快照覆写、回滚或重置为 APK 原版（安全模式下自动禁用覆写）。",
+    description: "管理 ~/.galiais/studio-overrides/ 中允许替换的离线渲染器。支持列出、读取、语法校验、备份后替换、回滚和恢复 APK 原版。安全模式下禁用替换。",
     inputSchema: {
       type: "object",
       properties: {
@@ -170,7 +170,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_plugin_test_driver",
-    description: "现场烟测插件注册的可执行动态 Agent 驱动（kind=driver）或热插拔 LLM 协议转换器（kind=translator），返回流式输出或翻译后的协议载荷。",
+    description: "使用 kind=driver 测试 Agent 驱动，使用 kind=translator 测试协议转换器。返回流式输出或转换后的协议数据。",
     inputSchema: {
       type: "object",
       properties: {
@@ -187,15 +187,15 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_self_build",
-    description: "本机纯本地 ARM64 APK 自迭代流水线（须在「设置 → 本机 APK 自迭代」启用并放行权限）：status 检测工具链与心跳；build 仅本地编译；build_and_apply 一步完成单测+编译与签名校验，并按用户配置的安装确认策略（全自动 / 应用内一键弹窗 / 手动）在当前 Agent 回复完整结束后自动触发看门狗安装或弹出确认窗，避免中途强杀导致「Agent 已停止」；apply 安装指定 APK。",
+    description: "在「设置 → 本机构建 APK」中启用并授权后，可构建 ARM64 APK。status 检查工具链和心跳，build 仅编译，apply 安装指定 APK。build_and_apply 运行单测、编译并校验签名，按设置在回复结束后自动安装、弹窗确认或保留 APK 供手动安装。",
     inputSchema: {
       type: "object",
       properties: {
-        action: {type: "string", enum: ["status", "build", "build_and_apply", "apply"], description: "操作类型（推荐 build_and_apply 一步完成编译与按策略安装）"},
-        repoDir: {type: "string", description: "可选；覆盖配置中的 Solbraid 源码仓库目录"},
-        variant: {type: "string", enum: ["debug", "release"], description: "可选；覆盖配置中的构建变体（debug 或 release）"},
+        action: {type: "string", enum: ["status", "build", "build_and_apply", "apply"], description: "操作类型，build_and_apply 按配置构建并安装"},
+        repoDir: {type: "string", description: "可选；覆盖配置中的 PurrCat 源码仓库目录"},
+        variant: {type: "string", enum: ["debug", "release"], description: "覆盖构建变体，可选 debug 或 release"},
         apkPath: {type: "string", description: "action=apply 时的候选 APK 路径"},
-        confirmInstall: {type: "boolean", description: "action=apply 在非 auto 模式下需传 true；build_and_apply 会自动遵循设置中的弹窗一键确认/全自动策略"},
+        confirmInstall: {type: "boolean", description: "非 auto 模式下，action=apply 需传 true。build_and_apply 遵循已设置的安装确认策略"},
       },
       required: ["action"],
       additionalProperties: false,
@@ -203,16 +203,16 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_file_read",
-    description: "Solbraid 增强安全文件读取：自动识别 UTF-8/BOM/GB18030(GBK)/UTF-16 编码与 CRLF/LF 换行，8KB 头部拦截二进制/ELF/SQLite，流式按行分页（>20MB 零 OOM），并返回 sha256 修订锁（供 solbraid_file_edit 防并发覆盖）。优先用于非 UTF-8 编码、超大日志或需要 sha256 修订锁的场景。",
+    description: "按行分页读取文件。识别 UTF-8、BOM、GB18030、GBK、UTF-16 和 CRLF、LF 换行。检查文件前 8 KB，拒绝二进制、ELF 和 SQLite 文件。大文件按需流式读取，返回的 sha256 可用于 solbraid_file_edit 并发校验。",
     inputSchema: {
       type: "object",
       properties: {
-        path: {type: "string", description: "目标文件路径（绝对路径或相对 cwd 的路径，须在用户目录内）"},
+        path: {type: "string", description: "用户目录内的绝对路径或相对 cwd 的路径"},
         cwd: {type: "string", description: "可选工作目录，解析相对路径时使用"},
-        startLine: {type: "integer", description: "起始行号（1-based，默认 1）"},
-        endLine: {type: "integer", description: "可选结束行号（1-based，包含该行）"},
-        limit: {type: "integer", description: "可选最大返回行数（默认最多 4000 行或 256 KB）"},
-        encoding: {type: "string", description: "可选强制编码（utf-8 / utf-8-bom / gb18030 / utf-16le / utf-16be）"},
+        startLine: {type: "integer", description: "起始行号从 1 开始，默认 1"},
+        endLine: {type: "integer", description: "结束行号从 1 开始，包含该行"},
+        limit: {type: "integer", description: "最多返回的行数，默认上限为 4000 行或 256 KB"},
+        encoding: {type: "string", description: "强制使用 utf-8、utf-8-bom、gb18030、utf-16le 或 utf-16be 编码"},
       },
       required: ["path"],
       additionalProperties: false,
@@ -220,7 +220,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_file_edit",
-    description: "Solbraid 增强精准局部编辑：支持单段/多段原子替换（edits[] 或 oldText+newText）与超大文件零 OOM 行区间流式补丁（startLine..endLine），支持 expectedSha256 乐观锁防覆盖并发编辑，完整保留原编码/BOM/CRLF/POSIX 权限（+x）/软链，写前自动留存可逆检查点并返回紧凑 Myers Diff。",
+    description: "用 edits[] 或 oldText 和 newText 原子替换文本，也可用 startLine 到 endLine 流式编辑大文件。expectedSha256 用于防止覆盖并发修改。保留原编码、BOM、换行、POSIX 权限和符号链接。写入前保存检查点，返回 Myers 差异。",
     inputSchema: {
       type: "object",
       properties: {
@@ -228,7 +228,7 @@ export const PLUGIN_MCP_TOOLS = [
         cwd: {type: "string", description: "可选工作目录"},
         oldText: {type: "string", description: "单段替换时的原精确文本片段"},
         newText: {type: "string", description: "单段替换或行区间替换的新文本"},
-        replaceAll: {type: "boolean", description: "是否替换全部匹配项（默认 false 要求唯一匹配）"},
+        replaceAll: {type: "boolean", description: "是否替换全部匹配项，默认 false，要求唯一匹配"},
         edits: {
           type: "array",
           description: "原子多段替换列表，任一匹配失败整体不落盘",
@@ -243,9 +243,9 @@ export const PLUGIN_MCP_TOOLS = [
             additionalProperties: false,
           },
         },
-        startLine: {type: "integer", description: "行区间补丁起始行号（1-based，与 endLine+newText 搭配，支持超大文件零 OOM 流式替换）"},
-        endLine: {type: "integer", description: "行区间补丁结束行号（1-based，包含该行）"},
-        expectedSha256: {type: "string", description: "可选乐观锁修订号（取自 solbraid_file_read 返回的 sha256），不匹配时中止防踩踏"},
+        startLine: {type: "integer", description: "起始行号从 1 开始，与 endLine 和 newText 配合进行流式替换"},
+        endLine: {type: "integer", description: "结束行号从 1 开始，包含该行"},
+        expectedSha256: {type: "string", description: "solbraid_file_read 返回的 sha256，校验不一致时中止写入"},
         sessionId: {type: "string", description: "可选会话 ID，用于归档写前检查点"},
       },
       required: ["path"],
@@ -254,17 +254,17 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_file_create",
-    description: "Solbraid 增强安全新建文件：默认 O_EXCL 原子独占创建绝不静默清空已有文件，自动级联创建父目录，.sh/Shebang 脚本自动赋权 0755，支持编码/换行预设与写前检查点（撤回可干净删除）。",
+    description: "默认用 O_EXCL 独占创建文件，保留已有文件并自动创建父目录。.sh 或含 Shebang 的脚本默认权限为 0755。可指定编码和换行，写入前保留检查点以便撤回。",
     inputSchema: {
       type: "object",
       properties: {
-        path: {type: "string", description: "新建文件路径（支持多级相对路径如 src/utils/cache.kt）"},
+        path: {type: "string", description: "新文件路径，支持多级相对路径，例如 src/utils/cache.kt"},
         cwd: {type: "string", description: "可选工作目录"},
-        content: {type: "string", description: "文件初始文本内容（默认空串）"},
-        conflictPolicy: {type: "string", enum: ["fail_if_exists", "auto_rename", "overwrite_with_backup"], description: "重名策略（默认 fail_if_exists 阻止覆写）"},
-        encoding: {type: "string", description: "可选编码（utf-8 / utf-8-bom / gb18030 / utf-16le）"},
-        lineEnding: {type: "string", enum: ["LF", "CRLF"], description: "换行符风格（默认 LF）"},
-        mode: {type: "string", description: "可选八进制权限（如 644、755；.sh 默认 755）"},
+        content: {type: "string", description: "初始文本，默认为空"},
+        conflictPolicy: {type: "string", enum: ["fail_if_exists", "auto_rename", "overwrite_with_backup"], description: "重名策略，默认 fail_if_exists，禁止覆盖"},
+        encoding: {type: "string", description: "指定编码，可选 utf-8、utf-8-bom、gb18030 或 utf-16le"},
+        lineEnding: {type: "string", enum: ["LF", "CRLF"], description: "换行符默认为 LF"},
+        mode: {type: "string", description: "八进制权限，如 644 或 755。脚本默认 755"},
         sessionId: {type: "string", description: "可选会话 ID"},
       },
       required: ["path"],
@@ -273,16 +273,16 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_file_search",
-    description: "Solbraid 超大文件零 OOM 流式单文件检索：支持子串或正则、自动识别 GBK/UTF-16 与二进制拦截，返回命中行号与预览片段。",
+    description: "PurrCat 超大文件零 OOM 流式单文件检索：支持子串或正则、自动识别 GBK/UTF-16 与二进制拦截，返回命中行号与预览片段。",
     inputSchema: {
       type: "object",
       properties: {
         path: {type: "string", description: "目标文件路径"},
         cwd: {type: "string", description: "可选工作目录"},
         query: {type: "string", description: "检索关键词或正则表达式"},
-        useRegex: {type: "boolean", description: "是否按正则匹配（默认 false）"},
-        caseSensitive: {type: "boolean", description: "是否区分大小写（默认 false）"},
-        maxHits: {type: "integer", description: "最大命中数（默认 80，上限 200）"},
+        useRegex: {type: "boolean", description: "是否按正则匹配，默认 false"},
+        caseSensitive: {type: "boolean", description: "是否区分大小写，默认 false"},
+        maxHits: {type: "integer", description: "最大命中数，默认 80，上限 200"},
       },
       required: ["path", "query"],
       additionalProperties: false,
@@ -290,7 +290,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_file_revert",
-    description: "Solbraid 单文件检查点一键可逆回滚：将指定文件精确还原到最近一次修改前快照（回滚前会自动保存当前态支持反悔；新建文件则干净删除）。",
+    description: "将文件恢复到最近一次修改前的状态。回滚前备份当前内容，新建文件会被删除。",
     inputSchema: {
       type: "object",
       properties: {
@@ -305,102 +305,102 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_status",
-    description: "查询本机 Mobile-Use（AI 手机操控）状态：当前运行模式（Root chroot / 免 Root PRoot）、三级驱动（Root / Shizuku / 无障碍）、通知监听状态、宿主 Shell 开关、屏幕分辨率与急停状态。",
+    description: "查询手机操控状态，包括 Root chroot 或免 Root PRoot 环境、Root、Shizuku 或无障碍驱动、通知监听、系统命令权限、分辨率和急停状态。",
     inputSchema: {type: "object", properties: {}, additionalProperties: false},
   },
   {
     name: "solbraid_mobile_screenshot",
-    description: "捕获当前手机屏幕截图（Root/Shizuku 使用 screencap，免 Root 无障碍使用 Android 11+ 原生截屏），支持 Set-of-Mark 编号标注叠加（annotate=true，配合 tap nodeIndex 精准点击）、局部裁剪（crop）、Root 亮屏与短录屏（recordSec），默认以多模态图片块返回并落盘到 ~/.galiais/mobile-shots/。",
+    description: "截取手机屏幕。Root 和 Shizuku 使用 screencap，无障碍截屏需要 Android 11 或更高版本。annotate=true 返回可用于 nodeIndex 的编号。支持 crop 裁剪、Root 亮屏和 recordSec 录屏。默认返回图片并保存到 ~/.galiais/mobile-shots/。",
     inputSchema: {
       type: "object",
       properties: {
         displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
-        maxWidth: {type: "integer", description: "可选最大宽度像素（360–1440，默认按设置 720）"},
-        quality: {type: "integer", description: "可选 JPEG 质量（40–95，默认 78）"},
-        includeImage: {type: "boolean", description: "是否在 MCP 返回中内嵌多模态图片内容块（默认 true）"},
-        annotate: {type: "boolean", description: "为 true 时在截屏上叠加 Set-of-Mark 编号框（#0/#1/...）并返回 marks 索引映射"},
-        crop: {type: "array", items: {type: "integer"}, description: "可选局部裁剪区域 [x, y, width, height]（原图像素坐标）"},
+        maxWidth: {type: "integer", description: "最大宽度为 360 至 1440 像素，默认按设置取值，初始值为 720"},
+        quality: {type: "integer", description: "JPEG 质量为 40 至 95，默认 78"},
+        includeImage: {type: "boolean", description: "是否在 MCP 结果中内嵌图片，默认 true"},
+        annotate: {type: "boolean", description: "设为 true 可标注 #0、#1 等编号，并返回 marks 索引"},
+        crop: {type: "array", items: {type: "integer"}, description: "按原图像素裁剪，格式为 [x, y, width, height]"},
         wakeScreen: {type: "boolean", description: "Root/Shizuku 下先点亮屏幕再截屏"},
-        recordSec: {type: "integer", description: "可选短录屏时长（1–30 秒，仅 Root/Shizuku），输出 MP4 到容器"},
+        recordSec: {type: "integer", description: "录屏 1 至 30 秒，仅支持 Root 或 Shizuku。MP4 保存到容器"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_mobile_ui_tree",
-    description: "读取当前手机前台窗口（或全部交互窗口含输入法/弹窗/浮窗）的结构化 UI 节点树，支持元素等待断言（waitFor / waitGone），并缓存索引供 solbraid_mobile_tap(nodeIndex) 一跳直点。",
+    description: "读取前台或全部交互窗口的界面节点，支持 waitFor 和 waitGone。缓存的节点索引可用于 solbraid_mobile_tap 的 nodeIndex 参数。",
     inputSchema: {
       type: "object",
       properties: {
         displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
-        maxNodes: {type: "integer", description: "可选最大节点数（10–240，默认 140）"},
+        maxNodes: {type: "integer", description: "可选最大节点数，10–240，默认 140"},
         query: {type: "string", description: "可选过滤关键词，仅返回文本/描述/resourceId 匹配的节点"},
-        allWindows: {type: "boolean", description: "为 true 时遍历全部交互窗口（含软键盘、弹窗、画中画与分屏，需无障碍服务）"},
+        allWindows: {type: "boolean", description: "设为 true 可遍历全部交互窗口，包括软键盘、弹窗、画中画和分屏。需要无障碍服务"},
         waitFor: {type: "string", description: "等待指定文本或 resourceId 出现在界面中"},
         waitGone: {type: "string", description: "等待指定文本或 resourceId 从界面消失"},
-        timeoutMs: {type: "integer", description: "waitFor / waitGone 最大等待毫秒（500–30000，默认 10000）"},
+        timeoutMs: {type: "integer", description: "waitFor 和 waitGone 的等待时间为 500 至 30000 毫秒，默认 10000"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_mobile_tap",
-    description: "在手机屏幕上执行单击、双击或长按：支持精确像素坐标 (x, y)、UI 树/SoM 编号 nodeIndex、或 text / contentDesc / resourceId 自动定位；支持无障碍语义节点动作（useNodeAction）。",
+    description: "单击、双击或长按。使用像素坐标 x 和 y、界面树或截图编号 nodeIndex、text、contentDesc 或 resourceId 定位。useNodeAction 可触发无障碍节点操作。",
     inputSchema: {
       type: "object",
       properties: {
         displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
-        x: {type: "integer", description: "点击 X 坐标（像素）"},
-        y: {type: "integer", description: "点击 Y 坐标（像素）"},
-        nodeIndex: {type: "integer", description: "按最近一次 ui_tree 或 screenshot(annotate=true) 返回的节点索引直点"},
+        x: {type: "integer", description: "点击位置的 X 坐标，单位为像素"},
+        y: {type: "integer", description: "点击位置的 Y 坐标，单位为像素"},
+        nodeIndex: {type: "integer", description: "使用最近一次 ui_tree 或带编号截图返回的节点索引。截屏时设置 annotate=true"},
         text: {type: "string", description: "按控件显示文本自动定位点击"},
         contentDesc: {type: "string", description: "按无障碍描述自动定位点击"},
         resourceId: {type: "string", description: "按 View resourceId 自动定位点击"},
-        className: {type: "string", description: "可选控件类名过滤（如 Button、EditText）"},
-        matchIndex: {type: "integer", description: "多匹配项时的索引（默认 0）"},
-        longPress: {type: "boolean", description: "是否为长按（默认 false）"},
-        doubleTap: {type: "boolean", description: "是否为双击（默认 false）"},
+        className: {type: "string", description: "按控件类名筛选，如 Button 或 EditText"},
+        matchIndex: {type: "integer", description: "多匹配项时的索引，默认 0"},
+        longPress: {type: "boolean", description: "是否为长按，默认 false"},
+        doubleTap: {type: "boolean", description: "是否为双击，默认 false"},
         useNodeAction: {type: "boolean", description: "无障碍模式下使用语义 ACTION_CLICK/ACTION_LONG_CLICK"},
-        durationMs: {type: "integer", description: "按住时长毫秒（点击默认 80，长按默认 650）"},
+        durationMs: {type: "integer", description: "按住时长以毫秒计。点击默认 80，长按默认 650"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_mobile_swipe",
-    description: "执行滑动、翻页、长按拖拽（drag=true）、真双指缩放（scale/pinch）或自动滚找目标文本（scrollUntilText）。",
+    description: "滑动或翻页。drag=true 可长按拖动，scale 和 pinch 用于双指缩放，scrollUntilText 用于滚动查找文本。",
     inputSchema: {
       type: "object",
       properties: {
         displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
-        direction: {type: "string", enum: ["up", "down", "left", "right"], description: "手指滑动方向（如 up=向上滑以向下浏览列表）"},
-        distanceRatio: {type: "number", description: "语义方向滑动占屏幕比例（0.15–0.85，默认 0.48）"},
+        direction: {type: "string", enum: ["up", "down", "left", "right"], description: "手指滑动方向，例如 up 表示向上滑动以浏览下方内容"},
+        distanceRatio: {type: "number", description: "滑动距离占屏幕的比例为 0.15 至 0.85，默认 0.48"},
         x1: {type: "integer", description: "起点 X"},
         y1: {type: "integer", description: "起点 Y"},
         x2: {type: "integer", description: "终点 X"},
         y2: {type: "integer", description: "终点 Y"},
-        durationMs: {type: "integer", description: "滑动耗时毫秒（默认 320）"},
-        drag: {type: "boolean", description: "为 true 时执行长按后拖拽（drag and drop）"},
-        pinch: {type: "boolean", description: "为 true 时执行双指缩放（需无障碍服务）"},
-        scale: {type: "number", description: "双指缩放倍率（>1 放大，<1 缩小，如 1.8 / 0.5）"},
+        durationMs: {type: "integer", description: "滑动时长默认为 320 毫秒"},
+        drag: {type: "boolean", description: "设为 true 可长按并拖动"},
+        pinch: {type: "boolean", description: "设为 true 可双指缩放，需要无障碍服务"},
+        scale: {type: "number", description: "缩放倍率大于 1 时放大，小于 1 时缩小，例如 1.8 或 0.5"},
         cx: {type: "integer", description: "双指缩放中心 X"},
         cy: {type: "integer", description: "双指缩放中心 Y"},
         scrollUntilText: {type: "string", description: "自动按 direction 循环滚动直到出现该文本"},
-        maxScrolls: {type: "integer", description: "scrollUntilText 最大滚动次数（默认 8，上限 20）"},
+        maxScrolls: {type: "integer", description: "scrollUntilText 最大滚动次数，默认 8，上限 20"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_mobile_type",
-    description: "向当前聚焦输入框输入文本（完整支持中文、Emoji、标点与英文，无需安装第三方输入法；支持清空重写与自动提交）。",
+    description: "在当前输入框中输入中文、英文、表情或标点。可先清空内容或在输入后自动提交。",
     inputSchema: {
       type: "object",
       properties: {
         displayId: {type: "integer", description: "副屏操作须传入 app.launch 返回的 displayId"},
-        text: {type: "string", description: "要输入的文本内容（支持中文与 Emoji）"},
-        clearFirst: {type: "boolean", description: "输入前是否清空当前输入框内容（默认 false）"},
-        submit: {type: "boolean", description: "输入完成后是否触发回车/搜索提交（默认 false）"},
+        text: {type: "string", description: "输入文本，支持中文和表情"},
+        clearFirst: {type: "boolean", description: "输入前是否清空当前输入框内容，默认 false"},
+        submit: {type: "boolean", description: "输入完成后是否触发回车/搜索提交，默认 false"},
       },
       required: ["text"],
       additionalProperties: false,
@@ -408,7 +408,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_key",
-    description: "发送系统导航、媒体或硬件按键事件（back、home、recents、notifications、quick_settings、enter、delete、volume_up、volume_down、power、wakeup、sleep、media_play_pause、screenshot 等）。",
+    description: "发送系统导航、媒体或硬件按键事件，支持 back、home、recents、notifications、quick_settings、enter、delete、volume_up、volume_down、power、wakeup、sleep、media_play_pause、screenshot 等。",
     inputSchema: {
       type: "object",
       properties: {
@@ -421,7 +421,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_app",
-    description: "完整应用包与进程生命周期管理：list(列表)、foreground(前台)、launch(启动)、info(版本与权限详情)、open_settings(应用详情页)、extract_apk(提取 APK 到容器)、install(Root/Shizuku 静默装或 PRoot 系统安装器)、uninstall(卸载)、stop(强杀)、clear_data(清数据)、freeze/unfreeze(冻结/解冻)、grant/revoke(权限授撤)。",
+    description: "list 列出应用，foreground 查前台，launch 启动，info 查版本和权限，open_settings 打开详情，extract_apk 提取 APK 到容器。install 通过 Root 或 Shizuku 静默安装，PRoot 可调用系统安装器。uninstall 卸载，stop 强制停止，clear_data 清除数据，freeze 和 unfreeze 冻结或解冻，grant 和 revoke 授予或撤销权限。",
     inputSchema: {
       type: "object",
       properties: {
@@ -429,23 +429,23 @@ export const PLUGIN_MCP_TOOLS = [
         operation: {
           type: "string",
           enum: ["list", "launch", "close_display", "foreground", "info", "open_settings", "extract_apk", "install", "uninstall", "stop", "clear_data", "freeze", "unfreeze", "grant", "revoke"],
-          description: "操作类型（默认 list）",
+          description: "操作类型，默认 list",
         },
         packageName: {type: "string", description: "目标应用包名"},
         name: {type: "string", description: "launch 模式可选按应用名称模糊匹配启动"},
         query: {type: "string", description: "list 模式的名称或包名过滤关键词"},
-        limit: {type: "integer", description: "list 模式最大返回条数（默认 60）"},
-        apkPath: {type: "string", description: "install 模式 APK 路径（容器路径或 /sdcard 路径）"},
+        limit: {type: "integer", description: "list 模式最大返回条数，默认 60"},
+        apkPath: {type: "string", description: "install 的 APK 路径，可使用容器路径或 /sdcard 路径"},
         destPath: {type: "string", description: "extract_apk 模式容器保存路径"},
-        permission: {type: "string", description: "grant/revoke 模式 Android 权限名（如 android.permission.CAMERA）"},
-        silent: {type: "boolean", description: "Root/Shizuku 下 install/uninstall 是否静默执行（默认 true）"},
+        permission: {type: "string", description: "grant 或 revoke 的 Android 权限名，如 android.permission.CAMERA"},
+        silent: {type: "boolean", description: "Root/Shizuku 下 install/uninstall 是否静默执行，默认 true"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_mobile_clipboard",
-    description: "读取或写入 Android 手机系统剪贴板（Root chroot 与免 Root PRoot 模式完全一致）。",
+    description: "在 Root chroot 或免 Root PRoot 中读写手机剪贴板。",
     inputSchema: {
       type: "object",
       properties: {
@@ -458,35 +458,35 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_device",
-    description: "手机硬件与系统开关控制：双模式支持 telemetry(电量/温度/网络/内存/存储/音量)、volume(各通道音量/静音)、torch(手电筒)、vibrate(震动)、media(播放/暂停/切歌)、brightness/auto_rotate/screen_timeout(Root/Shizuku 或 WRITE_SETTINGS)；Root/Shizuku 额外支持 wifi/data/bluetooth/airplane/nfc/dark_mode/dnd/wake/sleep/wm_size/wm_density（PRoot 免 Root 自动弹出对应系统设置面板）。",
+    description: "支持 telemetry 查询电量、温度、网络、内存、存储和音量，volume 调音量或静音，torch 控制手电筒，vibrate 振动，media 控制播放。brightness、auto_rotate 和 screen_timeout 需 Root、Shizuku 或 WRITE_SETTINGS。wifi、data、bluetooth、airplane、nfc、dark_mode、dnd、wake、sleep、wm_size 和 wm_density 需 Root 或 Shizuku。权限不足时可打开相应设置面板。",
     inputSchema: {
       type: "object",
       properties: {
         operation: {
           type: "string",
           enum: ["telemetry", "volume", "torch", "vibrate", "media", "brightness", "auto_rotate", "screen_timeout", "wifi", "data", "bluetooth", "airplane", "nfc", "dark_mode", "dnd", "wake", "sleep", "wm_size", "wm_density"],
-          description: "操作类型（默认 telemetry）",
+          description: "操作类型，默认 telemetry",
         },
-        enabled: {type: "boolean", description: "开关状态（用于 torch/wifi/data/bluetooth/airplane/nfc/dark_mode/dnd/auto_rotate）"},
+        enabled: {type: "boolean", description: "开关状态，用于 torch/wifi/data/bluetooth/airplane/nfc/dark_mode/dnd/auto_rotate"},
         stream: {type: "string", enum: ["music", "ring", "alarm", "notification", "call"], description: "volume 通道"},
         level: {type: "integer", description: "volume 绝对挡位"},
-        percent: {type: "integer", description: "volume 或 brightness 百分比（0–100）"},
+        percent: {type: "integer", description: "volume 或 brightness 百分比，范围为 0 至 100"},
         delta: {type: "integer", description: "volume 相对增减"},
         mute: {type: "boolean", description: "volume 静音开关"},
         showUi: {type: "boolean", description: "调音量时是否显示系统音量条"},
-        durationMs: {type: "integer", description: "vibrate 震动毫秒（30–2000）"},
+        durationMs: {type: "integer", description: "vibrate 振动时长为 30 至 2000 毫秒"},
         command: {type: "string", enum: ["play_pause", "play", "pause", "next", "previous", "stop"], description: "media 控制指令"},
-        value: {type: "string", description: "brightness(1-255) / wm_size(WxH 或 reset) / wm_density(数字或 reset)"},
+        value: {type: "string", description: "brightness 为 1 至 255，wm_size 为 WxH 或 reset，wm_density 为数字或 reset"},
         auto: {type: "boolean", description: "brightness 自动亮度开关"},
-        seconds: {type: "integer", description: "screen_timeout 息屏秒数（15–3600）"},
-        openPanelFallback: {type: "boolean", description: "免 Root 无法静默开关时是否弹出系统设置面板（默认 true）"},
+        seconds: {type: "integer", description: "screen_timeout 息屏时间为 15 至 3600 秒"},
+        openPanelFallback: {type: "boolean", description: "免 Root 无法静默开关时是否弹出系统设置面板，默认 true"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_mobile_intent",
-    description: "跨应用直达与系统动作（免 Root PRoot 与 Root chroot 均高效可用）：打开 URL/Deep Link、直达任意系统设置子页/面板、打开拨号/短信/邮件草稿、设置系统闹钟/倒计时、用系统分享/打开容器文件、以及启动组件/广播。",
+    description: "在 PRoot 或 chroot 中打开网址、深层链接、系统设置、拨号界面、短信或邮件草稿。支持设置闹钟和倒计时、分享或打开容器文件、启动组件和发送广播。",
     inputSchema: {
       type: "object",
       properties: {
@@ -496,23 +496,23 @@ export const PLUGIN_MCP_TOOLS = [
           description: "操作类型",
         },
         url: {type: "string", description: "open_url 的网页链接或 Deep Link"},
-        page: {type: "string", description: "open_settings 目标页（main/wifi/bluetooth/apps/app_details/battery/location/accessibility/notifications/overlay/write_settings/display/sound/storage/developer/panel_internet/panel_volume/panel_nfc）"},
+        page: {type: "string", description: "open_settings 目标页可选 main/wifi/bluetooth/apps/app_details/battery/location/accessibility/notifications/overlay/write_settings/display/sound/storage/developer/panel_internet/panel_volume/panel_nfc"},
         packageName: {type: "string", description: "可选指定接收应用的包名"},
         phone: {type: "string", description: "dial / sms_draft 的手机号"},
         to: {type: "string", description: "email_draft 的收件邮箱"},
         subject: {type: "string", description: "email_draft 主题"},
         body: {type: "string", description: "sms_draft / email_draft 正文"},
-        hour: {type: "integer", description: "set_alarm 小时（0–23）"},
-        minute: {type: "integer", description: "set_alarm 分钟（0–59）"},
+        hour: {type: "integer", description: "set_alarm 小时，0–23"},
+        minute: {type: "integer", description: "set_alarm 分钟，0–59"},
         seconds: {type: "integer", description: "set_timer 秒数"},
         message: {type: "string", description: "闹钟或倒计时备注"},
-        skipUi: {type: "boolean", description: "设闹钟/倒计时是否跳过确认界面（默认 true）"},
+        skipUi: {type: "boolean", description: "设闹钟/倒计时是否跳过确认界面，默认 true"},
         path: {type: "string", description: "share_file 的容器或 /sdcard 文件路径"},
         mimeType: {type: "string", description: "可选 MIME 类型"},
         open: {type: "boolean", description: "share_file 为 true 时使用 ACTION_VIEW 打开而非分享"},
         title: {type: "string", description: "分享选择器标题"},
         action: {type: "string", description: "start_activity / broadcast 的 Intent Action"},
-        component: {type: "string", description: "start_activity 的组件名（pkg/cls）"},
+        component: {type: "string", description: "start_activity 组件名，格式为 pkg/cls"},
         data: {type: "string", description: "start_activity 的 Data URI"},
         extras: {type: "object", description: "Intent 附加键值 extras"},
       },
@@ -522,18 +522,18 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_notification",
-    description: "手机通知中心交互（chroot 与 PRoot 免 Root 均可用）：读取全部状态栏通知（list）、自动提取近期验证码（otp）、免切屏直接内联回复聊天消息（reply）、点击通知按钮（action）、清除通知（dismiss），Root/Shizuku 下支持自动授权通知监听（auto_grant）。",
+    description: "在 chroot 或 PRoot 中使用 list 读取通知，otp 提取近期验证码，reply 直接回复，action 点击按钮，dismiss 清除通知。auto_grant 自动授权通知监听，需要 Root 或 Shizuku。",
     inputSchema: {
       type: "object",
       properties: {
-        operation: {type: "string", enum: ["status", "list", "otp", "reply", "action", "dismiss", "auto_grant"], description: "操作类型（默认 list）"},
+        operation: {type: "string", enum: ["status", "list", "otp", "reply", "action", "dismiss", "auto_grant"], description: "操作类型，默认 list"},
         query: {type: "string", description: "list 过滤关键词"},
         packageName: {type: "string", description: "list 按包名过滤"},
-        limit: {type: "integer", description: "list 最大条数（默认 40）"},
-        maxAgeSec: {type: "integer", description: "otp 查找最近多少秒内的验证码（默认 600）"},
-        key: {type: "string", description: "目标通知 key（取自 list 返回）"},
+        limit: {type: "integer", description: "list 最大条数，默认 40"},
+        maxAgeSec: {type: "integer", description: "otp 查找最近多少秒内的验证码，默认 600"},
+        key: {type: "string", description: "list 返回的通知 key"},
         text: {type: "string", description: "reply 回复文本"},
-        actionIndex: {type: "integer", description: "action 按钮索引（默认 0）"},
+        actionIndex: {type: "integer", description: "action 按钮索引，默认 0"},
         clearAll: {type: "boolean", description: "dismiss 为 true 时清空全部可清除通知"},
       },
       additionalProperties: false,
@@ -541,14 +541,14 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_files",
-    description: "手机宿主存储与当前 Linux 容器工作区双向文件传输：支持列举手机目录（list）、拉取手机文件到容器（pull）、推送容器文件到手机相册/下载并自动刷新媒体库（push）、删除（delete）与媒体库扫描（media_scan）。免 Root PRoot 覆盖 /sdcard 全部共享存储；Root chroot 覆盖任意宿主路径。",
+    description: "在手机与 Linux 容器间传输文件。list 列出目录，pull 下载到容器，push 推送到手机并刷新媒体库，delete 删除文件，media_scan 扫描媒体库。免 Root 模式可访问 /sdcard 共享存储。Root 模式仍受路径安全策略限制。",
     inputSchema: {
       type: "object",
       properties: {
-        operation: {type: "string", enum: ["list", "pull", "push", "delete", "media_scan"], description: "操作类型（默认 list）"},
+        operation: {type: "string", enum: ["list", "pull", "push", "delete", "media_scan"], description: "操作类型，默认 list"},
         hostPath: {type: "string", description: "仅 list 可省略。delete 递归删除指定绝对路径及全部子项，禁止系统和共享存储根目录。"},
-        guestPath: {type: "string", description: "Linux 容器侧绝对路径（如 /home/agent/workspace/a.pdf）"},
-        limit: {type: "integer", description: "list 最大条目数（默认 100）"},
+        guestPath: {type: "string", description: "Linux 容器侧绝对路径，如 /home/agent/workspace/a.pdf"},
+        limit: {type: "integer", description: "list 最大条目数，默认 100"},
       },
       if: {required: ["operation"], properties: {operation: {enum: ["delete", "push", "pull", "media_scan"]}}},
       then: {required: ["hostPath"], properties: {hostPath: {type: "string", pattern: "^/"}}},
@@ -557,22 +557,22 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_mobile_host",
-    description: "Android 宿主底层特权控制（需 Root chroot 或 Shizuku 免 Root 进阶驱动，且须用户在「设置 → 手机操控」开启高危开关「允许 AI 执行宿主底层命令」）：支持受控执行宿主 Shell（shell）、抓取系统与 App 日志（logcat）、读写系统设置三表（settings_get/settings_put）、属性读写（getprop/setprop）、系统服务诊断（dumpsys）与全机进程查看（ps）。",
+    description: "执行 Android 系统命令。需要 Root 或 Shizuku，且用户须在「设置 → 手机操控」中开启「允许执行系统命令」。支持 shell、logcat、settings_get、settings_put、getprop、setprop、dumpsys 和 ps。",
     inputSchema: {
       type: "object",
       properties: {
-        operation: {type: "string", enum: ["shell", "logcat", "settings_get", "settings_put", "getprop", "setprop", "dumpsys", "ps"], description: "操作类型（默认 shell）"},
+        operation: {type: "string", enum: ["shell", "logcat", "settings_get", "settings_put", "getprop", "setprop", "dumpsys", "ps"], description: "操作类型，默认 shell"},
         command: {type: "string", description: "operation=shell 时的 Android 宿主命令"},
-        timeoutSec: {type: "integer", description: "超时秒数（1–90，默认 20）"},
-        lines: {type: "integer", description: "logcat 行数（10–600，默认 120）"},
+        timeoutSec: {type: "integer", description: "超时秒数，1–90，默认 20"},
+        lines: {type: "integer", description: "logcat 行数，10–600，默认 120"},
         tag: {type: "string", description: "logcat 过滤 tag"},
-        level: {type: "string", enum: ["V", "D", "I", "W", "E"], description: "logcat 最低级别（默认 D）"},
+        level: {type: "string", enum: ["V", "D", "I", "W", "E"], description: "logcat 最低级别，默认 D"},
         packageName: {type: "string", description: "logcat 按包名过滤"},
         clear: {type: "boolean", description: "logcat 为 true 时清空日志缓冲区"},
         namespace: {type: "string", enum: ["system", "secure", "global"], description: "settings_get/put 命名空间"},
         key: {type: "string", description: "settings 或 prop 键名"},
         value: {type: "string", description: "settings_put 或 setprop 写入值"},
-        service: {type: "string", description: "dumpsys 目标服务名（如 battery/window/meminfo/package）"},
+        service: {type: "string", description: "dumpsys 目标服务名，如 battery/window/meminfo/package"},
         args: {type: "string", description: "dumpsys 附加参数"},
         query: {type: "string", description: "ps 进程名过滤关键词"},
       },
@@ -581,12 +581,12 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_hosts",
-    description: "查询与诊断已配对的远程电脑主机状态（chroot / PRoot 双模式通用）：列出主机、局域网发现（discover_lan）、查看三端原生程序构建状态（build_status）、测速（ping）、启停 SSH 隧道、触发急停（仅允许开启急停）与查看审计日志。新增/修改/删除主机、修改权限档位、SSH 远程部署及解除急停仅允许用户在 App 界面手动执行。",
+    description: "查看已配对电脑、用 discover_lan 发现主机、用 build_status 查看构建状态、用 ping 测速、启停 SSH 隧道、开启急停和查看审计日志。增删或修改主机、修改权限、SSH 部署和解除急停须由用户在应用内操作。",
     inputSchema: {
       type: "object",
       properties: {
-        action: {type: "string", enum: ["list", "ping", "emergency_stop", "audit", "ssh_tunnel_start", "ssh_tunnel_stop", "discover_lan", "build_status"], description: "操作类型（emergency_stop 在工具调用中仅允许 enabled=true 开启急停）"},
-        hostId: {type: "string", description: "目标主机 ID（不填取默认主机）"},
+        action: {type: "string", enum: ["list", "ping", "emergency_stop", "audit", "ssh_tunnel_start", "ssh_tunnel_stop", "discover_lan", "build_status"], description: "操作类型，emergency_stop 只允许传 enabled=true 开启急停"},
+        hostId: {type: "string", description: "目标主机 ID，留空使用默认主机"},
         enabled: {type: "boolean", description: "emergency_stop 仅允许传 true 开启急停；解除急停请用户在 App 界面操作"},
         limit: {type: "integer", description: "audit 返回条数上限"},
       },
@@ -600,39 +600,39 @@ export const PLUGIN_MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        hostId: {type: "string", description: "目标电脑主机 ID（留空使用默认主机）"},
-        monitor: {type: "integer", description: "显示器索引（0 为主屏，-1 为全部显示器拼接）"},
-        windowTitle: {type: "string", description: "按标题关键词截取指定窗口（可选）"},
+        hostId: {type: "string", description: "目标主机 ID，留空使用默认主机"},
+        monitor: {type: "integer", description: "显示器索引，0 为主屏，-1 为全部显示器拼接"},
+        windowTitle: {type: "string", description: "按标题关键词截取窗口"},
         region: {
           type: "object",
-          description: "可选裁剪区域（物理像素坐标）",
+          description: "以物理像素指定裁剪区域",
           properties: {x: {type: "integer"}, y: {type: "integer"}, width: {type: "integer"}, height: {type: "integer"}},
         },
-        maxWidth: {type: "integer", description: "最大输出宽度（默认 1280，降低带宽与 Token 占用）"},
-        quality: {type: "integer", description: "JPEG 质量 30~95（默认 72）"},
+        maxWidth: {type: "integer", description: "最大输出宽度默认为 1280 像素"},
+        quality: {type: "integer", description: "JPEG 质量为 30 至 95，默认 72"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_pc_ui_tree",
-    description: "读取电脑原生无障碍语义控件树（Windows UIA / macOS AX / Linux AT-SPI2），返回按钮/输入框/菜单的文本与精准屏幕坐标；可选直接按节点名称触发点击。",
+    description: "通过 Windows UIA、macOS AX 或 Linux AT-SPI2 读取控件树，返回按钮、输入框和菜单的文本与坐标。可按名称点击控件。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
-        windowTitle: {type: "string", description: "目标窗口标题关键词（留空取当前前台激活窗口）"},
+        windowTitle: {type: "string", description: "目标窗口标题关键词，留空取当前前台激活窗口"},
         query: {type: "string", description: "按控件名称或 AutomationId 过滤"},
-        maxDepth: {type: "integer", description: "遍历深度上限（默认 5）"},
-        maxNodes: {type: "integer", description: "最大返回节点数（默认 120）"},
-        clickName: {type: "string", description: "可选：找到首个匹配该名称的控件并直接点击（需 operate 权限）"},
+        maxDepth: {type: "integer", description: "遍历深度上限，默认 5"},
+        maxNodes: {type: "integer", description: "最大返回节点数，默认 120"},
+        clickName: {type: "string", description: "点击首个名称匹配的控件，需要 operate 权限"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_pc_window",
-    description: "枚举与操控电脑桌面窗口：列出全部可见窗口（标题/进程/PID/坐标）、聚焦置顶、最小化、最大化、还原、移动缩放与关闭。",
+    description: "列出可见窗口的标题、进程、PID 和坐标。可置顶、最小化、最大化、还原、移动、缩放或关闭窗口。",
     inputSchema: {
       type: "object",
       properties: {
@@ -649,7 +649,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_mouse",
-    description: "操控电脑鼠标：移动、单击、双击、右击、中击、拖拽与滚轮。支持物理屏幕坐标或 normalized=true（0~1000 归一化坐标自动映射到主屏真实分辨率）。",
+    description: "移动鼠标、单击、双击、右击、中击、拖动或滚动。默认使用物理坐标，normalized=true 时将 0 至 1000 的坐标映射到屏幕分辨率。",
     inputSchema: {
       type: "object",
       properties: {
@@ -660,8 +660,8 @@ export const PLUGIN_MCP_TOOLS = [
         toX: {type: "number", description: "drag 终点 X"},
         toY: {type: "number", description: "drag 终点 Y"},
         normalized: {type: "boolean", description: "为 true 时按 0..1000 相对坐标自动换算至目标显示器分辨率"},
-        monitor: {type: "integer", description: "目标显示器索引（默认 0 为主屏，与 normalized 配合使用）"},
-        deltaY: {type: "integer", description: "scroll 垂直滚动量（正数向上，负数向下，如 -360）"},
+        monitor: {type: "integer", description: "目标显示器索引，默认 0 为主屏，与 normalized 配合使用"},
+        deltaY: {type: "integer", description: "scroll 垂直滚动量，正数向上，负数向下，如 -360"},
         deltaX: {type: "integer", description: "scroll 水平滚动量"},
         button: {type: "string", enum: ["left", "right", "middle"]},
         durationMs: {type: "integer", description: "drag 持续毫秒数"},
@@ -672,14 +672,14 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_keyboard",
-    description: "操控电脑键盘：支持 Unicode 文本直输（无视中英文输入法状态）、单键敲击与组合热键（如 Ctrl+Shift+Esc / Win+R / Alt+Tab / Cmd+Space）。",
+    description: "输入 Unicode 文本，发送单键或组合键，如 Ctrl+Shift+Esc、Win+R、Alt+Tab 和 Cmd+Space。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
         action: {type: "string", enum: ["type", "key", "hotkey"], description: "键盘动作：type 输入文本 / key 单键 / hotkey 组合键"},
-        text: {type: "string", description: "type 要输入的任意文本（支持中文与符号）"},
-        key: {type: "string", description: "key 单键名称（Enter/Tab/Escape/Backspace/Delete/Space/Up/Down/Left/Right/F1..F12 等）"},
+        text: {type: "string", description: "type 要输入的文本，支持中文和符号"},
+        key: {type: "string", description: "key 单键名称，如 Enter/Tab/Escape/Backspace/Delete/Space/Up/Down/Left/Right/F1..F12 等"},
         keys: {type: "array", items: {type: "string"}, description: "hotkey 组合键数组，如 [\"Ctrl\", \"Shift\", \"Esc\"] 或 [\"Win\", \"r\"]"},
         pressEnter: {type: "boolean", description: "type 完成后是否自动按回车"},
       },
@@ -689,16 +689,16 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_shell",
-    description: "在远程电脑执行 Shell 命令（Windows PowerShell/cmd、macOS/Linux bash/zsh），支持指定工作目录与超时；高危/破坏性命令需 admin 权限并经由 App 弹窗由用户审批。",
+    description: "在电脑上运行 PowerShell、cmd、bash 或 zsh 命令。可指定工作目录和超时。高风险或破坏性命令需要 admin 权限和用户在应用内审批。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
         command: {type: "string", description: "要执行的命令"},
-        shell: {type: "string", enum: ["auto", "powershell", "cmd", "bash", "zsh", "sh"], description: "Shell 类型（默认 auto）"},
+        shell: {type: "string", enum: ["auto", "powershell", "cmd", "bash", "zsh", "sh"], description: "Shell 类型，默认 auto"},
         cwd: {type: "string", description: "工作目录"},
-        timeoutSec: {type: "integer", description: "超时秒数（1~180，默认 30）"},
-        elevated: {type: "boolean", description: "是否请求提权执行（高危，需用户审批）"},
+        timeoutSec: {type: "integer", description: "超时秒数，1~180，默认 30"},
+        elevated: {type: "boolean", description: "是否请求提权执行，高危，需用户审批"},
       },
       required: ["command"],
       additionalProperties: false,
@@ -706,14 +706,14 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_process",
-    description: "管理电脑进程与应用：列出高负载进程、按关键词检索进程、启动程序/打开文件或 URL、结束指定进程（kill 为高危操作，需用户审批）。",
+    description: "列出高负载进程、按关键词查找进程、启动程序、打开文件或网址。kill 结束进程属于高风险操作，需用户审批。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
         action: {type: "string", enum: ["list", "launch", "kill"], description: "操作类型"},
         query: {type: "string", description: "list 过滤关键词"},
-        limit: {type: "integer", description: "返回条数上限（默认 40）"},
+        limit: {type: "integer", description: "返回条数上限，默认 40"},
         target: {type: "string", description: "launch 目标程序路径、命令或 URL"},
         args: {type: "array", items: {type: "string"}, description: "launch 参数列表"},
         pid: {type: "integer", description: "kill 目标 PID"},
@@ -725,7 +725,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_system",
-    description: "查询与控制电脑系统状态：获取硬件/内存/磁盘/多屏/网络信息、调节音量与静音、锁屏/休眠/重启/关机（电源操作需 admin 权限并经由 App 弹窗由用户审批）。",
+    description: "查询硬件、内存、磁盘、显示器和网络信息，调整音量或静音。锁屏、休眠、重启和关机等电源操作需 admin 权限和用户在应用内审批。",
     inputSchema: {
       type: "object",
       properties: {
@@ -740,17 +740,17 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_files",
-    description: "操作电脑全盘文件及手机↔电脑双向传输：列目录、读文本、写文本、按名/内容搜索、删除（高危，需用户审批）、pull 下载电脑文件到手机工作区、push 推送手机文件到电脑。",
+    description: "列出目录、读写文本、按名称或内容搜索。删除属于高风险操作，需用户审批。pull 下载到手机工作区，push 推送到电脑。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
         action: {type: "string", enum: ["list", "stat", "read", "write", "search", "delete", "pull", "push"], description: "文件动作"},
         path: {type: "string", description: "电脑端文件或目录路径"},
-        localPath: {type: "string", description: "pull/push 时的手机端路径（位于 /home/agent 内，禁止 ~/.galiais 与 ~/.ssh）"},
+        localPath: {type: "string", description: "pull/push 时的手机端路径，位于 /home/agent 内，禁止 ~/.galiais 与 ~/.ssh"},
         content: {type: "string", description: "write 写入的 UTF-8 文本"},
         query: {type: "string", description: "search 匹配关键词"},
-        maxBytes: {type: "integer", description: "read 最大字节数（默认 131072）"},
+        maxBytes: {type: "integer", description: "read 最大字节数，默认 131072"},
       },
       required: ["action"],
       additionalProperties: false,
@@ -772,33 +772,33 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_browser",
-    description: "通过 Chrome/Edge DevTools Protocol (CDP) 常驻多路复用通道接管电脑浏览器：列出/开关标签页、带加载等待的导航、可交互元素编号快照(snapshot/ref)、真实 CDP 键鼠点击与输入(click/type/press/scroll)、条件等待(wait_for)、WebMCP 工具发现调用与网页高清截图。",
+    description: "通过 CDP 操控 Chrome 或 Edge。支持管理标签页、导航并等待页面加载、用 snapshot 和 ref 定位元素、执行 click、type、press 和 scroll、用 wait_for 等待条件、发现和调用 WebMCP 工具及网页截屏。",
     inputSchema: {
       type: "object",
       properties: {
         hostId: {type: "string", description: "目标电脑主机 ID"},
         action: {type: "string", enum: ["tabs", "open", "close", "navigate", "wait_for", "snapshot", "read", "eval", "click", "type", "press", "scroll", "screenshot", "launch", "webmcp_list", "webmcp_call"], description: "CDP 操作"},
-        cdpPort: {type: "integer", description: "CDP 调试端口（默认 9222）"},
+        cdpPort: {type: "integer", description: "CDP 调试端口，默认 9222"},
         targetId: {type: "string", description: "使用 launch、open 或 tabs 返回的标签页 ID。后台页面操作必须指定此值。"},
         url: {type: "string", description: "open/navigate/launch 目标网址"},
-        waitUntil: {type: "string", enum: ["domcontentloaded", "load", "none"], description: "navigate 等待页面就绪策略（默认 domcontentloaded）"},
+        waitUntil: {type: "string", enum: ["domcontentloaded", "load", "none"], description: "navigate 等待页面就绪策略，默认 domcontentloaded"},
         timeoutMs: {type: "integer", description: "navigate/wait_for 最大等待毫秒数"},
         visible: {type: "boolean", description: "wait_for 是否要求元素可见"},
-        maxElements: {type: "integer", description: "snapshot 最多提取交互元素数量（默认 80）"},
-        ref: {type: "string", description: "snapshot 返回的元素编号（如 e1、e2），供 click/type 精准定位"},
+        maxElements: {type: "integer", description: "snapshot 最多提取交互元素数量，默认 80"},
+        ref: {type: "string", description: "click 或 type 使用的元素编号，由 snapshot 返回，例如 e1 或 e2"},
         selector: {type: "string", description: "click/type/wait_for 的 CSS 选择器"},
         x: {type: "number", description: "click 可选直接点击 X 坐标"},
         y: {type: "number", description: "click 可选直接点击 Y 坐标"},
         text: {type: "string", description: "type 填入的文本或 wait_for 等待出现的页面文本"},
-        clear: {type: "boolean", description: "type 输入前是否清空原内容（默认 true）"},
+        clear: {type: "boolean", description: "type 输入前是否清空原内容，默认 true"},
         submit: {type: "boolean", description: "type 输入后是否自动按回车提交"},
-        key: {type: "string", description: "press 按键名（如 Enter、Escape、Tab、ArrowDown）"},
+        key: {type: "string", description: "press 按键名，如 Enter、Escape、Tab、ArrowDown"},
         direction: {type: "string", enum: ["up", "down", "top", "bottom"], description: "scroll 滚动方向"},
         deltaX: {type: "number", description: "scroll 水平像素偏移"},
         deltaY: {type: "number", description: "scroll 垂直像素偏移"},
         expression: {type: "string", description: "eval 要执行的 JavaScript 表达式"},
         browser: {type: "string", enum: ["auto", "chrome", "edge"], description: "launch 启动浏览器类型"},
-        transport: {type: "string", enum: ["port", "pipe"], description: "launch 传输模式（Linux/macOS 支持零 TCP 端口 pipe）"},
+        transport: {type: "string", enum: ["port", "pipe"], description: "launch 传输方式，Linux 和 macOS 支持无需 TCP 端口的 pipe"},
         tool: {type: "string", description: "webmcp_call 要调用的页面 WebMCP 工具名"},
         arguments: {type: "object", description: "webmcp_call 传给工具的参数对象"},
       },
@@ -808,32 +808,32 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_pc_wake",
-    description: "向局域网发送 Wake-on-LAN (WoL) 魔术包远程唤醒关机或休眠中的电脑。",
+    description: "通过局域网发送 WoL 唤醒包，唤醒支持远程开机的电脑。",
     inputSchema: {
       type: "object",
       properties: {
-        hostId: {type: "string", description: "已配置 MAC 地址的主机 ID（可选）"},
-        mac: {type: "string", description: "目标电脑网卡 MAC 地址（如 AA:BB:CC:DD:EE:FF）"},
-        broadcast: {type: "string", description: "广播地址（默认 255.255.255.255）"},
-        port: {type: "integer", description: "UDP 端口（默认 9）"},
+        hostId: {type: "string", description: "已配置 MAC 地址的主机 ID"},
+        mac: {type: "string", description: "目标电脑网卡 MAC 地址，如 AA:BB:CC:DD:EE:FF"},
+        broadcast: {type: "string", description: "广播地址，默认 255.255.255.255"},
+        port: {type: "integer", description: "UDP 端口，默认 9"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_toolchains",
-    description: "工具链中心：管理多版本编译器、运行时与 7 大 SDK（Go / Zig / Rust / C&C++ / Python+uv / Node / pnpm / Bun / OpenJDK / Android SDK / Gradle / Kotlin / Maven / .NET / Dart / WASI SDK），支持官方历史版本发现、SHA-256/SHA-512 校验、多版本原子切换/卸载、终止任务、切换镜像源及缓存清理。",
+    description: "管理 Go、Zig、Rust、C/C++、Python 和 uv、Node、pnpm、Bun、OpenJDK、Android SDK、Gradle、Kotlin、Maven、.NET、Dart 和 WASI SDK。可查询历史版本、校验 SHA-256 或 SHA-512、切换或卸载版本、停止任务、更换镜像和清理缓存。",
     inputSchema: {
       type: "object",
       properties: {
         action: {type: "string", enum: ["list", "versions", "install", "use", "uninstall", "cancel", "mirror_preset", "caches", "clean_caches"], description: "操作类型"},
         id: {type: "string", enum: ["go", "zig", "rust", "cpp-apt", "python", "node", "pnpm", "bun", "java", "android-sdk", "gradle", "kotlin", "maven", "dotnet", "dart", "wasi-sdk"], description: "目标编译器或 SDK ID"},
-        version: {type: "string", description: "指定安装/切换/卸载的版本号（如 1.23.6、android-36、8.14.8、9.0.321、3.14.1；留空取推荐稳定版）"},
-        setDefault: {type: "boolean", description: "安装完成后是否设为默认激活版本（默认 true）"},
+        version: {type: "string", description: "安装、切换或卸载的版本号，如 1.23.6 或 android-36。留空使用推荐稳定版"},
+        setDefault: {type: "boolean", description: "安装完成后是否设为默认激活版本，默认 true"},
         refresh: {type: "boolean", description: "versions 时是否强制跳过缓存刷新官方索引"},
-        extraTargets: {type: "array", items: {type: "string"}, description: "可选：Rust 交叉编译 Target 或 Android SDK 附加组件列表（如 platform-tools / build-tools / arm64-aapt2 / ndk;...）"},
+        extraTargets: {type: "array", items: {type: "string"}, description: "Rust 交叉编译目标或 Android SDK 组件，如 platform-tools、build-tools、arm64-aapt2 或 ndk;版本号"},
         aptComponents: {type: "array", items: {type: "string"}, description: "可选：cpp-apt 细选安装的 Ubuntu 软件包列表"},
-        preset: {type: "string", enum: ["cn", "official"], description: "mirror_preset 预设（cn 国内镜像 / official 官方直连）"},
+        preset: {type: "string", enum: ["cn", "official"], description: "mirror_preset 可选 cn 国内镜像或 official 官方源"},
         ids: {type: "array", items: {type: "string"}, description: "clean_caches 要清理的缓存项 ID 列表"},
       },
       required: ["action"],
@@ -842,7 +842,7 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_deps",
-    description: "多生态项目依赖与 Ubuntu 系统包管理：扫描项目清单（Node/Go/Rust/Python/Gradle/Maven/Dart/.NET/CMake/Zig）与版本约束、执行依赖安装/添加/移除/过期检查，以及 Ubuntu APT 系统库搜索/更新/安装/卸载。",
+    description: "扫描 Node、Go、Rust、Python、Gradle、Maven、Dart、.NET、CMake 和 Zig 项目清单与版本约束。支持安装、添加、移除和检查依赖更新，以及搜索、更新、安装和卸载 Ubuntu APT 软件包。",
     inputSchema: {
       type: "object",
       properties: {
@@ -850,7 +850,7 @@ export const PLUGIN_MCP_TOOLS = [
         cwd: {type: "string", description: "目标项目目录"},
         ecosystem: {type: "string", enum: ["node", "go", "rust", "python", "maven", "dart", "dotnet"], description: "项目语言生态"},
         packages: {type: "array", items: {type: "string"}, description: "要安装/添加/卸载的包名列表"},
-        dev: {type: "boolean", description: "添加为开发依赖（devDependencies）"},
+        dev: {type: "boolean", description: "添加到开发依赖 devDependencies"},
         query: {type: "string", description: "APT 搜索或过滤关键词"},
       },
       required: ["action"],
@@ -859,36 +859,36 @@ export const PLUGIN_MCP_TOOLS = [
   },
   {
     name: "solbraid_compile",
-    description: "在手机端直接编译/测试工程或单文件（支持 Go / Zig / Rust 跨平台交叉编译及 C/C++/Java/Kotlin/Dart/.NET/Gradle/Maven/Node/WASI 构建）。",
+    description: "在手机上编译或测试工程和单个文件。支持 Go、Zig、Rust 交叉编译及 C/C++、Java、Kotlin、Dart、.NET、Gradle、Maven、Node 和 WASI 构建。",
     inputSchema: {
       type: "object",
       properties: {
         cwd: {type: "string", description: "项目或源文件目录"},
-        ecosystem: {type: "string", enum: ["auto", "go", "rust", "node", "gradle", "maven", "dotnet", "dart", "cpp", "zig"], description: "构建生态（默认 auto 自动识别）"},
-        file: {type: "string", description: "单文件编译目标（如 main.c / main.cpp / main.go / main.rs / Main.java / Main.kt / main.dart）"},
+        ecosystem: {type: "string", enum: ["auto", "go", "rust", "node", "gradle", "maven", "dotnet", "dart", "cpp", "zig"], description: "构建类型默认为 auto，自动识别项目"},
+        file: {type: "string", description: "单文件编译目标，如 main.c / main.cpp / main.go / main.rs / Main.java / Main.kt / main.dart"},
         targetOs: {type: "string", enum: ["linux", "windows", "darwin"], description: "交叉编译目标操作系统"},
         targetArch: {type: "string", enum: ["amd64", "arm64"], description: "交叉编译目标架构"},
         outputPath: {type: "string", description: "自定义产物输出路径"},
-        command: {type: "string", description: "显式覆盖编译命令（可选）"},
-        args: {type: "array", items: {type: "string"}, description: "显式编译参数（可选）"},
+        command: {type: "string", description: "自定义编译命令"},
+        args: {type: "array", items: {type: "string"}, description: "自定义编译参数"},
       },
       additionalProperties: false,
     },
   },
   {
     name: "solbraid_host_health",
-    description: "检查 Solbraid 统一宿主控制总线状态、当前活跃插件数量、正在执行的委派任务数与当前工具通道模式。",
+    description: "检查 PurrCat 统一宿主控制总线状态、当前活跃插件数量、正在执行的委派任务数与当前工具通道模式。",
     inputSchema: {type: "object", properties: {}, additionalProperties: false},
   },
   {
     name: "solbraid_ctl",
-    description: "Solbraid 精简统一宿主控制网关：用单一工具调用全部宿主动作（如 list / sessionList / sessionRead / selfBuild / mobileScreenshot / pcHosts / toolchains / compile / delegateStart 等），避免上下文膨胀。",
+    description: "调用 PurrCat 宿主操作，如 list、sessionList、sessionRead、selfBuild、mobileScreenshot、pcHosts、toolchains、compile 或 delegateStart。",
     inputSchema: {
       type: "object",
       properties: {
         action: {type: "string", description: "宿主控制总线动作名，例如 list、sessionList、sessionRead、selfBuild、mobileStatus、pcHosts、toolchains、compile、hostHealth"},
-        params: {type: "object", description: "传给动作的参数对象（可选）"},
-        inlineImage: {type: "boolean", description: "截图动作是否内联返回 Base64 图片（默认 true；传 false 仅返回落盘 imagePath，大幅降低传输开销）"},
+        params: {type: "object", description: "操作参数对象"},
+        inlineImage: {type: "boolean", description: "默认内嵌 Base64 截图。传 false 仅返回文件路径 imagePath"},
       },
       required: ["action"],
       additionalProperties: false,
@@ -951,7 +951,7 @@ export const TOOL_ACTION_MAP = Object.freeze({
 });
 
 /**
- * 构建可复用的 Solbraid 控制总线 MCP JSON-RPC 处理器（支持 stdio 与进程内 SDK 双形态）。
+ * 构建可复用的 PurrCat 控制总线 MCP JSON-RPC 处理器（支持 stdio 与进程内 SDK 双形态）。
  * @param {object} [opts] { compact?: boolean, env?: object, serverVersion?: string }
  */
 export function createPluginControlMcpHandler(opts = {}) {
@@ -983,7 +983,7 @@ export function createPluginControlMcpHandler(opts = {}) {
           result: {
             protocolVersion: params?.protocolVersion ?? "2025-06-18",
             capabilities: {tools: {}},
-            serverInfo: {name: "solbraid-plugin-ctl", version: serverVersion},
+            serverInfo: {name: "solbraid-plugin-ctl", title: "PurrCat", version: serverVersion},
           },
         };
       }

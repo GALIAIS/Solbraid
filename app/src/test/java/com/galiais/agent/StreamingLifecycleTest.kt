@@ -1,10 +1,21 @@
 package com.galiais.agent
 
+import com.galiais.agent.engine.ClaudeBlockIdTracker
+import com.galiais.agent.engine.CLAUDE_THINKING_DISPLAYS
+import com.galiais.agent.engine.ConversationOptions
+import com.galiais.agent.engine.EngineKind
+import com.galiais.agent.engine.SettingsState
+import com.galiais.agent.ui.claudeThinkingDisplayOptions
+import com.galiais.agent.ui.reasoningSummaryOptions
 import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.engine.appendStreamingText
 import com.galiais.agent.engine.claudeStreamBoundaryMatches
 import com.galiais.agent.engine.codexHistoryItemIsStreaming
+import com.galiais.agent.engine.evictClaudeAbandonedStreamBlocks
+import com.galiais.agent.engine.extractPartialJsonStringField
 import com.galiais.agent.engine.finishStreaming
+import com.galiais.agent.engine.resolveClaudeThinkingDisplay
+import com.galiais.agent.engine.resolveCodexWireReasoningSummary
 import com.galiais.agent.ui.STREAM_FINISH_DURATION_MS
 import com.galiais.agent.ui.finishingRevealStep
 import com.galiais.agent.ui.initialStreamReveal
@@ -13,6 +24,23 @@ import org.junit.Test
 import org.json.JSONObject
 
 class StreamingLifecycleTest {
+    @Test fun claudeDisplayOptionsPersistAndMapToSessionSettings() {
+        val modes = mapOf("auto" to "auto", "summarized" to "detailed", "highlights" to "highlights", "omitted" to "none")
+        assertEquals(modes.keys, CLAUDE_THINKING_DISPLAYS)
+        assertEquals(modes.keys.toList(), claudeThinkingDisplayOptions.map { it.first })
+        val conversationLabels = reasoningSummaryOptions(EngineKind.CLAUDE).toMap()
+        for ((display, label) in claudeThinkingDisplayOptions) {
+            val summary = SettingsState(claudeThinkingDisplay = display).defaultReasoningSummaryFor(EngineKind.CLAUDE)
+            assertEquals(modes.getValue(display), summary)
+            assertEquals(conversationLabels[summary], label)
+            val data = JSONObject().put("version", 2).put("reasoningSummary", summary)
+            assertEquals(summary, ConversationOptions.fromJson(data, EngineKind.CLAUDE).reasoningSummary)
+            if (summary == "highlights") {
+                assertThrows(IllegalArgumentException::class.java) { ConversationOptions.fromJson(data, EngineKind.CODEX) }
+            }
+        }
+    }
+
     @Test
     fun codexResumeKeepsOnlyTheUnfinishedTailLive() {
         for (kind in listOf("agentMessage", "reasoning", "plan")) {
@@ -102,5 +130,94 @@ class StreamingLifecycleTest {
             }
         }
         assertEquals(1000, finishingRevealStep(1000, 1000f, 1000f))
+    }
+
+    @Test
+    fun codexReasoningSummaryTextFallsBackToRawTextWhenSummaryPartsEmptyOrBlank() {
+        val emptyMapThought = TimelineItem.Reasoning(
+            id = "rs_1",
+            text = "Checking GPT-6-Astra reasoning text delta",
+            streaming = false,
+            summaryParts = emptyMap(),
+        )
+        assertEquals("Checking GPT-6-Astra reasoning text delta", emptyMapThought.summaryText)
+
+        val blankPartsThought = TimelineItem.Reasoning(
+            id = "rs_2",
+            text = "Fallback raw reasoning content",
+            streaming = false,
+            summaryParts = mapOf(0 to "", 1 to "   "),
+        )
+        assertEquals("Fallback raw reasoning content", blankPartsThought.summaryText)
+
+        val realPartsThought = TimelineItem.Reasoning(
+            id = "rs_3",
+            text = "Raw text",
+            streaming = false,
+            summaryParts = mapOf(0 to "Part A", 1 to "Part B"),
+        )
+        assertEquals("Part A\n\nPart B", realPartsThought.summaryText)
+    }
+
+    @Test
+    fun codexAndClaudeReasoningSummaryDefaultsEnableVisibleThinking() {
+        assertEquals("detailed", resolveCodexWireReasoningSummary("auto"))
+        assertEquals("detailed", resolveCodexWireReasoningSummary(null))
+        assertEquals("detailed", resolveCodexWireReasoningSummary("detailed"))
+        assertEquals("concise", resolveCodexWireReasoningSummary("concise"))
+        assertEquals("none", resolveCodexWireReasoningSummary("none"))
+
+        assertEquals("summarized", resolveClaudeThinkingDisplay("auto"))
+        assertEquals("summarized", resolveClaudeThinkingDisplay("detailed"))
+        assertEquals("summarized", resolveClaudeThinkingDisplay(null))
+        assertEquals("highlights", resolveClaudeThinkingDisplay("highlights"))
+        assertEquals("omitted", resolveClaudeThinkingDisplay("none"))
+        assertEquals("omitted", resolveClaudeThinkingDisplay("omitted"))
+    }
+
+    @Test
+    fun claudeSplitAssistantEnvelopesAlignWithStreamEventsWithoutOverwritingThinking() {
+        val liveTracker = ClaudeBlockIdTracker()
+        val sThink = liveTracker.allocateStreamBlock("msg_01", streamIndex = 0, blockType = "thinking")
+        liveTracker.recordToolBlock("msg_01", streamIndex = 1, toolUseId = "toolu_1")
+        val sText = liveTracker.allocateStreamBlock("msg_01", streamIndex = 2, blockType = "text")
+
+        // Claude SDK splits one API response into separate 1-element assistant envelopes (each content index = 0)
+        val cThink = liveTracker.allocateCommittedBlock("msg_01", msgUuid = "uuid-a", blockType = "thinking", blockPositionInEnvelope = 0)
+        val cText = liveTracker.allocateCommittedBlock("msg_01", msgUuid = "uuid-b", blockType = "text", blockPositionInEnvelope = 0)
+        assertNotEquals(cThink, cText)
+        assertEquals(sThink, cThink)
+        assertEquals(sText, cText)
+        // Idempotent replay of the same msgUuid reuses the exact same block ID
+        assertEquals(cThink, liveTracker.allocateCommittedBlock("msg_01", msgUuid = "uuid-a", blockType = "thinking", blockPositionInEnvelope = 0))
+
+        // History replay tracker produces the exact same IDs
+        val historyTracker = ClaudeBlockIdTracker()
+        val hThink = historyTracker.allocateCommittedBlock("msg_01", msgUuid = "uuid-a", blockType = "thinking", blockPositionInEnvelope = 0)
+        val hText = historyTracker.allocateCommittedBlock("msg_01", msgUuid = "uuid-b", blockType = "text", blockPositionInEnvelope = 0)
+        assertEquals(sThink, hThink)
+        assertEquals(sText, hText)
+
+        // Boundary matching and abandoned_blocks eviction work with type-namespaced IDs
+        val resolver: (String) -> Int? = { id -> liveTracker.streamIndexOf("msg_01", id) }
+        assertTrue(claudeStreamBoundaryMatches(sThink, "msg_01", "content_block_stop", 0, resolver))
+        assertFalse(claudeStreamBoundaryMatches(sText, "msg_01", "content_block_stop", 0, resolver))
+        assertTrue(claudeStreamBoundaryMatches(sThink, "msg_01", "content_block_start", 2, resolver))
+
+        val items = listOf(
+            TimelineItem.Reasoning(sThink, "deep thought", streaming = false),
+            TimelineItem.ToolCall("toolu_1", "Read", "{}", null, com.galiais.agent.engine.ItemStatus.RUNNING),
+            TimelineItem.AgentMessage(sText, "partial reply", streaming = true),
+        )
+        val kept = evictClaudeAbandonedStreamBlocks(items, "msg_01", fromBlockIndex = 1, liveTracker.streamItemIdsForMessage("msg_01"))
+        assertEquals(listOf(sThink), kept.map { it.id })
+    }
+
+    @Test
+    fun partialJsonFieldExtractorHandlesIncompleteClaudeToolInputDeltas() {
+        assertEquals("grep -rn \"foo\" src/", extractPartialJsonStringField("""{"command":"grep -rn \"foo\" src/""", "command"))
+        assertEquals("/workspace/App.kt", extractPartialJsonStringField("""{"file_path": "/workspace/App.kt", "old_str""", "file_path", "path"))
+        assertNull(extractPartialJsonStringField("""{"command":""}""", "command"))
+        assertNull(extractPartialJsonStringField("""{"other": 123}""", "command"))
     }
 }

@@ -1,5 +1,12 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,9 +29,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
@@ -38,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.AmbientAnimationClock
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
@@ -45,7 +50,6 @@ import com.galiais.agent.ui.GaliaisIcons
 import com.galiais.agent.ui.GaliaisModalHostDispatch
 import com.galiais.agent.ui.GaliaisSheet
 import com.galiais.agent.ui.Hairline
-import com.galiais.agent.ui.StatusProgressArc
 import com.galiais.agent.ui.rememberAmbientAnimationActive
 import com.galiais.agent.ui.rememberAmbientElapsedMsState
 
@@ -62,7 +66,8 @@ fun extractSolAvatarInitials(name: String): String {
     return if (parts.size >= 2 && parts[0].first().code < 128 && parts[1].first().code < 128) {
         "${parts[0].first().uppercaseChar()}${parts[1].first().uppercaseChar()}"
     } else {
-        trimmed.take(2).uppercase()
+        val count = minOf(2, trimmed.codePointCount(0, trimmed.length))
+        trimmed.substring(0, trimmed.offsetByCodePoints(0, count)).uppercase()
     }
 }
 
@@ -70,7 +75,7 @@ fun extractSolAvatarInitials(name: String): String {
 fun formatSolCompactTokenCount(tokens: Long): String {
     val safe = tokens.coerceAtLeast(0L)
     return when {
-        safe >= 1_000_000L -> String.format(Locale.US, "%.1fM", safe / 1_000_000.0).replace(".0M", "M")
+        safe >= 999_950L -> String.format(Locale.US, "%.1fM", safe / 1_000_000.0).replace(".0M", "M")
         safe >= 1_000L -> String.format(Locale.US, "%.1fK", safe / 1_000.0).replace(".0K", "K")
         else -> safe.toString()
     }
@@ -97,7 +102,13 @@ fun SolAvatar(
 ) {
     val g = G
     val resolved = rememberSolToneColors(tone = tone, variant = SolButtonVariant.Tonal)
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = modifier.size(size).clearAndSetSemantics {
+            contentDescription = name.ifBlank { "头像" }
+            if (online) stateDescription = "在线"
+        },
+        contentAlignment = Alignment.Center,
+    ) {
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -107,12 +118,12 @@ fun SolAvatar(
             contentAlignment = Alignment.Center,
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = name, tint = resolved.content, modifier = Modifier.size(size * 0.52f))
+                SolIcon(icon, contentDescription = name, tint = resolved.content, modifier = Modifier.size(size * 0.52f))
             } else {
                 SolSingleLineText(
                     text = extractSolAvatarInitials(name),
                     color = resolved.content,
-                    style = if (size <= 26.dp) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+                    style = if (size <= 26.dp) SolTheme.typography.labelSmall else SolTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -171,7 +182,7 @@ fun SolAvatarGroup(
                 SolSingleLineText(
                     text = "+$overflow",
                     color = G.inkMuted,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     tabularNumbers = true,
                 )
@@ -219,11 +230,15 @@ fun SolContextMeter(
     label: String = "上下文窗口",
     onCompactClick: (() -> Unit)? = null,
 ) {
-    val safeMax = maxTokens.coerceAtLeast(1L)
+    if (maxTokens <= 0L) {
+        SolSingleLineText("$label · 上限未知", modifier = modifier)
+        return
+    }
+    val safeMax = maxTokens
     val fraction = (usedTokens.toFloat() / safeMax.toFloat()).coerceIn(0f, 1f)
-    val pct = (fraction * 100f).toInt()
+    val pct = (usedTokens.coerceAtLeast(0L).toDouble() * 100.0 / safeMax).toLong()
     val tone = resolveSolMeterTone(fraction, warningAt = 0.75f, dangerAt = 0.90f)
-    val summary = "${formatSolCompactTokenCount(usedTokens)} / ${formatSolCompactTokenCount(safeMax)} ($pct%)"
+    val summary = "${formatSolCompactTokenCount(usedTokens)} / ${formatSolCompactTokenCount(safeMax)} · $pct%"
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -276,9 +291,9 @@ fun SolBanner(
         horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
     ) {
         if (loading) {
-            StatusProgressArc(color = resolved.content, size = 14.dp, strokeWidth = 1.7.dp)
+            SolProgressArc(color = resolved.content, size = 14.dp, strokeWidth = 1.7.dp, decorative = true)
         } else {
-            Icon(
+            SolIcon(
                 imageVector = icon ?: when (tone) {
                     SolTone.Success -> GaliaisIcons.CheckCircle
                     SolTone.Warning -> GaliaisIcons.AlertTriangle
@@ -293,13 +308,14 @@ fun SolBanner(
         SolSingleLineText(
             text = text,
             color = resolved.content,
-            style = MaterialTheme.typography.labelMedium,
+            style = SolTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f),
         )
         if (!actionLabel.isNullOrBlank() && onAction != null) {
             SolButton(
                 text = actionLabel,
+                modifier = Modifier.widthIn(max = 120.dp),
                 onClick = onAction,
                 variant = SolButtonVariant.Solid,
                 tone = tone,
@@ -384,13 +400,13 @@ fun SolSheetFrame(
                     SolSingleLineText(
                         text = title,
                         color = G.ink,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = SolTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                     if (!subtitle.isNullOrBlank()) {
                         Text(
                             text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                             maxLines = 2,
                         )

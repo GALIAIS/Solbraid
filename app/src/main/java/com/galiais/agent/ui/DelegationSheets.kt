@@ -4,7 +4,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -115,7 +114,7 @@ internal fun DelegationConfigSheet(
             Text(
                 if (resuming) "续跑保留子会话上下文，仅可调整模型、推理强度与速度档位。"
                 else "留空项继承父会话或目标默认配置，仅对新委派生效。",
-                style = MaterialTheme.typography.bodySmall, color = G.inkMuted,
+                style = SolTheme.typography.bodySmall, color = G.inkMuted,
             )
             SectionLabel("Agent")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -128,7 +127,7 @@ internal fun DelegationConfigSheet(
                     }, enabled = !resuming || engine == request.target, role = Role.RadioButton)
                 }
             }
-            if (unavailable) Text("所选 Agent 不可用：$agentId，请重新选择。", color = G.danger, style = MaterialTheme.typography.bodySmall)
+            if (unavailable) Text("所选 Agent 不可用：$agentId，请重新选择。", color = G.danger, style = SolTheme.typography.bodySmall)
             SectionLabel("服务商")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val choices = listOf(null to "继承 / 目标默认", "" to "官方服务商") + settings.allSelectableProviders()
@@ -143,13 +142,13 @@ internal fun DelegationConfigSheet(
             GaliaisTextField(
                 value = model, onValueChange = { model = it; effort = null; serviceTier = null },
                 isError = modelError != null,
-                label = { Text("模型 ID（留空继承 / 目标默认）") }, singleLine = true,
+                label = { Text("模型 ID，留空使用默认配置") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
             )
             if (hasTargetContext) {
-                if (loading) Text("正在读取模型…", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+                if (loading) Text("正在读取模型…", color = G.inkMuted, style = SolTheme.typography.bodySmall)
                 else if (models.isEmpty()) {
-                    Text(catalogError ?: "暂无模型列表，可手动输入模型 ID。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+                    Text(catalogError ?: "暂无模型列表，可手动输入模型 ID。", color = G.inkMuted, style = SolTheme.typography.bodySmall)
                     SecondaryPillButton("刷新模型", onClick = { refresh++ })
                 }
                 val matches = models.filter { model.isBlank() || it.id.contains(model, true) || it.label.contains(model, true) }
@@ -158,23 +157,17 @@ internal fun DelegationConfigSheet(
                         SelectableChip(option.label, model == option.id, onClick = { model = option.id; effort = null; serviceTier = null }, role = Role.RadioButton)
                     }
                 }
-                if (matches.size > 12) Text("输入模型名称筛选其余 ${matches.size - 12} 项。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
-            } else Text("选择 Agent 后可读取模型，留空则继承父会话。", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
-            SectionLabel("推理强度")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                SelectableChip("继承 / 自动", effort == null, onClick = { effort = null }, role = Role.RadioButton)
-                efforts.forEach { value ->
-                    SelectableChip(effortLabel(value), effort == value, onClick = { effort = value }, role = Role.RadioButton)
-                }
-            }
+                if (matches.size > 12) Text("输入模型名称筛选其余 ${matches.size - 12} 项。", color = G.inkMuted, style = SolTheme.typography.bodySmall)
+            } else Text("选择 Agent 后可读取模型，留空则继承父会话。", color = G.inkMuted, style = SolTheme.typography.bodySmall)
+            AgentOptionChips(
+                "推理强度", listOf(null to "继承 / 自动") + efforts.map { it to effortLabel(it) }, effort,
+                enabled = true, icon = GaliaisIcons.Lightbulb,
+            ) { effort = it }
             if (target.isCodexFamily && serviceTiers.isNotEmpty()) {
-                SectionLabel("速度档位")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectableChip("继承 / 默认", serviceTier == null, onClick = { serviceTier = null }, role = Role.RadioButton)
-                    serviceTiers.forEach { tier ->
-                        SelectableChip(serviceTierLabel(tier.id, tier.name), serviceTier == tier.id, onClick = { serviceTier = tier.id }, role = Role.RadioButton)
-                    }
-                }
+                AgentOptionChips(
+                    "速度档位", listOf(null to "继承 / 默认") + serviceTiers.map { it.id to serviceTierLabel(it.id, it.name) },
+                    serviceTier, enabled = true, icon = GaliaisIcons.Activity,
+                ) { serviceTier = it }
             }
             if (hasTargetContext) {
                 val route = listOfNotNull(
@@ -184,18 +177,18 @@ internal fun DelegationConfigSheet(
                     preview.effort?.let(::effortLabel) ?: "模型默认强度",
                     preview.serviceTier?.let(::serviceTierDisplayName),
                 ).joinToString(" · ")
-                Text("实际执行：$route", style = MaterialTheme.typography.bodySmall, color = G.ink)
-            } else Text(formatDelegationRouteSummary(draft, settings), style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-            listOfNotNull(providerError, effortError, tierError, modelError).forEach { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+                Text("实际执行：$route", style = SolTheme.typography.bodySmall, color = G.ink)
+            } else Text(formatDelegationRouteSummary(draft, settings), style = SolTheme.typography.bodySmall, color = G.inkMuted)
+            listOfNotNull(providerError, effortError, tierError, modelError).forEach { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
             if (request != null) {
-                Text("工作目录：$cwd", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                Text("工作目录：$cwd", style = SolTheme.typography.bodySmall, color = G.ink)
                 if (target == EngineKind.CLAUDE) Text(
                     "允许即信任此工作目录，项目配置与钩子可能执行命令。",
-                    style = MaterialTheme.typography.bodySmall, color = G.warning,
+                    style = SolTheme.typography.bodySmall, color = G.warning,
                 )
                 if (!resuming) SettingsToggleRow("记为本会话配置", "仅记住路由，不自动批准后续请求", saveForSession, { saveForSession = it })
             }
-            if (!resuming) SecondaryPillButton("全部继承父会话", onClick = { agentId = null; providerId = null; model = ""; effort = null })
+            if (!resuming) SecondaryPillButton("全部继承父会话", onClick = { agentId = null; providerId = null; model = ""; effort = null; serviceTier = null })
     }
 }
 
@@ -231,11 +224,7 @@ fun DelegationNavigationBar(
     parentKind: ConversationParentKind? = null,
 ) {
     val awaiting = parent == null && runs.any { it.awaitingApproval }
-    val stripBg = when {
-        awaiting -> G.warningTint
-        D.material -> MaterialTheme.colorScheme.surfaceContainerLow
-        else -> G.surfaceSubtle
-    }
+    val stripBg = if (awaiting) G.warningTint else G.surfaceSubtle
     Column(Modifier.fillMaxWidth()) {
         Surface(color = stripBg, modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -247,7 +236,7 @@ fun DelegationNavigationBar(
             ) {
                 if (parent == null) {
                     if (awaiting) {
-                        Icon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.warning, modifier = Modifier.size(13.5.dp))
+                        SolIcon(GaliaisIcons.AlertTriangle, contentDescription = null, tint = G.warning, modifier = Modifier.size(13.5.dp))
                     } else if (runs.isNotEmpty()) {
                         PulsingDot(G.accent, size = 6.dp)
                     }
@@ -261,7 +250,7 @@ fun DelegationNavigationBar(
                     modifier = Modifier.weight(1f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = SolTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (awaiting) G.warning else G.accent,
                 )
@@ -277,7 +266,7 @@ fun DelegationNavigationBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontWeight = if (awaiting) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (awaiting) G.warning else G.inkMuted,
                     )
@@ -321,13 +310,13 @@ fun DelegationsSheet(
         LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding(), contentPadding = PaddingValues(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(key = "header", contentType = "header") {
-                Text("子代理", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                Text("当前会话自动委派的子代理，可进入查看进度或处理审批；如需用户主导拆解并隔离并行，请使用 Super-Agent 编排。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("子代理", style = SolTheme.typography.titleLarge, color = G.ink)
+                Text("当前会话自动委派的子代理，可进入查看进度或处理审批；如需用户主导拆解并隔离并行，请使用 Super-Agent 编排。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             }
             if (parent?.summary?.parent == null) item(key = "route-config", contentType = "route-card") {
                 CrispCard {
-                    Text(if (overrides.containsKey(parentKey)) "本会话配置" else "跟随全局默认", style = MaterialTheme.typography.titleSmall, color = G.ink)
-                    Text(formatDelegationRouteSummary(overrides[parentKey], settings, parentKey.engine, parent?.model), style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(if (overrides.containsKey(parentKey)) "本会话配置" else "跟随全局默认", style = SolTheme.typography.titleSmall, color = G.ink)
+                    Text(formatDelegationRouteSummary(overrides[parentKey], settings, parentKey.engine, parent?.model), style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SecondaryPillButton("选择 Agent / 模型", onClick = { edit = true }, modifier = Modifier.weight(1f))
                         if (overrides.containsKey(parentKey)) {
@@ -336,7 +325,7 @@ fun DelegationsSheet(
                     }
                 }
             }
-            if (!settings.delegationEnabled) item(key = "disabled-warn", contentType = "notice") { Text("委派已关闭，可在「工作区与会话」设置中启用。", color = G.warning, style = MaterialTheme.typography.bodySmall) }
+            if (!settings.delegationEnabled) item(key = "disabled-warn", contentType = "notice") { Text("委派已关闭，可在「工作区与会话」设置中启用。", color = G.warning, style = SolTheme.typography.bodySmall) }
             if (runs.isNotEmpty()) item(key = "sec-runs", contentType = "section") { SectionLabel("运行中 · ${runs.size}") }
             items(runs, key = { "run-${it.itemId}" }, contentType = { "run-card" }) { run ->
                 CrispCard {
@@ -347,7 +336,7 @@ fun DelegationsSheet(
                     ) {
                         SolSingleLineText(
                             text = run.description ?: run.task.take(100),
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             color = G.ink,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
@@ -360,13 +349,13 @@ fun DelegationsSheet(
                     }
                     SolSingleLineText(
                         text = listOfNotNull(run.target.label, run.model, run.effort).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkMuted,
                     )
-                    Text(run.liveActivity ?: "正在处理任务", style = MaterialTheme.typography.bodySmall, color = if (run.awaitingApproval) G.warning else G.ink)
+                    Text(run.liveActivity ?: "正在处理任务", style = SolTheme.typography.bodySmall, color = if (run.awaitingApproval) G.warning else G.ink)
                     SolSingleLineText(
                         text = "工具 ${run.toolCount} · 文件 ${run.fileEditCount}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkMuted,
                         tabularNumbers = true,
                     )
@@ -392,9 +381,9 @@ fun DelegationsSheet(
             if (children.isNotEmpty()) item(key = "sec-children", contentType = "section") { SectionLabel("子会话记录 · ${children.size}") }
             items(children, key = { "child-${it.summary.key.route}" }, contentType = { "child-card" }) { child ->
                 CrispCard(onClick = { onDismiss(); onOpenConversation(child.summary.key) }) {
-                    Text(child.summary.title, style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text(child.summary.title, style = SolTheme.typography.titleSmall, color = G.ink)
                     Text(listOfNotNull(child.summary.key.engine.label, child.model, if (child.running) "运行中" else "查看记录 →").joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
             if (runs.isEmpty() && children.isEmpty()) item(key = "empty", contentType = "empty") {

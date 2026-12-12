@@ -1,5 +1,6 @@
 package com.galiais.agent.ui.ds
 
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.SpringSpec
@@ -18,11 +19,7 @@ import com.galiais.agent.ui.GaliaisMotion
 import com.galiais.agent.ui.LocalReducedMotion
 import com.galiais.agent.ui.readableOn
 
-/**
- * Solbraid 内置组件库 Layer 0：语义色阶、尺寸、表面层级、动效标尺与 AI 特效节制策略。
- * 所有视觉令牌均从宿主 [GaliaisColors]（`G`）与 [com.galiais.agent.ui.GaliaisDesign]（`D`）实时解析，
- * 杜绝硬编码颜色、圆角或脱离减弱动效控制的时长。
- */
+/** 语义色、尺寸、表面层级、动效时长和等待提示策略。 */
 enum class SolTone {
     Neutral,
     Accent,
@@ -32,7 +29,7 @@ enum class SolTone {
     Info,
 }
 
-/** 确定性尺寸矩阵（对应不同密度的交互控件、徽章、操作条与 CTA）。 */
+/** 确定性 4 档原子尺寸矩阵（严格匹配移动端开发工作台的信息密度与视觉节奏）。 */
 enum class SolSize(
     val minHeight: Dp,
     val horizontalPadding: Dp,
@@ -41,9 +38,9 @@ enum class SolSize(
     val contentGap: Dp,
 ) {
     Xs(minHeight = 26.dp, horizontalPadding = 8.dp, verticalPadding = 3.dp, iconSize = 12.dp, contentGap = 4.dp),
-    Sm(minHeight = 32.dp, horizontalPadding = 10.dp, verticalPadding = 5.dp, iconSize = 14.dp, contentGap = 5.dp),
-    Md(minHeight = 40.dp, horizontalPadding = 14.dp, verticalPadding = 8.dp, iconSize = 16.dp, contentGap = 6.dp),
-    Lg(minHeight = 46.dp, horizontalPadding = 18.dp, verticalPadding = 11.dp, iconSize = 18.dp, contentGap = 8.dp),
+    Sm(minHeight = 30.dp, horizontalPadding = 10.dp, verticalPadding = 4.5.dp, iconSize = 13.5.dp, contentGap = 5.dp),
+    Md(minHeight = 36.dp, horizontalPadding = 13.dp, verticalPadding = 6.5.dp, iconSize = 15.dp, contentGap = 6.dp),
+    Lg(minHeight = 42.dp, horizontalPadding = 16.dp, verticalPadding = 9.dp, iconSize = 17.dp, contentGap = 7.dp),
 }
 
 /** 按钮/交互芯片变体矩阵（对标 shadcn/ui CVA 变体体系）。 */
@@ -64,6 +61,9 @@ enum class SolSurfaceRole {
     Code,
 }
 
+internal fun GaliaisColors.solFieldIdleFill(): Color =
+    lerp(surface, surfaceSubtle, if (dark) 0.46f else 0.44f)
+
 /** 统一间距标尺（组件内配合 `D.space(...)` 联动用户密度配置）。 */
 object SolSpacing {
     val Xxs: Dp = 4.dp
@@ -74,31 +74,73 @@ object SolSpacing {
     val Xl: Dp = 24.dp
 }
 
-/** 移动端无障碍触控下限。 */
-object SolTouchTargets {
-    val CompactMinHeight: Dp = 32.dp
-    val StandardMinHeight: Dp = 40.dp
-    val PrimaryMinHeight: Dp = 44.dp
-    val IconButtonSize: Dp = 40.dp
+object SolFeedbackSpec {
+    const val CopyConfirmationMs = 1_500L
 }
 
-/** 全站基础交互控件单一规范标尺（确保开关 / 复选 / 单选 / 滑块 / 浮层菜单 / 分段栏零分裂）。 */
+object SolLayoutSpec {
+    val PageGutter = SolSpacing.Lg
+    val RowGap = 10.dp
+    val RowPadding = 14.dp
+    val DetailMaxWidth = 720.dp
+    val WideBreakpoint = 600.dp
+    val ExpandedBreakpoint = 840.dp
+    const val LargeFontScale = 1.3f
+
+    fun catalogColumns(width: Dp, fontScale: Float): Int {
+        val effectiveWidth = width / fontScale.coerceAtLeast(1f)
+        return when {
+            effectiveWidth >= ExpandedBreakpoint -> 3
+            effectiveWidth >= WideBreakpoint -> 2
+            else -> 1
+        }
+    }
+}
+
+/**
+ * 移动端 5 级分层触控与视觉标尺（区分行内微交互、紧凑工具栏、标准控件、主按钮与全行导航，
+ * 避免用 48dp 硬撑破坏紧凑布局与视觉层次）。
+ */
+object SolTouchTargets {
+    val MicroHeight: Dp = 26.dp
+    val CompactMinHeight: Dp = 30.dp
+    val StandardMinHeight: Dp = 36.dp
+    val PrimaryMinHeight: Dp = 42.dp
+    val MicroIconButtonSize: Dp = 28.dp
+    val SmallIconButtonSize: Dp = 32.dp
+    val IconButtonSize: Dp = 36.dp
+    val Accessible: Dp = 48.dp
+}
+
+/** 全站基础交互控件单一规范标尺（确保输入 / 开关 / 复选 / 单选 / 滑块 / 浮层菜单 / 分段栏 / 选项网格零分裂）。 */
 object SolControlSpec {
+    val SearchMinHeight: Dp = 36.dp
+    val InputMinHeight: Dp = 38.dp
+    val SearchRadius: Dp = 11.dp
+    val SearchPillRadius: Dp = 18.dp
+    val SearchIconSize: Dp = 15.dp
+    val InputIconSize: Dp = 15.dp
+    val SettingsIconSlot: Dp = 34.dp
+    val SettingsBadgeMaxWidth: Dp = 88.dp
+    val SettingsToggleGap: Dp = 14.dp
+    val SettingsToggleMinHeight: Dp = SolTouchTargets.PrimaryMinHeight
+    val SettingsLinkMinHeight: Dp = SolTouchTargets.Accessible
+
     // Switch（42×24 轨道 + 18dp 滑块 + 3dp 四周均等呼吸边距，按压轻柔伸展至 21dp）
     val SwitchWidth: Dp = 42.dp
     val SwitchHeight: Dp = 24.dp
     val SwitchThumbSize: Dp = 18.dp
     val SwitchThumbPressedWidth: Dp = 21.dp
     val SwitchInset: Dp = 3.dp
-    val SwitchTouchHeight: Dp = 36.dp
+    val SwitchTouchHeight: Dp = SolTouchTargets.StandardMinHeight
 
-    // Checkbox / Radio（18dp 精细指示器，独立态 36dp 舒适触控热区）
+    // Checkbox / Radio（18dp 精细指示器 + 36dp 均等触控热区，四周各留 9dp 缓冲）
     val ChoiceVisualSize: Dp = 18.dp
-    val ChoiceTouchSize: Dp = 36.dp
+    val ChoiceTouchSize: Dp = SolTouchTargets.StandardMinHeight
     val CheckboxIconSize: Dp = 12.dp
     val RadioInnerDotSize: Dp = 7.dp
 
-    // Slider（4dp 连续圆角轨道 + 16dp 精细圆形滑块）
+    // Slider（4dp 连续圆角轨道 + 16dp 精细圆形滑块 + 32dp 紧凑手势高度）
     val SliderTrackHeight: Dp = 4.dp
     val SliderThumbRadius: Dp = 8.dp
     val SliderMinHeight: Dp = 32.dp
@@ -109,16 +151,25 @@ object SolControlSpec {
     val MenuContainerPadding: Dp = 5.dp
     val MenuRowMinHeight: Dp = 38.dp
     val MenuRowHorizontalPadding: Dp = 10.dp
-    val MenuRowVerticalPadding: Dp = 7.dp
+    val MenuRowVerticalPadding: Dp = 6.dp
     val MenuIconSlotSize: Dp = 18.dp
     val MenuIconSize: Dp = 15.dp
     val MenuItemGap: Dp = 1.dp
 
-    // Segmented & Scrollable Tab Bar（全站唯一轨道尺寸与呼吸节奏）
+    // Segmented / Scrollable Tab Bar / Choice Grid / Disclosure / Combobox（全站唯一轨道尺寸与呼吸节奏）
     val SegmentedItemHeight: Dp = 34.dp
     val SegmentedCompactHeight: Dp = 29.dp
     val SegmentedTrackPadding: Dp = 3.dp
     val SegmentedItemGap: Dp = 3.dp
+    val ChoiceGridItemHeight: Dp = 34.dp
+    val ChoiceGridCompactHeight: Dp = 30.dp
+    val ChoiceGridMinWidth: Dp = 44.dp
+    val ChoiceGridCompactMinWidth: Dp = 36.dp
+    val TabMinHeight: Dp = 38.dp
+    val TabMinWidth: Dp = 44.dp
+    val DisclosureMinHeight: Dp = 38.dp
+    val ComboboxRowMinHeight: Dp = 40.dp
+    val OtpCellHeight: Dp = 42.dp
 }
 
 /** 分段栏 / 可滚标签栏统一解析色阶（全站 `SegmentedPillBar` / `GaliaisScrollableTabBar` / `SolSegmentedControl` 共用单一真源）。 */
@@ -132,15 +183,18 @@ data class SolSegmentedTokens(
     val activeBorder: Color,
 )
 
-fun resolveSolSegmentedTokens(colors: GaliaisColors, design: GaliaisDesign): SolSegmentedTokens =
-    SolSegmentedTokens(
-        trackBg = if (design.material) colors.surfaceFilled else colors.surfaceSubtle,
-        trackBorder = colors.border.copy(alpha = if (design.material) 0.56f else 0.68f),
-        activeBg = if (design.material) colors.accentContainer else if (colors.dark) colors.surfaceElevated else colors.surface,
-        activeFg = if (design.material) colors.onAccentContainer else colors.ink,
-        inactiveFg = colors.inkMuted,
-        activeBorder = if (design.material) Color.Transparent else colors.borderStrong.copy(alpha = if (colors.dark) 0.48f else 0.34f),
+fun resolveSolSegmentedTokens(colors: GaliaisColors, design: GaliaisDesign): SolSegmentedTokens {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredDesign = design
+    return SolSegmentedTokens(
+        trackBg = colors.surfaceSubtle,
+        trackBorder = colors.border.copy(alpha = 0.68f),
+        activeBg = if (colors.dark) colors.surfaceElevated else colors.surface,
+        activeFg = colors.ink,
+        inactiveFg = ColorEngine.ensureTextContrast(colors.inkMuted, colors.surfaceSubtle, 4.5, !colors.dark),
+        activeBorder = colors.borderStrong.copy(alpha = if (colors.dark) 0.48f else 0.34f),
     )
+}
 
 /** 解析锚定浮层菜单统一表面与边框色阶（匹配暖纸/中性/深色基底，绝不泛惨白或脏灰）。 */
 @Immutable
@@ -163,6 +217,7 @@ fun resolveSolPopoverSurfaceTokens(colors: GaliaisColors): SolPopoverSurfaceToke
 object SolMotionTokens {
     const val PRESS_MS: Int = 110
     const val MICRO_MS: Int = 150
+    const val TAB_CONTENT_MS: Int = 210
     const val POPOVER_MS: Int = 180
     const val EXPAND_MS: Int = 210
     const val NAV_MS: Int = 260
@@ -261,7 +316,14 @@ private fun computeToneColors(
         SolTone.Danger -> colors.dangerTint
         SolTone.Info -> colors.artifactTint
     }
-    val surfaceBg = if (colors.dark) colors.surface else colors.canvas
+    fun labelOnSurfaces(preferred: Color, overlay: Color, minRatio: Double = 4.5): Color {
+        // Test actual composited backgrounds, including buttons inside cards.
+        val hosts = listOf(colors.canvas, colors.surface, colors.surfaceElevated, colors.surfaceSubtle, colors.surfaceFilled)
+        val backgrounds = hosts + hosts.map { overlay.compositeOver(it) }
+        val limiting = if (colors.dark) backgrounds.maxBy(ColorEngine::relativeLuminance)
+            else backgrounds.minBy(ColorEngine::relativeLuminance)
+        return ColorEngine.ensureTextContrast(preferred, limiting, minRatio, !colors.dark)
+    }
 
     if (!enabled) {
         val disabledBg = when (variant) {
@@ -272,7 +334,7 @@ private fun computeToneColors(
         val disabledBorder = if (variant == SolButtonVariant.Outline) colors.border.copy(alpha = 0.42f) else null
         return SolResolvedToneColors(
             container = disabledBg,
-            content = colors.inkSubtle,
+            content = labelOnSurfaces(colors.inkSubtle, disabledBg, minRatio = 3.0),
             border = disabledBorder,
             pressedContainer = disabledBg,
         )
@@ -286,12 +348,13 @@ private fun computeToneColors(
                 SolTone.Accent -> colors.onAccent
                 else -> readableOn(bg)
             }
-            val fg = if (ColorEngine.contrastRatio(preferredFg, bg) >= 3.0) {
-                preferredFg
-            } else {
-                readableOn(bg)
+            val fg = when {
+                ColorEngine.contrastRatio(preferredFg, bg) >= 4.5 -> preferredFg
+                ColorEngine.contrastRatio(Color.Black, bg) >= 4.5 -> Color.Black
+                else -> Color.White
             }
-            val pressed = lerp(bg, if (colors.dark) Color.White else Color.Black, 0.10f)
+            // Keep the label legible during the press, including mid-luminance accent colors.
+            val pressed = lerp(bg, if (ColorEngine.relativeLuminance(fg) > ColorEngine.relativeLuminance(bg)) Color.Black else Color.White, 0.10f)
             SolResolvedToneColors(container = bg, content = fg, border = null, pressedContainer = pressed)
         }
         SolButtonVariant.Tonal -> {
@@ -301,9 +364,10 @@ private fun computeToneColors(
                 SolTone.Accent -> colors.onAccentContainer
                 else -> rawAccent
             }
+            val pressed = lerp(bg, if (colors.dark) Color.White else colors.ink, 0.08f)
             val fg = ColorEngine.ensureTextContrast(
                 color = baseFg,
-                against = bg,
+                against = pressed,
                 minRatio = 4.5,
                 preferDarker = !colors.dark,
             )
@@ -312,38 +376,27 @@ private fun computeToneColors(
             } else {
                 rawAccent.copy(alpha = if (colors.dark) 0.28f else 0.20f)
             }
-            val pressed = lerp(bg, if (colors.dark) Color.White else colors.ink, 0.08f)
             SolResolvedToneColors(container = bg, content = fg, border = border, pressedContainer = pressed)
         }
         SolButtonVariant.Outline -> {
             val bg = rawTint.copy(alpha = 0f)
-            val fg = ColorEngine.ensureTextContrast(
-                color = if (tone == SolTone.Neutral) colors.ink else rawAccent,
-                against = surfaceBg,
-                minRatio = 4.5,
-                preferDarker = !colors.dark,
-            )
+            val pressed = rawTint.copy(alpha = if (colors.dark) 0.65f else 0.72f)
+            val fg = labelOnSurfaces(if (tone == SolTone.Neutral) colors.ink else rawAccent, pressed)
             val border = if (tone == SolTone.Neutral) {
                 colors.borderStrong.copy(alpha = if (colors.dark) 0.78f else 0.72f)
             } else {
                 fg.copy(alpha = if (colors.dark) 0.56f else 0.45f)
             }
-            val pressed = rawTint.copy(alpha = if (colors.dark) 0.65f else 0.72f)
             SolResolvedToneColors(container = bg, content = fg, border = border, pressedContainer = pressed)
         }
         SolButtonVariant.Ghost -> {
             val bg = if (tone == SolTone.Neutral) colors.surfaceSubtle.copy(alpha = 0f) else rawTint.copy(alpha = 0f)
-            val fg = ColorEngine.ensureTextContrast(
-                color = if (tone == SolTone.Neutral) colors.inkMuted else rawAccent,
-                against = surfaceBg,
-                minRatio = 4.5,
-                preferDarker = !colors.dark,
-            )
             val pressed = if (tone == SolTone.Neutral) {
                 colors.surfaceSubtle.copy(alpha = if (colors.dark) 0.75f else 0.85f)
             } else {
                 rawTint.copy(alpha = if (colors.dark) 0.70f else 0.82f)
             }
+            val fg = labelOnSurfaces(if (tone == SolTone.Neutral) colors.inkMuted else rawAccent, pressed)
             SolResolvedToneColors(container = bg, content = fg, border = null, pressedContainer = pressed)
         }
     }

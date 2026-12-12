@@ -15,13 +15,13 @@ import org.json.JSONObject
  * - Antigravity: Remote SSH 12B Bootstrap (`antigravity_ssh`) / Boq Mesh `remote-control` / DesktopHost ECDSA P-256
  */
 enum class RemoteEndpointKind(val id: String, val engine: String, val label: String, val subtitle: String) {
-    CODEX_WS("codex_ws", "codex", "Codex WebSocket 直连", "直连桌面/远端 codex app-server --listen ws(s)://"),
+    CODEX_WS("codex_ws", "codex", "Codex WebSocket 直连", "通过 ws:// 或 wss:// 连接远端 codex app-server"),
     CODEX_DAEMON("codex_daemon", "codex", "Codex Daemon Socket", "直连本机常驻 app-server-control.sock"),
     CODEX_SSH("codex_ssh", "codex", "Codex SSH 远端主机", "硬化 OpenSSH 隧道直连远端 codex app-server"),
     CLAUDE_SSH("claude_ssh", "claude", "Claude SSH 远端主机", "硬化 OpenSSH 直连远端 claude stream-json"),
-    CLAUDE_CCR("claude_ccr", "claude", "Claude CCR 云桥接", "连接官方 /v1/code/sessions (cse_*) 桌面/远端会话"),
+    CLAUDE_CCR("claude_ccr", "claude", "Claude CCR 云桥接", "通过 /v1/code/sessions 连接 cse_* 桌面或远程会话"),
     ANTIGRAVITY_SSH("antigravity_ssh", "antigravity", "Antigravity Remote SSH", "12B 防伪造引导 + 远端 agy acp + localOnly 降权"),
-    ANTIGRAVITY_REMOTE_CONTROL("antigravity_remote_control", "antigravity", "Antigravity Remote Control", "托管官方 agy remote-control (Boq Mesh) 守护"),
+    ANTIGRAVITY_REMOTE_CONTROL("antigravity_remote_control", "antigravity", "Antigravity Remote Control", "托管 agy remote-control 的 Boq Mesh 守护进程"),
     ANTIGRAVITY_DESKTOP_HOST("antigravity_desktop_host", "antigravity", "Antigravity DesktopHost", "ECDSA P-256 短指纹配对端点");
 
     companion object {

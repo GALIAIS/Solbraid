@@ -63,7 +63,7 @@ while test "$i" -lt 75; do
         wait "$child" 2>/dev/null && code=0 || code=$?
         if test -s "$err"; then tail -c 4000 "$err" >&2; fi
         if test "$code" = 75; then echo "已有虚拟机实例持有锁" >&2; exit 75; fi
-        echo "虚拟机守护进程启动后退出（$code）" >&2
+        echo "虚拟机守护进程启动后退出 · $code" >&2
         exit 1
     fi
     sleep 0.2

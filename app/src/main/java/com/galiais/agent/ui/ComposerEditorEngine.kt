@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,11 +25,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -399,10 +395,10 @@ internal fun ComposerLivePreviewStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.5.dp))
+                SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(12.5.dp))
                 Text(
                     "实时渲染预览",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = G.inkMuted,
                     modifier = Modifier.weight(1f, fill = false),
@@ -484,12 +480,12 @@ internal fun ExpandedComposerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(onClick = dismissEditor) {
-                        Icon(GaliaisIcons.Close, contentDescription = "关闭全屏编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = "关闭全屏编辑器", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
                             if (isPlain) "纯文本编辑器" else "富文本编辑器",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             color = G.ink,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
@@ -501,7 +497,7 @@ internal fun ExpandedComposerDialog(
                             if (isPlain) append(" · 纯文本")
                             else if (overLimit) append(" · 超长纯文本保护")
                         }
-                        Text(statusMeta, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(statusMeta, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!isPlain) {
                         SegmentedPillBar(
@@ -521,60 +517,68 @@ internal fun ExpandedComposerDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
-                        Text(summary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        SolIcon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
+                        Text(summary, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
-                if (!isPlain && tab == 0 && canEdit) {
-                    ComposerFormatToolbar(
-                        value = value,
-                        indentStr = settings.tabIndentString(),
-                        onValueChange = onValueChange,
-                        onExpandEditor = null,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    Hairline()
+                AnimatedExpandable(expanded = !isPlain && tab == 0 && canEdit) {
+                    Column(Modifier.fillMaxWidth()) {
+                        ComposerFormatToolbar(
+                            value = value,
+                            indentStr = settings.tabIndentString(),
+                            onValueChange = onValueChange,
+                            onExpandEditor = null,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        Hairline()
+                    }
                 }
 
-                Box(Modifier.weight(1f).fillMaxWidth().padding(14.dp)) {
-                    if (isPlain || tab == 0) {
-                        if (value.text.isEmpty()) {
-                            Text(
-                                if (isPlain) "纯文本输入（不做任何格式渲染与自动改写）…" else "支持 Markdown、代码块、数学公式、@文件引用…",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = G.inkSubtle,
-                            )
-                        }
-                        BasicTextField(
-                            value = value,
-                            onValueChange = { next ->
-                                clearedBackup = null
-                                onValueChange(if (!isPlain && settings.editorAutoPair) applyAutoPairEdit(value, next) else next)
-                            },
-                            enabled = canEdit,
-                            visualTransformation = visualTransformation,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = G.ink,
-                                fontFamily = if (settings.editorMonospace) Mono else MaterialTheme.typography.bodyLarge.fontFamily,
-                                lineHeight = 23.sp,
-                            ),
-                            cursorBrush = SolidColor(G.accent),
-                            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-                        )
-                    } else {
-                        if (value.text.isBlank()) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("暂无内容可预览", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
-                            }
-                        } else {
-                            Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                                Markdown(
-                                    text = value.text,
-                                    compact = false,
-                                    sourceItemId = "expanded-preview",
-                                    onOpenArtifact = onOpenArtifact,
+                KeepAliveTabHost(
+                    activeTab = if (isPlain) 0 else tab,
+                    tabOrder = listOf(0, 1),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                ) { activeTab ->
+                    Box(Modifier.fillMaxSize().padding(14.dp)) {
+                        if (activeTab == 0) {
+                            if (value.text.isEmpty()) {
+                                Text(
+                                    if (isPlain) "输入纯文本" else "支持 Markdown、代码块、数学公式、@文件引用…",
+                                    style = SolTheme.typography.bodyLarge,
+                                    color = G.inkSubtle,
                                 )
+                            }
+                            BasicTextField(
+                                value = value,
+                                onValueChange = { next ->
+                                    clearedBackup = null
+                                    onValueChange(if (!isPlain && settings.editorAutoPair) applyAutoPairEdit(value, next) else next)
+                                },
+                                enabled = canEdit,
+                                visualTransformation = visualTransformation,
+                                textStyle = SolTheme.typography.bodyLarge.copy(
+                                    color = G.ink,
+                                    fontFamily = if (settings.editorMonospace) Mono else SolTheme.typography.bodyLarge.fontFamily,
+                                    lineHeight = 23.sp,
+                                ),
+                                cursorBrush = SolidColor(G.accent),
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            )
+                        } else {
+                            if (value.text.isBlank()) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("暂无内容可预览", style = SolTheme.typography.bodyMedium, color = G.inkMuted)
+                                }
+                            } else {
+                                Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                    Markdown(
+                                        text = value.text,
+                                        compact = false,
+                                        sourceItemId = "expanded-preview",
+                                        onOpenArtifact = onOpenArtifact,
+                                    )
+                                }
                             }
                         }
                     }

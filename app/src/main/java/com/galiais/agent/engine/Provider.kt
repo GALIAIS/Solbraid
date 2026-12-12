@@ -17,22 +17,22 @@ enum class ProviderProtocol(
     OPENAI_RESPONSES(
         "openai_responses", "OpenAI Responses API", "Responses",
         ProviderAuthMode.BEARER,
-        "POST /responses（Codex 原生直通，Claude 自动转换）",
+        "POST /responses · Codex 直连，Claude 自动转换",
     ),
     OPENAI_CHAT(
         "openai_chat", "OpenAI Chat Completions", "Chat 兼容",
         ProviderAuthMode.BEARER,
-        "POST /chat/completions（兼容 DeepSeek / Kimi / Qwen / OpenRouter / Ollama 等）",
+        "POST /chat/completions · 兼容 DeepSeek、Kimi、Qwen、OpenRouter 和 Ollama",
     ),
     ANTHROPIC_MESSAGES(
         "anthropic_messages", "Anthropic Messages API", "Anthropic",
         ProviderAuthMode.X_API_KEY,
-        "POST /v1/messages（Claude Code 原生直通，Codex 自动转换）",
+        "POST /v1/messages · Claude Code 直连，Codex 自动转换",
     ),
     GOOGLE_GEMINI(
         "google_gemini", "Google Gemini API", "Gemini",
         ProviderAuthMode.X_GOOG_API_KEY,
-        "POST /models/{model}:streamGenerateContent（Antigravity 直通，Codex/Claude 自动转换）",
+        "POST /models/{model}:streamGenerateContent · Antigravity 直连，Codex 和 Claude 自动转换",
     );
 
     fun resolvedEndpointPreview(rawBaseUrl: String, preserveBase: Boolean = false): String = providerEndpointPreview(rawBaseUrl, this, preserveBase)
@@ -46,8 +46,8 @@ enum class ProviderAuthMode(val id: String, val label: String) {
     BEARER("bearer", "Authorization: Bearer"),
     X_API_KEY("x-api-key", "x-api-key"),
     X_GOOG_API_KEY("x-goog-api-key", "x-goog-api-key"),
-    API_KEY_HEADER("api-key", "api-key（Azure 等）"),
-    NONE("none", "无需认证（本地 / 免费节点）");
+    API_KEY_HEADER("api-key", "api-key"),
+    NONE("none", "无需认证");
 
     companion object {
         fun of(id: String): ProviderAuthMode = entries.firstOrNull { it.id == id } ?: BEARER
@@ -503,7 +503,7 @@ fun validateProviderBaseUrl(raw: String): String {
     val uri = runCatching { URI(trimmed) }.getOrNull() ?: error("API 地址格式无效")
     val host = uri.host ?: error("API 地址缺少主机名")
     val allowedScheme = uri.scheme == "https" || (uri.scheme == "http" && isPrivateHost(host))
-    require(allowedScheme) { "远端服务商地址必须使用 https://（仅本机或局域网允许 http://）" }
+    require(allowedScheme) { "远程服务商须使用 HTTPS。仅本机和局域网可使用 HTTP" }
     require(uri.port == -1 || uri.port in 1..65535) { "API 地址端口无效" }
     require(uri.userInfo == null && uri.fragment == null) { "API 地址不能包含账号密码或片段" }
     require(uri.query == null) { "请在查询参数栏填写参数，API 地址仅保留路径" }
@@ -521,7 +521,7 @@ fun validateProviderProxyUrl(raw: String): String {
     if (t.isEmpty()) return ""
     if (t.equals("direct", true) || t.equals("none", true)) return "direct"
     require(!t.contains('\n') && !t.contains('\r') && !t.contains(' ')) { "代理地址不能包含空格或换行" }
-    val uri = runCatching { URI(t) }.getOrNull() ?: error("代理地址格式无效（示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:1080）")
+    val uri = runCatching { URI(t) }.getOrNull() ?: error("代理地址无效，请填写完整的 HTTP 或 SOCKS5 地址")
     val scheme = uri.scheme?.lowercase().orEmpty()
     require(scheme in setOf("http", "https", "socks5", "socks5h")) { "代理协议仅支持 http / https / socks5 / socks5h，或填写 direct" }
     require(!uri.host.isNullOrBlank()) { "代理地址缺少主机名" }

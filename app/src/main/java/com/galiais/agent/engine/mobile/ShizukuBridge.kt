@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.mobile
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.content.ComponentName
 import android.content.ServiceConnection
@@ -148,7 +149,7 @@ internal class ShizukuBridge(private val app: Application) {
         }
         val st = refreshStatus()
         check(st.binderAlive) { "Shizuku 服务未运行，请先打开 Shizuku 并通过无线调试启动" }
-        check(st.permissionGranted) { "尚未向 Solbraid 授予 Shizuku 权限，请在「设置 → 手机操控」中点击授权 Shizuku" }
+        check(st.permissionGranted) { "尚未向 $APP_NAME 授予 Shizuku 权限，请在「设置 → 手机操控」中点击授权 Shizuku" }
         val deferred = CompletableDeferred<ISolbraidShizukuService>()
         pendingBind = deferred
         withContext(Dispatchers.Main) {
@@ -191,7 +192,7 @@ internal class ShizukuBridge(private val app: Application) {
                                 if (n < 0) break
                                 total += n
                                 if (total > maxBytes) {
-                                    throw IllegalStateException("Shizuku 流式输出超过安全上限（${maxBytes / (1024 * 1024)} MB）")
+                                    throw IllegalStateException("Shizuku 输出超过 ${maxBytes / (1024 * 1024)} MB")
                                 }
                                 out.write(buf, 0, n)
                             }

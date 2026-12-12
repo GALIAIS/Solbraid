@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 
 import org.json.JSONObject
@@ -443,7 +444,7 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "系统架构 / 流程图",
         subtitle = "基于 Codex 规划视觉规范输出 Mermaid 架构与数据流图",
         kind = ArtifactKind.MERMAID,
-        prompt = "请分析当前项目或以下需求，绘制清晰的系统架构与核心数据流 Mermaid 图（使用 ```mermaid 或 <antArtifact type=\"application/vnd.ant.mermaid\">，节点标签简明，带模块分组与数据方向）：\n",
+        prompt = "请用 ```mermaid 或 <antArtifact type=\"application/vnd.ant.mermaid\"> 绘制系统架构和数据流。按模块分组，简写节点名称并标明数据方向。\n",
     ),
     VisualArtifactTemplate(
         id = "seq-mermaid",
@@ -459,7 +460,7 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "原生 Compose SDUI 交互仪表盘 / 向导",
         subtitle = "零 WebView 原生控件：图表、表格、标签页、滑块、DAG 与表单回传",
         kind = ArtifactKind.SDUI,
-        prompt = "请使用 ```sdui JSON 代码块生成一个原生交互面板（顶层包含 title、subtitle、nodes 数组；支持 metric/chart/table/tabs/accordion/stepper/timeline/dag/slider/select/checklist/toggle/input/tree/callout/button，按钮支持 type: set/prompt/submit/copy/notify 并可用 {{key}} 插值表单值），主题围绕：\n",
+        prompt = "使用 ```sdui JSON 代码块生成原生交互面板。顶层包含 title、subtitle 和 nodes 数组。支持 metric/chart/table/tabs/accordion/stepper/timeline/dag/slider/select/checklist/toggle/input/tree/callout/button。按钮类型含 set/prompt/submit/copy/notify，可用 {{key}} 插入表单值。\n",
     ),
     VisualArtifactTemplate(
         id = "interactive-dashboard",
@@ -467,15 +468,15 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "交互式 HTML 仪表盘 / 原型",
         subtitle = "单文件零外链 HTML/CSS/JS，可在离线工作台实时点击交互",
         kind = ArtifactKind.HTML,
-        prompt = "请生成一个完全自包含、零外部 CDN 依赖的单文件 HTML 交互式可视化页面（使用 <antArtifact type=\"text/html\" title=\"...\"> 或 ```html），适配 360px 移动端屏幕并带交互控件：\n",
+        prompt = "使用 <antArtifact type=\"text/html\" title=\"...\"> 或 ```html 生成单文件交互页面。适配 360px 屏幕，内嵌所有资源。\n",
     ),
     VisualArtifactTemplate(
         id = "react-widget",
         category = "交互与界面",
-        title = "React 交互式组件（JSX + Hooks）",
-        subtitle = "离线内置 JSX 编译器与 useState/useMemo 运行时，支持真实点击状态变化",
+        title = "React 交互组件",
+        subtitle = "内置离线 JSX 编译器，支持用 useState 和 useMemo 实现交互",
         kind = ArtifactKind.REACT,
-        prompt = "请使用 React 函数组件（```jsx 或 <antArtifact type=\"application/vnd.ant.react\">，使用 useState/useMemo，不引入第三方 npm 包，导出默认函数组件 App）实现以下交互式可视化小工具：\n",
+        prompt = "使用 ```jsx 或 <antArtifact type=\"application/vnd.ant.react\"> 实现交互工具。默认导出函数组件 App，使用 useState 和 useMemo，不引入第三方 npm 包。\n",
     ),
     VisualArtifactTemplate(
         id = "ui-wireframe",
@@ -483,7 +484,7 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "移动端 UI 交互原型",
         subtitle = "带可点击 Tab/弹窗/状态切换的精简界面设计稿",
         kind = ArtifactKind.HTML,
-        prompt = "请设计一个现代简洁的移动端界面交互原型，以零外链单文件 HTML 输出，包含真实可切换状态与响应式布局，主题围绕：\n",
+        prompt = "请用单个 HTML 文件设计简洁的移动端交互原型。采用响应式布局，支持切换状态，无需外部资源。主题如下。\n",
     ),
     VisualArtifactTemplate(
         id = "svg-diagram",
@@ -491,15 +492,15 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "高精 SVG 原理示意图",
         subtitle = "适合算法结构、内存布局、硬件拓扑与几何图解",
         kind = ArtifactKind.SVG,
-        prompt = "请用规范的独立 SVG（带明确 viewBox 与清晰标注文字，使用 <antArtifact type=\"image/svg+xml\"> 或 ```svg）绘制以下概念的高精度原理示意图：\n",
+        prompt = "用 <antArtifact type=\"image/svg+xml\"> 或 ```svg 绘制独立的 SVG 原理图。设置 viewBox，清晰标注关键部分。\n",
     ),
     VisualArtifactTemplate(
         id = "interactive-chart",
         category = "图形与数据",
-        title = "交互式统计图表（柱状/折线/饼图/雷达）",
+        title = "交互式统计图表",
         subtitle = "输出 ```chart JSON，聊天内直接渲染可点击图例与悬浮提示",
         kind = ArtifactKind.CHART,
-        prompt = "请整理以下数据的对比与趋势，输出一个 ```chart JSON 代码块（支持 type: bar/line/area/pie/donut/radar/scatter，包含 title、labels、series:[{name, values}]），以便在聊天窗口直接渲染离线交互图表：\n",
+        prompt = "分析数据的差异与趋势，输出 ```chart JSON 代码块。type 可选 bar/line/area/pie/donut/radar/scatter。包含 title、labels 和 series:[{name, values}]，以便离线渲染。\n",
     ),
     VisualArtifactTemplate(
         id = "data-csv-chart",
@@ -507,15 +508,15 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "数据对比表与自动柱状图",
         subtitle = "输出结构化 CSV，在工作台自动生成图表与统计表",
         kind = ArtifactKind.CSV,
-        prompt = "请整理以下主题的核心量化对比数据，使用 ```csv 代码块（首行为表头，第 2 列为主要数值指标）输出以便离线自动生成柱状图与数据表：\n",
+        prompt = "请输出 ```csv 代码块。首行为表头，第二列为主要数值指标，用于生成柱状图和数据表。\n",
     ),
     VisualArtifactTemplate(
         id = "latex-paper",
         category = "LaTeX 排版",
         title = "LaTeX 学术论文 / 技术报告",
-        subtitle = "支持离线编译预览与一键导出 PDF（定理、公式、三线表）",
+        subtitle = "支持离线预览和导出 PDF",
         kind = ArtifactKind.LATEX,
-        prompt = "请用规范完整的 LaTeX（包含 \\documentclass、\\title、\\begin{abstract}、\\section、数学公式与表格，使用 <antArtifact type=\"text/latex\"> 或 ```latex）撰写技术报告或推导文档，主题为：\n",
+        prompt = "使用 <antArtifact type=\"text/latex\"> 或 ```latex 撰写完整技术报告或推导文档。包含 \\documentclass、\\title、\\begin{abstract}、\\section、公式和表格。\n",
     ),
     VisualArtifactTemplate(
         id = "latex-formula",
@@ -523,19 +524,19 @@ val visualArtifactTemplates: List<VisualArtifactTemplate> = listOf(
         title = "数学公式推导与证明",
         subtitle = "带编号方程、矩阵、分段函数与定理证明环境",
         kind = ArtifactKind.LATEX,
-        prompt = "请使用 LaTeX（equation / align / theorem / proof 环境，输出在 ```latex 代码块中）严谨推导并证明以下数学问题：\n",
+        prompt = "请用 LaTeX 推导并证明以下问题。使用 equation、align、theorem 和 proof 环境，在 ```latex 代码块中输出。\n",
     ),
 )
 
 const val DEFAULT_LATEX_SCRATCHPAD = """\documentclass[11pt]{article}
-\title{Solbraid 离线 LaTeX 排版引擎示例}
-\author{Solbraid Studio}
+\title{$APP_NAME 离线 LaTeX 排版引擎示例}
+\author{$APP_NAME Studio}
 \date{2026}
 \begin{document}
 \maketitle
 
 \begin{abstract}
-本引擎支持零联网离线编译常见学术文档结构、数学公式、矩阵、定理证明与三线表，并可一键导出标准 PDF；当 Linux 环境安装 \texttt{tectonic} 或 \texttt{xelatex} 时也可调用原生 TeX 引擎。
+支持离线排版常见学术文档、公式、矩阵、定理证明和三线表，可导出 PDF。若 Linux 环境已安装 \texttt{tectonic} 或 \texttt{xelatex}，还可调用原生 TeX 引擎。
 \end{abstract}
 
 \section{核心数学公式}
@@ -559,7 +560,7 @@ f(x) = \begin{cases} x^2 & x \ge 0 \\ -x & x < 0 \end{cases}
 \toprule
 编译模式 & 离线可用 & 典型耗时 \\
 \midrule
-Solbraid 内置引擎 & 是 & < 20 ms \\
+$APP_NAME 内置引擎 & 是 & < 20 ms \\
 Linux 原生 TeX & 需安装 & 1.5 s \\
 \bottomrule
 \end{tabular}

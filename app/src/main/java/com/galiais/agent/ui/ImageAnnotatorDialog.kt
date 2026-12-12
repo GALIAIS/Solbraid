@@ -25,9 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -175,7 +172,7 @@ fun ImageAnnotatorDialog(
         Surface(Modifier.fillMaxSize(), color = G.canvas) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("标注图片", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                    Text("标注图片", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                     SecondaryPillButton("撤销", enabled = marks.isNotEmpty(), onClick = { if (marks.isNotEmpty()) marks.removeAt(marks.lastIndex) })
                     SecondaryPillButton("取消", onClick = onDismiss)
                     PrimaryPillButton("完成", enabled = sourceBitmap != null, onClick = {
@@ -206,7 +203,7 @@ fun ImageAnnotatorDialog(
                 }
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (sourceBitmap == null) {
-                        Text("无法解码图片内容", color = G.danger, style = MaterialTheme.typography.bodySmall)
+                        Text("无法解码图片内容", color = G.danger, style = SolTheme.typography.bodySmall)
                     } else {
                         val aspect = (sourceBitmap.width.toFloat() / sourceBitmap.height.coerceAtLeast(1)).coerceIn(0.35f, 2.5f)
                         val curColor = palette[colorIdx]
@@ -320,7 +317,7 @@ fun ImageCompareDialog(
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("图片前后对比", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                Text("图片前后对比", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                 SecondaryPillButton("关闭", onClick = onDismiss)
             }
             if (bmp1 != null && bmp2 != null) {
@@ -332,7 +329,7 @@ fun ImageCompareDialog(
                     afterContent = { Image(bmp2, contentDescription = second.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) },
                 )
             } else {
-                Text("无法加载待对比图片。", style = MaterialTheme.typography.bodySmall, color = G.danger)
+                Text("无法加载待对比图片。", style = SolTheme.typography.bodySmall, color = G.danger)
             }
         }
     }

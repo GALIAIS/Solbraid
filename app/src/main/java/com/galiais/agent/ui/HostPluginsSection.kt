@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,10 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +27,6 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.HostPluginInfo
@@ -39,7 +36,7 @@ import com.galiais.agent.engine.fs.FileRef
 import com.galiais.agent.engine.fs.FileScope
 import kotlinx.coroutines.launch
 
-/** Solbraid Host 插件微内核管理区（Generation 生命周期、安全模式、LKG 回滚、Schema 设置、WebView 面板与本地脚手架）。 */
+/** PurrCat Host 插件微内核管理区（Generation 生命周期、安全模式、LKG 回滚、Schema 设置、WebView 面板与本地脚手架）。 */
 @Composable
 fun HostPluginsSection(
     app: GaliaisApplication,
@@ -78,7 +75,7 @@ fun HostPluginsSection(
 
     SectionHeader("本地插件") {
         CompactActionButton("导入 JSON", enabled = runtimeReady, onClick = { importingBundle = true })
-        CompactActionButton("+ 本地插件", primary = true, enabled = runtimeReady, onClick = { creatingLocal = true })
+        CompactActionButton("本地插件", icon = GaliaisIcons.Plug, primary = true, enabled = runtimeReady, onClick = { creatingLocal = true })
     }
 
     CrispCard(padding = PaddingValues(14.dp)) {
@@ -89,7 +86,7 @@ fun HostPluginsSection(
             ) {
                 Text(
                     if (hostPlugins.generationId.isBlank()) "未启动" else "插件已加载",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     fontWeight = FontWeight.SemiBold,
                 )
@@ -171,7 +168,7 @@ fun HostPluginsSection(
                     runtimeReady -> "暂无扩展插件。可创建本地插件或导入 JSON。"
                     else -> "运行环境就绪后将自动加载本地扩展插件。"
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = SolTheme.typography.bodySmall,
                 color = G.inkMuted,
             )
         }
@@ -216,7 +213,7 @@ fun HostPluginsSection(
                         ) {
                             Text(
                                 plugin.name,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = SolTheme.typography.titleSmall,
                                 color = G.ink,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
@@ -237,7 +234,7 @@ fun HostPluginsSection(
                         )
                         Box {
                             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(38.dp)) {
-                                Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多插件操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                                SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多插件操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                             }
                             GaliaisDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                                 Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -251,9 +248,9 @@ fun HostPluginsSection(
                                         GaliaisMenuRow("热重载插件", onClick = {
                                             menuOpen = false
                                             scope.launch {
-                                                onBusy("正在热载 ${plugin.name}…")
+                                                onBusy("正在重载 ${plugin.name}…")
                                                 try { app.extensions.reloadSingleHostPlugin(plugin.id) }
-                                                catch (e: Exception) { app.conversations.notify("热载失败：${e.message}") }
+                                                catch (e: Exception) { app.conversations.notify("重载失败 · ${e.message}") }
                                                 finally { onBusy(null) }
                                             }
                                         })
@@ -324,17 +321,17 @@ fun HostPluginsSection(
                         }
                     }
                     if (plugin.description.isNotBlank()) {
-                        Text(plugin.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(plugin.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Text(
                         metaParts.joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkSubtle,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (!plugin.error.isNullOrBlank()) {
-                        Text(plugin.error, style = MaterialTheme.typography.labelSmall, color = G.danger)
+                        Text(plugin.error, style = SolTheme.typography.labelSmall, color = G.danger)
                     }
                     val hasPrimaryActions = (plugin.status == "active" && (plugin.surfaces.isNotEmpty() || plugin.panels.isNotEmpty() || plugin.commands.isNotEmpty())) || plugin.settingsFields.isNotEmpty()
                     if (hasPrimaryActions) {
@@ -417,7 +414,7 @@ fun HostPluginsSection(
                 ) {
                     Text(
                         "核心内核插件",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         color = G.ink,
                         fontWeight = FontWeight.Medium,
                     )
@@ -432,11 +429,11 @@ fun HostPluginsSection(
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(core.name, style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f, fill = false))
+                                    Text(core.name, style = SolTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f, fill = false))
                                     TagPill("核心", fg = G.accent, bg = G.accentContainer)
                                     if (core.status == "active") TagPill("运行中", fg = G.success, bg = G.successTint)
                                 }
-                                Text(core.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text(core.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 if (core.services.isNotEmpty()) {
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         core.services.forEach { svc -> TagPill("service:$svc", fg = G.inkMuted, bg = G.surfaceSubtle) }
@@ -547,16 +544,16 @@ fun HostPluginsSection(
         ) {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("ID: ${plugin.id}  ·  执行层: ${plugin.executionTier}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                    Text("ID: ${plugin.id}  ·  执行层: ${plugin.executionTier}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                     if (plugin.dirPath.isNotBlank()) {
-                        Text("目录: ${plugin.dirPath}", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("目录: ${plugin.dirPath}", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (plugin.grantedCapabilities.isNotEmpty()) {
-                        Text("已授能力: ${plugin.grantedCapabilities.joinToString(", ")}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                        Text("已授能力: ${plugin.grantedCapabilities.joinToString(", ")}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                     }
                     Hairline()
                     if (plugin.recentLogs.isEmpty()) {
-                        Text("暂无运行日志", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                        Text("暂无运行日志", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
                     } else {
                         plugin.recentLogs.forEach { log ->
                             val ts = if (log.ts > 0L) UiTimeFormat.formatTimeSec(log.ts) else "--:--:--"
@@ -565,7 +562,7 @@ fun HostPluginsSection(
                                 "warn" -> G.warning
                                 else -> G.ink
                             }
-                            Text("[$ts ${log.level.uppercase()}] ${log.message}", fontFamily = Mono, fontSize = 11.sp, color = color)
+                            Text("[$ts ${log.level.uppercase()}] ${log.message}", style = SolTextRole.CodeCaption.style(), color = color)
                         }
                     }
                 }
@@ -596,9 +593,9 @@ fun HostPluginsSection(
             onDismiss = { viewingSnapshots = null },
         ) {
             if (loadingSnapshots) {
-                Text("正在读取快照记录…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                Text("正在读取快照记录…", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
             } else if (snapshotList.isEmpty()) {
-                Text("暂无可回滚的历史快照", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                Text("暂无可回滚的历史快照", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
             } else {
                 CrispCard(padding = PaddingValues(0.dp)) {
                     snapshotList.forEachIndexed { idx, snap ->
@@ -609,17 +606,16 @@ fun HostPluginsSection(
                         ) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text("v${snap.version}", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                                    Text("v${snap.version}", style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                                     Text(
                                         if (snap.createdAt > 0L) UiTimeFormat.formatMonthDayTimeSec(snap.createdAt) else snap.id,
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = G.inkMuted,
                                     )
                                     TagPill("${snap.fileCount} 文件", fg = G.inkMuted, bg = G.surfaceSubtle)
                                 }
                                 if (snap.note.isNotBlank()) {
-                                    Text(snap.note, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                    Text(snap.note, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 }
                             }
                             CompactActionButton("回滚", enabled = runtimeReady, onClick = {
@@ -705,7 +701,7 @@ private fun HostPluginGrantsSheet(
             "hooks.prompt" to "挂载发送前与回复后钩子",
             "workspace.read" to "只读读取工作区文件",
             "workspace.write" to "读写工作区受限目录文件",
-            "storage.local" to "隔离本地持久化存储（256KB）",
+            "storage.local" to "插件独立存储 · 256 KB",
             "events.observe" to "读取会话事件",
             "rpc" to "暴露插件命名空间 RPC 方法",
             "services.provide" to "向服务总线提供服务",
@@ -728,7 +724,7 @@ private fun HostPluginGrantsSheet(
             val isReq = cap in plugin.requiredCapabilities
             val checked = cap in selected
             SettingsToggleRow(
-                title = "$cap" + if (isReq) "（必需）" else "（可选）",
+                title = "$cap" + if (isReq) " · 必需" else " · 可选",
                 subtitle = capDescriptions[cap] ?: "插件声明能力",
                 checked = checked,
                 onCheckedChange = { want ->
@@ -756,7 +752,7 @@ private fun LocalHostPluginCreateSheet(
 ) {
     var id by remember { mutableStateOf("local.my-tool") }
     var name by remember { mutableStateOf("我的本地插件") }
-    var description by remember { mutableStateOf("本地 Solbraid 扩展插件") }
+    var description by remember { mutableStateOf("本地 $APP_NAME 扩展插件") }
     var executionTier by remember { mutableStateOf("worker-isolated") }
     var template by remember { mutableStateOf("basic") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -782,13 +778,13 @@ private fun LocalHostPluginCreateSheet(
             })
         },
     ) {
-        Text("执行层隔离", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        Text("执行层隔离", style = SolTheme.typography.labelMedium, color = G.inkMuted)
         SegmentedPillBar(
-            options = listOf("worker-isolated" to "Worker 线程隔离（推荐）", "trusted-in-process" to "同进程运行"),
+            options = listOf("worker-isolated" to "Worker 线程隔离", "trusted-in-process" to "同进程运行"),
             selected = executionTier,
             onSelect = { executionTier = it },
         )
-        Text("脚手架模板", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        Text("脚手架模板", style = SolTheme.typography.labelMedium, color = G.inkMuted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 "basic" to "命令 + WebView 面板",
@@ -802,11 +798,11 @@ private fun LocalHostPluginCreateSheet(
         GaliaisTextField(
             value = id,
             onValueChange = { id = it.lowercase(); error = null },
-            label = { Text("插件 ID（小写字母/数字/点/短横线）") },
+            label = { Text("插件 ID 仅支持小写字母、数字、点和连字符") },
             singleLine = true,
             shape = D.fieldShape,
             colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
             modifier = Modifier.fillMaxWidth(),
         )
         GaliaisTextField(
@@ -828,6 +824,6 @@ private fun LocalHostPluginCreateSheet(
             colors = galiaisTextFieldColors(),
             modifier = Modifier.fillMaxWidth(),
         )
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+        error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
     }
 }

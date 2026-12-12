@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.mobile
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.content.ComponentName
 import android.media.MediaScannerConnection
@@ -23,7 +24,7 @@ internal object MobileUseExtraOps {
         privilegedExec: suspend (String, Int) -> RootFsDaemon.ExecOutput?,
     ): JSONObject {
         if (!cfg.allowNotifications) {
-            throw IllegalStateException("通知读取与回复已在设置中关闭，请前往「设置 → 手机操控（Mobile-Use）」开启")
+            throw IllegalStateException("请在「设置 → 手机操控」中开启「允许读取与回复通知」")
         }
         val op = params.optString("operation", "list").trim().lowercase()
         val hasPriv = backend == MobileBackendKind.ROOT || backend == MobileBackendKind.SHIZUKU
@@ -36,7 +37,7 @@ internal object MobileUseExtraOps {
                 .put("settingEnabled", SolbraidNotificationListenerService.isEnabledInSystemSettings(app))
         }
         if (op == "auto_grant") {
-            if (!hasPriv) throw IllegalStateException("免 Root 无障碍模式无法自动授权通知监听，请通过设置页手动开启「Solbraid 通知读取与回复」")
+            if (!hasPriv) throw IllegalStateException("免 Root 无障碍模式无法自动授权通知监听，请通过设置页手动开启「$APP_NAME 通知读取与回复」")
             val res = privilegedExec("cmd notification allow_listener ${shQuote(listenerComp)}", 10)
             if (res == null || res.exitCode != 0) throw IllegalStateException("自动授权通知监听失败：${res?.stdout}")
             delay(800)
@@ -47,7 +48,7 @@ internal object MobileUseExtraOps {
         }
 
         val activeSvc = SolbraidNotificationListenerService.instance
-            ?: throw IllegalStateException("通知监听服务尚未启用：请前往「设置 → 手机操控（Mobile-Use）」手动开启「Solbraid 通知读取与回复」")
+            ?: throw IllegalStateException("请在「设置 → 手机操控」中启用「$APP_NAME 通知读取与回复」")
 
         return when (op) {
             "list" -> {
@@ -81,7 +82,7 @@ internal object MobileUseExtraOps {
                 key = params.optString("key"),
                 clearAll = params.optBoolean("clearAll", false),
             )
-            else -> throw IllegalArgumentException("不支持的通知操作：$op（可选 status / list / otp / reply / action / dismiss / auto_grant）")
+            else -> throw IllegalArgumentException("不支持的通知操作：$op。可选 status / list / otp / reply / action / dismiss / auto_grant")
         }
     }
 
@@ -173,7 +174,7 @@ internal object MobileUseExtraOps {
     ): ResolvedHostFileOp {
         val op = operation.trim().lowercase()
         require(op in setOf("list", "pull", "push", "delete", "media_scan")) {
-            "不支持的 files 操作：$op（可选 list / pull / push / delete / media_scan）"
+            "不支持的 files 操作：$op。可选 list / pull / push / delete / media_scan"
         }
         val normSdcard = normalizeLexicalPath(sdcardRoot)
         val canonSdcard = runCatching { File(normSdcard).canonicalPath }
@@ -205,7 +206,7 @@ internal object MobileUseExtraOps {
         if (!isRoot) {
             val allowed = canonical == canonSdcard || canonical.startsWith("$canonSdcard/")
             require(allowed) {
-                "免 Root 模式下仅允许访问共享存储（/sdcard 或 $canonSdcard），拒绝越界访问：$rawHostPath"
+                "仅允许访问 /sdcard 或 $canonSdcard，已拒绝访问 $rawHostPath"
             }
         }
 
@@ -214,7 +215,7 @@ internal object MobileUseExtraOps {
                 isProtectedDeletePath(normalized, normSdcard) ||
                 isProtectedDeletePath(canonical, normSdcard)
             ) {
-                throw SecurityException("安全护栏拦截：禁止修改系统根目录或共享存储根目录（$normalized）")
+                throw SecurityException("禁止修改系统或共享存储的根目录 $normalized")
             }
         }
 
@@ -250,7 +251,7 @@ internal object MobileUseExtraOps {
         fun resolveGuestPath(raw: String): File {
             val clean = raw.trim()
             require(clean.startsWith("/") && !clean.contains("..") && !clean.contains('\u0000')) {
-                "容器路径必须是合法绝对路径（如 /home/agent/workspace/a.png）：$raw"
+                "容器路径必须为绝对路径 · $raw"
             }
             val rootCanon = activeLinuxRootDir.canonicalFile
             val candidate = File(rootCanon, clean.removePrefix("/")).canonicalFile
@@ -285,7 +286,7 @@ internal object MobileUseExtraOps {
                     if (res == null || res.exitCode != 0) throw IllegalStateException("列举目录失败：${res?.stdout}")
                     JSONObject().put("ok", true).put("path", dir.absolutePath).put("raw", res.stdout)
                 } else {
-                    throw IllegalStateException("无法读取目录（请确认已授予全部文件访问权限）：${dir.absolutePath}")
+                    throw IllegalStateException("无法读取 ${dir.absolutePath}，请检查所有文件访问权限")
                 }
             }
             "pull" -> {
@@ -321,7 +322,7 @@ internal object MobileUseExtraOps {
                     true
                 }.getOrDefault(false)
                 if (!copied) {
-                    if (!isRoot) throw IllegalStateException("写入手机共享存储失败（请检查全部文件访问权限）：${dst.absolutePath}")
+                    if (!isRoot) throw IllegalStateException("无法写入 ${dst.absolutePath}，请检查所有文件访问权限")
                     val parent = shQuote(requireNotNull(dst.parentFile).absolutePath)
                     val target = shQuote(resolved.canonicalPath)
                     val command = "mkdir -p $parent && [ \"\$(realpath $parent)\" = $parent ] && " +
@@ -370,7 +371,7 @@ internal object MobileUseExtraOps {
                 MediaScannerConnection.scanFile(app, arrayOf(target.absolutePath), null, null)
                 JSONObject().put("ok", true).put("operation", "media_scan").put("hostPath", target.absolutePath)
             }
-            else -> throw IllegalArgumentException("不支持的 files 操作：$op（可选 list / pull / push / delete / media_scan）")
+            else -> throw IllegalArgumentException("不支持的 files 操作：$op。可选 list / pull / push / delete / media_scan")
         }
     }
 
@@ -382,12 +383,12 @@ internal object MobileUseExtraOps {
     ): JSONObject {
         if (!cfg.allowHostShell) {
             throw IllegalStateException(
-                "高危护栏拦截：Android 宿主底层 Shell / Logcat / Settings 写权限默认关闭。请前往「设置 → 手机操控（Mobile-Use）」显式开启「允许 AI 执行宿主底层命令」后再试。",
+                "系统命令默认关闭。如需执行，请在「设置 → 手机操控」中开启「允许执行系统命令」。",
             )
         }
         val hasPriv = backend == MobileBackendKind.ROOT || backend == MobileBackendKind.SHIZUKU
         if (!hasPriv) {
-            throw IllegalStateException("宿主底层命令需要 Root（chroot）或 Shizuku 免 Root 进阶驱动（当前仅连接无障碍服务）")
+            throw IllegalStateException("手机系统命令需要 Root 或 Shizuku，当前仅连接无障碍服务")
         }
         val op = params.optString("operation", "shell").trim().lowercase()
         val timeoutSec = params.optInt("timeoutSec", 20).coerceIn(1, 90)
@@ -443,7 +444,7 @@ internal object MobileUseExtraOps {
             }
             "dumpsys" -> {
                 val service = params.optString("service").trim()
-                require(Regex("^[a-zA-Z0-9._-]+$").matches(service)) { "请提供合法 dumpsys 服务名（如 battery / window / meminfo / package）" }
+                require(Regex("^[a-zA-Z0-9._-]+$").matches(service)) { "请填写 dumpsys 服务名，如 battery、window、meminfo 或 package" }
                 val extraTokens = params.optString("args").trim()
                     .split(Regex("\\s+"))
                     .filter { it.isNotEmpty() }
@@ -455,7 +456,7 @@ internal object MobileUseExtraOps {
                 if (q.isEmpty()) "ps -A | head -n 120" else "ps -A | grep -iF ${shQuote(q)} | head -n 80"
             }
             else -> throw IllegalArgumentException(
-                "不支持的 host 操作：$op（可选 shell / logcat / settings_get / settings_put / getprop / setprop / dumpsys / ps）",
+                "不支持的 host 操作：$op。可选 shell / logcat / settings_get / settings_put / getprop / setprop / dumpsys / ps",
             )
         }
 

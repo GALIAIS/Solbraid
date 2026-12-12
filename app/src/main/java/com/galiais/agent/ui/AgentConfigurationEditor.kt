@@ -6,7 +6,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -16,6 +15,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.*
 import com.galiais.agent.ui.ds.SolActionStrip
+import com.galiais.agent.ui.ds.SolChoiceGrid
 import com.galiais.agent.ui.ds.SolButton
 import com.galiais.agent.ui.ds.SolButtonVariant
 import com.galiais.agent.ui.ds.SolSize
@@ -44,8 +44,9 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     var showCustomEffortDialog by remember { mutableStateOf(false) }
     var showCustomTierDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(provider.id, model, runtime.ready) {
-        if (!runtime.ready) return@LaunchedEffect
+    val navSettled = rememberNavTransitionSettled(key = "$agentId:${provider.id}:$model")
+    LaunchedEffect(provider.id, model, runtime.ready, navSettled) {
+        if (!runtime.ready || !navSettled) return@LaunchedEffect
         val reported = try { app.conversations.adapter(kind).models(null).selectedModel(model) }
         catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { null }
@@ -67,42 +68,35 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     CrispCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("服务商模型能力 · ${provider.name}", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
-                Text(model, style = MaterialTheme.typography.bodyMedium, color = G.ink, fontFamily = Mono)
+                Text("服务商模型能力 · ${provider.name}", style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                Text(model, style = SolTheme.typography.bodyMedium, color = G.ink, fontFamily = Mono)
                 Text(
-                    "自定义当前模型启用的推理强度与速度档位，支持新增或删除自定义项。",
-                    style = MaterialTheme.typography.bodySmall,
+                    "勾选此模型支持的档位，可多选。",
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Text("推理强度", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                TagPill("+ 自定义", fg = G.accent, bg = G.accentContainer, onClick = { showCustomEffortDialog = true })
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                effortPool.forEach { value ->
-                    SelectableChip(effortLabel(value), selected = value in selectedEfforts, onClick = {
-                        edited = true
-                        selectedEfforts = if (value in selectedEfforts) selectedEfforts - value else selectedEfforts + value
-                    })
+            ModelOptionGroup("推理强度", GaliaisIcons.Lightbulb, onManageCustom = { showCustomEffortDialog = true }) {
+                SolChoiceGrid(
+                    effortPool.map { it to effortLabel(it) },
+                    isSelected = { it in selectedEfforts }, multiple = true,
+                ) { value ->
+                    edited = true
+                    selectedEfforts = if (value in selectedEfforts) selectedEfforts - value else selectedEfforts + value
                 }
             }
             if (kind.isCodexFamily) {
-                Hairline()
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("速度档位", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                    TagPill("+ 自定义", fg = G.accent, bg = G.accentContainer, onClick = { showCustomTierDialog = true })
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tierPool.forEach { tierId ->
-                        SelectableChip(serviceTierLabel(tierId), selected = tierId in selectedTiers, onClick = {
-                            edited = true
-                            selectedTiers = if (tierId in selectedTiers) selectedTiers - tierId else selectedTiers + tierId
-                        })
+                ModelOptionGroup("速度档位", GaliaisIcons.Activity, onManageCustom = { showCustomTierDialog = true }) {
+                    SolChoiceGrid(
+                        tierPool.map { it to serviceTierLabel(it) },
+                        isSelected = { it in selectedTiers }, multiple = true,
+                    ) { tierId ->
+                        edited = true
+                        selectedTiers = if (tierId in selectedTiers) selectedTiers - tierId else selectedTiers + tierId
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SolActionStrip(wrap = true) {
                 SecondaryPillButton("保存模型能力", onClick = {
                     val updated = if (kind.isCodexFamily) {
                         provider.copy(
@@ -138,8 +132,8 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     if (showCustomEffortDialog) {
         CustomModelOptionDialog(
             title = "自定义推理强度",
-            placeholder = "例如：deep、turbo、xhigh",
-            hint = "添加后将自动勾选并加入全局可选列表，点击已有标签可删除。",
+            placeholder = "如 deep、turbo、xhigh",
+            hint = "添加后自动勾选，其他模型也可选用。",
             customItems = settings.customReasoningEfforts,
             onAdd = { raw ->
                 val added = app.settings.addCustomReasoningEffort(raw)
@@ -159,8 +153,8 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     if (showCustomTierDialog) {
         CustomModelOptionDialog(
             title = "自定义速度档位",
-            placeholder = "例如：ultrafast、turbo、batch",
-            hint = "已内置 Fast、Ultrafast、Flex；可继续添加服务商支持的自定义速度档位，点击已有标签可删除。",
+            placeholder = "如 ultrafast、turbo、batch",
+            hint = "请填写服务商支持的速度档位，添加后自动勾选。",
             customItems = settings.customServiceTiers,
             onAdd = { raw ->
                 val added = app.settings.addCustomServiceTier(raw)
@@ -179,16 +173,71 @@ fun ProviderModelEffortsCard(app: GaliaisApplication, agentId: String) {
     }
 }
 
+internal object AgentControlBadgeCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    fun get(agentId: String): Boolean = map[agentId] == true
+    fun put(agentId: String, enabled: Boolean) { map[agentId] = enabled }
+}
+
 @Composable
 fun AgentConfigurationEntry(app: GaliaisApplication, agentId: String) {
-    var open by remember { mutableStateOf(false) }
-    CrispCard(onClick = { open = true }) {
-        Text("配置文件与高级设置", style = MaterialTheme.typography.titleSmall, color = G.ink)
-        Text("全局与项目配置 · 可视化／源码编辑 · 校验与恢复", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+    val runtimeState = app.runtime.snapshot.collectAsState()
+    val runtimeReady by remember { derivedStateOf { runtimeState.value.ready } }
+    val navSettled = rememberNavTransitionSettled(key = "ctrl-entry:$agentId")
+    var openConfig by remember { mutableStateOf(false) }
+    var openControl by remember { mutableStateOf(false) }
+    var controlEnabled by remember(agentId) { mutableStateOf(AgentControlBadgeCache.get(agentId)) }
+
+    LaunchedEffect(agentId, runtimeReady, navSettled, openControl) {
+        if (!runtimeReady || !navSettled || openControl) return@LaunchedEffect
+        val latest = runCatching {
+            app.runtime.hubRequest(
+                "agentControl/read",
+                jsonOf("agentId" to agentId, "lightweight" to true),
+            ).optBoolean("enabled", false)
+        }.getOrNull() ?: return@LaunchedEffect
+        AgentControlBadgeCache.put(agentId, latest)
+        if (controlEnabled != latest) controlEnabled = latest
     }
-    if (open) Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        CrispCard(onClick = { openControl = true }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "高级设置",
+                    style = SolTheme.typography.titleSmall,
+                    color = G.ink,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                TagPill(
+                    text = if (controlEnabled) "已接管" else "出厂默认",
+                    fg = if (controlEnabled) G.accent else G.inkMuted,
+                    bg = if (controlEnabled) G.accentContainer else G.surfaceSubtle,
+                )
+            }
+            Text(
+                "管理提示词、工具权限和请求参数，查看实际请求",
+                style = SolTheme.typography.bodySmall,
+                color = G.inkMuted,
+            )
+        }
+        CrispCard(onClick = { openConfig = true }) {
+            Text("原生配置文件与源码编辑", style = SolTheme.typography.titleSmall, color = G.ink)
+            Text("全局与项目配置 · SYSTEM.md · 可视化／源码编辑 · 校验与恢复", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+        }
+    }
+    if (openControl) Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
         SyncFullscreenDialogWindow(G.canvas)
-        AgentConfigurationEditor(app, agentId) { open = false }
+        AgentControlCenterDialog(app, agentId) { openControl = false }
+    }
+    if (openConfig) Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
+        SyncFullscreenDialogWindow(G.canvas)
+        AgentConfigurationEditor(app, agentId) { openConfig = false }
     }
 }
 
@@ -267,7 +316,7 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
     Surface(Modifier.fillMaxSize(), color = G.canvas) {
         SubPageScaffold(title = "${AgentCatalog.find(agentId)?.name ?: agentId} 配置", onBack = close, loading = busy) {
             Text("编辑原生配置文件；会话内手动选择优先生效，保存后新会话生效。",
-                style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                style = SolTheme.typography.bodySmall, color = G.inkMuted)
             if (!runtime.ready) {
                 PrimaryPillButton("启动运行环境", enabled = runtime.bound && !runtime.busy, onClick = app.runtime::start)
             } else {
@@ -291,7 +340,7 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(files, key = { it.optString("file") }, contentType = { "config-file" }) { entry ->
                         val name = entry.optString("file")
-                        SecondaryPillButton((if (name == file) "✓ " else "") + name + if (entry.optBoolean("exists")) "" else "（新建）",
+                        SecondaryPillButton((if (name == file) "✓ " else "") + name + if (entry.optBoolean("exists")) "" else " · 新建",
                             enabled = !busy, onClick = { openFile(name) }, modifier = Modifier.fillMaxWidth())
                     }
                 }
@@ -305,11 +354,11 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     colors = galiaisTextFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Text("可新建规则、命令或子代理文件：$directories", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("可新建规则、命令或子代理文件：$directories", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 SecondaryPillButton("打开／新建", enabled = !busy && fileDraft.isNotBlank(), onClick = { openFile(fileDraft.trim()) })
             }
-            if (error.isNotEmpty()) Text(error, color = G.danger, style = MaterialTheme.typography.bodySmall)
-            if (message.isNotEmpty()) Text(message, color = G.success, style = MaterialTheme.typography.bodySmall)
+            if (error.isNotEmpty()) Text(error, color = G.danger, style = SolTheme.typography.bodySmall)
+            if (message.isNotEmpty()) Text(message, color = G.success, style = SolTheme.typography.bodySmall)
             document?.let { doc ->
                 SectionLabel(file + if (dirty) " · 未保存" else "")
                 if (doc.optString("format") != "text") {
@@ -321,14 +370,14 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                     }
                 }
                 if (visual && doc.optString("format") != "text") {
-                    Text("表单修改会重排格式；保留注释请在源码模式编辑。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("表单修改会重排格式；保留注释请在源码模式编辑。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(fields, key = { it.optString("pointer") }, contentType = { "config-field" }) { field ->
                             CrispCard(onClick = { if (!busy) fieldEditor = field }) {
-                                Text(field.optString("pointer"), style = MaterialTheme.typography.labelMedium, color = G.ink)
+                                Text(field.optString("pointer"), style = SolTheme.typography.labelMedium, color = G.ink)
                                 val sensitive = SENSITIVE_CONFIG_KEY_RE.containsMatchIn(field.optString("pointer"))
-                                Text(if (sensitive) "••••••（点击编辑）" else field.optString("value").take(180),
-                                    style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3)
+                                Text(if (sensitive) "••••••" else field.optString("value").take(180),
+                                    style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 3)
                             }
                         }
                     }
@@ -387,10 +436,15 @@ private fun AgentConfigurationEditor(app: GaliaisApplication, agentId: String, o
                         text = "重新加载 Agent 使配置生效",
                         enabled = !busy && !dirty,
                         onClick = {
-                            if (agentId == "antigravity") run {
-                                app.runtime.hubRequest("agentConfig/reload", jsonOf("agentId" to agentId))
-                                message = "已释放旧进程，下次发送消息读取新配置"
-                            } else app.conversations.cliUpdates.reloadEngine(agentId)
+                            val base = resolveControlBaseEngine(agentId)
+                            when {
+                                base == "antigravity" || base == "pi" -> run {
+                                    app.runtime.hubRequest("agentConfig/reload", jsonOf("agentId" to agentId))
+                                    message = "已释放旧进程，下次发送消息读取新配置"
+                                }
+                                agentId == "codex" || agentId == "claude" -> app.conversations.cliUpdates.reloadEngine(agentId)
+                                else -> message = "配置已保存，新建或重开会话即可生效"
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -449,7 +503,7 @@ private fun ConfigFieldDialog(field: JSONObject, busy: Boolean, error: String, o
             }
         },
     ) {
-        if (error.isNotEmpty()) Text(error, color = G.danger, style = MaterialTheme.typography.bodySmall)
+        if (error.isNotEmpty()) Text(error, color = G.danger, style = SolTheme.typography.bodySmall)
         GaliaisTextField(
             value = pointer,
             onValueChange = { pointer = it },

@@ -17,8 +17,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +56,7 @@ fun SshKeyPassphraseDialog(app: GaliaisApplication, name: String, onDismiss: () 
         title = "密钥口令 · $name",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("口令加密保存在本机，用于 SSH、SFTP 和隧道认证。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("口令加密保存在本机，用于 SSH、SFTP 和隧道认证。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 GaliaisTextField(
                     value = value,
                     onValueChange = { value = it },
@@ -71,7 +69,7 @@ fun SshKeyPassphraseDialog(app: GaliaisApplication, name: String, onDismiss: () 
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (app.envSsh.hasSshKeyPassphrase(name)) SecondaryPillButton("清除已保存口令", enabled = !busy, onClick = { save("") })
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = { CompactActionButton(text = if (busy) "正在校验" else "保存", primary = true, onClick = { save(value) }, enabled = !busy && value.isNotEmpty()) },
@@ -98,7 +96,7 @@ fun KnownHostsSheet(app: GaliaisApplication, onDismiss: () -> Unit) {
     }
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("已知主机指纹", style = MaterialTheme.typography.titleLarge)
+            Text("已知主机指纹", style = SolTheme.typography.titleLarge)
             SecondaryPillButton("刷新", enabled = !loading && !removing, onClick = { nonce++ })
             error?.let { Text(it, color = G.danger) }
             HeaderProgressSlot(loading)
@@ -113,9 +111,9 @@ fun KnownHostsSheet(app: GaliaisApplication, onDismiss: () -> Unit) {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 450.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(entries, key = { it.id }, contentType = { "known-host" }) { entry ->
                     CrispCard(padding = PaddingValues(12.dp)) {
-                        Text(if (entry.hosts.startsWith("|1|")) "已加密的主机名" else entry.hosts, style = MaterialTheme.typography.titleSmall)
+                        Text(if (entry.hosts.startsWith("|1|")) "已加密的主机名" else entry.hosts, style = SolTheme.typography.titleSmall)
                         Text(entry.keyType + if (entry.marker.isBlank()) "" else " · " + entry.marker, color = G.inkMuted)
-                        Text(entry.fingerprint, fontFamily = Mono, style = MaterialTheme.typography.bodySmall)
+                        Text(entry.fingerprint, fontFamily = Mono, style = SolTheme.typography.bodySmall)
                         SecondaryPillButton("移除此指纹", danger = true, enabled = !removing, onClick = { deleting = entry })
                     }
                 }
@@ -188,8 +186,8 @@ fun SshQuickExecSheet(
                 .padding(bottom = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("远端快捷命令 · ${host.name}", style = MaterialTheme.typography.titleMedium, color = G.ink)
-            Text("${host.user}@${host.host}:${host.port}" + if (host.defaultPath.isNotBlank()) " · ${host.defaultPath}" else "", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+            Text("远端快捷命令 · ${host.name}", style = SolTheme.typography.titleMedium, color = G.ink)
+            Text("${host.user}@${host.host}:${host.port}" + if (host.defaultPath.isNotBlank()) " · ${host.defaultPath}" else "", fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkMuted)
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
                     "系统负载" to "uname -a && uptime && free -h",
@@ -213,13 +211,13 @@ fun SshQuickExecSheet(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.weight(1f),
                 )
                 PrimaryPillButton(if (running) "执行中…" else "执行", enabled = !running && command.isNotBlank(), onClick = { execute(command) })
             }
             HeaderProgressSlot(running)
-            error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             lastResult?.let { res ->
                 val output = buildString {
                     if (res.stdout.isNotBlank()) append(res.stdout)
@@ -227,14 +225,14 @@ fun SshQuickExecSheet(
                         if (isNotEmpty()) append("\n")
                         append(res.stderr)
                     }
-                }.ifBlank { "（无输出）" }
+                }.ifBlank { "无输出" }
                 CrispCard(background = G.codeBg, borderColor = G.codeBorder, padding = PaddingValues(10.dp)) {
                     androidx.compose.foundation.layout.Row(
                         Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("$ $lastCommand", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.codeInk, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text("$ $lastCommand", fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.codeInk, modifier = Modifier.weight(1f), maxLines = 1)
                         TagPill("exit ${res.exitCode} · ${res.durationMs}ms", fg = if (res.exitCode == 0) G.success else G.danger, bg = if (res.exitCode == 0) G.successTint else G.dangerTint)
                         CompactActionButton(text = "复制", tonal = true, onClick = {
                             scope.launch {
@@ -247,7 +245,7 @@ fun SshQuickExecSheet(
                         Text(
                             output.takeLast(16_000),
                             fontFamily = Mono,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.codeInk,
                             modifier = Modifier
                                 .fillMaxWidth()

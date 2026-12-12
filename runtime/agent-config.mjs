@@ -7,12 +7,12 @@ import {resolveSafeHomePath} from "./safe-file-io.mjs";
 // smol-toml 1.4.2, vendored from npm; license shipped alongside the parser.
 const SPECS = {
   codex: {
-    global: [".codex/config.toml", ".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/rules/default.rules", ".codex/hooks.json"],
+    global: [".codex/config.toml", ".codex/SYSTEM.md", ".codex/AGENTS.md", ".codex/AGENTS.override.md", ".codex/rules/default.rules", ".codex/hooks.json"],
     project: [".codex/config.toml", ".codex/hooks.json", "AGENTS.md", "AGENTS.override.md"],
     dirs: [".codex/agents", ".codex/rules", ".codex/prompts", ".codex/skills", ".codex/plugins", ".agents/skills"],
   },
   claude: {
-    global: [".claude/settings.json", ".claude/CLAUDE.md", ".claude/keybindings.json", ".claude.json"],
+    global: [".claude/settings.json", ".claude/SYSTEM.md", ".claude/CLAUDE.md", ".claude/keybindings.json", ".claude.json"],
     project: [".claude/settings.json", ".claude/settings.local.json", ".mcp.json", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md"],
     dirs: [".claude/agents", ".claude/rules", ".claude/commands", ".claude/hooks", ".claude/skills", ".claude/output-styles", ".claude/plugins"],
   },
@@ -22,6 +22,7 @@ const SPECS = {
       ".gemini/config/config.json",
       ".gemini/config/mcp_config.json",
       ".gemini/config/hooks.json",
+      ".gemini/SYSTEM.md",
       ".gemini/config/GEMINI.md",
       ".gemini/config/skills.json",
       ".gemini/config/plugins.json",
@@ -51,6 +52,7 @@ const SPECS = {
       ".pi/agent/AGENTS.md",
       ".pi/agent/AGENTS.override.md",
       ".pi/agent/SYSTEM.md",
+      ".pi/agent/APPEND_SYSTEM.md",
     ],
     project: [".pi/settings.json", ".pi/mcp.json", "AGENTS.md", "AGENTS.override.md"],
     dirs: [
@@ -161,7 +163,7 @@ export function createAgentConfigStore(home) {
       }
       return {
         fields: fieldsOf(parsed, [], [], format),
-        validation: warnings.length ? `格式有效（警告：${warnings.join("；")}）` : "格式有效",
+        validation: warnings.length ? `格式有效，需注意以下问题 · ${warnings.join("、")}` : "格式有效",
         ...(warnings.length ? {warnings} : {}),
       };
     } catch (error) { return {fields: [], validationError: error.message}; }

@@ -1,5 +1,37 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolSearchField
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolTabs
+import com.galiais.agent.ui.ds.SolSegmentItem
+import com.galiais.agent.ui.ds.SolSegmentedControl
+import com.galiais.agent.ui.ds.SolField
+import com.galiais.agent.ui.ds.SolAvatar
+import com.galiais.agent.ui.ds.SolCheckbox
+import com.galiais.agent.ui.ds.SolBadge
+import com.galiais.agent.ui.ds.SolSelectOption
+import com.galiais.agent.ui.ds.SolChip
+import com.galiais.agent.ui.ds.SolRadio
+import com.galiais.agent.ui.ds.SolCombobox
+import com.galiais.agent.ui.ds.SolCompareSlider
+import com.galiais.agent.ui.ds.SolNumberField
+import com.galiais.agent.ui.ds.SolDisclosure
+import com.galiais.agent.ui.ds.SolTaskRow
+import com.galiais.agent.ui.ds.SolToolChip
+import com.galiais.agent.ui.ds.SolCitationItem
+import com.galiais.agent.ui.ds.SolCitationStrip
+import com.galiais.agent.ui.ds.SolCard
+import com.galiais.agent.ui.ds.SolStepper
+import com.galiais.agent.ui.ds.SolStepItem
+import com.galiais.agent.ui.ds.SolSlider
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.ClipData
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -10,6 +42,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,10 +57,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -44,11 +73,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.FileDiff
 import com.galiais.agent.engine.arr
@@ -130,13 +159,14 @@ internal fun parseSduiDocument(raw: String, fallbackTitle: String = "交互组�
     val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return null
     val title = obj.optString("title").trim().ifBlank { fallbackTitle }
     val subtitle = obj.optString("subtitle").trim()
+    // A typed root owns its children and graph nodes. Only unwrap untyped document envelopes.
+    if (obj.optString("type").isNotBlank() && obj.optString("type").trim().lowercase() !in setOf("document", "sdui")) {
+        return ParsedSduiDocument(title, subtitle, listOf(obj))
+    }
     val nodesArr = obj.optJSONArray("nodes") ?: obj.optJSONArray("children")
     if (nodesArr != null) {
         val nodes = (0 until nodesArr.length()).mapNotNull { nodesArr.optJSONObject(it) }
         return ParsedSduiDocument(title, subtitle, nodes)
-    }
-    if (obj.optString("type").isNotBlank()) {
-        return ParsedSduiDocument(title, subtitle, listOf(obj))
     }
     return null
 }
@@ -152,7 +182,56 @@ internal fun SduiExtendedNode(
     onAction: (JSONObject) -> Unit,
     modifier: Modifier = Modifier,
 ): Boolean {
-    when (node.optString("type").lowercase()) {
+    val enabled = node.optBoolean("enabled", true) && !node.optBoolean("disabled")
+    when (val type = node.optString("type").trim().lowercase()) {
+        "checkbox" -> {
+            val key = node.optString("key").ifBlank { node.optString("label", type) }
+            SolCheckbox(
+                checked = formState[key] as? Boolean ?: node.optBoolean("checked", node.optBoolean("value")),
+                onCheckedChange = { formState[key] = it; node.optJSONObject("action")?.let(onAction) },
+                label = node.optString("label", key), description = node.optString("subtitle"), enabled = enabled, modifier = modifier,
+            )
+        }
+        "number", "number_field" -> {
+            val key = node.optString("key").ifBlank { node.optString("label", "number") }
+            val label = node.optString("label", key)
+            SolField(label, modifier) {
+                SolNumberField(
+                    value = (formState[key] as? Number)?.toDouble() ?: node.optDouble("value", 0.0),
+                    onValueChange = { formState[key] = it; node.optJSONObject("action")?.let(onAction) },
+                    min = node.optDouble("min", 0.0), max = node.optDouble("max", 100.0),
+                    step = node.optDouble("step", 1.0), unit = node.optString("unit"), enabled = enabled,
+                    modifier = Modifier.semantics { contentDescription = label },
+                )
+            }
+        }
+        "avatar" -> SolAvatar(
+            name = node.optString("name").ifBlank { node.optString("label", "头像") }, online = node.optBoolean("online"),
+            tone = parseSduiTone(node.optString("tone")), size = node.optInt("size", 32).coerceIn(20, 96).dp, modifier = modifier,
+        )
+        "task", "tool" -> {
+            val action = node.optJSONObject("action")?.takeIf { enabled }?.let { act -> { onAction(act) } }
+            val status = parseSduiStatusKind(node.optString("status", "pending"))
+            val label = node.optString("title").ifBlank { node.optString("name", node.optString("label", type)) }
+            if (type == "task") SolTaskRow(
+                label, status, modifier, subtitle = node.optString("subtitle"), meta = node.optString("meta"), onClick = action,
+                progress = node.optDouble("progress").takeIf(Double::isFinite)?.coerceIn(0.0, 1.0)?.toFloat(),
+            ) else SolToolChip(label, modifier, status, meta = node.optString("meta"), onClick = action)
+        }
+        "sources", "citations" -> {
+            val raw = remember(node) { node.arr("items").objects().ifEmpty { node.arr("sources").objects() } }
+            val citations = remember(raw) {
+                raw.mapIndexed { i, item -> SolCitationItem(
+                    i.toString(), item.optString("title", item.optString("label", "来源 ${i + 1}")),
+                    item.optString("domain"), item.optString("badge"),
+                ) }
+            }
+            SolCitationStrip(citations, onSelect = { selected ->
+                val item = raw[selected.id.toInt()]
+                val action = item.optJSONObject("action") ?: node.optJSONObject("action")
+                if (enabled && action != null) onAction(JSONObject(action.toString()).put("sourceId", item.optString("id", selected.id)))
+            }, modifier = modifier)
+        }
         "chart" -> SduiChartNode(node, modifier)
         "table" -> SduiTableNode(node, onAction, modifier)
         "tabs" -> SduiTabsNode(node, formState, onAction, modifier)
@@ -161,7 +240,7 @@ internal fun SduiExtendedNode(
         "timeline", "swimlane" -> SduiTimelineNode(node, onAction, modifier)
         "graph", "dag" -> SduiDagNode(node, onAction, modifier)
         "slider" -> SduiSliderNode(node, formState, onAction, modifier)
-        "select", "segmented", "chips" -> SduiSelectNode(node, formState, onAction, modifier)
+        "select", "segmented", "chips", "radio", "combobox", "multi_select" -> SduiSelectNode(node, formState, onAction, modifier)
         "checklist" -> SduiChecklistNode(node, formState, onAction, modifier)
         "tree" -> SduiTreeNode(node, onAction, modifier)
         "diff" -> SduiDiffNode(node, modifier)
@@ -212,7 +291,7 @@ private fun SduiChartNode(node: JSONObject, modifier: Modifier) {
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (title.isNotBlank()) {
-            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+            Text(title, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
         }
         when (chartType) {
             "bar", "stacked_bar", "column" -> NativeBarChart(
@@ -326,7 +405,7 @@ private fun SduiTableNode(node: JSONObject, onAction: (JSONObject) -> Unit, modi
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 node.optString("title").ifBlank { "数据表 · ${filtered.size} 行" },
-                style = MaterialTheme.typography.labelMedium,
+                style = SolTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = G.ink,
                 modifier = Modifier.weight(1f),
@@ -336,56 +415,84 @@ private fun SduiTableNode(node: JSONObject, onAction: (JSONObject) -> Unit, modi
             }
         }
         if (showSearch) {
-            GaliaisTextField(
+            SolSearchField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = { Text("输入关键字筛选…") },
-                singleLine = true,
-                shape = D.fieldShape,
-                colors = galiaisTextFieldColors(),
+                placeholder = "筛选表格行…",
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        Surface(shape = D.shape(10.dp), color = G.surface, border = BorderStroke(D.borderWidth, G.border)) {
-            Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                Row(Modifier.background(G.surfaceSubtle).padding(horizontal = 8.dp, vertical = 7.dp)) {
-                    columns.forEachIndexed { idx, col ->
-                        val arrow = if (sortCol == idx) if (sortAsc) " ▲" else " ▼" else ""
-                        Text(
-                            "$col$arrow",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (sortCol == idx) G.accent else G.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .widthIn(min = 84.dp, max = 160.dp)
-                                .clip(D.shape(6.dp))
-                                .clickable {
-                                    if (sortCol == idx) sortAsc = !sortAsc else { sortCol = idx; sortAsc = true }
-                                }
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        )
-                    }
+        val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.5f)
+        val displayedRows = remember(filtered) { filtered.take(50) }
+        val rawColWidthsDp = remember(columns, displayedRows, fontScale) {
+            computeStringTableColumnWidthsDp(
+                headers = columns,
+                rows = displayedRows.map { it.first },
+                minColDp = 84f,
+                maxColDp = 220f,
+                fontScale = fontScale,
+            )
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = D.shape(10.dp),
+            color = G.surface,
+            border = BorderStroke(D.borderWidth, G.border),
+        ) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val containerWidthDp = maxWidth.value
+                val colWidths = remember(rawColWidthsDp, containerWidthDp) {
+                    expandTableColumnWidthsToFill(rawColWidthsDp, containerWidthDp).map { it.dp }
                 }
-                filtered.take(50).forEachIndexed { rIdx, (cells, act) ->
-                    Hairline()
-                    Row(
-                        Modifier
-                            .background(if (rIdx % 2 == 1) G.surfaceSubtle.copy(alpha = 0.4f) else Color.Transparent)
-                            .then(if (act != null) Modifier.clickable { onAction(act) } else Modifier)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                    ) {
-                        val colCount = maxOf(columns.size, cells.size)
-                        for (cIdx in 0 until colCount) {
-                            Text(
-                                cells.getOrElse(cIdx) { "" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = G.ink,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(min = 84.dp, max = 160.dp).padding(horizontal = 6.dp),
-                            )
+                val totalWidth = remember(colWidths, maxWidth) {
+                    val sum = colWidths.fold(0.dp) { acc, w -> acc + w }
+                    if (sum >= maxWidth) sum else maxWidth
+                }
+                Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                    Column(Modifier.width(totalWidth)) {
+                        Row(Modifier.width(totalWidth).background(G.surfaceSubtle).padding(vertical = 7.dp)) {
+                            columns.forEachIndexed { idx, col ->
+                                val cellWidth = colWidths.getOrElse(idx) { 100.dp }
+                                val arrow = if (sortCol == idx) if (sortAsc) " ▲" else " ▼" else ""
+                                Text(
+                                    "$col$arrow",
+                                    style = SolTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (sortCol == idx) G.accent else G.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .width(cellWidth)
+                                        .clip(D.shape(6.dp))
+                                        .clickable {
+                                            if (sortCol == idx) sortAsc = !sortAsc else { sortCol = idx; sortAsc = true }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        displayedRows.forEachIndexed { rIdx, (cells, act) ->
+                            HorizontalDivider(Modifier.width(totalWidth), thickness = D.hairline, color = G.border)
+                            Row(
+                                Modifier
+                                    .width(totalWidth)
+                                    .background(if (rIdx % 2 == 1) G.surfaceSubtle.copy(alpha = 0.4f) else Color.Transparent)
+                                    .then(if (act != null) Modifier.clickable { onAction(act) } else Modifier)
+                                    .padding(vertical = 6.dp),
+                            ) {
+                                val colCount = maxOf(columns.size, cells.size)
+                                for (cIdx in 0 until colCount) {
+                                    val cellWidth = colWidths.getOrElse(cIdx) { 100.dp }
+                                    Text(
+                                        cells.getOrElse(cIdx) { "" },
+                                        style = SolTheme.typography.bodySmall,
+                                        color = G.ink,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.width(cellWidth).padding(horizontal = 10.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -406,25 +513,18 @@ private fun SduiTabsNode(
     if (tabs.isEmpty()) return
     var activeIdx by remember(node) { mutableIntStateOf(node.optInt("initialIndex", 0).coerceIn(0, tabs.lastIndex)) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            tabs.forEachIndexed { idx, tab ->
-                SelectableChip(
-                    text = tab.optString("label", tab.optString("title", "标签 ${idx + 1}")),
-                    selected = activeIdx == idx,
-                    onClick = {
-                        activeIdx = idx
-                        tab.optJSONObject("action")?.let(onAction)
-                    },
-                )
-            }
+        val entries = remember(tabs) {
+            tabs.mapIndexed { index, tab -> SolSegmentItem(index, tab.optString("label", tab.optString("title", "标签 ${index + 1}"))) }
         }
-        val activeTab = tabs.getOrNull(activeIdx) ?: return@Column
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            activeTab.arr("children").objects().forEach { child ->
-                PluginSduiNode(child, formState, onAction)
+        SolTabs(entries, activeIdx, onSelect = { index ->
+            activeIdx = index
+            tabs[index].optJSONObject("action")?.let(onAction)
+        })
+        AnimatedTabContent(activeIdx, Modifier.fillMaxWidth(), label = "pluginTabs") { index ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                tabs.getOrNull(index)?.arr("children")?.objects()?.forEach { child ->
+                    PluginSduiNode(child, formState, onAction)
+                }
             }
         }
     }
@@ -437,51 +537,18 @@ private fun SduiAccordionNode(
     onAction: (JSONObject) -> Unit,
     modifier: Modifier,
 ) {
-    var expanded by remember(node) { mutableStateOf(node.optBoolean("expanded", false)) }
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = D.shape(12.dp),
-        color = G.surface,
-        border = BorderStroke(D.borderWidth, G.border),
-    ) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    if (expanded) GaliaisIcons.ChevronDown else GaliaisIcons.ChevronRight,
-                    contentDescription = null,
-                    tint = G.inkMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    node.optString("title", "详情"),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = G.ink,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                node.optString("badge").takeIf { it.isNotBlank() }?.let {
-                    TagPill(it, fg = G.inkMuted, bg = G.surfaceSubtle)
+    val badge = node.optString("badge")
+    val state = remember(node) { com.galiais.agent.ui.ds.SolDisclosureState(node.optBoolean("expanded")) }
+    SolCard(modifier = modifier, contentPadding = PaddingValues(6.dp)) {
+        SolDisclosure(
+            title = node.optString("title", "详情"), state = state,
+            trailing = if (badge.isNotBlank()) { { SolBadge(badge) } } else null,
+        ) {
+            Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                node.optString("text").takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
-            }
-            if (expanded) {
-                Hairline()
-                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    node.optString("text").takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    }
-                    node.arr("children").objects().forEach { child ->
-                        PluginSduiNode(child, formState, onAction)
-                    }
-                }
+                node.arr("children").objects().forEach { PluginSduiNode(it, formState, onAction) }
             }
         }
     }
@@ -491,6 +558,14 @@ private fun SduiAccordionNode(
 private fun SduiStepperNode(node: JSONObject, onAction: (JSONObject) -> Unit, modifier: Modifier) {
     val steps = remember(node) { node.arr("steps").objects().ifEmpty { node.arr("items").objects() } }
     if (steps.isEmpty()) return
+    if (node.has("activeIndex") && steps.none { it.has("status") || it.has("badge") || it.has("action") }) {
+        SolStepper(
+            steps.mapIndexed { i, step -> SolStepItem(step.optString("id", i.toString()),
+                step.optString("title", "步骤 ${i + 1}"), step.optString("subtitle", step.optString("detail"))) },
+            activeIndex = node.optInt("activeIndex"), failed = node.optBoolean("failed"), modifier = modifier,
+        )
+        return
+    }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         steps.forEachIndexed { idx, step ->
             val status = step.optString("status", "pending").lowercase()
@@ -518,8 +593,7 @@ private fun SduiStepperNode(node: JSONObject, onAction: (JSONObject) -> Unit, mo
                     ) {
                         Text(
                             if (status in setOf("done", "completed", "passed")) "✓" else "${idx + 1}",
-                            fontFamily = Mono,
-                            fontSize = 10.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             fontWeight = FontWeight.Bold,
                             color = dotColor,
                         )
@@ -530,13 +604,13 @@ private fun SduiStepperNode(node: JSONObject, onAction: (JSONObject) -> Unit, mo
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(step.optString("title", "步骤 ${idx + 1}"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
+                        Text(step.optString("title", "步骤 ${idx + 1}"), style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
                         step.optString("badge").takeIf { it.isNotBlank() }?.let {
                             TagPill(it, fg = dotColor, bg = dotColor.copy(alpha = 0.12f))
                         }
                     }
                     step.optString("subtitle").ifBlank { step.optString("detail") }.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text(it, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                     }
                 }
             }
@@ -592,13 +666,13 @@ private fun SduiTimelineNode(node: JSONObject, onAction: (JSONObject) -> Unit, m
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(ev.optString("title"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
+                            Text(ev.optString("title"), style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f))
                             ev.optString("time").takeIf { it.isNotBlank() }?.let {
-                                Text(it, fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted)
+                                Text(it, style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                             }
                         }
                         ev.optString("subtitle").ifBlank { ev.optString("detail") }.takeIf { it.isNotBlank() }?.let {
-                            Text(it, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text(it, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                     }
                 }
@@ -638,7 +712,7 @@ private fun SduiDagNode(node: JSONObject, onAction: (JSONObject) -> Unit, modifi
     var selectedId by remember(node) { mutableStateOf<String?>(null) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         node.optString("title").takeIf { it.isNotBlank() }?.let {
-            Text(it, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+            Text(it, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
         }
         NativeDagGraphView(
             nodes = nodes,
@@ -661,25 +735,31 @@ private fun SduiSliderNode(
     modifier: Modifier,
 ) {
     val key = node.optString("key", node.optString("label", "slider"))
-    val minV = node.optDouble("min", 0.0).toFloat()
-    val maxV = node.optDouble("max", 100.0).toFloat().coerceAtLeast(minV + 0.001f)
-    val step = node.optDouble("step", 0.0).toFloat()
+    val a = node.optDouble("min", 0.0).toFloat().takeIf(Float::isFinite) ?: 0f
+    val b = node.optDouble("max", 100.0).toFloat().takeIf(Float::isFinite) ?: 100f
+    val minV = minOf(a, b)
+    val maxV = maxOf(a, b)
+    val step = node.optDouble("step", 0.0).takeIf { it.isFinite() && it > 0.0 }
     val unit = node.optString("unit")
-    val defaultV = node.optDouble("value", ((minV + maxV) / 2f).toDouble()).toFloat().coerceIn(minV, maxV)
-    val current = when (val cur = formState[key]) {
-        is Number -> cur.toFloat().coerceIn(minV, maxV)
-        else -> defaultV
-    }
-    val stepsCount = if (step > 0f && (maxV - minV) / step <= 100f) (((maxV - minV) / step).roundToInt() - 1).coerceAtLeast(0) else 0
+    val label = node.optString("label", key)
+    val mid = (minV.toDouble() + maxV) / 2.0
+    val raw = (formState[key] as? Number)?.toDouble() ?: node.optDouble("value", mid)
+    val current = (raw.takeIf(Double::isFinite) ?: mid).toFloat().coerceIn(minV, maxV)
+    val intervals = if (step == null) 0.0 else (maxV.toDouble() - minV) / step
+    val stepsCount = if (intervals in 2.0..101.0 && kotlin.math.abs(intervals - intervals.roundToInt()) < 0.0001)
+        intervals.roundToInt() - 1 else 0
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(node.optString("label", key), style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
-            Text(formatChartCompactValue(current.toDouble(), unit), fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.accent)
+            Text(node.optString("label", key), style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+            Text(formatChartCompactValue(current.toDouble(), unit), style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.accent)
         }
-        GaliaisSlider(
+        SolSlider(
             value = current,
+            enabled = node.optBoolean("enabled", true) && !node.optBoolean("disabled"),
+            modifier = Modifier.semantics { contentDescription = label },
             onValueChange = { next ->
-                val snapped = if (step > 0f) (((next - minV) / step).roundToInt() * step + minV).coerceIn(minV, maxV) else next
+                val snapped = if (step == null || next == maxV || !intervals.isFinite()) next
+                    else (kotlin.math.round((next.toDouble() - minV) / step) * step + minV).toFloat().coerceIn(minV, maxV)
                 formState[key] = snapped
             },
             onValueChangeFinished = { node.optJSONObject("action")?.let(onAction) },
@@ -697,7 +777,9 @@ private fun SduiSelectNode(
     modifier: Modifier,
 ) {
     val key = node.optString("key", node.optString("label", "select"))
-    val multi = node.optBoolean("multi", false)
+    val type = node.optString("type").trim().lowercase()
+    val enabled = node.optBoolean("enabled", true) && !node.optBoolean("disabled")
+    val multi = type == "multi_select" || (type != "radio" && node.optBoolean("multi", false))
     val options = remember(node) {
         val arr = node.optJSONArray("options") ?: JSONArray()
         (0 until arr.length()).mapNotNull { i ->
@@ -724,24 +806,33 @@ private fun SduiSelectNode(
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         node.optString("label").takeIf { it.isNotBlank() }?.let {
-            Text(it, style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text(it, style = SolTheme.typography.labelMedium, color = G.inkMuted)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            options.forEach { (value, label) ->
-                val isSel = value in selectedSet
-                SelectableChip(
-                    text = label,
-                    selected = isSel,
-                    onClick = {
-                        if (multi) {
-                            val next = if (isSel) selectedSet - value else selectedSet + value
-                            formState[key] = next.toList()
-                        } else {
-                            formState[key] = value
-                        }
-                        node.optJSONObject("action")?.let(onAction)
-                    },
-                )
+        fun commit(ids: Set<String>) {
+            if (!enabled) return
+            formState[key] = if (multi) ids.toList() else ids.firstOrNull().orEmpty()
+            node.optJSONObject("action")?.let(onAction)
+        }
+        when {
+            type == "combobox" || type == "multi_select" -> SolCombobox(
+                options = options.map { SolSelectOption(it.first, it.second) }, selectedIds = selectedSet,
+                onSelectionChange = ::commit, multiSelect = multi, enabled = enabled,
+            )
+            type == "radio" -> Column(Modifier.selectableGroup()) {
+                options.forEach { (value, label) ->
+                    SolRadio(value in selectedSet, { commit(setOf(value)) }, Modifier.fillMaxWidth(), label, enabled)
+                }
+            }
+            type == "segmented" && !multi && enabled -> SolSegmentedControl(
+                items = options.map { SolSegmentItem(it.first, it.second) },
+                selected = selectedSet.firstOrNull().orEmpty(), onSelect = { commit(setOf(it)) }, scrollable = true,
+            )
+            else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                options.forEach { (value, label) ->
+                    val selected = value in selectedSet
+                    SolChip(label, selected = selected, enabled = enabled, role = if (multi) Role.Checkbox else Role.RadioButton,
+                        onClick = { commit(if (!multi) setOf(value) else if (selected) selectedSet - value else selectedSet + value) })
+                }
             }
         }
     }
@@ -769,37 +860,22 @@ private fun SduiChecklistNode(
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val title = node.optString("title")
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
+            if (title.isNotBlank()) Text(title, style = SolTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
             TagPill("${checkedIds.size}/${items.size}", fg = G.accent, bg = G.accentContainer)
         }
         items.forEachIndexed { idx, item ->
             val id = item.optString("id").ifBlank { "c$idx" }
             val checked = id in checkedIds
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(D.shape(8.dp))
-                    .clickable {
-                        val next = if (checked) checkedIds - id else checkedIds + id
-                        formState[key] = next.toList()
-                        (item.optJSONObject("action") ?: node.optJSONObject("action"))?.let(onAction)
-                    }
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GaliaisCheckbox(checked = checked, onCheckedChange = { want ->
-                    val next = if (want) checkedIds + id else checkedIds - id
-                    formState[key] = next.toList()
+            SolCheckbox(
+                checked = checked, modifier = Modifier.fillMaxWidth(),
+                label = item.optString("label", item.optString("title", id)), description = item.optString("subtitle"),
+                enabled = node.optBoolean("enabled", true) && !node.optBoolean("disabled") &&
+                    item.optBoolean("enabled", true) && !item.optBoolean("disabled"),
+                onCheckedChange = { want ->
+                    formState[key] = (if (want) checkedIds + id else checkedIds - id).toList()
                     (item.optJSONObject("action") ?: node.optJSONObject("action"))?.let(onAction)
-                })
-                Column(Modifier.weight(1f)) {
-                    Text(item.optString("label", item.optString("title", id)), style = MaterialTheme.typography.bodySmall, color = G.ink)
-                    item.optString("subtitle").takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                    }
-                }
-            }
+                },
+            )
         }
     }
 }
@@ -814,6 +890,10 @@ private fun SduiTreeNode(node: JSONObject, onAction: (JSONObject) -> Unit, modif
 
 @Composable
 private fun SduiTreeBranch(item: JSONObject, depth: Int, onAction: (JSONObject) -> Unit) {
+    if (depth >= 24) {
+        SolBadge("目录层级过深", tone = SolTone.Warning)
+        return
+    }
     val children = remember(item) { item.arr("children").objects() }
     var expanded by remember(item) { mutableStateOf(item.optBoolean("expanded", depth < 1)) }
     val act = item.optJSONObject("action")
@@ -821,16 +901,19 @@ private fun SduiTreeBranch(item: JSONObject, depth: Int, onAction: (JSONObject) 
         Modifier
             .fillMaxWidth()
             .clip(D.shape(6.dp))
-            .clickable {
+            .semantics {
+                if (children.isNotEmpty()) stateDescription = if (expanded) "已展开" else "已折叠"
+            }
+            .clickable(enabled = children.isNotEmpty() || act != null, role = Role.Button) {
                 if (children.isNotEmpty()) expanded = !expanded
                 if (act != null) onAction(act)
             }
-            .padding(start = (depth * 14).dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            .padding(start = (depth.coerceAtMost(8) * 14).dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (children.isNotEmpty()) {
-            Icon(
+            SolIcon(
                 if (expanded) GaliaisIcons.ChevronDown else GaliaisIcons.ChevronRight,
                 contentDescription = null,
                 tint = G.inkMuted,
@@ -842,7 +925,7 @@ private fun SduiTreeBranch(item: JSONObject, depth: Int, onAction: (JSONObject) 
         Text(
             item.optString("label", item.optString("title", item.optString("name"))),
             fontFamily = if (item.optBoolean("mono", false)) Mono else null,
-            style = MaterialTheme.typography.bodySmall,
+            style = SolTheme.typography.bodySmall,
             color = G.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -866,7 +949,7 @@ private fun SduiDiffNode(node: JSONObject, modifier: Modifier) {
     DiffView(change = FileDiff(path = path, kind = kind, diff = diff), modifier = modifier.fillMaxWidth(), inlineCompact = true)
 }
 
-private fun parseSduiTone(raw: String): SolTone = when (raw.lowercase()) {
+internal fun parseSduiTone(raw: String): SolTone = when (raw.lowercase()) {
     "success" -> SolTone.Success
     "warning" -> SolTone.Warning
     "danger", "error" -> SolTone.Danger
@@ -916,16 +999,18 @@ private fun SduiCalloutNode(node: JSONObject, onAction: (JSONObject) -> Unit, mo
 
 @Composable
 private fun SduiMeterNode(node: JSONObject, modifier: Modifier) {
-    val maxV = safeFiniteDouble(node.optDouble("max", 100.0), 100.0).coerceAtLeast(1e-6)
-    val rawV = safeFiniteDouble(node.optDouble("value", 0.0), 0.0)
-    val rawFrac = if (rawV > 1.0 || maxV != 1.0) (rawV / maxV).toFloat() else rawV.toFloat()
-    val frac = if (rawFrac.isFinite()) rawFrac.coerceIn(0f, 1f) else 0f
+    val maximum = if (node.has("max")) node.optDouble("max") else 100.0
+    val raw = node.optDouble("value")
+    val frac = if (raw.isFinite() && maximum.isFinite() && maximum > 0.0) {
+        (raw / maximum).coerceIn(0.0, 1.0).toFloat()
+    } else Float.NaN
     val style = if (node.optString("style").equals("ring", ignoreCase = true)) SolMeterStyle.Ring else SolMeterStyle.Bar
     val tone = node.optString("tone").takeIf { it.isNotBlank() }?.let(::parseSduiTone) ?: resolveSolMeterTone(frac)
     SolMeter(
         fraction = frac,
         label = node.optString("label").takeIf { it.isNotBlank() },
-        valueText = node.optString("valueText").takeIf { it.isNotBlank() } ?: "${(frac * 100f).roundToInt()}%",
+        valueText = node.optString("valueText").takeUnless { node.isNull("valueText") || it.isBlank() }
+            ?: if (frac.isFinite()) "${(frac * 100f).roundToInt()}%" else "未知",
         style = style,
         tone = tone,
         modifier = modifier,
@@ -937,7 +1022,7 @@ private fun SduiContextMeterNode(node: JSONObject, onAction: (JSONObject) -> Uni
     val act = node.optJSONObject("action")
     SolContextMeter(
         usedTokens = node.optLong("used", 0L),
-        maxTokens = node.optLong("max", 100_000L).coerceAtLeast(1L),
+        maxTokens = node.optLong("max", 100_000L),
         label = node.optString("label").ifBlank { "上下文窗口" },
         onCompactClick = act?.let { a -> { onAction(a) } },
         modifier = modifier,
@@ -1082,41 +1167,55 @@ private fun SduiImageOrCompareNode(node: JSONObject, modifier: Modifier) {
     val beforeSrc = node.optString("before")
     val afterSrc = node.optString("after")
     val heightDp = node.optInt("height", 200).coerceIn(100, 420).dp
-    if (beforeSrc.isNotBlank() && afterSrc.isNotBlank()) {
-        val beforeBmp = remember(beforeSrc) { decodeSduiBitmap(beforeSrc) }
-        val afterBmp = remember(afterSrc) { decodeSduiBitmap(afterSrc) }
-        if (beforeBmp != null && afterBmp != null) {
-            BeforeAfterImageSlider(
-                modifier = modifier.fillMaxWidth().height(heightDp).clip(D.shape(10.dp)),
-                beforeLabel = node.optString("beforeLabel", "修改前"),
-                afterLabel = node.optString("afterLabel", "修改后"),
-                beforeContent = { Image(beforeBmp.asImageBitmap(), contentDescription = "修改前", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) },
-                afterContent = { Image(afterBmp.asImageBitmap(), contentDescription = "修改后", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) },
-            )
+    val compare = beforeSrc.isNotBlank() && afterSrc.isNotBlank()
+    val src = if (compare) beforeSrc else node.optString("src", node.optString("path"))
+    val frame = modifier.fillMaxWidth().height(heightDp).clip(D.shape(10.dp))
+    // Key the producer as well as the state so switching a source never shows the old image.
+    androidx.compose.runtime.key(src, afterSrc, compare) {
+        val images by produceState<Pair<android.graphics.Bitmap?, android.graphics.Bitmap?>?>(null) {
+            value = withContext(Dispatchers.IO) {
+                decodeSduiBitmap(src) to if (compare) decodeSduiBitmap(afterSrc) else null
+            }
         }
-        return
-    }
-    val src = node.optString("src", node.optString("path"))
-    val bmp = remember(src) { decodeSduiBitmap(src) } ?: return
-    InteractiveZoomPanBox(modifier = modifier.fillMaxWidth().height(heightDp).clip(D.shape(10.dp))) {
-        Image(bmp.asImageBitmap(), contentDescription = node.optString("alt", "图片"), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+        val first = images?.first
+        val second = images?.second
+        when {
+            images == null -> SolSkeleton(frame)
+            first == null || (compare && second == null) -> SolCallout("无法加载图片", modifier, tone = SolTone.Warning)
+            compare && second != null -> SolCompareSlider(
+                modifier = frame, beforeLabel = node.optString("beforeLabel", "修改前"),
+                afterLabel = node.optString("afterLabel", "修改后"),
+                before = { Image(first.asImageBitmap(), contentDescription = "修改前", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) },
+                after = { Image(second.asImageBitmap(), contentDescription = "修改后", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) },
+            )
+            else -> InteractiveZoomPanBox(modifier = frame) {
+                Image(first.asImageBitmap(), contentDescription = node.optString("alt", "图片"), contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            }
+        }
     }
 }
 
 private fun decodeSduiBitmap(src: String): android.graphics.Bitmap? {
-    val s = src.trim()
-    if (s.isEmpty()) return null
-    if (s.startsWith("data:image/", ignoreCase = true)) {
-        val b64 = s.substringAfter("base64,", "")
-        if (b64.isEmpty()) return null
-        return runCatching {
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        }.getOrNull()
-    }
-    val f = File(s)
-    if (!f.isFile) return null
-    return runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+    val source = src.trim()
+    if (source.isBlank()) return null
+    return runCatching {
+        if (source.startsWith("data:image/", ignoreCase = true)) {
+            if (source.length > 16 * 1024 * 1024) return null
+            val encoded = source.substringAfter("base64,", "")
+            if (encoded.isBlank()) return null
+            decodePreviewBitmap(Base64.decode(encoded, Base64.DEFAULT))
+        } else {
+            val file = File(source)
+            if (!file.isFile) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = previewSampleSize(bounds.outWidth, bounds.outHeight, 2048)
+            }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+        }
+    }.getOrNull()
 }
 
 /**
@@ -1186,7 +1285,7 @@ fun InlineSduiWidgetCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             parsed?.title ?: artifact.title,
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = G.ink,
                             maxLines = 1,
@@ -1196,7 +1295,7 @@ fun InlineSduiWidgetCard(
                         TagPill("原生交互", fg = G.accent, bg = G.accentContainer)
                     }
                     parsed?.subtitle?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(it, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 CompactActionButton(if (showSource) "预览" else "源码", onClick = { showSource = !showSource })
@@ -1206,18 +1305,22 @@ fun InlineSduiWidgetCard(
             }
             Hairline()
             when {
-                showSource -> Surface(shape = D.codeShape, color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
+                showSource -> Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = D.codeShape,
+                    color = G.codeBg,
+                    border = BorderStroke(D.borderWidth, G.codeBorder),
+                ) {
                     Text(
                         artifact.content,
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.codeInk,
                         modifier = Modifier.fillMaxWidth().padding(10.dp),
                     )
                 }
                 parsed == null || parsed.nodes.isEmpty() -> Text(
                     if (artifact.streaming) "正在流式构建原生交互组件…" else "无法解析 SDUI JSON 节点，请点击「源码」查看。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
                 else -> parsed.nodes.forEach { n ->

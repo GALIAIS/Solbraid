@@ -179,7 +179,7 @@ class DebugToolboxRepository(private val app: GaliaisApplication) {
         )
         DebugTargetKind.PC_AGENT -> when (target.osKind) {
             DebugOsKind.WINDOWS -> listOf("system" to "Windows System", "application" to "Application")
-            DebugOsKind.MACOS -> listOf("system" to "Unified Log (10m)")
+            DebugOsKind.MACOS -> listOf("system" to "Unified Log · 10m")
             else -> listOf("system" to "journalctl / syslog", "dmesg" to "内核 dmesg")
         }
         DebugTargetKind.SSH_HOST -> listOf("journal" to "系统日志", "dmesg" to "内核 dmesg")

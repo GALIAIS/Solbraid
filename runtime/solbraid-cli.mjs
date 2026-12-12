@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Solbraid 原生宿主控制 CLI（零常驻子进程、毫秒级冷启、无 MCP 3m/60s 超时截断）。
+// PurrCat 原生宿主控制 CLI（零常驻子进程、毫秒级冷启、无 MCP 3m/60s 超时截断）。
 // 通过受保护 Unix Socket (~/.galiais/run/plugin-ctl.sock) 直连 agent-hub 统一控制总线。
 import fs from "node:fs";
 import path from "node:path";
@@ -10,7 +10,7 @@ import {assertNoSecretInArgv} from "./security-policy.mjs";
 const DELEGATE_READ_ACTIONS = new Set(["delegateList", "delegateStatus", "delegateWait"]);
 const DELEGATE_READ_SUBS = new Set(["list", "status", "wait"]);
 
-const USAGE = `Solbraid 原生宿主控制 CLI（零常驻进程 · 替代内置 stdio MCP）
+const USAGE = `PurrCat 宿主控制命令
 
 用法：
   solbraid health
@@ -22,7 +22,7 @@ const USAGE = `Solbraid 原生宿主控制 CLI（零常驻进程 · 替代内置
       --job <jobId> --timeout <秒，0=无上限> --mine --raw
   solbraid session <list|read> [<solbraid://session/engine/id>] [选项]
       --agent <antigravity|codex|claude|...>  筛选/指定引擎
-      --tail <N> | --offset <N> --limit <N>   消息窗口（默认 tail 24）
+      --tail <N> | --offset <N> --limit <N>   消息范围，默认 --tail 24
       --max-chars <N> --query <关键词> --include-tools --include-thoughts --raw
   solbraid self-build <status|build|apply|build-and-apply|rollback|cleanup> [--variant debug|release] [--apk <path>] [--skip-tests]
   solbraid plugin <list|read|scaffold|validate|apply|reload|test|logs|snapshots|rollback|install-deps|test-sdui|test-driver|studio-override> [--json '{...}'|--json-file <path>|--stdin]
@@ -223,7 +223,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
       }
       return emitOutput(await callHostControl("jobStart", {action: targetAction, params: targetParams}, callOpts), rawMode);
     }
-    throw new Error(`未知 job 子命令：${sub}（支持 start | wait | status | list）`);
+    throw new Error(`未知 job 子命令：${sub}，支持 start | wait | status | list`);
   }
 
   if (group === "call") {
@@ -299,7 +299,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
       const reply = await callHostControl(action, params, {...callOpts, ...(sub === "run" && timeoutMs === undefined ? {timeoutMs: 0} : {})});
       return emitOutput(reply, rawMode);
     }
-    throw new Error(`未知 delegate 子命令：${sub}（支持 run | start | wait | status | list | cancel）`);
+    throw new Error(`未知 delegate 子命令：${sub}，支持 run | start | wait | status | list | cancel`);
   }
 
   if (group === "session") {
@@ -335,7 +335,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
       };
       return emitOutput(await callHostControl("sessionRead", readParams, callOpts), rawMode);
     }
-    throw new Error(`未知 session 子命令：${rawSub}（支持 list | read）`);
+    throw new Error(`未知 session 子命令：${rawSub}，支持 list | read`);
   }
 
   if (group === "self-build") {
@@ -403,7 +403,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
   if (group === "file") {
     const sub = String(positional[1] || "").trim().toLowerCase();
     const action = FILE_SUB_MAP[sub];
-    if (!action) throw new Error(`未知 file 子命令：${sub}（支持 read | edit | create | search | revert）`);
+    if (!action) throw new Error(`未知 file 子命令：${sub}，支持 read | edit | create | search | revert`);
     const payload = await parseJsonPayload(flags);
     if (positional[2] && !payload.path) payload.path = String(positional[2]);
     if (flags.path && !payload.path) payload.path = String(flags.path);
@@ -425,7 +425,7 @@ export async function runSolbraidCli(argv = process.argv.slice(2), env = process
     return emitOutput(reply, rawMode);
   }
 
-  throw new Error(`未知命令：${group}（运行 solbraid --help 查看用法）`);
+  throw new Error(`未知命令 ${group}，请运行 solbraid --help 查看用法`);
 }
 
 const isDirectMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));

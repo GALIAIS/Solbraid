@@ -163,7 +163,7 @@ class SolDesignSystemTest {
     }
 
     @Test
-    fun resolvedToneColorsGuaranteeWcagContrastAcrossAll24PresetsInLightAndDark() {
+    fun resolvedToneColorsGuaranteeWcagContrastAcrossAllPresetsInLightAndDark() {
         for (preset in ThemePresetCatalog.PRESETS) {
             for (dark in listOf(false, true)) {
                 val colors = galiaisColors(preset.config, dark = dark)
@@ -205,13 +205,15 @@ class SolDesignSystemTest {
     fun componentRegistryMatchesJsonManifestAndSupportsAgentDiscovery() {
         val ids = SolComponentRegistry.all.map { it.id }
         assertEquals("Component IDs must be unique", ids.size, ids.toSet().size)
-        assertTrue(SolComponentRegistry.byLayer(SolComponentLayer.TOKENS).isNotEmpty())
-        assertTrue(SolComponentRegistry.byLayer(SolComponentLayer.PRIMITIVES).isNotEmpty())
-        assertTrue(SolComponentRegistry.byLayer(SolComponentLayer.CORE).isNotEmpty())
-        assertTrue(SolComponentRegistry.byLayer(SolComponentLayer.AI).isNotEmpty())
+        assertEquals(6, SolComponentLayer.entries.size)
+        for (layer in SolComponentLayer.entries) {
+            assertTrue(layer.code, SolComponentRegistry.byLayer(layer).isNotEmpty())
+        }
         assertTrue(SolComponentRegistry.byCategory(SolComponentCategory.AI_AGENT).size >= 6)
 
-        assertEquals(61, SolComponentRegistry.all.size)
+        assertEquals(74, SolComponentRegistry.all.size)
+        assertNotNull(SolComponentRegistry.find("sol-linear-progress"))
+        assertNotNull(SolComponentRegistry.find("sol-scroll-edge-fade"))
         assertNotNull(SolComponentRegistry.find("sol-hold-action-button"))
         assertNotNull(SolComponentRegistry.find("sol-command-palette"))
         assertNotNull(SolComponentRegistry.find("sol-agent-branch-graph"))
@@ -234,7 +236,16 @@ class SolDesignSystemTest {
         val root = repoRoot()
         val manifestFile = File(root, "docs/design/component-registry.json")
         assertTrue("Missing component-registry.json", manifestFile.isFile)
+        val generated = File(root, "app/build/reports/design/component-registry.json")
+        generated.parentFile?.mkdirs()
+        generated.writeText(runtimeJson.toString(2) + "\n")
         val manifest = JSONObject(manifestFile.readText())
+        fun normalized(value: Any): Any = when (value) {
+            is JSONObject -> value.keys().asSequence().associateWith { normalized(value.get(it)) }
+            is org.json.JSONArray -> (0 until value.length()).map { normalized(value.get(it)) }
+            else -> value
+        }
+        assertEquals("Review $generated and sync $manifestFile", normalized(runtimeJson), normalized(manifest))
         assertEquals(SolComponentRegistry.SCHEMA_VERSION, manifest.getString("schemaVersion"))
         assertEquals(SolComponentRegistry.PACKAGE_NAME, manifest.getString("package"))
         assertEquals(SolComponentRegistry.all.size, manifest.getInt("count"))
@@ -587,7 +598,8 @@ class SolDesignSystemTest {
         assertFalse("solScrollEdgeFade must not contain an opaque-to-transparent 0.22f cutout plateau", feedbackSrc.contains("0.22f to Color.Transparent"))
 
         val componentsSrc = File(uiDir, "Components.kt").readText()
-        val subPageBody = componentsSrc.substringAfter("fun SubPageScaffold(")
+        assertTrue(componentsSrc.substringAfter("fun SubPageScaffold(").substringBefore("\n}").contains("SolPageFrame("))
+        val subPageBody = File(uiDir, "ds/SolTemplates.kt").readText().substringAfter("fun SolPageFrame(")
         assertTrue(subPageBody.contains("solVerticalScrollFade("))
         assertTrue(subPageBody.contains("topFadeHeight = 0.dp"))
         assertFalse(
@@ -649,8 +661,11 @@ class SolDesignSystemTest {
         assertTrue("GaliaisDropdownMenu must route through GaliaisAnchoredPopover", componentsSrc.substringAfter("fun GaliaisDropdownMenu(").substringBefore("internal data class PopoverVerticalPlacement").contains("GaliaisAnchoredPopover("))
         assertTrue("GaliaisDropdownMenu must support matchAnchorWidth", componentsSrc.contains("matchAnchorWidth: Boolean = false"))
         val toggleRowSrc = componentsSrc.substringAfter("fun SettingsToggleRow(").substringBefore("fun SearchBar(")
-        assertTrue("SettingsToggleRow must keep generous horizontal spacing", toggleRowSrc.contains("Arrangement.spacedBy(14.dp)"))
-        assertTrue("SettingsToggleRow must guard title ellipsis", toggleRowSrc.contains("overflow = TextOverflow.Ellipsis"))
+        val settings = File(root, "app/src/main/java/com/galiais/agent/ui/ds/SolSettings.kt").readText()
+        val labels = File(root, "app/src/main/java/com/galiais/agent/ui/ds/SolTextAndProgress.kt").readText()
+        assertTrue(toggleRowSrc.contains("SolSettingsToggle(") && settings.contains("SolLabelBlock("))
+        assertTrue("SettingsToggleRow must keep generous horizontal spacing", settings.contains("Arrangement.spacedBy(SolControlSpec.SettingsToggleGap)") && SolControlSpec.SettingsToggleGap == 14.dp)
+        assertTrue("SettingsToggleRow must guard title ellipsis", labels.contains("overflow = TextOverflow.Ellipsis"))
     }
 
     @Test
@@ -680,7 +695,7 @@ class SolDesignSystemTest {
         assertEquals(1.0f, snapSolSliderValue(1.02f, 0.85f..1.25f, steps = 7), 1e-4f)
         assertEquals(10f, snapSolSliderValue(Float.NaN, 10f..20f, steps = 0), 1e-4f)
 
-        // 3. Agent accent & opaque tint contrast across all 24 presets and all engines
+        // 3. Agent accent & opaque tint contrast across all presets and all engines
         val engines = listOf(
             "codex" to 0xFF10A37FL,
             "claude" to 0xFFD97757L,
@@ -705,36 +720,20 @@ class SolDesignSystemTest {
             }
         }
 
-        // 4. Full-repo zero raw legacy M3 widget guard
+        // 4. Full-repo zero Material 3 dependency & import guard (100% self-developed Compose Foundation DS)
         val root = repoRoot()
+        val gradleBuild = File(root, "app/build.gradle.kts").readText()
+        assertFalse("app/build.gradle.kts must not depend on androidx.compose.material3", gradleBuild.contains("androidx.compose.material3"))
         val mainPkgDir = File(root, "app/src/main/java/com/galiais/agent")
-        val ktFiles = mainPkgDir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        val bannedImports = listOf(
-            "import androidx.compose.material3.Switch",
-            "import androidx.compose.material3.Checkbox",
-            "import androidx.compose.material3.CheckboxDefaults",
-            "import androidx.compose.material3.RadioButton",
-            "import androidx.compose.material3.RadioButtonDefaults",
-            "import androidx.compose.material3.Slider",
-            "import androidx.compose.material3.SliderDefaults",
-            "import androidx.compose.material3.DropdownMenu",
-            "import androidx.compose.material3.DropdownMenuItem",
-            "import androidx.compose.material3.CircularProgressIndicator",
-            "import androidx.compose.material3.LinearProgressIndicator",
-            "import androidx.compose.material3.AlertDialog",
-            "import androidx.compose.material3.ExtendedFloatingActionButton",
-            "import androidx.compose.material3.Button",
-            "import androidx.compose.material3.OutlinedButton",
-            "import androidx.compose.material3.TextButton",
-        )
-        for (file in ktFiles) {
+        val androidTestDir = File(root, "app/src/androidTest/java/com/galiais/agent")
+        val allAppKtFiles = (mainPkgDir.walkTopDown() + androidTestDir.walkTopDown())
+            .filter { it.isFile && it.extension == "kt" }
+            .toList()
+        for (file in allAppKtFiles) {
             val src = file.readText()
-            for (imp in bannedImports) {
-                assertFalse("${file.name} must not import legacy Material 3 widget: $imp", src.contains(imp))
-            }
-            if (file.name != "Components.kt") {
-                assertFalse("${file.name} must use GaliaisTextField instead of raw OutlinedTextField", src.contains("OutlinedTextField("))
-            }
+            assertFalse("${file.name} must not import androidx.compose.material3", src.contains("androidx.compose.material3"))
+            assertFalse("${file.name} must not reference MaterialTheme", src.contains("MaterialTheme."))
+            assertFalse("${file.name} must not use OutlinedTextField(", src.contains("OutlinedTextField("))
         }
 
         // 5. Scrollable tab bar, KeepAliveTabHost, ExtensionsScreen & ChatScreen run bar guards
@@ -754,12 +753,24 @@ class SolDesignSystemTest {
         assertTrue("ExtensionsScreen must create independent tabScrollState inside KeepAliveTabHost", extHostIdx >= 0 && extScrollIdx > extHostIdx)
 
         val primitivesSrc = File(uiDir, "UiPrimitives.kt").readText()
-        assertTrue("KeepAliveTabHost must default crossfadeOutgoing to false to eliminate transparent tab ghosting", primitivesSrc.contains("crossfadeOutgoing: Boolean = false"))
-        assertTrue("KeepAliveTabHost must track transition generation to prevent stale rapid-switch state", primitivesSrc.contains("var generation: Int by mutableIntStateOf(0)"))
+        val layers = File(uiDir, "NavigationMotion.kt").readText()
+        assertTrue("KeepAliveTabHost must retain visited tabs by key", primitivesSrc.contains("RetainedTabs(") && layers.contains("key(page)"))
+        assertTrue("A tab animation needs a departing layer and a moving destination",
+            layers.contains("switch.outgoingOffset") && layers.contains("switch.incomingOffset"))
+        assertTrue("The outgoing layer must stop receiving touches and accessibility actions",
+            layers.contains("clearAndSetSemantics {}.consumePageTouches()"))
+        val motion = File(uiDir, "TabContentMotion.kt").readText()
+        assertTrue("Reduced motion and predictive back must bypass tab animation",
+            motion.contains("!LocalReducedMotion.current") && motion.contains("!previewing") && motion.contains("last.previewing"))
+        assertFalse("Keep text at its native size", layers.contains("scaleX") || layers.contains("scaleY"))
 
         val chatSrc = File(uiDir, "ChatScreen.kt").readText()
-        assertFalse("ChatScreen run bar must not override agentTint alpha with 0.45f", chatSrc.contains("runBarTint.copy(alpha = 0.45f)"))
-        assertTrue("ChatScreen steer pill must use readableOn(runBarAccent)", chatSrc.contains("fg = readableOn(runBarAccent)"))
+        assertFalse("ChatScreen must not keep legacy in-composer runBarTint strip", chatSrc.contains("runBarTint"))
+        assertTrue("ChatScreen must mount external ChatQueueAndSteerDock", chatSrc.contains("ChatQueueAndSteerDock("))
+        val composerBarSrc = File(uiDir, "ChatComposerBar.kt").readText()
+        val dockSrc = composerBarSrc.substringAfter("internal fun ChatQueueAndSteerDock(")
+        assertTrue("ChatQueueAndSteerDock must use theme-adaptive SolButton", dockSrc.contains("SolButton("))
+        assertFalse("ChatQueueAndSteerDock must not hardcode engine accent colors", dockSrc.contains("agentAccent(") || dockSrc.contains("agentTint("))
     }
 
     @Test
@@ -789,7 +800,7 @@ class SolDesignSystemTest {
             }
         }
 
-        // 2. Unified segmented & popover surface tokens across all 24 presets x light/dark
+        // 2. Unified segmented & popover surface tokens across all presets x light/dark
         for (preset in ThemePresetCatalog.PRESETS) {
             for (dark in listOf(false, true)) {
                 val d = designOf(preset.config, dark = dark)
@@ -896,10 +907,14 @@ class SolDesignSystemTest {
         assertFalse("SolRadioVisual must not recompose via by animateFloatAsState", radioVisualSrc.contains("by animateFloatAsState"))
 
         val tagPillSrc = componentsSrc.substringAfter("fun TagPill(").substringBefore("fun SelectableChip(")
-        assertTrue(
-            "TagPill must short-circuit static badges (onClick == null) before allocating MutableInteractionSource",
-            tagPillSrc.indexOf("if (onClick == null)") in 0 until tagPillSrc.indexOf("MutableInteractionSource"),
-        )
+        val badge = File(uiDir, "ds/SolCoreComponents.kt").readText()
+            .substringAfter("fun SolBadgeLabel(").substringBefore("fun SolTagAction(")
+        assertTrue("TagPill must keep static badges independent of the action branch",
+            tagPillSrc.substringAfter("if (onClick == null)").substringBefore("} else").contains("SolBadgeLabel("))
+        assertTrue(badge.contains("SolSingleLineText("))
+        for (cost in listOf("MutableInteractionSource", "animateColorAsState", "SolActionSurface(", ".clickable(")) {
+            assertFalse("Static badges must not use $cost", cost in badge || cost in tagPillSrc)
+        }
         val scrTabPerfSrc = componentsSrc.substringAfter("fun <T> GaliaisScrollableTabBar(").substringBefore("fun GaliaisSwitch(")
         assertFalse("Components.kt must not import CompositingStrategy", componentsSrc.contains("import androidx.compose.ui.graphics.CompositingStrategy"))
         assertFalse("GaliaisScrollableTabBar must avoid offscreen GPU FBO", scrTabPerfSrc.contains("compositingStrategy"))

@@ -1,10 +1,10 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.KeyEvent
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*

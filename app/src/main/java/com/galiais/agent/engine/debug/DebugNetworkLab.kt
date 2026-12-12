@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.debug
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.jsonOf
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ internal class DebugNetworkLab(private val app: GaliaisApplication, private val 
         runCatching {
             val addrs = InetAddress.getAllByName(cleanHost)
             val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-            val lines = addrs.joinToString("\n") { "${it.hostAddress} (${it.canonicalHostName})" }
+            val lines = addrs.joinToString("\n") { "${it.hostAddress} · ${it.canonicalHostName}" }
             DebugNetworkResult(
                 tool = "DNS 解析",
                 target = cleanHost,
@@ -119,7 +120,7 @@ internal class DebugNetworkLab(private val app: GaliaisApplication, private val 
                         certDesc = buildString {
                             appendLine("Subject: ${leaf.subjectX500Principal.name}")
                             appendLine("Issuer: ${leaf.issuerX500Principal.name}")
-                            appendLine("有效期: ${fmt.format(leaf.notBefore)} ~ ${fmt.format(leaf.notAfter)}（剩余 ${daysLeft} 天）")
+                            appendLine("证书有效期 ${fmt.format(leaf.notBefore)} 至 ${fmt.format(leaf.notAfter)} · 剩余 ${daysLeft} 天")
                             appendLine("协议: $protocol · 套件: $cipher")
                         }
                     }
@@ -157,7 +158,7 @@ internal class DebugNetworkLab(private val app: GaliaisApplication, private val 
                 connectTimeout = 7000
                 readTimeout = 8000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Solbraid-DebugToolbox/1.0")
+                setRequestProperty("User-Agent", "$APP_NAME-DebugToolbox/1.0")
             }
             try {
                 conn.connect()
@@ -221,7 +222,7 @@ internal class DebugNetworkLab(private val app: GaliaisApplication, private val 
             val reachable = r.httpStatus != null && r.httpStatus in 200..499
             r.copy(
                 tool = "AI 服务商拨测",
-                target = "$name ($url)",
+                target = "$name · $url",
                 ok = reachable,
                 summary = if (r.httpStatus != null) "$name · HTTP ${r.httpStatus} · ${r.ttfbMs ?: r.totalMs}ms" else "$name · ${r.summary}",
             )

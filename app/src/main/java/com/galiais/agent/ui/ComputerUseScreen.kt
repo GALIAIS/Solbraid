@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.BitmapFactory
@@ -27,10 +28,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,7 +54,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -194,7 +190,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 } else {
                     val first = found.first()
                     if (first.verified && first.matchedHostId.isNotBlank()) {
-                        app.conversations.notify("已通过 USB 自动识别并连接：${first.displayName} (${first.latencyMs}ms)")
+                        app.conversations.notify("已通过 USB 连接 ${first.displayName} · ${first.latencyMs} ms")
                     } else {
                         app.conversations.notify("发现 USB 电脑：${first.displayName}，可点击卡片配对")
                     }
@@ -232,7 +228,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
     ) {
         SegmentedPillBar(
             options = listOf(
-                "hosts" to "主机 (${hosts.size})",
+                "hosts" to "主机 · ${hosts.size}",
                 "remote" to "遥控",
                 "build" to "构建部署",
                 "audit" to "审计",
@@ -256,8 +252,8 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 if (emergencyStop) {
                     CrispCard(background = G.dangerTint, borderColor = G.danger.copy(alpha = 0.55f)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("所有电脑操控已暂停", style = MaterialTheme.typography.titleSmall, color = G.danger, fontWeight = FontWeight.SemiBold)
-                            Text("已拦截全部电脑操控请求，可随时解除。", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                            Text("所有电脑操控已暂停", style = SolTheme.typography.titleSmall, color = G.danger, fontWeight = FontWeight.SemiBold)
+                            Text("已拦截全部电脑操控请求，可随时解除。", style = SolTheme.typography.bodySmall, color = G.ink)
                             PrimaryPillButton("解除急停并恢复", onClick = {
                                 scope.launch { runCatching { app.computerUse.setEmergencyStop(false) } }
                             })
@@ -270,7 +266,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "运行环境未启动，启动后可操控远程电脑。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.inkMuted,
                                 modifier = Modifier.weight(1f),
                             )
@@ -285,6 +281,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
 
         KeepAliveTabHost(
             activeTab = section,
+            tabOrder = listOf("hosts", "remote", "build", "audit"),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { activeSection ->
             val tabScrollState = rememberScrollState()
@@ -307,8 +304,8 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    "已通过 USB 自动识别电脑 (${usbDetectedHosts.size})",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    "已通过 USB 识别 ${usbDetectedHosts.size} 台电脑",
+                                    style = SolTheme.typography.titleSmall,
                                     color = G.success,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.weight(1f),
@@ -320,7 +317,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(
                                             u.displayName,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = SolTheme.typography.bodyMedium,
                                             color = G.ink,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -335,8 +332,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                     }
                                     Text(
                                         "127.0.0.1:${u.port} · ${u.os}/${u.arch.ifBlank { "auto" }} · ${if (u.engine == "native-go") "原生引擎" else "Node 代理"}",
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = G.inkMuted,
                                     )
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -365,14 +361,14 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                     CompactActionButton("扫局域网", enabled = runtime.ready, onClick = ::triggerLanScan)
                     CompactActionButton("指引", onClick = { showGuide = true })
                     CompactActionButton("粘贴", enabled = runtime.ready, onClick = { pastePairOpen = true })
-                    CompactActionButton("+ 添加", primary = true, enabled = runtime.ready, onClick = { prefillDraft = null; creatingHost = true })
+                    CompactActionButton("添加", icon = GaliaisIcons.Add, primary = true, enabled = runtime.ready, onClick = { prefillDraft = null; creatingHost = true })
                 }
                 if (hosts.isEmpty()) {
                     CrispCard {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
                                 "在 Windows、macOS 或 Linux 电脑启动代理，然后添加主机或导入配对信息。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.inkMuted,
                             )
                             PrimaryPillButton(
@@ -397,16 +393,16 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(h.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                    Text(h.name, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                     if (h.isDefault) TagPill("默认", fg = G.onAccent, bg = G.accent)
                                     if (h.engine == "native-go") TagPill("原生引擎", fg = G.success, bg = G.successTint)
                                     TagPill(h.osLabel, fg = G.inkMuted, bg = G.surfaceSubtle)
                                     TagPill(h.transportLabel, fg = G.accent, bg = G.accentContainer)
                                 }
-                                Text(h.endpointSummary, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(h.endpointSummary, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (ping != null) {
                                     TagPill(
-                                        text = if (ping.ok) "在线 · ${ping.latencyMs}ms · ${ping.hostname.ifBlank { ping.platform }} (${ping.via})" else "离线 · ${ping.error.take(36)}",
+                                        text = if (ping.ok) "在线 · ${ping.latencyMs} ms · ${ping.hostname.ifBlank { ping.platform }} · ${ping.via}" else "离线 · ${ping.error.take(36)}",
                                         fg = if (ping.ok) G.success else G.danger,
                                         bg = if (ping.ok) G.successTint else G.dangerTint,
                                     )
@@ -479,7 +475,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                 if (activeHost == null) {
                     CrispCard {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("请先在「电脑主机」页配对至少一台电脑。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("请先在「电脑主机」页配对至少一台电脑。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                             PrimaryPillButton("前往添加电脑", onClick = { section = "hosts"; creatingHost = true })
                         }
                     }
@@ -508,7 +504,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                     CrispCard(padding = PaddingValues(10.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(activeHost.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(activeHost.name, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (zoom > 1.05f) {
                                     CompactActionButton(text = "${String.format("%.1f", zoom)}× 重置", tonal = true, onClick = { zoom = 1f; pan = Offset.Zero })
                                 } else if (frameForHost != null) {
@@ -537,12 +533,12 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                 }
                             }
                             if (remoteError != null) {
-                                Text(remoteError!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                                Text(remoteError!!, style = SolTheme.typography.bodySmall, color = G.danger)
                             }
                             if (tapMode == "drag") {
                                 Text(
                                     if (dragOrigin == null) "拖拽模式：依次轻点起点与终点" else "已设起点，轻点终点完成拖拽",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = G.accent,
                                 )
                             }
@@ -659,9 +655,8 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                             modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
                                         ) {
                                             Text(
-                                                "坐标 (${(lx * frameBitmap.width).toInt()}, ${(ly * frameBitmap.height).toInt()}) · ${(lx * 100).toInt()}%, ${(ly * 100).toInt()}%",
-                                                fontFamily = Mono,
-                                                fontSize = 10.sp,
+                                                "坐标 ${(lx * frameBitmap.width).toInt()}, ${(ly * frameBitmap.height).toInt()} · ${(lx * 100).toInt()}%, ${(ly * 100).toInt()}%",
+                                                style = SolTextRole.CodeCaption.style(),
                                                 color = DarkOverlayTokens.pointerPrimary,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             )
@@ -675,7 +670,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                     ) {
                                         Text(
                                             "点「刷新画面」查看远程桌面，可用双指缩放或平移。",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = SolTheme.typography.bodySmall,
                                             color = DarkOverlayTokens.inkMuted,
                                             textAlign = TextAlign.Center,
                                         )
@@ -699,7 +694,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                     // 快捷热键、滚轮与窗口管理
                     CrispCard(padding = PaddingValues(12.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("快捷热键与桌面操作", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                            Text("快捷热键与桌面操作", style = SolTheme.typography.labelMedium, color = G.inkMuted)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf(
                                     "Win" to listOf("Win"),
@@ -740,7 +735,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                             GaliaisTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                label = { Text("直接输入文本（忽略远程输入法状态）") },
+                                label = { Text("直接输入文本，跳过远程输入法") },
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
@@ -782,7 +777,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                             runCatching {
                                                 val txt = app.computerUse.getRemoteClipboard(activeHost.id)
                                                 app.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("pc-clipboard", txt))
-                                                app.conversations.notify("已同步电脑剪贴板到手机（${txt.length} 字）")
+                                                app.conversations.notify("已同步电脑剪贴板到手机 · ${txt.length} 字")
                                             }.onFailure { app.conversations.notify("拉取剪贴板失败：${it.message}") }
                                         }
                                     },
@@ -800,7 +795,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                             scope.launch {
                                                 runCatching {
                                                     app.computerUse.setRemoteClipboard(activeHost.id, clip)
-                                                    app.conversations.notify("已推送手机剪贴板到电脑（${clip.length} 字）")
+                                                    app.conversations.notify("已推送手机剪贴板到电脑 · ${clip.length} 字")
                                                 }.onFailure { app.conversations.notify("推送剪贴板失败：${it.message}") }
                                             }
                                         }
@@ -825,17 +820,17 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
             "audit" -> {
                 CrispCard(padding = PaddingValues(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("权限与急停", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text("权限与急停", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
                         Text(
                             "电脑代理可设为只读、常规操控或管理。\n" +
                                 "关机、重启、锁屏、结束进程、删除文件等高风险操作需在手机上确认。\n" +
                                 "点「急停」，或在电脑上创建 ~/.solbraid-pc-agent/STOP 文件，可停止操控。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
                 }
-                SectionHeader("最近操控审计 (${auditEntries.size})") {
+                SectionHeader("最近操控审计 · ${auditEntries.size}") {
                     CompactActionButton("刷新日志", enabled = runtime.ready, onClick = {
                         scope.launch { runCatching { app.computerUse.refreshAudit() } }
                     })
@@ -853,7 +848,7 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                         visibleAudits.forEachIndexed { idx, e ->
                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(e.action.ifBlank { "rpc" }, fontFamily = Mono, style = MaterialTheme.typography.labelLarge, color = G.ink, fontWeight = FontWeight.SemiBold)
+                                    Text(e.action.ifBlank { "rpc" }, fontFamily = Mono, style = SolTheme.typography.labelLarge, color = G.ink, fontWeight = FontWeight.SemiBold)
                                     if (e.hostId.isNotBlank()) TagPill(e.hostId, fg = G.inkMuted, bg = G.surfaceSubtle)
                                     TagPill(
                                         text = when {
@@ -865,11 +860,11 @@ fun ComputerUseScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBa
                                         bg = if (e.ok && e.blocked.isBlank()) G.successTint else G.dangerTint,
                                     )
                                     Spacer(Modifier.weight(1f))
-                                    Text(if (e.ts > 0) UiTimeFormat.formatMonthDayTimeSec(e.ts) else "", fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
+                                    Text(if (e.ts > 0) UiTimeFormat.formatMonthDayTimeSec(e.ts) else "", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                                 }
                                 val detail = listOf(e.via, e.reason, e.error).filter { it.isNotBlank() }.joinToString(" · ")
                                 if (detail.isNotBlank()) {
-                                    Text(detail, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(detail, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             if (idx < visibleAudits.lastIndex) Hairline()

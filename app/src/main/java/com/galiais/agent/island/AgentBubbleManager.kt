@@ -1,5 +1,6 @@
 package com.galiais.agent.island
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,6 +14,9 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.galiais.agent.R
+import com.galiais.agent.statusIcon
+import com.galiais.agent.usesYarnIcons
+import com.galiais.agent.yarnBadge
 import com.galiais.agent.engine.ConversationKey
 
 /**
@@ -84,9 +88,12 @@ internal object AgentBubbleManager {
         val nm = ensureChannel(context) ?: return false
         if (!nm.areNotificationsEnabled()) return false
 
-        val personIcon = IconCompat.createWithResource(context, R.drawable.ic_solbraid_brand)
+        val avatar = if (context.usesYarnIcons) {
+            yarnBadge(state.conversationKey?.engine?.baseEngineId) ?: R.drawable.sol_yarn_mark
+        } else R.drawable.ic_solbraid_brand
+        val personIcon = IconCompat.createWithResource(context, avatar)
         val agentPerson = Person.Builder()
-            .setName(state.engineLabel.ifBlank { "Solbraid Agent" })
+            .setName(state.engineLabel.ifBlank { "$APP_NAME Agent" })
             .setIcon(personIcon)
             .setImportant(true)
             .build()
@@ -102,9 +109,9 @@ internal object AgentBubbleManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         val bubblePendingIntent = PendingIntent.getActivity(context, BUBBLE_NOTIFICATION_ID, bubbleIntent, piFlags)
 
-        val shortLabel = state.conversationTitle.ifBlank { "Solbraid 工作台" }.take(24)
-        val longLabel = state.title.ifBlank { "Solbraid Agent 悬浮窗" }.take(48)
-        val shortcutSig = "${state.conversationKey?.route}|${state.engineLabel}|$shortLabel|$longLabel"
+        val shortLabel = state.conversationTitle.ifBlank { "$APP_NAME 工作台" }.take(24)
+        val longLabel = state.title.ifBlank { "$APP_NAME Agent 悬浮窗" }.take(48)
+        val shortcutSig = "$avatar|${state.conversationKey?.route}|${state.engineLabel}|$shortLabel|$longLabel"
         if (shortcutSig != lastPushedShortcutSig) {
             val shortcut = ShortcutInfoCompat.Builder(context, BUBBLE_SHORTCUT_ID)
                 .setShortLabel(shortLabel)
@@ -127,12 +134,12 @@ internal object AgentBubbleManager {
 
         val summaryLine = state.subtitle.ifBlank { state.chipText.ifBlank { "点击气泡查看与追问 Agent" } }
         val style = NotificationCompat.MessagingStyle(agentPerson)
-            .setConversationTitle(state.conversationTitle.ifBlank { "Solbraid Agent" })
+            .setConversationTitle(state.conversationTitle.ifBlank { "$APP_NAME Agent" })
             .addMessage(summaryLine, state.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(), agentPerson)
 
         val notification = NotificationCompat.Builder(context, BUBBLE_CHANNEL_ID)
-            .setSmallIcon(if (state.isUrgent) R.drawable.ic_notif_approval else R.drawable.ic_notif_runtime)
-            .setContentTitle(state.title.ifBlank { "Solbraid Agent" })
+            .setSmallIcon(context.statusIcon(approval = state.isUrgent))
+            .setContentTitle(state.title.ifBlank { "$APP_NAME Agent" })
             .setContentText(summaryLine)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setShortcutId(BUBBLE_SHORTCUT_ID)
@@ -154,10 +161,10 @@ internal object AgentBubbleManager {
         val preview = DynamicIslandState(
             phase = IslandPhase.TOOL_RUNNING,
             conversationKey = key,
-            engineLabel = key?.engine?.label ?: "Solbraid",
+            engineLabel = key?.engine?.label ?: APP_NAME,
             conversationTitle = "悬浮气泡工作台",
             chipText = "实时气泡",
-            title = "Solbraid · Agent 悬浮气泡",
+            title = "$APP_NAME · Agent 悬浮气泡",
             subtitle = "可随时在任意应用上展开查看进度、确认审批或追问 Agent",
             startedAtMs = now,
             updatedAtMs = now,

@@ -229,6 +229,33 @@ fun computeComposerState(
     )
 }
 
+/** 输入框外置「排队 / 引导」浮层展示策略（对标 Codex Desktop 与 Claude Code Desktop）。 */
+internal fun shouldShowExternalQueueSteerDock(
+    queuedCount: Int,
+    canSteer: Boolean,
+    canQueue: Boolean,
+): Boolean = queuedCount > 0 || canSteer || canQueue
+
+/** 当外置排队条已经承接运行中排队的提示与动作时，隐藏输入框内部重复的 RUNNING_NO_STEER 提示行。 */
+internal fun shouldShowInlineBlockBanner(
+    pluginDriverMissing: Boolean,
+    hasPayload: Boolean,
+    composerState: ComposerStateSnapshot,
+): Boolean {
+    if (pluginDriverMissing) return false
+    if (composerState.blockBannerText == null) return false
+    if (composerState.blockReason == SendBlockReason.RUNNING_NO_STEER && composerState.canQueue) return false
+    return hasPayload || composerState.blockReason == SendBlockReason.REVERTING
+}
+
+/** 外置运行中投递条左侧简短语义说明（随能力自动适配，避免重复「任务运行中」噪音）。 */
+internal fun resolveRunningDeliveryHint(canQueue: Boolean, canSteer: Boolean): String = when {
+    canQueue && canSteer -> "本轮后发送，或立即引导"
+    canQueue -> "本轮结束后自动发送"
+    canSteer -> "立即插入当前任务"
+    else -> ""
+}
+
 enum class ChatTopBarStatus { IDLE, RUNNING, AWAITING_APPROVAL, PROVIDER_DELETED, PROVIDER_DISABLED }
 
 fun computeChatTopBarStatus(

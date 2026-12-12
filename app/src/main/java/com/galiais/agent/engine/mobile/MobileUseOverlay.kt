@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.mobile
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -21,7 +22,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import com.galiais.agent.MainActivity
-import com.galiais.agent.R
+import com.galiais.agent.statusIcon
 
 /**
  * Mobile-Use 实时视觉指示与一键紧急停止守护器：
@@ -105,12 +106,12 @@ internal class MobileUseGuardUi(
             val channel = if (isApproval && !stopped) CHANNEL_APPROVAL_ID else CHANNEL_ID
             val priority = if (isApproval && !stopped) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_LOW
             val builder = NotificationCompat.Builder(app, channel)
-                .setSmallIcon(R.drawable.ic_notif_runtime)
+                .setSmallIcon(app.statusIcon())
                 .setContentTitle(
                     when {
                         stopped -> "AI 手机操控已熔断"
-                        isApproval -> "Solbraid 请求高危手机操作确认"
-                        else -> "Solbraid 正在操控手机"
+                        isApproval -> "$APP_NAME 请求高危手机操作确认"
+                        else -> "$APP_NAME 正在操控手机"
                     },
                 )
                 .setContentText(label)

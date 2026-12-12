@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,9 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -53,11 +52,11 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 GaliaisTextField(
                     value = cwdDraft,
                     onValueChange = { cwdDraft = it },
-                    label = { Text("默认工作目录（Linux 路径）") },
+                    label = { Text("默认 Linux 工作目录") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -85,7 +84,7 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             androidx.compose.foundation.layout.Box(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                 SettingsToggleRow(
                     title = "允许跨 Agent 委派",
-                    subtitle = "允许创建独立子会话，遵循会话权限与目录信任",
+                    subtitle = "子任务在独立会话中执行，受会话权限和目录信任设置限制",
                     checked = settings.delegationEnabled,
                     onCheckedChange = app.settings::setDelegationEnabled,
                 )
@@ -93,17 +92,17 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             Hairline(Modifier.padding(horizontal = 14.dp))
             SettingsNavRow(
                 icon = GaliaisIcons.GitBranch,
-                title = "默认子代理 Agent / 模型",
+                title = "默认子代理和模型",
                 subtitle = formatDelegationRouteSummary(null, settings),
                 onClick = { showDelegationConfig = true },
             )
         }
 
-        SectionLabel("引擎推理摘要显示")
+        SectionLabel("推理摘要")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Codex 推理摘要", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("Codex", style = SolTheme.typography.titleSmall, color = G.ink)
                     SegmentedPillBar(
                         options = listOf("auto" to "自动", "concise" to "简明", "detailed" to "详细", "none" to "关闭"),
                         selected = settings.reasoningSummary,
@@ -112,13 +111,14 @@ fun WorkspaceSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 }
                 Hairline()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Claude Code 推理摘要", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("Claude Code", style = SolTheme.typography.titleSmall, color = G.ink)
                     SegmentedPillBar(
-                        options = listOf("summarized" to "显示", "omitted" to "隐藏"),
+                        options = claudeThinkingDisplayOptions,
                         selected = settings.claudeThinkingDisplay,
                         onSelect = app.settings::setClaudeThinkingDisplay,
                     )
                 }
+                Text("仅在模型返回摘要时显示。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             }
         }
     }
@@ -131,18 +131,18 @@ fun AboutSettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    SubPageScaffold(title = "关于 Solbraid", onBack = onBack, snackbar = snackbar) {
+    SubPageScaffold(title = "关于 $APP_NAME", onBack = onBack, snackbar = snackbar) {
         CrispCard {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Image(
                     painter = painterResource(R.drawable.ic_solbraid_brand),
                     contentDescription = null,
-                    modifier = Modifier.size(48.dp),
+                    modifier = Modifier.size(48.dp).clip(D.shape(12.dp)),
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Solbraid", style = MaterialTheme.typography.headlineSmall, color = G.ink, fontWeight = FontWeight.Bold)
-                    Text("Android 上的 AI 编程与终端工具", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
-                    Text("版本 ${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(APP_NAME, style = SolTheme.typography.headlineSmall, color = G.ink, fontWeight = FontWeight.Bold)
+                    Text("Android 上的 AI 编程与终端工具", style = SolTheme.typography.bodyMedium, color = G.inkMuted)
+                    Text("版本 ${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE}", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
         }
@@ -191,7 +191,7 @@ fun AboutSettingsScreen(
 @Composable
 private fun AgentVersionRow(name: String, version: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(name, style = MaterialTheme.typography.bodyMedium, color = G.ink, modifier = Modifier.weight(1f))
-        Text(version, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+        Text(name, style = SolTheme.typography.bodyMedium, color = G.ink, modifier = Modifier.weight(1f))
+        Text(version, fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
     }
 }

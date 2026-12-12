@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 
 import org.json.JSONArray
@@ -376,7 +377,7 @@ private fun JSONObject.toStringMap(): Map<String, String> {
     return map
 }
 
-// ── Solbraid Host 插件微内核运行态 DTO（对接 runtime/plugin-kernel.mjs） ─────
+// ── PurrCat Host 插件微内核运行态 DTO（对接 runtime/plugin-kernel.mjs） ─────
 
 @Immutable
 data class HostPluginCommand(
@@ -554,7 +555,7 @@ data class HostPluginInfo(
     val name: String,
     val version: String,
     val description: String,
-    val author: String = "Solbraid",
+    val author: String = APP_NAME,
     val kind: String = "local", // "core" | "builtin" | "community" | "local"
     val overriddenBuiltin: Boolean = false,
     val executionTier: String = "trusted-in-process",
@@ -593,7 +594,7 @@ data class HostPluginInfo(
                 name = obj.optString("name", id),
                 version = obj.optString("version", "1.0.0"),
                 description = obj.optString("description"),
-                author = obj.optString("author", "Solbraid"),
+                author = obj.optString("author", APP_NAME),
                 kind = obj.optString("kind", "local"),
                 overriddenBuiltin = obj.optBoolean("overriddenBuiltin", false),
                 executionTier = obj.optString("executionTier", "trusted-in-process"),

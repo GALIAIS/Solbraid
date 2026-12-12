@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.debug
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.ActivityManager
 import android.content.Intent
 import android.content.IntentFilter
@@ -138,7 +139,7 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
             refreshTier = tierLabel,
             memUsedMb = usedMb,
             memTotalMb = totalMb,
-            rawSummary = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) · ABI ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
+            rawSummary = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT} · ABI ${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
         )
     }
 
@@ -158,12 +159,12 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
             category = "Android 宿主",
             title = "设备与版本",
             status = DebugCheckStatus.INFO,
-            summary = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-            detail = "Solbraid ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ABI ${Build.SUPPORTED_ABIS.joinToString()}",
+            summary = "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}",
+            detail = "$APP_NAME ${BuildConfig.VERSION_NAME} · ${BuildConfig.VERSION_CODE} · ABI ${Build.SUPPORTED_ABIS.joinToString()}",
         )
         out += DebugHealthCheckItem(
             category = "Android 宿主",
-            title = "电池优化白名单 (Doze)",
+            title = "Doze 电池优化白名单",
             status = if (ignoringDoze) DebugCheckStatus.OK else DebugCheckStatus.WARN,
             summary = if (ignoringDoze) "已豁免电池优化，后台任务更稳定" else "受系统 Doze 限制，熄屏长任务可能被挂起",
             actionHint = if (ignoringDoze) null else "建议在系统电池设置中设为「无限制」",
@@ -195,8 +196,8 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
             category = "权限矩阵",
             title = "Android 深度调试能力",
             status = if (mobile.rootAvailable || shizukuReady) DebugCheckStatus.OK else DebugCheckStatus.INFO,
-            summary = if (privSummary.isEmpty()) "纯沙盒只读模式（本 App 内全功能可用）" else "已就绪：${privSummary.joinToString(" · ")}",
-            actionHint = if (!mobile.rootAvailable && !shizukuReady) "授权 Shizuku 或 Root 可解锁全系统 logcat / dmesg / 进程 / 端口与包管理" else null,
+            summary = if (privSummary.isEmpty()) "沙盒只读模式" else "已就绪：${privSummary.joinToString(" · ")}",
+            actionHint = if (!mobile.rootAvailable && !shizukuReady) "授权 Shizuku 或 Root 后，可查看系统日志、进程和端口，并管理应用" else null,
         )
 
         // Android 12+ 幻影进程检测（有 Root/Shizuku 时检测真实值）
@@ -209,10 +210,10 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
             val phantomOk = limit == null || limit >= 256 || raw.equals("null", ignoreCase = true)
             out += DebugHealthCheckItem(
                 category = "Android 宿主",
-                title = "幻影进程限制 (Android 12+)",
+                title = "Android 12 及以上版本的幻影进程限制",
                 status = if (phantomOk) DebugCheckStatus.OK else DebugCheckStatus.WARN,
                 summary = if (raw.isBlank()) "未读取到上限" else "max_phantom_processes = $raw",
-                actionHint = if (!phantomOk) "建议放宽上限，防止系统强杀机内 Linux / Agent 子进程" else null,
+                actionHint = if (!phantomOk) "可提高上限，减少系统终止 Linux 或 Agent 子进程的情况" else null,
             )
         }
 
@@ -246,7 +247,7 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
             summary = when {
                 runtimeSnap.ready && app.runtime.hubAvailable -> "运行中 · Agent Hub 在线"
                 runtimeSnap.ready -> "运行中 · Agent Hub 异常"
-                else -> "未启动（${runtimeSnap.message}）"
+                else -> "未启动 · ${runtimeSnap.message}"
             },
             detail = "组件完整度：${if (env.fullyInstalled) "Ubuntu · Node · 内置 CLI 完整" else "部分待补齐"}",
         )
@@ -288,7 +289,7 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
                     val ok = st?.optBoolean("installed") == true && st.str("error").isNullOrBlank()
                     out += DebugHealthCheckItem(
                         category = "AI 引擎栈",
-                        title = "Antigravity (${settings.antigravityTransport.uppercase()})",
+                        title = "Antigravity · ${settings.antigravityTransport.uppercase()}",
                         status = if (ok) DebugCheckStatus.OK else DebugCheckStatus.WARN,
                         summary = if (ok) "在线 · ${st.str("version") ?: "已就绪"}" else (st?.str("error") ?: "未就绪"),
                     )
@@ -342,7 +343,7 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
                     user = "u0_app",
                     memMb = nativeMb + jvmMb,
                     name = app.packageName,
-                    command = "${app.packageName} (开启 Shizuku/Root 可查看全部系统进程)",
+                    command = "${app.packageName} · 启用 Shizuku 或 Root 可查看全部系统进程",
                 ),
             )
         }
@@ -430,7 +431,7 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
     suspend fun forceStopApp(packageName: String): String {
         val safe = packageName.trim()
         require(Regex("^[A-Za-z0-9._]+$").matches(safe)) { "无效包名：$safe" }
-        require(safe != app.packageName) { "不允许强制停止 Solbraid 自身" }
+        require(safe != app.packageName) { "不允许强制停止 $APP_NAME 自身" }
         val res = app.mobileUse.runDebugPrivilegedCommand("am force-stop $safe", timeoutSec = 8, mutating = true)
             ?: throw IllegalStateException("强制停止应用需要 Shizuku 或 Root 权限")
         check(res.exitCode == 0) { "执行失败：${res.stdout}" }
@@ -455,7 +456,7 @@ internal class DebugAndroidCollector(private val app: GaliaisApplication) {
     suspend fun inspectDisplayAndAdb(): String = withContext(Dispatchers.IO) {
         val dm = app.resources.displayMetrics
         buildString {
-            appendLine("屏幕尺寸：${dm.widthPixels} × ${dm.heightPixels} px · density=${dm.density} (${dm.densityDpi} dpi)")
+            appendLine("屏幕尺寸：${dm.widthPixels} × ${dm.heightPixels} px · density=${dm.density} · ${dm.densityDpi} dpi")
             val adbEnabled = runCatching { Settings.Global.getInt(app.contentResolver, Settings.Global.ADB_ENABLED, 0) == 1 }.getOrDefault(false)
             val wireless = runCatching { Settings.Global.getInt(app.contentResolver, "adb_wifi_enabled", 0) == 1 }.getOrDefault(false)
             appendLine("USB 调试：${if (adbEnabled) "已开启" else "未开启/无读取权限"} · 无线调试：${if (wireless) "已开启" else "未开启/未知"}")

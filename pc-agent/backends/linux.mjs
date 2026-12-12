@@ -71,7 +71,7 @@ export async function screenshot(params = {}) {
     } else if (await hasCmd("import")) {
       await execFileAsync("import", ["-window", "root", "-quality", String(quality), tmpJpg], {timeout: 15_000});
     } else {
-      throw new Error("未检测到截屏工具，请安装 grim（Wayland）或 scrot / imagemagick（X11）");
+      throw new Error("未找到截屏工具。Wayland 请安装 grim，X11 请安装 scrot 或 ImageMagick");
     }
     const buf = await fs.readFile(tmpJpg);
     return {ok: true, mimeType: "image/jpeg", imageBase64: buf.toString("base64")};
@@ -148,7 +148,7 @@ print(json.dumps({"ok": True, "nodes": nodes}))
 export async function windowAction(params = {}) {
   const act = String(params.action || "list").toLowerCase();
   if (!(await hasCmd("wmctrl"))) {
-    throw new Error("Linux 窗口管理需要安装 wmctrl（如 sudo apt install wmctrl）");
+    throw new Error("窗口管理需要 wmctrl，可运行 sudo apt install wmctrl 安装");
   }
   if (act === "list" || act === "active") {
     const {stdout} = await execFileAsync("wmctrl", ["-lGp"], {timeout: 8000});
@@ -199,7 +199,7 @@ export async function mouseAction(params = {}) {
     }
     return {ok: true, backend: "ydotool", action: act, x, y};
   }
-  if (!(await hasCmd("xdotool"))) throw new Error("未检测到鼠标注入工具，请安装 xdotool（X11）或 ydotool（Wayland）");
+  if (!(await hasCmd("xdotool"))) throw new Error("操控鼠标需要额外工具。X11 请安装 xdotool，Wayland 请安装 ydotool");
   if (act === "move") await execFileAsync("xdotool", ["mousemove", String(x), String(y)]);
   else if (act === "click") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "click", "1"]);
   else if (act === "double_click") await execFileAsync("xdotool", ["mousemove", String(x), String(y), "click", "--repeat", "2", "1"]);
@@ -242,7 +242,7 @@ export async function keyboardAction(params = {}) {
     }
     return {ok: true, backend: "wtype", action: act};
   }
-  if (!(await hasCmd("xdotool"))) throw new Error("未检测到键盘注入工具，请安装 xdotool（X11）或 wtype（Wayland）");
+  if (!(await hasCmd("xdotool"))) throw new Error("键盘输入需要额外工具。X11 请安装 xdotool，Wayland 请安装 wtype");
   if (act === "type") {
     await execFileAsync("xdotool", ["type", "--delay", "5", "--", String(params.text ?? "")]);
     if (params.pressEnter) await execFileAsync("xdotool", ["key", "Return"]);

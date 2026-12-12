@@ -8,6 +8,13 @@ import {createInterface} from "node:readline";
 import {resolveCliInstallation, bundledCliInstallation, cliPathDirectories} from "./cli-components.mjs";
 import {readDownloadNetwork, downloadEnvironment} from "./download-network.mjs";
 import {RemoteEndpointStore} from "./native-remote-bridges.mjs";
+import {
+  readAgentControlProfileSync,
+  applyRuntimeEnvOverrides,
+  buildCodexLaunchArgs,
+  applyCodexRpcOverrides,
+  readGatewayRuntimeSync,
+} from "./agent-control.mjs";
 
 /**
  * 虚拟机内常驻多路复用守护器（galiais-mux）：
@@ -205,7 +212,7 @@ export async function acquireStartupLock(lockPath, timeoutMs = 8000) {
 }
 
 async function resolveChannelSpec(channel) {
-  if (channel === "codex") return await resolveCodexChannelSpec();
+  if (channel === "codex") return {...(await resolveCodexChannelSpec()), controlAgentId: "codex"};
   if (Object.hasOwn(CHANNELS, channel)) return CHANNELS[channel];
   const m = PROFILE_CHANNEL_RE.exec(String(channel || ""));
   if (!m) throw new Error(`Unsupported mux channel: ${channel}`);
@@ -218,7 +225,7 @@ async function resolveChannelSpec(channel) {
     const virtualHome = path.join(profileRoot, "home");
     fs.mkdirSync(codexHome, {recursive: true, mode: 0o700});
     fs.mkdirSync(virtualHome, {recursive: true, mode: 0o700});
-    return {...baseSpec, extraEnv: {CODEX_HOME: codexHome, HOME: virtualHome, SOLBRAID_PROFILE_ID: profileId, SOLBRAID_PROFILE_ROOT: profileRoot}};
+    return {...baseSpec, controlAgentId: profileId, extraEnv: {CODEX_HOME: codexHome, HOME: virtualHome, SOLBRAID_PROFILE_ID: profileId, SOLBRAID_PROFILE_ROOT: profileRoot}};
   }
   const claudeConfigDir = path.join(profileRoot, "claude");
   fs.mkdirSync(claudeConfigDir, {recursive: true, mode: 0o700});
@@ -360,7 +367,7 @@ async function runDaemon(channel) {
   function sendToChild(rawLine) {
     if (child?.stdin?.writable) {
       if (child.stdin.writableLength > MAX_CHILD_STDIN_BYTES) {
-        process.stderr.write(`${channel} 子进程 stdin 写缓冲超过上限(${MAX_CHILD_STDIN_BYTES}B)，已拒绝过载帧\n`);
+        process.stderr.write(`${channel} 子进程 stdin 写缓冲超过上限 ${MAX_CHILD_STDIN_BYTES} B，已拒绝过载帧\n`);
         return false;
       }
       try {
@@ -433,7 +440,7 @@ async function runDaemon(channel) {
   function sendClient(socket, line) {
     if (!socket || socket.destroyed || !socket.writable) return false;
     if (socket.writableLength > MAX_CLIENT_WRITE_BYTES) {
-      process.stderr.write(`${channel} 客户端 socket 写缓冲超过上限(${MAX_CLIENT_WRITE_BYTES}B)，已断开慢连接保护内存\n`);
+      process.stderr.write(`${channel} 客户端 socket 写缓冲超过上限 ${MAX_CLIENT_WRITE_BYTES} B，已断开慢连接保护内存\n`);
       try { socket.destroy(); } catch {}
       resumeChildStdout();
       return false;
@@ -483,9 +490,18 @@ async function runDaemon(channel) {
   }
 
   function spawnBackendChild(isAutoHeal = false) {
-    const proc = spawn(spec.cmd, spec.args, {
+    let effectiveArgs = Array.isArray(spec.args) ? [...spec.args] : [];
+    const effectiveEnv = {...childEnv};
+    if (spec.controlAgentId) {
+      const ctrl = readAgentControlProfileSync(spec.controlAgentId, {home: HOME});
+      if (effectiveArgs.includes("app-server")) {
+        effectiveArgs = buildCodexLaunchArgs(effectiveArgs, ctrl);
+      }
+      applyRuntimeEnvOverrides(effectiveEnv, ctrl);
+    }
+    const proc = spawn(spec.cmd, effectiveArgs, {
       cwd,
-      env: childEnv,
+      env: effectiveEnv,
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
@@ -750,6 +766,27 @@ async function runDaemon(channel) {
       if (channel === "gateway" && msg.method === "providers/sync" && Object.hasOwn(msg, "id")) {
         gatewaySyncRequests.set(String(msg.id), msg.params);
       }
+      if (spec.controlAgentId && (msg.method === "thread/start" || msg.method === "thread/resume" || msg.method === "turn/start")) {
+        const ctrl = readAgentControlProfileSync(spec.controlAgentId, {home: HOME});
+        const config = msg.params?.config;
+        if (spec.controlAgentId.startsWith("cx_") && config && typeof config === "object") {
+          for (const [key, value] of Object.entries(config)) {
+            if (!/^model_providers\..+\.base_url$/.test(key) || typeof value !== "string") continue;
+            if (/^http:\/\/127\.0\.0\.1:\d+\/(?:codex|openai-responses\/[a-z0-9_-]+(?:\/sid\/[^/]+)?)$/i.test(value)) {
+              config[key] = value + "/profile/" + encodeURIComponent(spec.controlAgentId);
+            }
+          }
+          line = JSON.stringify(msg);
+        }
+        if (ctrl.enabled) {
+          const rewritten = applyCodexRpcOverrides(msg, ctrl, {
+            home: HOME,
+            gatewayEndpoint: readGatewayRuntimeSync(HOME),
+            agentId: spec.controlAgentId,
+          });
+          line = JSON.stringify(rewritten);
+        }
+      }
       sendToChild(line);
     });
 
@@ -943,7 +980,7 @@ async function runProxy(channel) {
     if (!connected) {
       let detail = "";
       try { detail = fs.readFileSync(metaPathFor(channel, "stderr"), "utf8").trim().slice(-500); } catch {}
-      throw new Error(`无法启动常驻守护通道：${channel}${detail ? `（${detail.replace(/\s+/g, " ")}）` : ""}`);
+      throw new Error(`无法启动常驻守护通道：${channel}${detail ? ` · ${detail.replace(/\s+/g, " ")}` : ""}`);
     }
   }
 

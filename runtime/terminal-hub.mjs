@@ -643,7 +643,7 @@ s.on("error", e => { process.stderr.write(e.message + "\\n"); process.exit(1); }
         void entry.outputTail.finally(async () => {
           entry.status = "exited";
           entry.exitCode = code;
-          if (signal && !entry.error) entry.error = "终端已结束（" + signal + "）";
+          if (signal && !entry.error) entry.error = "终端已结束 · " + signal;
           const exitFrame = encodeFrame(FRAME_EXIT, Buffer.from(JSON.stringify({exitCode: code, signal: signal || null, error: entry.error || ""}), "utf8"));
           for (const sock of entry.clients) {
             if (!sock.destroyed && sock.writable) sock.write(exitFrame);

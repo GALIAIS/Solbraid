@@ -212,6 +212,15 @@ data class FileTab(
     val backStack: List<String> = emptyList(),
     val forwardStack: List<String> = emptyList(),
 ) {
+    /** History may point into a different storage scope. At a fresh tab, walk up to the root. */
+    val backTarget: FileRef?
+        get() {
+            val last = backStack.lastOrNull()
+            if (last != null) return FileRef(FileScope.of(last.substringBefore('|')), last.substringAfter('|', "/"))
+            val parent = FileRef(scope, path).parentPath
+            return if (parent == path) null else FileRef(scope, parent)
+        }
+
     val title: String
         get() = displayTitle()
 

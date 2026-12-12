@@ -204,7 +204,7 @@ function ensurePsWorker() {
     if (psWorker === state) psWorker = null;
   });
   child.once("exit", code => {
-    if (state.waiter) { const w = state.waiter; state.waiter = null; w.reject(new Error(`Windows PowerShell 工作进程退出 (${code})`)); }
+    if (state.waiter) { const w = state.waiter; state.waiter = null; w.reject(new Error(`Windows PowerShell 工作进程退出 · ${code}`)); }
     if (psWorker === state) psWorker = null;
   });
   psWorker = state;
@@ -234,7 +234,7 @@ function runPsJson(bodyScript, payload = {}, timeoutMs = 25_000) {
     };
     const timer = setTimeout(() => {
       resetPsWorker();
-      finish(new Error(`Windows PowerShell 操作超时 (${Math.round(timeoutMs / 1000)}s)`));
+      finish(new Error(`Windows PowerShell 操作超时 · ${Math.round(timeoutMs / 1000)}s`));
     }, timeoutMs);
     worker.waiter = {
       id,
@@ -243,7 +243,7 @@ function runPsJson(bodyScript, payload = {}, timeoutMs = 25_000) {
         if (!msg.ok) {
           const cleaned = cleanPsError(msg.error || "PowerShell 执行失败");
           if (/CopyFromScreen[\s\S]*handle is invalid|句柄无效/i.test(cleaned)) {
-            return finish(new Error("无法截取 Windows 桌面（The handle is invalid）：当前电脑处于锁屏/安全桌面，或 pc-agent 运行在非交互会话中。请在已解锁的交互桌面终端运行 start-windows.ps1。"));
+            return finish(new Error("无法截取 Windows 桌面。请解锁电脑，退出安全桌面后在当前用户的终端运行 start-windows.ps1。"));
           }
           return finish(new Error(cleaned));
         }

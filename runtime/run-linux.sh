@@ -31,11 +31,11 @@ ensure_trusted_perl() {
     _dl_gid=$(stat -c %g /data/local 2>/dev/null || echo 0)
     mode=$(stat -c %a /data/local)
     case "$mode" in
-        ''|*[!0-7]*|*[2367]) echo "宿主缓存目录权限异常 ($mode)" >&2; exit 126 ;;
+        ''|*[!0-7]*|*[2367]) echo "宿主缓存目录权限异常 · $mode" >&2; exit 126 ;;
     esac
     if [ "$_dl_gid" != 0 ]; then
         case "$mode" in
-            *[2367]?) echo "宿主缓存目录权限异常 ($mode)" >&2; exit 126 ;;
+            *[2367]?) echo "宿主缓存目录权限异常 · $mode" >&2; exit 126 ;;
         esac
     fi
     if ! test -d "$cache"; then
@@ -47,7 +47,7 @@ ensure_trusted_perl() {
     _cache_stat=$(stat -c %u:%g:%a "$cache" 2>/dev/null || echo missing)
     case "$_cache_stat" in
         0:0:700|0:0:0700) ;;
-        *) echo "降权组件缓存权限异常 ($_cache_stat)" >&2; exit 126 ;;
+        *) echo "降权组件缓存权限异常 · $_cache_stat" >&2; exit 126 ;;
     esac
     bundle="$cache/$(stat -c '%d-%i-%s-%Y' "$payload")"
     if ! test -f "$bundle/ready"; then
@@ -120,7 +120,7 @@ if test "$run_user" != root; then
     # 1000 is the historical guest default. The host kernel identity is the app UID.
     case "${GALIAIS_ENV_UID:-1000}" in
         1000|"$uid") ;;
-        *) echo "普通 chroot 登录须映射到应用 UID $uid（默认配置值 1000）" >&2; exit 126 ;;
+        *) echo "普通 chroot 登录须映射到应用 UID $uid，默认值为 1000" >&2; exit 126 ;;
     esac
 fi
 
@@ -338,7 +338,14 @@ setup_mounts() {
     fi
 
     # 统一托管的克隆 Agent 分身目录（Android filesDir/ap -> /opt/solbraid-profiles）
+    test ! -L "$base/ap" && test ! -L "$root/opt/solbraid-profiles" || { echo "分身目录不可为链接" >&2; exit 126; }
+    if test "$(stat -c '%u:%g:%a' "$base/ap")" != "$uid:$uid:700"; then
+        chown -h "$uid:$uid" "$base/ap"
+        chmod 0700 "$base/ap"
+        if command -v restorecon >/dev/null 2>&1; then restorecon "$base/ap" || true; fi
+    fi
     bind_custom_mount "$base/ap" "/opt/solbraid-profiles" "rw"
+    test "$base/ap" -ef "$root/opt/solbraid-profiles" || { echo "分身目录挂载失败" >&2; exit 126; }
 
     # 仅主环境挂载 OCI/RootFS 暂存交换目录与只读宿主 vm-runtime（供离线自编译直接复用内置 .tgz 资产，零挂载传播风险）
     if test "$env_id" = "default"; then

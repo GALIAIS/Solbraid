@@ -1,5 +1,15 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolChoiceGrid
+import com.galiais.agent.ui.ds.SolDisclosure
+import com.galiais.agent.ui.ds.SolIconButton
+import com.galiais.agent.ui.ds.SolTone
+import com.galiais.agent.ui.ds.SolTouchTargets
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.shape.CircleShape
 
 import androidx.compose.foundation.lazy.items
@@ -33,10 +43,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -55,7 +61,6 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.ui.ds.SolLinearProgress
 import com.galiais.agent.engine.AgentCatalog
@@ -73,7 +78,6 @@ import com.galiais.agent.engine.SlashCommand
 import com.galiais.agent.engine.TokenUsage
 import com.galiais.agent.engine.WorkspaceFiles
 import com.galiais.agent.engine.effectiveCodexCollaborationMode
-import com.galiais.agent.engine.mergeReasoningEfforts
 import com.galiais.agent.engine.mergeServiceTiers
 import com.galiais.agent.engine.normalizeModelOptionToken
 import com.galiais.agent.engine.reasoningEfforts
@@ -231,7 +235,7 @@ fun SessionInfoSheet(
                 EngineLabel(key.engine)
                 Text(
                     state?.summary?.title ?: "会话详情",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = SolTheme.typography.titleMedium,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -282,7 +286,7 @@ fun SessionInfoSheet(
                 onOpenQueue?.let { openQueue ->
                     SheetActionRow(
                         GaliaisIcons.Terminal,
-                        if (queueCount > 0) "消息队列（$queueCount 条）" else "消息队列",
+                        if (queueCount > 0) "消息队列 · $queueCount 条" else "消息队列",
                         if (queueCount > 0) "管理、编辑、重排或立即引导排队指令" else "查看或预设下一条排队指令",
                         onClick = { onDismiss(); openQueue() },
                     )
@@ -306,9 +310,9 @@ fun SessionInfoSheet(
                     MetaRow(
                         "服务商",
                         when {
-                            provider != null && !provider.enabled -> "${provider.name}（已停用）"
-                            provider != null -> "${provider.name}（${provider.displayTypeBadge()}）"
-                            state?.providerId != null -> "已删除的服务商（请重选）"
+                            provider != null && !provider.enabled -> "${provider.name} · 已停用"
+                            provider != null -> "${provider.name} · ${provider.displayTypeBadge()}"
+                            state?.providerId != null -> "服务商已删除，请重新选择"
                             else -> when (key.engine.baseEngineId) {
                                 "codex" -> "OpenAI 官方"
                                 "claude" -> "Anthropic 官方"
@@ -345,7 +349,7 @@ fun SessionInfoSheet(
                     }
                     if (key.engine.isCodexFamily || key.engine.isClaudeFamily) {
                         val summary = state?.reasoningSummary ?: app.settings.state.value.defaultReasoningSummaryFor(key.engine)
-                        MetaRow("推理摘要", if (key.engine.isClaudeFamily) when (summary) { "none" -> "隐藏"; "detailed" -> "详细"; "highlights" -> "要点"; else -> "默认" } else reasoningSummaryLabel(summary))
+                        MetaRow("推理摘要", if (key.engine.isClaudeFamily) claudeSummaryLabels[summary] ?: "默认" else reasoningSummaryLabel(summary))
                     }
                     state?.summary?.cwd?.let { MetaRow("工作目录", it) }
                     MetaRow("会话 ID", key.shortId)
@@ -358,13 +362,13 @@ fun SessionInfoSheet(
                 val claude = app.conversations.claudeFor(key.engine)
                 CrispCard(padding = PaddingValues(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("会话 MCP 服务器 (${claudeMcp.size})", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                        Text("会话 MCP 服务器 · ${claudeMcp.size}", style = SolTheme.typography.titleSmall, color = G.ink)
                         claudeMcp.forEach { srv ->
                             val ok = srv.status.equals("connected", ignoreCase = true)
                             var overrideMode by remember(srv.name, key) { mutableStateOf(claude.mcpPermissionOverride(srv.name, key)) }
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(srv.name, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(srv.name, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     TagPill(
                                         text = srv.status.ifBlank { "未知" },
                                         fg = if (ok) G.success else G.inkMuted,
@@ -452,7 +456,7 @@ fun claudePermissionModeLabel(mode: String?): String = when (mode) {
 
 fun antigravityPermissionModeLabel(mode: String?): String = when (mode) {
     "accept-edits" -> "自动允许编辑"
-    "auto" -> "智能自动"
+    "auto" -> "自动审批"
     "plan" -> "计划模式"
     "bypass" -> "完全访问"
     else -> "默认询问"
@@ -501,9 +505,14 @@ fun effortLabel(value: String?): String = when (value) {
 fun serviceTierLabel(value: String?, fallbackName: String? = null): String =
     serviceTierDisplayName(value, fallbackName)
 
+private val claudeSummaryLabels = mapOf("auto" to "默认", "detailed" to "显示", "highlights" to "要点", "none" to "隐藏")
+internal val claudeThinkingDisplayOptions = com.galiais.agent.engine.CLAUDE_DISPLAY_TO_SUMMARY.map { (display, summary) ->
+    display to claudeSummaryLabels.getValue(summary)
+}
+
 fun reasoningSummaryOptions(engine: EngineKind): List<Pair<String, String>> = when {
     engine.isCodexFamily -> listOf("auto" to "自动", "concise" to "简明", "detailed" to "详细", "none" to "关闭")
-    engine.isClaudeFamily -> listOf("auto" to "默认", "detailed" to "详细", "highlights" to "要点", "none" to "隐藏")
+    engine.isClaudeFamily -> claudeSummaryLabels.toList()
     else -> emptyList()
 }
 
@@ -530,7 +539,7 @@ internal fun CustomModelOptionDialog(
         onConfirm = {
             val token = normalizeModelOptionToken(draft)
             if (token == null) {
-                errorText = "仅支持字母、数字及 . _ -（最多 48 字符）"
+                errorText = "最多 48 个字符，仅支持字母、数字、点、下划线和连字符"
             } else {
                 runCatching { onAdd(token) }
                     .onSuccess {
@@ -542,7 +551,7 @@ internal fun CustomModelOptionDialog(
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(hint, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text(hint, style = SolTheme.typography.bodySmall, color = G.inkMuted)
             GaliaisTextField(
                 value = draft,
                 onValueChange = {
@@ -555,25 +564,25 @@ internal fun CustomModelOptionDialog(
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
-            errorText?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = G.danger) }
+            errorText?.let { Text(it, style = SolTheme.typography.labelSmall, color = G.danger) }
             if (customItems.isNotEmpty()) {
                 Hairline()
-                Text("已添加自定义项", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    customItems.forEach { item ->
-                        TagPill(
-                            text = "$item ×",
-                            fg = G.ink,
-                            bg = G.surfaceSubtle,
-                            border = G.border,
-                            onClick = { onDelete(item) },
+                Text("自定义档位", style = SolTheme.typography.labelMedium, color = G.inkMuted)
+                customItems.forEach { item ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(D.shape(10.dp)).background(G.surfaceSubtle).padding(start = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(item, style = SolTextRole.CodeCaption.style(), color = G.ink, modifier = Modifier.weight(1f))
+                        SolIconButton(
+                            GaliaisIcons.Trash, contentDescription = "删除 $item", tone = SolTone.Danger,
+                            onClick = { onDelete(item) }, hapticFeedback = true,
                         )
                     }
                 }
-                Text("点击已添加标签即可删除，内置默认档位不受影响。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
             }
         }
     }
@@ -595,46 +604,42 @@ fun AgentOptionChips(
     enabled: Boolean,
     compact: Boolean = false,
     onManageCustom: (() -> Unit)? = null,
+    icon: ImageVector = GaliaisIcons.Layers,
     onSelect: (String?) -> Unit,
 ) {
-    val useSegmented = compact && options.size in 2..5 && options.all { it.second.length <= 4 }
-    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 6.dp)) {
+    ModelOptionGroup(title, icon, enabled, compact, onManageCustom) {
+        SolChoiceGrid(options, isSelected = { it == selected }, enabled = enabled, compact = compact, onSelect = onSelect)
+    }
+}
+
+@Composable
+internal fun ModelOptionGroup(
+    title: String,
+    icon: ImageVector,
+    enabled: Boolean = true,
+    compact: Boolean = false,
+    onManageCustom: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (onManageCustom != null) 0.dp else 6.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().padding(start = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
+            SolIcon(icon, null, Modifier.size(if (compact) 16.dp else 18.dp), tint = if (enabled) G.accent else G.inkSubtle)
             Text(
-                title,
-                style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = if (compact) G.inkMuted else G.ink,
-                modifier = Modifier.weight(1f),
+                title, style = if (compact) SolTheme.typography.labelLarge else SolTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold, color = if (enabled) G.ink else G.inkMuted, modifier = Modifier.weight(1f),
             )
             if (onManageCustom != null) {
-                TagPill(
-                    text = "+ 自定义",
-                    fg = G.accent,
-                    bg = G.accentContainer,
-                    onClick = if (enabled) onManageCustom else null,
+                CompactActionButton(
+                    "自定义", icon = GaliaisIcons.Add, ghost = true, enabled = enabled, onClick = onManageCustom,
+                    modifier = Modifier.semantics { contentDescription = "自定义" + title.removePrefix("默认") },
                 )
             }
         }
-        if (useSegmented) {
-            SegmentedPillBar(
-                options = options,
-                selected = selected,
-                onSelect = onSelect,
-                enabled = enabled,
-                compact = true,
-            )
-        } else {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                options.forEach { (value, label) ->
-                    SelectableChip(label, selected = value == selected, enabled = enabled, onClick = { onSelect(value) })
-                }
-            }
-        }
+        content()
     }
 }
 
@@ -656,8 +661,8 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
             extraCustomTiers = settings.customServiceTiers,
         ).reasoningEfforts()
         builtin -> model?.reasoningEfforts().orEmpty()
-        isAgy -> model?.efforts.orEmpty().ifEmpty { thoughtOpt?.options?.map { it.value }.orEmpty() }
-        else -> model?.efforts.orEmpty().ifEmpty { thoughtOpt?.options?.map { it.value }.orEmpty() }
+        isAgy -> model?.efforts.orEmpty().ifEmpty { thoughtOpt?.options.orEmpty().map { it.value } }
+        else -> (model?.efforts.orEmpty() + thoughtOpt?.options.orEmpty().map { it.value }).distinct()
     }
     val efforts = if (state?.effort != null && state.effort !in baseEfforts) baseEfforts + state.effort else baseEfforts
     val baseTiers = if (key.engine.isCodexFamily) {
@@ -675,7 +680,10 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
 
     var showCustomEffortDialog by remember(key) { mutableStateOf(false) }
     var showCustomTierDialog by remember(key) { mutableStateOf(false) }
-    var expandedOptions by remember(key) { mutableStateOf(false) }
+    val extraConfigs = acpConfigs.filter {
+        it.id !in setOf("model", "mode", "thought_level") &&
+            it.category !in setOf("model", "mode", "thought_level") && it.options.isNotEmpty()
+    }
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp)) {
         if (efforts.isNotEmpty() || (customProvider != null && state?.effort != null)) {
             val effortOptions = if ((isAgy || key.engine.isPiFamily) && customProvider == null) efforts.map { it to effortLabel(it) }
@@ -684,6 +692,7 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                 "推理强度",
                 effortOptions,
                 if (customProvider != null) state?.effort else state?.effort ?: thoughtOpt?.currentValue,
+                icon = GaliaisIcons.Lightbulb,
                 enabled = true,
                 compact = compact,
                 onManageCustom = if (allowCustomEffortManage) ({ showCustomEffortDialog = true }) else null,
@@ -698,6 +707,7 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                 "速度档位",
                 listOf(null to "默认") + tiers.map { it.id to serviceTierLabel(it.id, it.name) },
                 state?.serviceTier,
+                icon = GaliaisIcons.Activity,
                 enabled = true,
                 compact = compact,
                 onManageCustom = if (allowCustomTierManage) ({ showCustomTierDialog = true }) else null,
@@ -705,159 +715,98 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
                 repo.setServiceTier(key, it)
             }
         }
-        if (compact && (builtin || acpConfigs.any { it.id !in setOf("model", "mode", "thought_level") })) {
-            Row(
-                Modifier.clip(D.shape(6.dp)).clickable { expandedOptions = !expandedOptions }.padding(vertical = 5.dp, horizontal = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text("更多参数", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
-                AnimatedChevron(expandedOptions, size = 13.dp)
-            }
-        }
-        if (compact && !expandedOptions) {
-            if (showCustomEffortDialog) {
-                CustomModelOptionDialog(
-                    title = "自定义推理强度",
-                    placeholder = "例如：deep、turbo、xhigh",
-                    hint = "添加后会与模型默认档位一同显示，并随请求下发到引擎与网关。",
-                    customItems = settings.customReasoningEfforts,
-                    onAdd = { raw ->
-                        val added = app.settings.addCustomReasoningEffort(raw)
-                        if (customProvider != null && modelId.isNotBlank() && customProvider.hasExplicitEfforts(modelId)) {
-                            val nextEfforts = (customProvider.reasoningEffortsFor(modelId) + added).distinct()
-                            app.settings.saveProvider(customProvider.copy(modelEfforts = customProvider.modelEfforts + (modelId to nextEfforts)))
-                        }
-                        repo.setEffort(key, added)
-                        app.conversations.notify("已添加并切换推理强度：$added")
-                    },
-                    onDelete = { value ->
-                        if (state?.effort?.equals(value, ignoreCase = true) == true) repo.setEffort(key, null)
-                        app.conversations.removeCustomReasoningEffort(value)
-                        app.conversations.notify("已删除自定义推理强度：$value")
-                    },
-                    onDismiss = { showCustomEffortDialog = false },
-                )
-            }
-            if (showCustomTierDialog) {
-                CustomModelOptionDialog(
-                    title = "自定义速度档位",
-                    placeholder = "例如：ultrafast、turbo、batch",
-                    hint = "已内置 Fast、Ultrafast、Flex；可继续添加服务商支持的自定义 service_tier 值。",
-                    customItems = settings.customServiceTiers,
-                    onAdd = { raw ->
-                        val added = app.settings.addCustomServiceTier(raw)
-                        if (customProvider != null && modelId.isNotBlank() && customProvider.hasExplicitServiceTiers(modelId)) {
-                            val nextTiers = (customProvider.serviceTiersFor(modelId).map { it.id } + added).distinct()
-                            app.settings.saveProvider(customProvider.copy(modelServiceTiers = customProvider.modelServiceTiers + (modelId to nextTiers)))
-                        }
-                        repo.setServiceTier(key, added)
-                        app.conversations.notify("已添加并切换速度档位：${serviceTierLabel(added)}")
-                    },
-                    onDelete = { value ->
-                        if (state?.serviceTier?.equals(value, ignoreCase = true) == true) repo.setServiceTier(key, null)
-                        app.conversations.removeCustomServiceTier(value)
-                        app.conversations.notify("已删除自定义速度档位：$value")
-                    },
-                    onDismiss = { showCustomTierDialog = false },
-                )
-            }
-            return@Column
-        }
-        if (builtin) {
-            AgentOptionChips(
-                "推理摘要",
-                reasoningSummaryOptions(key.engine),
-                state?.reasoningSummary ?: settings.defaultReasoningSummaryFor(key.engine),
-                enabled = true,
-                compact = compact,
-            ) {
-                if (it != null) repo.setReasoningSummary(key, it)
-            }
-        }
-        if (key.engine.isCodexFamily) {
-            var dynamicModes by remember(key) { mutableStateOf<List<Pair<String?, String>>>(listOf("default" to "执行", "plan" to "计划")) }
-            LaunchedEffect(key) {
-                val fetched = runCatching { repo.codexFor(key.engine).collaborationModes() }.getOrDefault(emptyList())
-                if (fetched.isNotEmpty()) {
-                    val mapped = fetched.map { item ->
-                        val label = when (item.id.lowercase()) {
-                            "default" -> "执行"
-                            "plan" -> "计划"
-                            else -> item.name
-                        }
-                        item.id to label
-                    }.distinctBy { it.first }
-                    dynamicModes = mapped
-                }
-            }
-            AgentOptionChips(
-                "协作模式",
-                dynamicModes,
-                effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode),
-                enabled = true,
-                compact = compact,
-            ) {
-                if (it != null) repo.setCollaborationMode(key, it)
-            }
-            AgentOptionChips(
-                "联网搜索",
-                listOf(null to "默认", "disabled" to "关闭", "cached" to "缓存", "indexed" to "索引", "live" to "实时"),
-                state?.webSearch,
-                enabled = true,
-                compact = compact,
-            ) {
-                repo.setWebSearch(key, it)
-            }
-        } else if (key.engine.isClaudeFamily && (model?.supportsFastMode == true || !state?.fastModeDisabledReason.isNullOrBlank())) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (model?.supportsFastMode == true) {
+        val advanced: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 12.dp)) {
+                if (builtin) {
                     AgentOptionChips(
-                        "快速模式",
-                        listOf(null to "默认", "true" to "开启", "false" to "关闭"),
-                        state?.fastMode?.toString(),
+                        "推理摘要",
+                        reasoningSummaryOptions(key.engine),
+                        state?.reasoningSummary ?: settings.defaultReasoningSummaryFor(key.engine),
+                        icon = GaliaisIcons.FileLines,
                         enabled = true,
                         compact = compact,
                     ) {
-                        repo.setFastMode(key, it?.toBooleanStrict())
+                        if (it != null) repo.setReasoningSummary(key, it)
                     }
                 }
-                state?.fastModeDisabledReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                    Text("Fast Mode 不可用原因：$reason", style = MaterialTheme.typography.labelSmall, color = G.warning)
-                }
-            }
-        } else if (!builtin) {
-            if (!isAgy && thoughtOpt != null && thoughtOpt.options.isNotEmpty()) {
-                AgentOptionChips(
-                    title = "推理强度",
-                    options = thoughtOpt.options.map { it.value to effortLabel(it.value) },
-                    selected = state?.effort ?: thoughtOpt.currentValue,
-                    enabled = true,
-                    compact = compact,
-                ) { picked ->
-                    if (picked != null) repo.setAcpConfigOption(key, thoughtOpt.id, picked)
-                }
-            }
-            acpConfigs.filter { it.id !in setOf("model", "mode", "thought_level") && it.category !in setOf("model", "mode", "thought_level") }.forEach { opt ->
-                if (opt.options.isNotEmpty()) {
+                if (key.engine.isCodexFamily) {
+                    var dynamicModes by remember(key) { mutableStateOf<List<Pair<String?, String>>>(listOf("default" to "执行", "plan" to "计划")) }
+                    LaunchedEffect(key) {
+                        val fetched = runCatching { repo.codexFor(key.engine).collaborationModes() }.getOrDefault(emptyList())
+                        if (fetched.isNotEmpty()) {
+                            val mapped = fetched.map { item ->
+                                val label = when (item.id.lowercase()) {
+                                    "default" -> "执行"
+                                    "plan" -> "计划"
+                                    else -> item.name
+                                }
+                                item.id to label
+                            }.distinctBy { it.first }
+                            dynamicModes = mapped
+                        }
+                    }
                     AgentOptionChips(
-                        title = opt.name,
-                        options = opt.options.map { it.value to it.name },
-                        selected = opt.currentValue,
+                        "协作模式",
+                        dynamicModes,
+                        effectiveCodexCollaborationMode(state?.collaborationMode, settings.codexCollaborationMode),
+                        icon = GaliaisIcons.GitBranch,
                         enabled = true,
                         compact = compact,
-                    ) { picked ->
-                        if (picked != null) repo.setAcpConfigOption(key, opt.id, picked)
+                    ) {
+                        if (it != null) repo.setCollaborationMode(key, it)
+                    }
+                    AgentOptionChips(
+                        "联网搜索",
+                        listOf(null to "默认", "disabled" to "关闭", "cached" to "缓存", "indexed" to "索引", "live" to "实时"),
+                        state?.webSearch,
+                        icon = GaliaisIcons.Globe,
+                        enabled = true,
+                        compact = compact,
+                    ) {
+                        repo.setWebSearch(key, it)
+                    }
+                } else if (key.engine.isClaudeFamily && (model?.supportsFastMode == true || !state?.fastModeDisabledReason.isNullOrBlank())) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (model?.supportsFastMode == true) {
+                            AgentOptionChips(
+                                "快速模式",
+                                listOf(null to "默认", "true" to "开启", "false" to "关闭"),
+                                state?.fastMode?.toString(),
+                                icon = GaliaisIcons.Activity,
+                                enabled = true,
+                                compact = compact,
+                            ) {
+                                repo.setFastMode(key, it?.toBooleanStrict())
+                            }
+                        }
+                        state?.fastModeDisabledReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                            Text("快速模式不可用，$reason", style = SolTheme.typography.labelSmall, color = G.warning)
+                        }
+                    }
+                } else if (!builtin) {
+                    extraConfigs.forEach { opt ->
+                        AgentOptionChips(
+                            title = opt.name,
+                            options = opt.options.map { it.value to it.name },
+                            selected = opt.currentValue,
+                            enabled = true,
+                            compact = compact,
+                        ) { picked ->
+                            if (picked != null) repo.setAcpConfigOption(key, opt.id, picked)
+                        }
                     }
                 }
             }
+        }
+        if (builtin || extraConfigs.isNotEmpty()) {
+            if (compact) SolDisclosure(title = "更多参数") { advanced() } else advanced()
         }
     }
     if (showCustomEffortDialog) {
         CustomModelOptionDialog(
             title = "自定义推理强度",
-            placeholder = "例如：deep、turbo、xhigh",
-            hint = "添加后会与模型默认档位一同显示，并随请求下发到引擎与网关。",
+            placeholder = "如 deep、turbo、xhigh",
+            hint = "添加后立即应用，请填写模型支持的档位。",
             customItems = settings.customReasoningEfforts,
             onAdd = { raw ->
                 val added = app.settings.addCustomReasoningEffort(raw)
@@ -879,8 +828,8 @@ fun ConversationModelOptions(app: GaliaisApplication, key: ConversationKey, stat
     if (showCustomTierDialog) {
         CustomModelOptionDialog(
             title = "自定义速度档位",
-            placeholder = "例如：ultrafast、turbo、batch",
-            hint = "已内置 Fast、Ultrafast、Flex；可继续添加服务商支持的自定义 service_tier 值。",
+            placeholder = "如 ultrafast、turbo、batch",
+            hint = "请填写服务商支持的速度档位，添加后立即应用。",
             customItems = settings.customServiceTiers,
             onAdd = { raw ->
                 val added = app.settings.addCustomServiceTier(raw)
@@ -909,7 +858,7 @@ private fun TokenUsageCard(usage: TokenUsage) {
     CrispCard(padding = PaddingValues(14.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("当前上下文与 Token 用量", style = MaterialTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
+                Text("当前上下文与 Token 用量", style = SolTheme.typography.titleSmall, color = G.ink, modifier = Modifier.weight(1f))
                 TagPill(
                     usage.compactLabel(),
                     fg = if (ratio != null && ratio >= 0.85f) G.danger else if (ratio != null && ratio >= 0.65f) G.warning else G.accent,
@@ -927,10 +876,9 @@ private fun TokenUsageCard(usage: TokenUsage) {
                 )
                 val remaining = (win - usage.totalTokens).coerceAtLeast(0L)
                 Text(
-                    "剩余窗口 ${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(remaining)} tok" +
+                    "剩余上下文 ${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(remaining)} tokens" +
                         (cacheHit?.takeIf { usage.cachedInputTokens > 0L }?.let { " · 缓存命中 ${"%.1f".format(it)}%" } ?: ""),
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.inkMuted,
                 )
             }
@@ -943,13 +891,13 @@ private fun TokenUsageCard(usage: TokenUsage) {
                 StatCell("未缓存", usage.uncachedInputTokens)
                 StatCell("缓存读", usage.cachedInputTokens)
                 StatCell("输出", usage.outputTokens)
-                if (usage.reasoningTokens > 0) StatCell("思维链", usage.reasoningTokens)
+                if (usage.reasoningTokens > 0) StatCell("推理", usage.reasoningTokens)
             }
             if (usage.cacheWriteTokens > 0L) {
-                Text("缓存写入：${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(usage.cacheWriteTokens)} tokens", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                Text("缓存写入：${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(usage.cacheWriteTokens)} tokens", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
             }
             usage.sessionTotalTokens?.takeIf { it > usage.totalTokens }?.let { cum ->
-                Text("会话累计消耗：${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(cum)} tokens", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                Text("会话累计消耗：${java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(cum)} tokens", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
             }
         }
     }
@@ -958,16 +906,16 @@ private fun TokenUsageCard(usage: TokenUsage) {
 @Composable
 private fun StatCell(label: String, value: Long) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-        Text(java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(value), fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
+        Text(label, style = SolTheme.typography.labelSmall, color = G.inkMuted)
+        Text(java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(value), style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.ink)
     }
 }
 
 @Composable
 private fun MetaRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(0.32f))
-        Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.68f))
+        Text(label, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(0.32f))
+        Text(value, style = SolTextRole.Code.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.68f))
     }
 }
 
@@ -988,7 +936,7 @@ private fun SheetActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
+        SolIcon(
             icon,
             contentDescription = null,
             tint = when {
@@ -1001,14 +949,14 @@ private fun SheetActionRow(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleSmall,
+                style = SolTheme.typography.titleSmall,
                 color = when {
                     !enabled -> G.inkSubtle
                     danger -> G.danger
                     else -> G.ink
                 },
             )
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = if (enabled) G.inkMuted else G.inkSubtle)
+            if (subtitle != null) Text(subtitle, style = SolTheme.typography.bodySmall, color = if (enabled) G.inkMuted else G.inkSubtle)
         }
     }
 }
@@ -1043,7 +991,7 @@ fun FileMentionSheet(files: WorkspaceFiles, cwd: String, onSelect: (String) -> U
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("引用工作区文件", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text("引用工作区文件", style = SolTheme.typography.titleLarge, color = G.ink)
             SearchBar(value = query, onValueChange = { query = it }, placeholder = "搜索 $cwd 下的文件…")
             HeaderProgressSlot(loading)
             Column(
@@ -1051,7 +999,7 @@ fun FileMentionSheet(files: WorkspaceFiles, cwd: String, onSelect: (String) -> U
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (!loading && matches.isEmpty()) {
-                    Text("没有找到匹配文件", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
+                    Text("没有找到匹配文件", style = SolTheme.typography.bodySmall, color = G.inkMuted, modifier = Modifier.padding(12.dp))
                 }
                 matches.take(50).forEach { m ->
                     val rel = m.path.removePrefix(cwd.trimEnd('/') + "/")
@@ -1062,15 +1010,15 @@ fun FileMentionSheet(files: WorkspaceFiles, cwd: String, onSelect: (String) -> U
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(
+                            SolIcon(
                                 if (isDir) GaliaisIcons.Folder else GaliaisIcons.FileLines,
                                 contentDescription = null,
                                 tint = if (isDir) G.accent else G.inkMuted,
                                 modifier = Modifier.size(17.dp),
                             )
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(m.fileName.ifBlank { rel.substringAfterLast('/') }, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("@$rel", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(m.fileName.ifBlank { rel.substringAfterLast('/') }, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("@$rel", style = SolTextRole.Code.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1192,7 +1140,7 @@ fun SlashCommandSheet(
                 .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("快捷指令", style = MaterialTheme.typography.titleLarge, color = G.ink)
+            Text("快捷指令", style = SolTheme.typography.titleLarge, color = G.ink)
             SearchBar(value = filter, onValueChange = { filter = it }, placeholder = "筛选指令，如 compact / review…")
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
@@ -1205,13 +1153,13 @@ fun SlashCommandSheet(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Icon(slashCommandIcon(cmd), contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                            SolIcon(slashCommandIcon(cmd), contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                             Box(Modifier.clip(D.shape(6.dp)).background(G.accentContainer).padding(horizontal = 8.dp, vertical = 3.dp)) {
-                                Text("/${cmd.name}", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.onAccentContainer)
+                                Text("/${cmd.name}", style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.onAccentContainer)
                             }
                             Text(
                                 cmd.description.ifBlank { "执行 /${cmd.name}" },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.inkMuted,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -1223,6 +1171,13 @@ fun SlashCommandSheet(
             }
         }
     }
+}
+
+internal fun EngineKind.defaultProviderLabel(): String = when (baseEngineId) {
+    "codex" -> "OpenAI 官方"
+    "claude" -> "Anthropic 官方"
+    "antigravity" -> "Google 官方"
+    else -> "Agent 自带配置"
 }
 
 internal fun deduplicateModelOptions(models: List<ModelOption>): List<ModelOption> = models.distinctBy { it.id }
@@ -1277,7 +1232,7 @@ fun ModelPickerSheet(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         EngineLabel(engine)
-                        Text("模型与权限", style = MaterialTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
+                        Text("模型与权限", style = SolTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
                         SecondaryPillButton("完成", onClick = onDismiss)
                     }
 
@@ -1287,7 +1242,7 @@ fun ModelPickerSheet(
                         Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint) {
                             Text(
                                 "此会话的服务商不可用，请重新选择。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.danger,
                                 modifier = Modifier.padding(10.dp),
                             )
@@ -1296,7 +1251,7 @@ fun ModelPickerSheet(
                         Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.warningTint) {
                             Text(
                                 "当前服务商「${activeProvider.name}」已停用，请在服务商页重新启用或切换为其他服务商。",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.warning,
                                 modifier = Modifier.padding(10.dp),
                             )
@@ -1305,31 +1260,18 @@ fun ModelPickerSheet(
 
                     val canSwitchProvider = engine.isCodexFamily || engine.isClaudeFamily || AgentCatalog.find(engine.id)?.providerBridge != null
                     if (canSwitchProvider && (providers.isNotEmpty() || currentProviderId != null)) {
-                        SectionLabel("服务商")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SelectableChip(
-                                text = when (engine.baseEngineId) {
-                                    "codex" -> "OpenAI 官方"
-                                    "claude" -> "Anthropic 官方"
-                                    "antigravity" -> "Google 官方"
-                                    else -> "Agent 自带配置"
-                                },
-                                selected = activeProvider == null && currentProviderId == null,
-                                enabled = !switchingProvider,
-                                onClick = { if (!switchingProvider && currentProviderId != null) onSelectProvider(null, null) },
-                            )
-                            providers.forEach { p ->
-                                SelectableChip(
-                                    text = "${p.name} · ${p.displayTypeBadge()}",
-                                    selected = activeProvider?.id == p.id,
-                                    enabled = !switchingProvider,
-                                    onClick = {
-                                        if (!switchingProvider && p.id != currentProviderId) {
-                                            val only = p.models.singleOrNull()
-                                            if (only == null) targetProvider = p else onSelectProvider(p.id, only)
-                                        }
-                                    },
-                                )
+                        AgentOptionChips(
+                            title = "服务商", icon = GaliaisIcons.Server,
+                            options = listOf(null to engine.defaultProviderLabel()) +
+                                providers.map { it.id to (it.name + " · " + it.displayTypeBadge()) },
+                            selected = currentProviderId, enabled = !switchingProvider,
+                        ) { id ->
+                            if (!switchingProvider && id != currentProviderId) {
+                                if (id == null) onSelectProvider(null, null)
+                                else providers.firstOrNull { it.id == id }?.let { provider ->
+                                    val only = provider.models.singleOrNull()
+                                    if (only == null) targetProvider = provider else onSelectProvider(provider.id, only)
+                                }
                             }
                         }
                     } else if (canSwitchProvider) {
@@ -1341,12 +1283,12 @@ fun ModelPickerSheet(
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        "当前服务商：${when (engine.baseEngineId) { "codex" -> "OpenAI 官方"; "claude" -> "Anthropic 官方"; "antigravity" -> "Google 官方"; else -> "Agent 自带配置" }}",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        engine.defaultProviderLabel(),
+                                        style = SolTheme.typography.labelMedium,
                                         color = G.ink,
                                         fontWeight = FontWeight.Medium,
                                     )
-                                    Text("在「设置 → 服务商」添加并启用自定义服务商后，可在此随时切换。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("在服务商设置中添加并启用其他服务商后，可在此切换。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                             }
                         }
@@ -1355,32 +1297,28 @@ fun ModelPickerSheet(
                     optionsContent()
 
                     if (engine.isCodexFamily) {
-                        SectionLabel("操作审批")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val activeKey = when {
-                                codexApprovalPolicy == "never" -> "never"
-                                codexApprovalsReviewer == "guardian_subagent" -> "guardian_subagent"
-                                codexApprovalsReviewer == "auto_review" -> "auto_review"
-                                codexApprovalPolicy == "untrusted" -> "untrusted"
-                                else -> "on-request"
-                            }
-                            listOf(
-                                Triple("on-request", "按需审批", "on-request" to "user"),
-                                Triple("untrusted", "严格审批", "untrusted" to "user"),
-                                Triple("auto_review", "AI 自动审校", "on-request" to "auto_review"),
-                                Triple("guardian_subagent", "Guardian 子代理", "on-request" to "guardian_subagent"),
-                                Triple("never", "完全访问", "never" to "user"),
-                            ).forEach { (id, label, pair) ->
-                                SelectableChip(
-                                    text = label,
-                                    selected = activeKey == id,
-                                    onClick = { onSelectCodexApproval(pair.first, pair.second) },
-                                )
+                        val activeKey = when {
+                            codexApprovalPolicy == "never" -> "never"
+                            codexApprovalsReviewer == "guardian_subagent" -> "guardian_subagent"
+                            codexApprovalsReviewer == "auto_review" -> "auto_review"
+                            codexApprovalPolicy == "untrusted" -> "untrusted"
+                            else -> "on-request"
+                        }
+                        val choices = listOf(
+                            Triple("on-request", "按需审批", "on-request" to "user"),
+                            Triple("untrusted", "严格审批", "untrusted" to "user"),
+                            Triple("auto_review", "AI 自动审校", "on-request" to "auto_review"),
+                            Triple("guardian_subagent", "Guardian 子代理", "on-request" to "guardian_subagent"),
+                            Triple("never", "完全访问", "never" to "user"),
+                        )
+                        ModelOptionGroup("操作审批", GaliaisIcons.ShieldCheck) {
+                            SolChoiceGrid(choices.map { it.first to it.second }, isSelected = { it == activeKey }) { id ->
+                                val (policy, reviewer) = choices.first { it.first == id }.third
+                                onSelectCodexApproval(policy, reviewer)
                             }
                         }
-                    } else if (engine.isClaudeFamily) {
-                        SectionLabel("权限模式")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    } else if (engine.isClaudeFamily || engine.isAntigravityFamily) {
+                        val modes = if (engine.isClaudeFamily) {
                             listOf(
                                 "default" to "默认询问",
                                 "acceptEdits" to "自动允许编辑",
@@ -1388,30 +1326,18 @@ fun ModelPickerSheet(
                                 "dontAsk" to "仅自动放行",
                                 "auto" to "AI 自动审校",
                                 "bypassPermissions" to "完全访问",
-                            ).filter { (id, _) -> id != "auto" || supportsAutoMode }.forEach { (id, label) ->
-                                SelectableChip(
-                                    text = label,
-                                    selected = permissionMode == id,
-                                    onClick = { onSelectPermissionMode(id) },
-                                )
-                            }
-                        }
-                    } else if (engine.isAntigravityFamily) {
-                        SectionLabel("执行权限模式")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ).filter { (id, _) -> id != "auto" || supportsAutoMode }
+                        } else {
                             listOf(
                                 "default" to "默认询问",
                                 "accept-edits" to "自动允许编辑",
-                                "auto" to "智能自动",
+                                "auto" to "自动审批",
                                 "plan" to "计划模式",
                                 "bypass" to "完全访问",
-                            ).forEach { (id, label) ->
-                                SelectableChip(
-                                    text = label,
-                                    selected = permissionMode == id,
-                                    onClick = { onSelectPermissionMode(id) },
-                                )
-                            }
+                            )
+                        }
+                        ModelOptionGroup(if (engine.isClaudeFamily) "权限模式" else "执行权限模式", GaliaisIcons.ShieldCheck) {
+                            SolChoiceGrid(modes, isSelected = { it == permissionMode }, onSelect = onSelectPermissionMode)
                         }
                     }
 
@@ -1428,7 +1354,7 @@ fun ModelPickerSheet(
                             if (filter.isNotBlank()) {
                                 Text(
                                     "${filtered.size} / ${uniqueModels.size}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = G.inkSubtle,
                                     modifier = Modifier.align(Alignment.End),
                                 )
@@ -1466,7 +1392,7 @@ fun ModelPickerSheet(
                                 activeProvider != null -> "暂无模型，请选择「手动输入 ID」"
                                 else -> "暂无模型，可使用引擎默认"
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
@@ -1542,8 +1468,9 @@ private fun ModelOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(if (selected) G.accentContainer.copy(alpha = 0.45f) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = SolTouchTargets.PrimaryMinHeight)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -1551,19 +1478,20 @@ private fun ModelOptionRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = if (selected) G.accent else G.ink,
-                    maxLines = 1,
+                    modifier = Modifier.weight(1f, fill = false),
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 badge?.let { TagPill(it, fg = G.inkMuted, bg = G.surfaceSubtle) }
             }
             if (subtitle.isNotBlank()) {
-                Text(subtitle, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         if (selected) {
-            Icon(GaliaisIcons.Check, contentDescription = "已选", tint = G.accent, modifier = Modifier.size(18.dp))
+            SolIcon(GaliaisIcons.Check, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
         }
     }
 }
@@ -1596,7 +1524,7 @@ fun ArchivedThreadsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("已归档会话", style = MaterialTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
+                Text("已归档会话", style = SolTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
                 SecondaryPillButton("关闭", onClick = onDismiss)
             }
             if (loading) {
@@ -1620,12 +1548,12 @@ fun ArchivedThreadsSheet(
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         EngineLabel(s.key.engine)
-                                        Text(s.title, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        Text(s.title, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                     }
                                     s.cwd?.let {
-                                        Text(it, fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(it, style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Text(relativeTime(s.updatedAt), style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text(relativeTime(s.updatedAt), style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                                 PrimaryPillButton(
                                     text = if (busy) "恢复中…" else "恢复",

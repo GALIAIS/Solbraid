@@ -127,8 +127,8 @@ class ExtensionRepository(
             onReloadCodexMcp()
         }
         onNotify(
-            if (effective == "native") "已切换为原生直连（下次新会话生效）"
-            else "已开启旧版内置 MCP 兼容模式（已同步投影至三大引擎）",
+            if (effective == "native") "已切换至原生直连，新会话生效"
+            else "已为三个引擎启用内置 MCP 兼容模式",
         )
         effective
     }
@@ -154,7 +154,7 @@ class ExtensionRepository(
         val newId = "${src.id}-copy-${System.currentTimeMillis().toString(36).takeLast(4)}"
         val copy = src.copy(id = newId, name = "${src.name} 副本", pluginId = null, enabled = false)
         commit { reg -> reg.copy(mcpServers = reg.mcpServers + copy) }
-        onNotify("已创建副本：${copy.name}（默认关闭，可按需配置密钥）")
+        onNotify("已创建副本 ${copy.name}，默认停用")
     }
 
     /** 解析标准 Claude / Cursor / Codex `mcpServers` JSON 或单条 MCP JSON 并批量导入。 */
@@ -196,7 +196,7 @@ class ExtensionRepository(
                 targets = listOf("all"),
             )
         }
-        require(added.isNotEmpty()) { "未在 JSON 中找到有效的 MCP 服务（需包含 command 或 url/serverUrl）" }
+        require(added.isNotEmpty()) { "JSON 中缺少有效的 MCP 服务。请提供 command、url 或 serverUrl" }
         commit { reg ->
             val incomingIds = added.map { it.id }.toSet()
             reg.copy(mcpServers = reg.mcpServers.filterNot { it.id in incomingIds } + added)
@@ -427,7 +427,7 @@ class ExtensionRepository(
                 skills = reg.skills.filterNot { it.pluginId == pluginId } + skills,
             )
         }
-        onNotify("已安装插件包：${plugin.name}（${mcps.size} MCP · ${skills.size} 技能）")
+        onNotify("已安装 ${plugin.name} · ${mcps.size} 个 MCP 服务 · ${skills.size} 项技能")
     }
 
     fun saveLocalPluginPack(plugin: ManagedPlugin) {
@@ -476,7 +476,7 @@ class ExtensionRepository(
                 plugin.commands.map { cmd ->
                     SlashCommand(
                         name = cmd.name,
-                        description = "${cmd.description}（${plugin.name}）",
+                        description = "${cmd.description} · ${plugin.name}",
                         localAction = "plugin:${plugin.id}:${cmd.name}",
                     )
                 }
@@ -487,7 +487,7 @@ class ExtensionRepository(
                 plugin.commands.map { cmd ->
                     SlashCommand(
                         name = cmd.name,
-                        description = "${cmd.description.ifBlank { "执行插件命令" }}（${plugin.name}）",
+                        description = "${cmd.description.ifBlank { "执行插件命令" }} · ${plugin.name}",
                         localAction = "hostplugin:${plugin.id}:${cmd.name}",
                     )
                 }
@@ -612,7 +612,7 @@ class ExtensionRepository(
         val res = runtime.hubRequest("plugins/setSafeMode", jsonOf("enabled" to enabled), timeoutMs = 15_000)
         val snap = HostPluginSnapshot.fromJson(res)
         hostPluginsFlow.value = snap
-        onNotify(if (enabled) "已切入插件安全模式（仅运行核心内核）" else "已退出插件安全模式并重载插件")
+        onNotify(if (enabled) "已启用插件安全模式，仅运行核心组件" else "已退出插件安全模式并重载插件")
         return snap
     }
 
@@ -630,7 +630,7 @@ class ExtensionRepository(
         val res = runtime.hubRequest("plugins/reload", JSONObject(), timeoutMs = 15_000)
         val snap = HostPluginSnapshot.fromJson(res)
         hostPluginsFlow.value = snap
-        onNotify("已重载 Host 插件代际（${snap.generationId}）")
+        onNotify("已重载宿主插件 · ${snap.generationId}")
         return snap
     }
 
@@ -640,7 +640,7 @@ class ExtensionRepository(
         val snapObj = res.optJSONObject("snapshot")
         val snap = if (snapObj != null) HostPluginSnapshot.fromJson(snapObj) else refreshHostPlugins()
         hostPluginsFlow.value = snap
-        onNotify("已增量热载插件：$pluginId")
+        onNotify("已重载插件 $pluginId")
         return snap
     }
 

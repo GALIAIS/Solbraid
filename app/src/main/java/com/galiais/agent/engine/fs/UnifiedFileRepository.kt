@@ -195,14 +195,12 @@ class UnifiedFileRepository(
 
     fun goBack(): Boolean {
         val cur = activeTab
-        val prev = cur.backStack.lastOrNull() ?: return false
-        val prevScope = FileScope.of(prev.substringBefore('|'))
-        val prevPath = prev.substringAfter('|', "/")
-        rememberScopePath(prevScope, prevPath)
+        val target = cur.backTarget ?: return false
+        rememberScopePath(target.scope, target.path)
         updateActiveTab {
             it.copy(
-                scope = prevScope,
-                path = prevPath,
+                scope = target.scope,
+                path = target.path,
                 backStack = it.backStack.dropLast(1),
                 forwardStack = (it.forwardStack + "${it.scope.id}|${it.path}").takeLast(32),
             )
@@ -411,7 +409,7 @@ class UnifiedFileRepository(
     internal fun assertWriteAllowed(scope: FileScope, virtualPath: String) {
         val norm = normalizeVfsPath(virtualPath)
         if (scope == FileScope.HOST_ROOT && rootDaemon.isProtectedSystemPath(norm) && !rootWriteUnlockedFlow.value) {
-            throw IllegalStateException("系统保护分区（$norm）当前处于只读保护状态，请先在顶部保护条解锁「允许写入系统区」后再操作")
+            throw IllegalStateException("系统分区 $norm 受写保护。请先开启「允许写入系统区」")
         }
         if (linuxDomainRoot(scope) != null) {
             physicalPathFor(scope, virtualPath)
@@ -421,7 +419,7 @@ class UnifiedFileRepository(
             if (canon != null && rootDaemon.isProtectedSystemPath(canon) &&
                 !(scope == FileScope.HOST_ROOT && rootWriteUnlockedFlow.value)
             ) {
-                throw IllegalStateException("目标规范路径落入系统保护分区（$canon），已拦截写入")
+                throw IllegalStateException("实际路径 $canon 位于受保护的系统分区，已阻止写入")
             }
         }
     }
@@ -718,7 +716,11 @@ class UnifiedFileRepository(
     }
 
     /** 将任意存储域的文件准备为本地可直接读的 File（普通文件零拷贝返回原路径，Root/SAF/伪文件高速暂存到缓存）。 */
-    suspend fun stageReadableFile(ref: FileRef, maxBytes: Long = -1L): File = withContext(Dispatchers.IO) {
+    suspend fun stageReadableFile(ref: FileRef, maxBytes: Long = -1L): File = stageViewerFile(ref, maxBytes).file
+
+    data class ViewerFile(val file: File, val writableOriginal: Boolean = false)
+
+    suspend fun stageViewerFile(ref: FileRef, maxBytes: Long = -1L): ViewerFile = withContext(Dispatchers.IO) {
         val norm = ref.normalizedPath
         if (isSafPath(ref.scope, norm)) {
             val (_, treeUri, docId) = parseSafRef(norm)
@@ -731,13 +733,13 @@ class UnifiedFileRepository(
                 }
             }
             com.galiais.agent.LinuxRuntime.pruneViewerCacheDir(app, keepFile = dst)
-            return@withContext dst
+            return@withContext ViewerFile(dst)
         }
         val phys = File(physicalPathFor(ref.scope, ref.path))
         val isPseudoFs = norm.startsWith("/proc/") || norm.startsWith("/sys/") ||
             phys.absolutePath.startsWith("/proc/") || phys.absolutePath.startsWith("/sys/")
         if (linuxDomainRoot(ref.scope) == null && !usesRootBackend(ref.scope) && !isPseudoFs && phys.isFile && phys.canRead() && (maxBytes <= 0L || phys.length() <= maxBytes)) {
-            return@withContext phys
+            return@withContext ViewerFile(phys, writableOriginal = phys.canWrite() && !Files.isSymbolicLink(phys.toPath()))
         }
         val viewerDir = File(app.cacheDir, "file-viewer").apply { mkdirs() }
         val safeName = ExternalStorageBridge.sanitizeFilename(ref.name)
@@ -758,11 +760,11 @@ class UnifiedFileRepository(
                 }
             }
             com.galiais.agent.LinuxRuntime.pruneViewerCacheDir(app, keepFile = outFile)
-            outFile
+            ViewerFile(outFile)
         } else if (hasRoot) {
             rootDaemon.stageFileToReadable(phys.absolutePath, outFile, effectiveCap, linuxDomainRoot(ref.scope))
             com.galiais.agent.LinuxRuntime.pruneViewerCacheDir(app, keepFile = outFile)
-            outFile
+            ViewerFile(outFile)
         } else {
             throw IllegalStateException("无权读取文件：${ref.path}")
         }
@@ -821,7 +823,7 @@ class UnifiedFileRepository(
         if (ref.scope == FileScope.HOST_ROOT && hasRoot) {
             val mount = runCatching { rootDaemon.queryMountInfo(phys.absolutePath) }.getOrNull()
             if (mount?.readOnly == true) {
-                throw IllegalStateException("目标分区（${mount.mountPoint}）当前为只读挂载（ro），无法直接写入")
+                throw IllegalStateException("分区 ${mount.mountPoint} 以只读方式挂载，无法写入")
             }
         }
         val needRoot = usesRootBackend(ref.scope) ||
@@ -1381,14 +1383,14 @@ class UnifiedFileRepository(
     suspend fun chown(ref: FileRef, ownerSpec: String, recursive: Boolean) = withContext(Dispatchers.IO) {
         require(!isSafPath(ref.scope, ref.normalizedPath)) { "外部 SAF 目录不支持修改文件属主" }
         assertWriteAllowed(ref.scope, ref.normalizedPath)
-        check(hasRoot) { "修改文件属主（chown）需要 Root 权限" }
+        check(hasRoot) { "修改文件属主需要 Root 权限" }
         rootDaemon.chown(physicalPathFor(ref.scope, ref.path), ownerSpec, recursive)
     }
 
     suspend fun chcon(ref: FileRef, contextSpec: String, recursive: Boolean) = withContext(Dispatchers.IO) {
         require(!isSafPath(ref.scope, ref.normalizedPath)) { "外部 SAF 目录不支持修改 SELinux 上下文" }
         assertWriteAllowed(ref.scope, ref.normalizedPath)
-        check(hasRoot) { "修改 SELinux 上下文（chcon）需要 Root 权限" }
+        check(hasRoot) { "修改 SELinux 上下文需要 Root 权限" }
         rootDaemon.chcon(physicalPathFor(ref.scope, ref.path), contextSpec, recursive)
     }
 

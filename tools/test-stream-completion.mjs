@@ -23,13 +23,37 @@ export async function testStreamCompletion() {
     // Execute the actual Stream-JSON parser and subprocess lifecycle with a local CLI fixture.
     let releaseSettings;
     const settingsGate = new Promise(resolve => { releaseSettings = resolve; });
-    const Driver = vm.runInNewContext(source.slice(start, end) + "\nAgyStreamJsonDriver", {
+    const {Driver, createRecovery} = vm.runInNewContext(source.slice(start, end) +
+      "\n({Driver: AgyStreamJsonDriver, createRecovery: createAgyStepRecovery})", {
       fs, path, process, HOME: home, spawn, createInterface,
       setTimeout, clearTimeout, setInterval, clearInterval, AcpStreamStallError, computeStallTimeoutMs,
       extractStepUpdateDelta, isSoftAgentErrorReply, parseAgyInternalRetryLine,
       agyFailureMessage, agyToolDetails, agyModelOptions, parsePlanSteps, resolveAgyConcreteModel: model => model, hubDelegateTokenMap: new Map(),
       writeAgyCustomSettings: () => settingsGate,
     });
+    // Force the cross-pipe ordering that can occur when a new step starts before
+    // stderr reports the preceding failure. Do not rely on subprocess timing.
+    const notices = [];
+    let restores = 0;
+    const recovery = createRecovery(e => notices.push(e), () => restores++);
+    const retry = {reason: "unexpected EOF", attempt: 1};
+    const failure = {step_index: 2, step_type: "agent_response"};
+    recovery.onStepError(failure, retry.reason);
+    extractStepUpdateDelta(recovery.stepThoughtEmitted, "3", "Clean ", null);
+    extractStepUpdateDelta(recovery.stepTextEmitted, "4", "New ", null);
+    recovery.onInternalRetry(retry);
+    assert.equal(notices.at(-1).noticeOnly, true);
+    assert.equal(restores, 1);
+    assert.equal(extractStepUpdateDelta(recovery.stepThoughtEmitted, "3", null, "Clean retry"), "retry");
+    assert.equal(extractStepUpdateDelta(recovery.stepTextEmitted, "4", null, "New reply"), "reply");
+    recovery.onInternalRetry({...retry, attempt: 2});
+    assert.equal(notices.at(-1).noticeOnly, false);
+    assert.equal(restores, 2, "A standalone retry must still discard partial output");
+    recovery.onStepError(failure, retry.reason);
+    recovery.onInternalRetry({...retry, attempt: 3});
+    assert.equal(notices.at(-1).noticeOnly, false, "Earlier stderr must not mask the next retry");
+    recovery.onInternalRetry(retry, true);
+    assert.equal(notices.at(-1).noticeOnly, true, "A late log must not undo a finished result");
     const binary = path.join(home, "agy-fixture");
     const events = [
       {step_type: "thinking", state: "RUNNING", thinking_delta: "Consider "},

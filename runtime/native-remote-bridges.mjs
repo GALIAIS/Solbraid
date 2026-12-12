@@ -347,7 +347,7 @@ export class CodexRemoteTransport {
       ws.addEventListener("close", ev => {
         clearTimeout(timer);
         this.ws = null;
-        if (!opened) reject(new Error(`Codex WebSocket 握手未完成（${ev.code}）`));
+        if (!opened) reject(new Error(`Codex WebSocket 握手未完成 · ${ev.code}`));
         const reason = this.closed ? "closed" : "connection_lost";
         this.closed = true;
         this.pendingQueue.length = 0;
@@ -521,7 +521,7 @@ export class ClaudeRemoteTransport {
 
   async _connectCcr() {
     const sessionId = String(this.endpoint.sessionId || "").trim();
-    if (!sessionId) throw new Error("Claude CCR 连接缺少远端 sessionId（cse_* / session_*）");
+    if (!sessionId) throw new Error("Claude CCR 需要 cse_* 或 session_* 格式的远端 sessionId");
     const {baseUrl, token, orgUuid} = this._resolveCcrAuth();
     this.abortCtl = new AbortController();
     const streamUrl = `${baseUrl}/v1/code/sessions/${encodeURIComponent(sessionId)}/events/stream?from_sequence_num=${this.lastSeq}`;
@@ -535,7 +535,7 @@ export class ClaudeRemoteTransport {
       signal: this.abortCtl.signal,
     });
     if (!res.ok || !res.body) {
-      throw new Error(`Claude CCR SSE 连接失败（HTTP ${res.status}）`);
+      throw new Error(`Claude CCR SSE 连接失败 · HTTP ${res.status}`);
     }
     this.onStatus({state: "connected", kind: "claude_ccr", sessionId});
     const reader = res.body.getReader();
@@ -610,7 +610,7 @@ export class ClaudeRemoteTransport {
         headers: buildClaudeCcrHeaders(token, {orgUuid, includeBeta: true}),
         body: JSON.stringify(bodyObj),
       });
-      if (!res.ok) throw new Error(`发送 Claude CCR 事件失败（HTTP ${res.status}）`);
+      if (!res.ok) throw new Error(`发送 Claude CCR 事件失败 · HTTP ${res.status}`);
       return {ok: true};
     }
     throw new Error(`不支持的发送通道：${this.endpoint.kind}`);
@@ -695,11 +695,11 @@ export async function probeAntigravityRemoteSsh(endpoint, {timeoutMs = 15_000} =
           return;
         }
         if (trimmed.startsWith(errPrefix)) {
-          reject(new Error(`远端主机未安装 agy / antigravity CLI（${trimmed.slice(errPrefix.length)}）`));
+          reject(new Error(`远端主机未安装 agy / antigravity CLI · ${trimmed.slice(errPrefix.length)}`));
           return;
         }
       }
-      reject(new Error(`Antigravity 远端引导校验失败（防伪造 Marker 不匹配，exit=${code}）：${err.trim() || out.trim()}`));
+      reject(new Error(`Antigravity 远端引导标记不匹配 · 退出码 ${code} · ${err.trim() || out.trim()}`));
     });
   });
 }
@@ -758,7 +758,7 @@ export class NativeRemoteControlDaemonManager {
 
   async start({engine, binary, cwd = path.join(HOME, "workspace"), env = process.env, extraArgs = []} = {}) {
     if (!["claude", "antigravity"].includes(engine)) {
-      throw new Error(`仅支持 claude / antigravity 原生 remote-control 守护（收到 ${engine}）`);
+      throw new Error(`${engine} 不支持原生 remote-control 守护，仅支持 claude 和 antigravity`);
     }
     const existing = this.daemons.get(engine);
     if (existing?.proc && !existing.proc.killed && existing.proc.exitCode === null) {
@@ -823,14 +823,14 @@ export async function testRemoteEndpoint(endpoint) {
       const tr = new CodexRemoteTransport(endpoint);
       try {
         const res = await tr.connect();
-        return {...res, detail: `已成功建立 Codex WebSocket 原生通道（${endpoint.url}）`};
+        return {...res, detail: `已连接 Codex WebSocket · ${endpoint.url}`};
       } finally { tr.close(); }
     }
     case "codex_daemon": {
       const tr = new CodexRemoteTransport(endpoint);
       try {
         const res = await tr.connect();
-        return {...res, detail: `已通过四重安全校验并连接 Codex Daemon（${res.socketPath}）`};
+        return {...res, detail: `校验通过，已连接 Codex Daemon · ${res.socketPath}`};
       } finally { tr.close(); }
     }
     case "codex_ssh": {
@@ -848,18 +848,18 @@ export async function testRemoteEndpoint(endpoint) {
       return await runQuickProbe("ssh", sshArgs, "Claude SSH");
     }
     case "claude_ccr": {
-      if (!endpoint.sessionId) throw new Error("缺少 CCR 会话 ID（cse_* / session_*）");
+      if (!endpoint.sessionId) throw new Error("请提供 cse_* 或 session_* 格式的 CCR 会话 ID");
       const {baseUrl, token, orgUuid} = resolveClaudeCcrAuth(endpoint);
       const res = await fetch(`${baseUrl}/v1/code/sessions/${encodeURIComponent(endpoint.sessionId)}`, {
         headers: buildClaudeCcrHeaders(token, {orgUuid, includeBeta: true}),
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
-      if (!res.ok) throw new Error(`Claude CCR 探测失败（HTTP ${res.status}）`);
+      if (!res.ok) throw new Error(`Claude CCR 探测失败 · HTTP ${res.status}`);
       const info = await res.json().catch(() => null);
       const title = info?.title ? `「${info.title}」` : "";
       const st = info?.worker_status || info?.status || "";
-      return {ok: true, transport: "claude_ccr", detail: `CCR 会话 ${endpoint.sessionId}${title}${st ? ` (${st})` : ""} 可达`};
+      return {ok: true, transport: "claude_ccr", detail: `CCR 会话 ${endpoint.sessionId}${title}${st ? ` · ${st}` : ""} 可达`};
     }
     case "antigravity_ssh":
       return await probeAntigravityRemoteSsh(endpoint);
@@ -891,7 +891,7 @@ function runQuickProbe(cmd, args, label) {
       if (done) return;
       done = true; clearTimeout(timer);
       if (code === 0) resolve({ok: true, version: out.trim().split(/\r?\n/)[0] || "", detail: `${label} 可达：${out.trim()}`});
-      else reject(new Error(`${label} 探测失败（exit=${code}）：${err.trim() || out.trim()}`));
+      else reject(new Error(`${label} 探测失败 · 退出码 ${code} · ${err.trim() || out.trim()}`));
     });
   });
 }

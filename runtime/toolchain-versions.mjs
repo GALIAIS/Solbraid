@@ -150,7 +150,7 @@ async function fetchNodeVersions(dlNet = {}) {
         const altBase = bases.find(b => b !== base);
         out.push({
           version: ver,
-          channel: item.lts ? `LTS (${item.lts})` : (out.length === 0 ? "current" : "archive"),
+          channel: item.lts ? `LTS · ${item.lts}` : (out.length === 0 ? "current" : "archive"),
           url: `${base}/v${ver}/${filename}`,
           fallbackUrls: altBase ? [`${altBase}/v${ver}/${filename}`] : [],
           shasumsUrl: `https://nodejs.org/dist/v${ver}/SHASUMS256.txt`,
@@ -178,7 +178,7 @@ async function fetchJavaVersions(features = [25, 21, 17, 11, 8]) {
       if (!pkg?.link) return null;
       return {
         version: relName.replace(/^jdk-?/, ""),
-        channel: ltsSet.has(feat) ? `LTS (JDK ${feat})` : `JDK ${feat}`,
+        channel: ltsSet.has(feat) ? `LTS · JDK ${feat}` : `JDK ${feat}`,
         url: pkg.link,
         filename: pkg.name || `temurin-jdk-${feat}.tar.gz`,
         sha256: pkg.checksum || "",
@@ -429,7 +429,7 @@ async function fetchDotnetVersions() {
         if (!/^\d+\.\d+\.\d+$/.test(sdk.version)) continue;
         out.push({
           version: sdk.version,
-          channel: isLts ? `LTS (.NET ${ch["channel-version"]})` : `.NET ${ch["channel-version"]}`,
+          channel: isLts ? `LTS · .NET ${ch["channel-version"]}` : `.NET ${ch["channel-version"]}`,
           url: file.url,
           filename: `dotnet-sdk-${sdk.version}-${rid}.tar.gz`,
           sha256: "",

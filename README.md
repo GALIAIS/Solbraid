@@ -1,68 +1,83 @@
-<div align="center">
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/purrcat-dark.svg">
+    <img src="docs/images/purrcat.svg" width="100%" alt="PurrCat">
+  </picture>
+</h1>
 
-<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" width="108" height="108" alt="Solbraid Logo" />
+<p align="center">
+  <strong>在 Android 上用 Codex、Claude Code 和 Antigravity CLI 写代码</strong><br>
+  本地 Ubuntu 24.04 &nbsp;·&nbsp; Android 9 及以上 &nbsp;·&nbsp; ARM64 &nbsp;·&nbsp; 支持免 Root
+</p>
 
-# Solbraid
+<p align="center">
+  <a href="https://github.com/GALIAIS/PurrCat/releases/latest"><strong>下载 APK</strong></a>
+  &nbsp; · &nbsp; <a href="#快速开始">快速开始</a>
+  &nbsp; · &nbsp; <a href="docs/building.md">构建指南</a>
+  &nbsp; · &nbsp; <a href="https://github.com/GALIAIS/PurrCat/issues">反馈问题</a>
+</p>
 
-[![Android](https://img.shields.io/badge/Android-9.0%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](app/build.gradle.kts)
-[![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](app/src/main/java/com/galiais/agent)
-[![Linux](https://img.shields.io/badge/Linux-Ubuntu%2024.04%20(Root%20%2F%20PRoot)-E95420?style=flat-square&logo=ubuntu&logoColor=white)](runtime/components.json)
-[![License](https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square)](LICENSE)
+<picture>
+  <source media="(max-width: 640px)" srcset="docs/images/workflow-mobile.webp">
+  <img src="docs/images/workflow.webp" width="100%" alt="PurrCat 会话示意图。Codex 查看项目文件，Claude Code 请求运行 npm test，Antigravity 展示 README.md 的修改。">
+</picture>
 
-</div>
+<p align="center"><sub>界面示意图，项目和会话内容均为虚构。</sub></p>
 
-Solbraid 是面向 Android 的 AI 编程客户端，集成 Codex、Claude Code 和 Antigravity CLI，并提供基于 Ubuntu 24.04 的本地运行环境。用户可在应用中管理项目与会话、编辑文件、运行终端命令，也可通过 SSH 连接远程主机。
+## 快速开始
 
-![Solbraid](docs/images/solbraid-overview.webp)
+PurrCat 原名 Solbraid。下载页中以 `Solbraid` 开头的安装包来自更名前的版本，Android 包名仍为 `com.galiais.agent`。
 
-## 主要功能
+1. **安装应用**　从[发布页](https://github.com/GALIAIS/PurrCat/releases/latest)下载 `arm64-v8a.apk` 结尾的文件。同名的 `.sha256` 文件用于校验下载内容。
+2. **启动 Ubuntu**　首次打开选「免 Root 模式」即可。应用会从安装包中解压并启动本地环境。
+3. **连接模型**　打开「设置 → Agent 管理」完成账号授权。使用 API 密钥时，在「设置 → 服务商」填写服务地址、密钥和模型。
+4. **打开项目**　新建会话，选定项目目录、Agent 和模型。可以先让它读一遍项目。
 
-- **Agent 与模型配置**：选择 Agent、服务商和模型，在 Agent 管理中调整全局或项目配置，支持可视化设置与配置文件编辑。
-- **项目与会话**：按工作区组织项目和会话，发送文本与图片，查看命令输出、文件差异和生成内容预览，支持编辑重发与会话分支。
-- **本地开发环境**：使用 Ubuntu 终端和文件编辑器，通过环境中心配置环境变量、PATH 与 Git，通过工具链中心安装编译器、SDK 和项目依赖。
-- **多 Agent 协作**：通过 Super-Agent 编排为不同角色分配 Agent 和模型，支持在独立的 Git 工作树中并行执行任务，并审查、合并或丢弃任务改动。
-- **扩展与用量管理**：管理指令、MCP 服务、技能、子代理和插件，查看请求与会话的模型用量及估算费用。
-- **远程开发**：管理 SSH 主机和密钥，使用远程终端、SFTP 文件传输与端口转发。
-- **设备操控**：授权 Agent 操作手机，或连接已配对的 Windows、macOS、Linux 电脑。电脑端部署方式见 [PC Agent 使用说明](pc-agent/README.md)。
+> 请找出这个项目的启动入口和测试命令，列出你参考的文件。先不要修改代码。
 
-## 安装
+在会话中展开执行记录，就能看到它读了哪些文件、运行了哪些命令。收到授权请求时，先检查命令和工作目录。文件修改后，点「查看变更」逐行核对。
 
-从 [GitHub Releases](https://github.com/GALIAIS/Solbraid/releases/latest) 下载并安装 APK。当前发布的安装包适用于 **Android 9.0 及以上版本的 ARM64 设备**（`arm64-v8a`）。Release 页面提供 APK 的 SHA-256 校验文件和版本变更说明。
+## 在手机上开发
 
-运行环境支持以下两种模式：
+| 你想做什么 | 在 PurrCat 里怎么做 |
+| --- | --- |
+| 调试本地项目 | 在编辑器里修改文件，切到 Ubuntu 终端运行测试。缺少编译器或 SDK 时，打开「工具链中心」安装。 |
+| 比较两种方案 | 从同一条消息分出新会话，分别尝试不同思路。需要隔离文件改动时，用 Super-Agent 为任务创建独立的 Git 工作树。 |
+| 连接远程主机 | 通过 SSH 打开终端，用 SFTP 传输文件，或把远程开发服务的端口转发到手机。 |
+| 接入更多工具 | 为 Agent 配置指令、技能、MCP 服务和插件，在用量页面查看模型用量与预估费用。 |
+| 跨设备协作 | 按需授权手机操控，或通过 [PC Agent](pc-agent/README.md) 配对 Windows、macOS 和 Linux 电脑。 |
 
-| 模式 | 实现方式 | 使用条件 |
-| --- | --- | --- |
-| 免 Root 模式 | PRoot | 无需 Root 权限 |
-| Root 模式 | chroot | 设备已取得 Root 权限，并向 Solbraid 授权 |
+## 常见问题
 
-Ubuntu 环境与内置 Agent 随 APK 提供，可在本地完成安装。调用在线模型需要网络连接，以及所选服务支持的账号授权或 API 密钥。额外工具链和项目依赖按需下载。
+<details>
+<summary><strong>哪些功能可以离线使用？</strong></summary>
 
-## 开始使用
+Ubuntu 和内置 Agent 随 APK 提供。本地文件编辑和终端命令可以离线使用。调用在线模型、下载工具链或获取项目依赖时需要联网。使用在线模型时，请留意会发送给服务商的代码和上下文。
 
-1. 启动应用，选择运行模式。应用会自动安装并启动相应的 Linux 环境；选择 Root 模式时，按提示完成授权。
-2. 在「设置 → Agent 管理」中查看 Agent 状态并完成所需配置。使用 API 服务时，在「设置 → 服务商」中配置服务地址、认证信息和模型。
-3. 创建项目，或新建会话并指定 Linux 工作目录，选择要使用的 Agent、服务商和模型。
-4. 在会话中提交任务，查看执行结果与文件改动。需要其他开发工具时，在「工具链中心」安装对应组件。
+</details>
 
-两种运行模式的工作区和会话分别保存，可通过「设置 → 运行环境」切换。切换模式不会自动迁移另一模式的数据。使用 Super-Agent 的 Git 工作树隔离功能时，项目须为已有提交的 Git 仓库。
+<details>
+<summary><strong>切换运行模式后，为什么找不到原来的会话？</strong></summary>
 
-## 构建
+免 Root 模式使用 PRoot，Root 模式使用 chroot，两者分别保存工作区和会话。切换时不会自动迁移数据。在「设置 → 本地运行环境」切回原来的模式即可。
 
-应用使用 Kotlin 与 Jetpack Compose 开发，通过仓库内的 Gradle Wrapper 构建。构建环境需要 JDK 17、Android SDK 36 和 Node.js 24，并须提前准备与[组件清单](runtime/components.json)匹配的运行时文件。
+</details>
 
-组件获取、调试构建、正式签名及 GitHub Actions 发布流程见[构建指南](docs/building.md)。内置 Agent 和运行时组件的版本以组件清单为准。
+<details>
+<summary><strong>如何保留 Solbraid 的项目和设置？</strong></summary>
 
-## 参与贡献
+使用与原安装包签名一致、版本号不低于当前版本的 APK 覆盖安装。遇到签名冲突时，请先备份项目和会话，再核对安装包来源。直接卸载会清除应用私有数据。
 
-欢迎通过 [Issues](https://github.com/GALIAIS/Solbraid/issues) 报告问题或提出功能建议，也可以提交 Pull Request 改进代码和文档。提交前请阅读[贡献指南](CONTRIBUTING.md)，了解问题报告所需信息与提交约定。
+</details>
 
-安全漏洞请按[安全政策](SECURITY.md)通过私密渠道报告。
+## 构建与贡献
 
-## 致谢
+PurrCat 使用 Kotlin 和 Jetpack Compose 开发。构建需要 JDK 17、Android SDK 36 和 Node.js 24。请先按[构建指南](docs/building.md)准备[运行时组件](runtime/components.json)，再在仓库根目录执行以下命令。
 
-本项目已在 [LINUX DO 社区](https://linux.do) 发布，感谢社区的支持与反馈。
+```sh
+bash gradlew :app:assembleDebug -PsolbraidAbis=arm64-v8a
+```
 
-## 许可证
+提交改动前请阅读[贡献指南](CONTRIBUTING.md)和[设备验收说明](docs/device-testing.md)。涉及密钥、权限或数据泄露的问题，请按[安全政策](SECURITY.md)私下报告。
 
-Solbraid 的项目代码采用 [GNU Affero General Public License v3.0（AGPL-3.0）](LICENSE)。所集成的第三方组件遵循各自的许可证。
+感谢 [LINUX DO](https://linux.do) 社区的反馈。项目代码采用 [AGPL-3.0](LICENSE) 许可证，第三方组件遵循各自的许可证。

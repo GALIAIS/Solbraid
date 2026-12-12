@@ -323,7 +323,7 @@ suspend fun UnifiedFileRepository.importExternalFolderTree(
             report(relPath, idx + 1, bytesDone)
         }
     }
-    "已上传文件夹「$rootFolderName」（共 $written 个文件）"
+    "已上传「$rootFolderName」，共 $written 个文件"
 }
 
 private suspend fun UnifiedFileRepository.commitLocalTreeToScope(
@@ -567,7 +567,7 @@ suspend fun UnifiedFileRepository.extractArchive(ref: FileRef, targetScope: File
                                 val line = rawLine.trimEnd('\r')
                                 if (line.isBlank()) continue
                                 entryCount++
-                                check(entryCount <= 50_000) { "归档条目数超过安全上限（50,000），已中止解压" }
+                                check(entryCount <= 50_000) { "条目数超过 50,000，已停止解压" }
                                 val cleaned = line.removePrefix("./")
                                 if (cleaned.isEmpty() || cleaned == ".") continue
                                 check(ArchiveEngine.normalizeEntryPath(cleaned) != null) {
@@ -665,12 +665,22 @@ suspend fun UnifiedFileRepository.batchRename(
         }
         val stem = old.substringBeforeLast('.', old)
         val ext = old.substringAfterLast('.', "").let { if (it == old || it.isEmpty()) "" else ".$it" }
+        val needsExif = "{E}" in prefix || "{E}" in suffix || "{E}" in replaceText
+        val exifToken = if (needsExif) {
+            runCatching {
+                val localFile = File(physicalPathFor(ref.scope, ref.normalizedPath))
+                if (localFile.isFile) ExifReader.formatExifDateToken(ExifReader.readExif(localFile)) else null
+            }.getOrNull().orEmpty()
+        } else ""
+        val resolvedReplace = if (needsExif) replaceText.replace("{E}", exifToken) else replaceText
+        val resolvedPrefix = if (needsExif) prefix.replace("{E}", exifToken) else prefix
+        val resolvedSuffix = if (needsExif) suffix.replace("{E}", exifToken) else suffix
         var nextStem = when {
-            regex != null -> stem.replace(regex, replaceText)
-            findText.isNotEmpty() -> stem.replace(findText, replaceText)
+            regex != null -> stem.replace(regex, resolvedReplace)
+            findText.isNotEmpty() -> stem.replace(findText, resolvedReplace)
             else -> stem
         }
-        nextStem = "$prefix$nextStem$suffix" + if (addNumbering) "_%03d".format(idx + 1) else ""
+        nextStem = "$resolvedPrefix$nextStem$resolvedSuffix" + if (addNumbering) "_%03d".format(idx + 1) else ""
         val nextName = (nextStem.trim() + ext).ifBlank { old }
         if (nextName != old) {
             rename(ref, nextName)

@@ -1,5 +1,8 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolSearchField
+import com.galiais.agent.ui.ds.SolActionStrip
 import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,11 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,17 +40,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.SshHostConfig
 import com.galiais.agent.engine.SshTunnelPreset
@@ -162,18 +157,18 @@ fun SshScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (D.material) 64.dp else 56.dp)
+                        .height(52.dp)
                         .padding(start = 16.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("SSH", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1)
+                        Text("SSH", style = SolTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink, maxLines = 1)
                         val summary = buildString {
                             append("${hosts.size} 主机 · ${keys.size} 密钥")
                             if (activeTunnels.isNotEmpty()) append(" · ${activeTunnels.size} 活跃隧道")
                         }
-                        Text(summary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(summary, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     if (!compactHeader) {
                         if (runtime.ready) {
@@ -203,12 +198,12 @@ fun SshScreen(
                             }
                         },
                     ) {
-                        Icon(GaliaisIcons.Refresh, contentDescription = "刷新 SSH", tint = if (!refreshing) G.inkMuted else G.inkSubtle, modifier = Modifier.size(19.dp))
+                        SolIcon(GaliaisIcons.Refresh, contentDescription = "刷新 SSH", tint = if (!refreshing) G.inkMuted else G.inkSubtle, modifier = Modifier.size(19.dp))
                     }
                     if (compactHeader) {
                         Box {
                             IconButton(onClick = { showMoreActions = true }, modifier = Modifier.size(44.dp)) {
-                                Icon(GaliaisIcons.MoreHoriz, contentDescription = "SSH 更多操作", tint = G.ink, modifier = Modifier.size(20.dp))
+                                SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "SSH 更多操作", tint = G.ink, modifier = Modifier.size(20.dp))
                             }
                             GaliaisDropdownMenu(expanded = showMoreActions, onDismissRequest = { showMoreActions = false }) {
                                 Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -269,8 +264,7 @@ fun SshScreen(
                 ) {
                     Text(
                         "活跃 ${liveSessions.size}/8",
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         fontWeight = FontWeight.SemiBold,
                         color = G.inkMuted,
                     )
@@ -302,8 +296,8 @@ fun SshScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                             ) {
                                 StatusGlyph(visual = statusVisual, color = dotColor, size = 12.5.dp)
-                                Text(if (sess.isSsh) "SSH" else "LOCAL", fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = if (sess.isSsh) G.accent else G.success)
-                                Text(sess.title, fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
+                                Text(if (sess.isSsh) "SSH" else "LOCAL", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Bold, color = if (sess.isSsh) G.accent else G.success)
+                                Text(sess.title, style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 110.dp))
                                 Box(
                                     modifier = Modifier
                                         .size(28.dp)
@@ -312,7 +306,7 @@ fun SshScreen(
                                         .semantics { contentDescription = "关闭会话 ${sess.title}" },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(11.dp))
+                                    SolIcon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(11.dp))
                                 }
                             }
                         }
@@ -324,8 +318,8 @@ fun SshScreen(
                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("原生 SSH 引擎已就绪", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            Text("SSH 终端、SFTP、-L/-R 隧道与密钥可直接运行；本地终端需启动 Linux 环境。", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("原生 SSH 引擎已就绪", style = SolTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text("SSH 终端、SFTP、-L/-R 隧道与密钥可直接运行；本地终端需启动 Linux 环境。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
                         CompactActionButton("启动环境", primary = true, enabled = runtime.bound && !runtime.busy, onClick = app.runtime::start)
                     }
@@ -341,10 +335,10 @@ fun SshScreen(
             )
             SegmentedPillBar(
                 options = listOf(
-                    "hosts" to "主机 (${hosts.size})",
-                    "agents" to "远连 (${remoteConnState.endpoints.size})",
-                    "tunnels" to "隧道 (${activeTunnels.size}/${savedTunnels.size})",
-                    "keys" to "密钥 (${keys.size})",
+                    "hosts" to "主机 · ${hosts.size}",
+                    "agents" to "远连 · ${remoteConnState.endpoints.size}",
+                    "tunnels" to "隧道 · ${activeTunnels.size}/${savedTunnels.size}",
+                    "keys" to "密钥 · ${keys.size}",
                 ),
                 selected = section,
                 onSelect = { section = it },
@@ -353,6 +347,7 @@ fun SshScreen(
 
         KeepAliveTabHost(
             activeTab = section,
+            tabOrder = listOf("hosts", "agents", "tunnels", "keys"),
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) { activeSection ->
             val listState = rememberLazyListState()
@@ -381,59 +376,19 @@ fun SshScreen(
                 }
                 "hosts" -> {
                     item(key = "ssh-hosts-toolbar", contentType = "toolbar") {
-                        // 内联主机搜索、快捷连接与新增入口。
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(36.dp)
-                                    .clip(D.shape(10.dp))
-                                    .background(G.surface)
-                                    .border(0.75.dp, G.border, D.shape(10.dp))
-                                    .padding(start = D.space(10.dp), end = D.space(2.dp)),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(GaliaisIcons.Search, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(14.dp))
-                                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                                    if (hostSearchQuery.isEmpty()) {
-                                        Text("搜索主机、IP 或别名…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1)
-                                    }
-                                    BasicTextField(
-                                        value = hostSearchQuery,
-                                        onValueChange = { hostSearchQuery = it },
-                                        singleLine = true,
-                                        textStyle = TextStyle(color = G.ink, fontSize = 12.sp),
-                                        cursorBrush = SolidColor(G.accent),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                if (hostSearchQuery.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .clickable(role = Role.Button) { hostSearchQuery = "" }
-                                            .semantics { contentDescription = "清除主机搜索" },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(GaliaisIcons.Close, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(14.dp))
-                                    }
-                                }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SolSearchField(hostSearchQuery, { hostSearchQuery = it }, "搜索主机、IP 或别名")
+                            SolActionStrip(wrap = true) {
+                                CompactActionButton("快速连接", onClick = { showQuickConnect = true })
+                                CompactActionButton("添加主机", primary = true, onClick = { creatingHost = true })
                             }
-                            CompactActionButton("快捷连", onClick = { showQuickConnect = true })
-                            CompactActionButton("+ 主机", primary = true, onClick = { creatingHost = true })
                         }
                     }
                     if (hostGroups.isNotEmpty()) {
                         item(key = "ssh-hosts-groups", contentType = "group-chips") {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 item(key = "ssh-all-groups", contentType = "chip") {
-                                    SelectableChip("全部 (${hosts.size})", selected = reconciledGroupFilter.isEmpty(), onClick = { hostGroupFilter = "" })
+                                    SelectableChip("全部 · ${hosts.size}", selected = reconciledGroupFilter.isEmpty(), onClick = { hostGroupFilter = "" })
                                 }
                                 items(hostGroups, key = { "ssh-group-$it" }, contentType = { "chip" }) { group ->
                                     SelectableChip(group, selected = reconciledGroupFilter == group, onClick = { hostGroupFilter = if (reconciledGroupFilter == group) "" else group })
@@ -447,7 +402,8 @@ fun SshScreen(
                                 icon = GaliaisIcons.Server,
                                 title = if (hosts.isEmpty()) "尚未添加 SSH 主机" else "未找到匹配的主机",
                                 description = if (hosts.isEmpty()) "添加主机后即可连接终端、浏览远程文件或配置端口转发。" else "未找到匹配「$hostSearchQuery」的主机。",
-                                actionLabel = if (hosts.isEmpty()) "+ 添加主机" else null,
+                                actionLabel = if (hosts.isEmpty()) "添加主机" else null,
+                                actionIcon = GaliaisIcons.Add,
                                 onAction = if (hosts.isEmpty()) ({ creatingHost = true }) else null,
                                 compact = true,
                             )
@@ -503,8 +459,8 @@ fun SshScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        Icon(GaliaisIcons.Terminal, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
-                                        Text(if (liveHostSession != null) "切回" else "连接", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.onAccent, maxLines = 1)
+                                        SolIcon(GaliaisIcons.Terminal, contentDescription = null, tint = G.onAccent, modifier = Modifier.size(13.dp))
+                                        Text(if (liveHostSession != null) "切回" else "连接", style = SolTextRole.Supporting.style(), fontWeight = FontWeight.SemiBold, color = G.onAccent, maxLines = 1)
                                     }
                                     Box(
                                         modifier = Modifier
@@ -515,7 +471,7 @@ fun SshScreen(
                                             .clickable(role = Role.Button) { sftpHost = host },
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        Icon(GaliaisIcons.Folder, contentDescription = "SFTP 文件", tint = G.ink, modifier = Modifier.size(15.dp))
+                                        SolIcon(GaliaisIcons.Folder, contentDescription = "SFTP 文件", tint = G.ink, modifier = Modifier.size(15.dp))
                                     }
                                     Box {
                                         Box(
@@ -525,7 +481,7 @@ fun SshScreen(
                                                 .clickable(role = Role.Button) { hostMenu = true },
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多主机操作", tint = G.inkMuted, modifier = Modifier.size(17.dp))
+                                            SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多主机操作", tint = G.inkMuted, modifier = Modifier.size(17.dp))
                                         }
                                         GaliaisDropdownMenu(expanded = hostMenu, onDismissRequest = { hostMenu = false }) {
                                             Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(D.space(2.dp))) {
@@ -549,7 +505,7 @@ fun SshScreen(
                                                         scope.launch {
                                                             try {
                                                                 val r = app.envSsh.testSshHost(host)
-                                                                app.conversations.notify(if (r.ok) "${host.name} 连通正常（${r.latencyMs}ms）" else "${host.name} 连接失败")
+                                                                app.conversations.notify(if (r.ok) "${host.name} 连通正常 · ${r.latencyMs}ms" else "${host.name} 连接失败")
                                                             } catch (e: Exception) {
                                                                 app.conversations.notify("测速失败：${e.message}")
                                                             } finally {
@@ -611,7 +567,7 @@ fun SshScreen(
                                                 .border(0.5.dp, if (liveHostSession != null) G.accent.copy(alpha = 0.4f) else G.border, D.shape(10.dp)),
                                             contentAlignment = Alignment.Center,
                                         ) {
-                                            Icon(GaliaisIcons.Server, contentDescription = null, tint = G.accent, modifier = Modifier.size(17.dp))
+                                            SolIcon(GaliaisIcons.Server, contentDescription = null, tint = G.accent, modifier = Modifier.size(17.dp))
                                         }
                                         val statusDotColor = when {
                                             liveHostSession != null -> G.success
@@ -643,7 +599,7 @@ fun SshScreen(
                                         ) {
                                             Text(
                                                 host.name,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                style = SolTheme.typography.bodyMedium,
                                                 color = G.ink,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -658,10 +614,10 @@ fun SshScreen(
                                                     .background(G.accentContainer)
                                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                                             ) {
-                                                Text(host.alias, fontFamily = Mono, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(host.alias, style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Medium, color = G.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
                                             if (test?.ok == true) {
-                                                Text("${test.latencyMs}ms", fontFamily = Mono, fontSize = 10.sp, color = G.success, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 64.dp))
+                                                Text("${test.latencyMs}ms", style = SolTextRole.CodeCaption.style(), color = G.success, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 64.dp))
                                             }
                                         }
                                         val authLabel = if (host.authType == "password") "密码" else host.keyName.ifBlank { "默认密钥" }
@@ -673,8 +629,7 @@ fun SshScreen(
                                         }
                                         Text(
                                             metaLine,
-                                            fontFamily = Mono,
-                                            fontSize = 11.sp,
+                                            style = SolTextRole.CodeCaption.style(),
                                             color = G.inkMuted,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -686,8 +641,7 @@ fun SshScreen(
                                 if (test != null && !test.ok) {
                                     Text(
                                         "连接失败：${test.error}",
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = G.danger,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -707,8 +661,8 @@ fun SshScreen(
                 "tunnels" -> {
                     item(key = "ssh-tunnels-header") {
                         SectionHeader(
-                            title = "端口转发隧道（-L / -R / -D）",
-                            trailing = { CompactActionButton("+ 新建隧道", primary = true, enabled = hosts.isNotEmpty(), onClick = { creatingTunnel = true }) },
+                            title = "端口转发隧道",
+                            trailing = { CompactActionButton("新建隧道", icon = GaliaisIcons.TunnelLink, primary = true, enabled = hosts.isNotEmpty(), onClick = { creatingTunnel = true }) },
                         )
                     }
                     if (hosts.isEmpty() || uniqueTunnels.isEmpty()) {
@@ -717,7 +671,7 @@ fun SshScreen(
                                 Text(
                                     if (hosts.isEmpty()) "请先在「主机」页添加 SSH 主机。"
                                     else "暂无隧道，可创建本地/远端转发或 SOCKS5 代理。",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )
                             }
@@ -748,16 +702,16 @@ fun SshScreen(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (busy) StatusProgressArc(G.warning, size = 17.dp, strokeWidth = 2.dp)
-                                        else Icon(GaliaisIcons.TunnelLink, contentDescription = null, tint = tunnelTint, modifier = Modifier.size(18.dp))
+                                        else SolIcon(GaliaisIcons.TunnelLink, contentDescription = null, tint = tunnelTint, modifier = Modifier.size(18.dp))
                                     }
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            Text(preset.name, style = MaterialTheme.typography.bodyMedium, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                            Text(preset.name, style = SolTheme.typography.bodyMedium, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                             Box(Modifier.clip(D.shape(5.dp)).background(G.accentContainer).padding(horizontal = 5.dp, vertical = 1.dp)) {
-                                                Text(preset.alias, fontFamily = Mono, fontSize = 10.sp, color = G.accent)
+                                                Text(preset.alias, style = SolTextRole.CodeCaption.style(), color = G.accent)
                                             }
                                         }
-                                        Text(preset.summary(), fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(preset.summary(), style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                                         if (running) {
@@ -784,7 +738,7 @@ fun SshScreen(
                                             })
                                         }
                                         IconButton(enabled = !busy, onClick = { deletingTunnel = preset }, modifier = Modifier.size(38.dp)) {
-                                            Icon(GaliaisIcons.Trash, contentDescription = "删除隧道", tint = G.danger, modifier = Modifier.size(15.dp))
+                                            SolIcon(GaliaisIcons.Trash, contentDescription = "删除隧道", tint = G.danger, modifier = Modifier.size(15.dp))
                                         }
                                     }
                                 }
@@ -798,7 +752,7 @@ fun SshScreen(
                         CrispCard(padding = PaddingValues(0.dp)) {
                             SettingsNavRow(
                                 icon = GaliaisIcons.ShieldCheck,
-                                title = "已知主机指纹 (known_hosts)",
+                                title = "已知主机指纹",
                                 subtitle = "查看或移除已信任的 SSH 服务器密钥指纹",
                                 onClick = { showKnownHosts = true },
                             )
@@ -806,17 +760,17 @@ fun SshScreen(
                     }
                     item(key = "ssh-keys-header") {
                         SectionHeader(
-                            title = "SSH 密钥库（Keystore + ~/.ssh/）",
+                            title = "SSH 密钥库",
                             trailing = {
                                 CompactActionButton("导入", onClick = { showImportKey = true })
-                                CompactActionButton("+ 生成", primary = true, onClick = { showGenerateKey = true })
+                                CompactActionButton("生成", icon = GaliaisIcons.Key, primary = true, onClick = { showGenerateKey = true })
                             },
                         )
                     }
                     if (uniqueKeys.isEmpty()) {
                         item(key = "ssh-keys-empty") {
                             CrispCard(padding = PaddingValues(13.dp)) {
-                                Text("暂无 SSH 密钥。可生成密钥对或导入已有私钥。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                Text("暂无 SSH 密钥。可生成密钥对或导入已有私钥。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                             }
                         }
                     }
@@ -831,16 +785,16 @@ fun SshScreen(
                                         .border(0.5.dp, G.border, D.shape(9.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(GaliaisIcons.Key, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                                    SolIcon(GaliaisIcons.Key, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(key.name, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                        Text(key.name, style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                         TagPill("${key.keyType}${if (key.bits > 0) " ${key.bits}" else ""}", fg = G.inkMuted, bg = G.surfaceSubtle)
                                         if (key.isDefault) TagPill("默认", fg = G.success, bg = G.successTint)
                                     }
                                     if (key.fingerprint.isNotBlank()) {
-                                        Text(key.fingerprint, fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(key.fingerprint, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -854,7 +808,7 @@ fun SshScreen(
                                     }
                                     CompactActionButton(text = "口令", onClick = { passphraseKey = key.name })
                                     IconButton(onClick = { deletingKey = key.name }, modifier = Modifier.size(38.dp)) {
-                                        Icon(GaliaisIcons.Trash, contentDescription = "删除密钥", tint = G.danger, modifier = Modifier.size(14.dp))
+                                        SolIcon(GaliaisIcons.Trash, contentDescription = "删除密钥", tint = G.danger, modifier = Modifier.size(14.dp))
                                     }
                                 }
                             }
@@ -939,7 +893,7 @@ fun SshScreen(
     deletingTunnel?.let { target ->
         GaliaisConfirmDialog(
             title = "删除端口转发隧道？",
-            message = "将删除隧道预设「${target.name}（${target.summary()}）」。如正在运行则会先断开转发。",
+            message = "将删除隧道预设「${target.name}」并断开正在运行的转发。\n${target.summary()}",
             confirmText = "删除",
             danger = true,
             onConfirm = {
@@ -952,7 +906,7 @@ fun SshScreen(
     deletingHost?.let { target ->
         GaliaisConfirmDialog(
             title = "删除 SSH 主机？",
-            message = "将删除主机「${target.name} (${target.alias})」、关联隧道预设及其加密保存的密码。",
+            message = "将删除主机「${target.name}」及其别名 ${target.alias}、关联隧道预设和加密保存的密码。",
             confirmText = "删除",
             danger = true,
             onConfirm = {

@@ -18,17 +18,23 @@ import com.galiais.agent.engine.extractClaudeTaskExitCode
 import com.galiais.agent.engine.formatAgentNetworkReason
 import com.galiais.agent.engine.formatClaudeApiRetryFocus
 import com.galiais.agent.engine.formatCodexStreamRetryFocus
+import com.galiais.agent.engine.hasCurrentTurnNotice
 import com.galiais.agent.engine.isClaudeApiErrorMessage
+import com.galiais.agent.engine.isDuplicateErrorAgentText
 import com.galiais.agent.engine.isMidTurnTraceNotice
 import com.galiais.agent.engine.isRetryableAgentNetworkError
 import com.galiais.agent.engine.isSoftAgentErrorMessage
+import com.galiais.agent.engine.isSyntheticInterruptMarkerText
 import com.galiais.agent.engine.isSyntheticNetworkContinuationPrompt
+import com.galiais.agent.engine.isSyntheticNonUserTimelineMessage
 import com.galiais.agent.engine.isTransientNetworkStatusFocus
+import com.galiais.agent.engine.isUserInitiatedInterruptMarkerText
 import com.galiais.agent.engine.needsNetworkRecoveryWait
 import com.galiais.agent.engine.normalizeSoftErrorAgentMessage
 import com.galiais.agent.engine.normalizeSoftErrorTimelineItems
 import com.galiais.agent.engine.resolveClaudeTaskIsBackgrounded
 import com.galiais.agent.engine.splitTrailingSoftAgentError
+import com.galiais.agent.engine.stripCurrentTurnInterruptAgentMessages
 import com.galiais.agent.engine.stripCurrentTurnSoftErrorAgentMessages
 import com.galiais.agent.engine.stripDuplicateErrorAgentMessages
 import com.galiais.agent.engine.stripSoftErrorPrefix
@@ -136,6 +142,9 @@ class NetworkResilienceTest {
     @Test
     fun identifiesTransientNetworkFocusStringsWithoutClearingNormalTaskFocus() {
         val transientSamples = listOf(
+            "正在重连 Claude Code · 第 1/3 次",
+            "网络请求超时，2 秒后重连 Codex · 第 1/10 次",
+            "连接已重建，正在继续生成 · 第 2/5 次重试",
             "网络波动（流式连接意外断开），Antigravity 正在重试（第 4 次）…",
             "流式连接意外断开，切换至 HTTP/1.1 兼容模式重建连接（第 1/5 次）…",
             "网络连接被对端重置，Codex 正在自动重试…",
@@ -617,6 +626,99 @@ class NetworkResilienceTest {
             assertTrue(cache.save(key, state))
             val loaded = cache.load(key)
             assertEquals(listOf(user, TimelineItem.Notice("a-err", cleanLocationErr, error = true)), loaded?.items)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun syntheticInterruptAndDuplicateErrorTextAreStrippedAcrossAllAgents() {
+        // 1. 各 Agent 合成中断/内部包装标记不应伪装成真实用户消息或助手正文，但绝不误伤讨论它们的正常文本
+        assertTrue(isSyntheticNonUserTimelineMessage("[Request interrupted by user]"))
+        assertTrue(isSyntheticNonUserTimelineMessage("[Request interrupted by user for tool use]"))
+        assertTrue(isSyntheticNonUserTimelineMessage("[Request interrupted: the session ended before this agent finished. Nobody asked it to stop.]"))
+        assertTrue(isSyntheticNonUserTimelineMessage("[This turn ended before it finished.]"))
+        assertTrue(isSyntheticNonUserTimelineMessage("[Tool call skipped: the turn ended to deliver the message that follows before this call ran. Nothing refused it; re-run it if still needed.]"))
+        assertTrue(isSyntheticNonUserTimelineMessage("The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed."))
+        assertTrue(isSyntheticNonUserTimelineMessage("<turn_aborted>\nThe user interrupted the previous turn.\n</turn_aborted>"))
+        assertTrue(isSyntheticNonUserTimelineMessage("<local-command-caveat>note</local-command-caveat>\n<local-command-stdout>ok</local-command-stdout>"))
+        assertTrue(isSyntheticNonUserTimelineMessage("<environment_context><cwd>/tmp</cwd></environment_context>"))
+        assertTrue(isUserInitiatedInterruptMarkerText("[Request interrupted by user]"))
+        assertTrue(isUserInitiatedInterruptMarkerText("[Request interrupted by user for tool use]"))
+        assertFalse(isUserInitiatedInterruptMarkerText("[This turn ended before it finished.]"))
+
+        assertFalse(isSyntheticNonUserTimelineMessage("请帮我修复 [Request interrupted by user] 变成用户气泡的问题"))
+        assertFalse(isSyntheticNonUserTimelineMessage("为什么会出现 <turn_aborted> 标签？"))
+        assertFalse(isSyntheticNonUserTimelineMessage("<turn_aborted>x</turn_aborted> 请继续"))
+
+        // 2. 助手侧合成中断/空响应占位与 ede_diagnostic / API Error 软错误识别
+        assertTrue(isSyntheticInterruptMarkerText("Request was aborted."))
+        assertTrue(isSyntheticInterruptMarkerText("API Error: Request was aborted."))
+        assertTrue(isSyntheticInterruptMarkerText("No response requested."))
+        assertFalse(isSyntheticInterruptMarkerText("Request was aborted because timeout expired; retrying."))
+        assertTrue(isSoftAgentErrorMessage("[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"))
+        assertTrue(isSoftAgentErrorMessage("API Error: Request was aborted."))
+        assertTrue(isSoftAgentErrorMessage("API Error: Connection error."))
+        assertEquals(emptyList<TimelineItem>(), normalizeSoftErrorAgentMessage("a-nr", "No response requested."))
+        assertTrue(
+            isClaudeApiErrorMessage(
+                JSONObject("""{"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"Prompt is too long"}]}}"""),
+            ),
+        )
+
+        // 3. 还原截图场景：旧时间线/旧快照中残留 `[Request interrupted by user]` 用户气泡 + `[ede_diagnostic]` 报错卡
+        //    → 轮次分组绝不把 `[Request interrupted by user]` 渲染成新轮次用户气泡，报错卡归属原轮次且不会多出一条文本
+        val realUser = TimelineItem.UserMessage("u1", "提取 MT 管理器安装包")
+        val cmd = TimelineItem.CommandRun("c1", "rm -rf /tmp/mt_apk_raw", null, "", 0, ItemStatus.COMPLETED)
+        val bogusInterruptUser = TimelineItem.UserMessage("u-int", "[Request interrupted by user]")
+        val edeNotice = TimelineItem.Notice(
+            "result-1",
+            "Claude Code 本轮失败：[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use",
+            error = true,
+        )
+        val blocks = groupIntoTurnBlocks(listOf(realUser, cmd, bogusInterruptUser, edeNotice), emptyMap(), running = false)
+        assertEquals(1, blocks.size)
+        assertEquals(realUser, blocks[0].userMessage)
+        assertEquals(listOf(cmd), blocks[0].traceItems)
+        assertEquals(listOf(edeNotice), blocks[0].trailingNotices)
+        assertEquals(null, blocks[0].finalMessage)
+
+        // 4. 任意 Agent 同轮次同时存在错误 Notice 与重复报错 AgentMessage（含带前缀/短错误/Codex/Pi/Claude/CLI 场景）
+        assertTrue(isDuplicateErrorAgentText("HTTP 502", "上游网关暂时不可用，已自动重试 3 次仍失败：HTTP 502"))
+        assertTrue(isDuplicateErrorAgentText("Prompt is too long", "Claude Code 本轮失败：Prompt is too long"))
+        assertTrue(isDuplicateErrorAgentText("HTTP 502", "进程非零退出（1）：HTTP 502"))
+        assertTrue(isDuplicateErrorAgentText("HTTP 502", "进程非零退出 · 1 · HTTP 502"))
+        assertFalse(isDuplicateErrorAgentText("已完成第一步分析，正在修改配置。", "Claude Code 本轮失败：HTTP 502 Bad Gateway"))
+
+        val partialOk = TimelineItem.AgentMessage("a-partial", "已完成第一步分析，正在修改配置。", streaming = false)
+        val dupErrBubble = TimelineItem.AgentMessage("a-dup", "Prompt is too long", streaming = false)
+        val errNotice = TimelineItem.Notice("n-err", "Claude Code 本轮失败：Prompt is too long", error = true)
+        val cleanedTimeline = normalizeSoftErrorTimelineItems(listOf(realUser, partialOk, dupErrBubble, errNotice), allTurns = true)
+        assertEquals(listOf(realUser, partialOk, errNotice), cleanedTimeline)
+
+        // 5. 中断时清理合成中断/软错误助手气泡并保留正常中途回复；同轮重复 Notice 幂等去重
+        val strayAbort = TimelineItem.AgentMessage("a-ab", "Request was aborted.", streaming = false)
+        assertEquals(
+            listOf(realUser, partialOk),
+            stripCurrentTurnInterruptAgentMessages(listOf(realUser, partialOk, strayAbort)),
+        )
+        assertTrue(hasCurrentTurnNotice(listOf(realUser, TimelineItem.Notice("i1", "已中断", error = false)), "已中断", error = false))
+        assertFalse(hasCurrentTurnNotice(listOf(realUser, TimelineItem.Notice("i1", "已中断", error = false), TimelineItem.UserMessage("u2", "下一轮")), "已中断", error = false))
+
+        // 6. 旧快照缓存反序列化时自动过滤 `[Request interrupted by user]` 与重复报错助手文本
+        val tmpDir = Files.createTempDirectory("solbraid-synth-snap").toFile()
+        try {
+            val cache = ConversationSnapshotCache(tmpDir)
+            val key = ConversationKey(EngineKind.CLAUDE, "sess-int-snap")
+            val state = ConversationState(
+                summary = ConversationSummary(key, "测试", "", "/home/agent/workspace", 2000L),
+                items = listOf(realUser, cmd, bogusInterruptUser, dupErrBubble, errNotice),
+                loaded = true,
+                running = false,
+            )
+            assertTrue(cache.save(key, state))
+            val loaded = cache.load(key)
+            assertEquals(listOf(realUser, cmd, errNotice), loaded?.items)
         } finally {
             tmpDir.deleteRecursively()
         }

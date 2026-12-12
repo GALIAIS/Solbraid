@@ -85,7 +85,7 @@ object ArchiveEngine {
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break
-                    require(out.size() + n <= maxBytes) { "包内文件超过预览上限（${maxBytes / (1024 * 1024)} MB），请先解压后查看" }
+                    require(out.size() + n <= maxBytes) { "文件超过 ${maxBytes / (1024 * 1024)} MB，请解压后查看" }
                     out.write(buf, 0, n)
                 }
                 return out.toByteArray()
@@ -114,7 +114,7 @@ object ArchiveEngine {
                 val entry = zis.nextEntry ?: break
                 totalEntries++
                 check(totalEntries <= MAX_EXTRACT_ENTRIES) {
-                    "压缩包条目数超过安全上限（$MAX_EXTRACT_ENTRIES），已中止解压"
+                    "条目数超过 $MAX_EXTRACT_ENTRIES，已停止解压"
                 }
                 val rel = normalizeEntryPath(entry.name) ?: error("压缩包包含非法路径：${entry.name.take(120)}")
                 if (rel.startsWith("__MACOSX/") || rel.substringAfterLast('/') == ".DS_Store") continue
@@ -136,7 +136,7 @@ object ArchiveEngine {
                             if (n <= 0) break
                             totalBytes += n
                             check(totalBytes <= MAX_EXTRACT_BYTES) {
-                                "压缩包解压体积超过安全上限（2 GB），疑似压缩炸弹已拦截"
+                                "解压后大小超过 2 GB，已停止解压"
                             }
                             out.write(buf, 0, n)
                         }

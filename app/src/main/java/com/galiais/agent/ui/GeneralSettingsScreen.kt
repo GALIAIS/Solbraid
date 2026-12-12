@@ -10,11 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -95,10 +90,10 @@ fun GeneralSettingsScreen(
                             )
                             Hairline()
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("长文本切换为纯文本", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                                Text("长文本切换为纯文本", style = SolTheme.typography.titleSmall, color = G.ink)
                                 Text(
                                     "超过所选字数时暂关格式渲染",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = SolTheme.typography.bodySmall,
                                     color = G.inkMuted,
                                 )
                                 SegmentedPillBar(
@@ -134,14 +129,14 @@ fun GeneralSettingsScreen(
                 )
                 Hairline()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("多环境与克隆切换方式", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("多环境与克隆切换方式", style = SolTheme.typography.titleSmall, color = G.ink)
                     Text(
                         if (settings.workspaceUiMode == com.galiais.agent.engine.WORKSPACE_UI_MODE_SWITCHER) {
                             "顶部下拉切换当前环境，列表仅显示所选环境的会话"
                         } else {
                             "列表顶部以胶囊快速筛选克隆与发行版，支持随时切换查看全部"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                     SegmentedPillBar(
@@ -168,18 +163,18 @@ fun GeneralSettingsScreen(
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("用户消息渲染", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("用户消息渲染", style = SolTheme.typography.titleSmall, color = G.ink)
                     Text(
                         when (settings.userMessageRenderMode) {
                             USER_RENDER_ALWAYS_RICH -> "始终渲染 Markdown、代码块与公式"
                             USER_RENDER_ALWAYS_PLAIN -> "始终以纯文本显示"
                             else -> if (settings.plainTextEditor) {
-                                "跟随编辑器（当前：纯文本）"
+                                "跟随编辑器 · 纯文本"
                             } else {
-                                "跟随编辑器（当前：自动渲染）"
+                                "跟随编辑器 · 自动渲染"
                             }
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                     SegmentedPillBar(
@@ -233,10 +228,10 @@ fun GeneralSettingsScreen(
             }
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("输出动画效果", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("输出动画效果", style = SolTheme.typography.titleSmall, color = G.ink)
                     Text(
                         activeStreamOpt.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -284,7 +279,7 @@ fun GeneralSettingsScreen(
                                         ) {
                                             Text(
                                                 opt.title,
-                                                style = MaterialTheme.typography.labelLarge,
+                                                style = SolTheme.typography.labelLarge,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                                                 color = if (selected) G.accent else G.ink,
                                                 maxLines = 1,
@@ -292,7 +287,7 @@ fun GeneralSettingsScreen(
                                                 modifier = Modifier.weight(1f),
                                             )
                                             if (selected) {
-                                                Icon(
+                                                SolIcon(
                                                     GaliaisIcons.Check,
                                                     contentDescription = "已选中",
                                                     tint = G.accent,
@@ -301,7 +296,7 @@ fun GeneralSettingsScreen(
                                             } else if (opt.id == STREAM_ANIM_SMOOTH_FADE) {
                                                 Text(
                                                     "默认",
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = SolTheme.typography.labelSmall,
                                                     color = G.inkSubtle,
                                                     maxLines = 1,
                                                 )
@@ -309,7 +304,7 @@ fun GeneralSettingsScreen(
                                         }
                                         Text(
                                             opt.subtitle,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             color = if (selected) G.ink.copy(alpha = 0.78f) else G.inkMuted,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
@@ -329,14 +324,14 @@ fun GeneralSettingsScreen(
                         ) {
                             Hairline()
                             Spacer(Modifier.height(2.dp))
-                            Text("文字显示速度", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                            Text("文字显示速度", style = SolTheme.typography.titleSmall, color = G.ink)
                             Text(
                                 when (settings.streamSpeed) {
                                     STREAM_SPEED_GENTLE -> "逐步显示，方便跟读。"
                                     STREAM_SPEED_FAST -> "加快显示新收到的文字。"
                                     else -> "随输出量调整显示速度。"
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.inkMuted,
                             )
                             SegmentedPillBar(
@@ -354,7 +349,7 @@ fun GeneralSettingsScreen(
                 Hairline()
                 SettingsToggleRow(
                     title = "流式输出微触觉",
-                    subtitle = "流式逐字揭示时叠加极轻线性马达刻度反馈（默认关闭）",
+                    subtitle = "流式显示文字时提供轻微振动反馈",
                     checked = settings.streamingHaptics,
                     onCheckedChange = app.settings::setStreamingHaptics,
                 )
@@ -373,7 +368,7 @@ fun GeneralSettingsScreen(
                 )
                 Hairline()
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("编辑器缩进宽度", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                    Text("编辑器缩进宽度", style = SolTheme.typography.titleSmall, color = G.ink)
                     SegmentedPillBar(
                         options = listOf(2 to "2 空格", 4 to "4 空格", 0 to "Tab"),
                         selected = settings.editorTabSize,
@@ -404,14 +399,14 @@ fun GeneralSettingsScreen(
                 Hairline()
                 SettingsToggleRow(
                     title = "审批与提问轻提示音",
-                    subtitle = "等待确认操作或回答提问时播放轻柔提示音（遵循系统静音模式）",
+                    subtitle = "等待确认或回答时播放提示音，系统静音时不播放",
                     checked = settings.approvalSoundEnabled,
                     onCheckedChange = app.settings::setApprovalSoundEnabled,
                 )
                 Hairline()
                 SettingsToggleRow(
                     title = "默认展开执行过程",
-                    subtitle = "完成后默认展开过程与思维链",
+                    subtitle = "任务完成后展开执行记录和推理摘要",
                     checked = settings.expandThinking,
                     onCheckedChange = app.settings::setExpandThinking,
                 )

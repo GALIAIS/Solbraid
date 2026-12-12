@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.clickable
@@ -17,11 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ManagedHook
 import com.galiais.agent.engine.ManagedInstruction
@@ -154,7 +150,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
             }
             Box {
                 IconButton(onClick = { topMenuOpen = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(GaliaisIcons.MoreHoriz, contentDescription = "资源库更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "资源库更多操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
                 GaliaisDropdownMenu(expanded = topMenuOpen, onDismissRequest = { topMenuOpen = false }) {
                     Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -168,7 +164,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                             icon = GaliaisIcons.Download,
                             onClick = {
                                 topMenuOpen = false
-                                copyText("solbraid-extensions", app.extensions.exportAllExtensionsJson(), "已复制备份，密钥未导出")
+                                copyText("$APP_NAME-extensions", app.extensions.exportAllExtensionsJson(), "已复制备份，密钥未导出")
                             },
                         )
                         GaliaisMenuRow(
@@ -192,7 +188,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             "请启动运行环境以加载插件、检查 MCP 服务或同步资源。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                             modifier = Modifier.weight(1f),
                         )
@@ -224,14 +220,18 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
 
             if (busyMessage != null) {
                 CrispCard(padding = PaddingValues(12.dp)) {
-                    Text(busyMessage!!, style = MaterialTheme.typography.bodySmall, color = G.accent)
+                    Text(busyMessage!!, style = SolTheme.typography.bodySmall, color = G.accent)
                     Spacer(Modifier.height(6.dp))
                     GaliaisProgressBar(thin = false)
                 }
             }
         }
 
-        KeepAliveTabHost(activeTab = section, modifier = Modifier.weight(1f).fillMaxWidth()) { activeSection ->
+        KeepAliveTabHost(
+            activeTab = section,
+            tabOrder = listOf("plugins", "instructions", "mcp", "skills", "subagents", "hooks"),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { activeSection ->
             val tabScrollState = rememberScrollState()
             Column(
                 modifier = Modifier
@@ -262,7 +262,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                             }
                             SectionHeader("插件包") {
                                 CompactActionButton("GitHub", enabled = runtime.ready, onClick = { importPluginGitHub = true })
-                                CompactActionButton("+ 本地包", primary = true, onClick = { creatingPluginPack = true })
+                                CompactActionButton("本地包", icon = GaliaisIcons.FilePlus, primary = true, onClick = { creatingPluginPack = true })
                             }
                             if (filteredPacks.isEmpty()) {
                                 EmptyStateView(
@@ -284,12 +284,12 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Text(p.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                        Text(p.name, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                         TagPill("v${p.version}", fg = G.inkMuted, bg = G.surfaceSubtle)
                                                         TagPill(if (p.source == "github") "GitHub" else "本地", fg = G.accent, bg = G.accentContainer)
                                                     }
                                                     if (p.description.isNotBlank()) {
-                                                        Text(p.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                        Text(p.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                     }
                                                 }
                                                 GaliaisSwitch(checked = p.enabled, onCheckedChange = { app.extensions.togglePlugin(p.id, it) })
@@ -300,7 +300,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 CompactActionButton(text = "编辑", tonal = true, onClick = { editingPluginPack = p })
                                                 if (p.requiredSecrets.isNotEmpty()) {
                                                     val configured = p.requiredSecrets.count { app.settings.hasExtensionSecret("plugin:${p.id}", it.key) }
-                                                    CompactActionButton(text = "密钥 ($configured/${p.requiredSecrets.size})", tonal = true, onClick = { secretPluginTarget = p })
+                                                    CompactActionButton(text = "密钥 · $configured/${p.requiredSecrets.size}", tonal = true, onClick = { secretPluginTarget = p })
                                                 }
                                                 CompactActionButton(text = "卸载", danger = true, onClick = {
                                                     pendingConfirm = Triple("卸载插件包？", "确定卸载「${p.name}」及其关联的 MCP、技能与加密密钥吗？") {
@@ -312,19 +312,19 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
                                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                         if (p.commands.isNotEmpty()) {
-                                                            Text("快捷指令：", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                                                            Text("快捷指令：", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                                                             p.commands.forEach { c ->
-                                                                Text("/${c.name}  ${c.description.ifBlank { c.promptTemplate.take(40) }}", fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                Text("/${c.name}  ${c.description.ifBlank { c.promptTemplate.take(40) }}", style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                             }
                                                         }
                                                         if (linkedMcps.isNotEmpty()) {
-                                                            Text("关联 MCP：${linkedMcps.joinToString("、") { it.name }}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                                            Text("关联 MCP：${linkedMcps.joinToString("、") { it.name }}", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                                         }
                                                         if (linkedSkills.isNotEmpty()) {
-                                                            Text("关联技能：${linkedSkills.joinToString("、") { it.name }}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                                            Text("关联技能：${linkedSkills.joinToString("、") { it.name }}", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                                         }
                                                         if (p.commands.isEmpty() && linkedMcps.isEmpty() && linkedSkills.isEmpty()) {
-                                                            Text("暂无资源，可编辑插件包添加命令。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                                                            Text("暂无资源，可编辑插件包添加命令。", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
                                                         }
                                                     }
                                                 }
@@ -349,13 +349,13 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                 if (sortedAll.isNotEmpty()) {
                                     CompactActionButton("合并预览", onClick = { showInstructionsPreview = true })
                                 }
-                                CompactActionButton("+ 新建指令", primary = true, onClick = { creatingInstruction = true })
+                                CompactActionButton("新建指令", icon = GaliaisIcons.Add, primary = true, onClick = { creatingInstruction = true })
                             }
                             if (sortedAll.isNotEmpty()) {
                                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
                                     Text(
                                         "已启用 $enabledCount/${sortedAll.size} 条 · 约 $totalTok tokens",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
                                 }
@@ -365,7 +365,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                     Text(
                                         if (sortedAll.isEmpty()) "添加全局或项目指令后，会同步到相应 Agent 的指令文件。"
                                         else "没有匹配「$searchQuery」的指令块。",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
                                 }
@@ -378,8 +378,8 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(item.title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                                    Text(item.content.lines().firstOrNull { it.isNotBlank() }.orEmpty(), style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                    Text(item.title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(item.content.lines().firstOrNull { it.isNotBlank() }.orEmpty(), style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 GaliaisSwitch(checked = item.enabled, onCheckedChange = { app.extensions.toggleInstruction(item.id, it) })
                                             }
@@ -427,7 +427,7 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            Text("内置工具通道", style = MaterialTheme.typography.titleSmall)
+                                            Text("内置工具通道", style = SolTheme.typography.titleSmall)
                                             TagPill(
                                                 if (isNativeMode) "原生直连" else "兼容 MCP",
                                                 fg = if (isNativeMode) G.accent else G.inkMuted,
@@ -438,9 +438,9 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             if (isNativeMode) {
                                                 "Antigravity 使用原生 CLI，Codex 使用 dynamicTools，Claude 使用进程内 SDK，避免额外子进程与 MCP 超时。"
                                             } else {
-                                                "兼容模式：额外向三大引擎注入重构后的异步内置 MCP（仅用于兼容旧提示词/外部工具）。"
+                                                "兼容模式为旧版提示词和外部工具加载内置 MCP 服务。"
                                             },
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = SolTheme.typography.bodySmall,
                                             color = G.inkMuted,
                                         )
                                     }
@@ -484,14 +484,14 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                         })
                                     }
                                 }
-                                CompactActionButton("+ 添加", primary = true, onClick = { creatingMcp = true })
+                                CompactActionButton("添加", icon = GaliaisIcons.Add, primary = true, onClick = { creatingMcp = true })
                             }
                             if (filtered.isEmpty()) {
                                 CrispCard {
                                     Text(
                                         if (registry.mcpServers.isEmpty()) "可手动添加 MCP 服务，或粘贴 mcpServers JSON 批量导入。"
                                         else "没有匹配「$searchQuery」的 MCP 服务。",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
                                 }
@@ -508,12 +508,12 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Text(srv.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                        Text(srv.name, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                         TagPill(srv.transport.uppercase(), fg = G.inkMuted, bg = G.surfaceSubtle)
                                                         if (srv.pluginId != null) TagPill("插件包", fg = G.accent, bg = G.accentContainer)
                                                     }
                                                     val endpoint = if (srv.transport == "http") srv.url.orEmpty() else listOfNotNull(srv.command, srv.args.joinToString(" ").takeIf { it.isNotBlank() }).joinToString(" ")
-                                                    Text(endpoint, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(endpoint, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 GaliaisSwitch(checked = srv.enabled, onCheckedChange = { app.extensions.toggleMcp(srv.id, it) })
                                             }
@@ -568,14 +568,14 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                             SectionHeader("托管技能") {
                                 CompactActionButton("粘贴", enabled = runtime.ready, onClick = { pasteImportMode = "skill" })
                                 CompactActionButton("GitHub", enabled = runtime.ready, onClick = { importSkillGitHub = true })
-                                CompactActionButton("+ 新建", primary = true, enabled = runtime.ready, onClick = { creatingSkill = true })
+                                CompactActionButton("新建", icon = GaliaisIcons.Add, primary = true, enabled = runtime.ready, onClick = { creatingSkill = true })
                             }
                             if (filteredManaged.isEmpty()) {
                                 CrispCard {
                                     Text(
                                         if (registry.skills.isEmpty()) "新建技能、粘贴 SKILL.md，或从 GitHub 导入。"
                                         else "没有匹配「$searchQuery」的托管技能。",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
                                 }
@@ -589,11 +589,11 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Text(sk.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                        Text(sk.name, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                         TagPill(when (sk.source) { "github" -> "GitHub"; "plugin" -> "插件包"; else -> "本地" }, fg = G.inkMuted, bg = G.surfaceSubtle)
                                                     }
                                                     if (sk.description.isNotBlank()) {
-                                                        Text(sk.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                        Text(sk.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                     }
                                                 }
                                                 GaliaisSwitch(checked = sk.enabled, onCheckedChange = { app.extensions.toggleSkill(sk.id, it) })
@@ -656,9 +656,9 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(sk.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.Medium)
-                                                    if (sk.description.isNotBlank()) Text(sk.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                    Text(sk.dirPath, fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(sk.name, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.Medium)
+                                                    if (sk.description.isNotBlank()) Text(sk.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                    Text(sk.dirPath, style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 if (runtime.ready) {
                                                     CompactActionButton(text = "纳入托管", tonal = true, onClick = {
@@ -694,14 +694,14 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                             }
                             SectionHeader("共享子代理") {
                                 CompactActionButton("粘贴 .md", onClick = { pasteImportMode = "subagent" })
-                                CompactActionButton("+ 新建子代理", primary = true, onClick = { creatingSubagent = true })
+                                CompactActionButton("新建子代理", icon = GaliaisIcons.Add, primary = true, onClick = { creatingSubagent = true })
                             }
                             if (filtered.isEmpty()) {
                                 CrispCard {
                                     Text(
                                         if (registry.subagents.isEmpty()) "创建子代理，指定职责、模型和可用工具。"
                                         else "没有匹配「$searchQuery」的子代理。",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
                                 }
@@ -722,10 +722,10 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Text(ag.name, fontFamily = Mono, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                        Text(ag.name, fontFamily = Mono, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                         if (ag.model.isNotBlank()) TagPill(ag.model, fg = G.accent, bg = G.accentContainer)
                                                     }
-                                                    if (ag.description.isNotBlank()) Text(ag.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                    if (ag.description.isNotBlank()) Text(ag.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 GaliaisSwitch(checked = ag.enabled, onCheckedChange = { app.extensions.toggleSubagent(ag.id, it) })
                                             }
@@ -759,14 +759,14 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                 }
                             }
                             SectionHeader("生命周期钩子") {
-                                CompactActionButton("+ 新建钩子", primary = true, onClick = { creatingHook = true })
+                                CompactActionButton("新建钩子", icon = GaliaisIcons.Add, primary = true, onClick = { creatingHook = true })
                             }
                             if (filtered.isEmpty()) {
                                 CrispCard {
                                     Text(
                                         if (registry.hooks.isEmpty()) "添加钩子，在指定事件发生时执行命令。"
                                         else "没有匹配「$searchQuery」的钩子。",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = SolTheme.typography.bodySmall,
                                         color = G.inkMuted,
                                     )
                                 }
@@ -782,27 +782,27 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Text(hk.name, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                        Text(hk.name, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                                                         TagPill(hk.event, fg = G.accent, bg = G.accentContainer)
                                                     }
                                                     if (hk.description.isNotBlank()) {
-                                                        Text(hk.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                        Text(hk.description, style = SolTheme.typography.bodySmall, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                     }
-                                                    Text("${hk.matcher} → ${hk.command}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                    Text("${hk.matcher} → ${hk.command}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                                 }
                                                 GaliaisSwitch(checked = hk.enabled, onCheckedChange = { app.extensions.toggleHook(hk.id, it) })
                                             }
                                             if (lastTest != null) {
                                                 val (label, fg, bg) = when {
-                                                    lastTest.blocked -> Triple("阻断 (exit 2) · ${lastTest.latencyMs}ms", G.warning, G.warningTint)
-                                                    lastTest.ok -> Triple("放行 (exit 0) · ${lastTest.latencyMs}ms", G.success, G.successTint)
-                                                    else -> Triple("失败 (exit ${lastTest.exitCode}) · ${lastTest.latencyMs}ms", G.danger, G.dangerTint)
+                                                    lastTest.blocked -> Triple("阻断 · 退出码 2 · ${lastTest.latencyMs} ms", G.warning, G.warningTint)
+                                                    lastTest.ok -> Triple("放行 · 退出码 0 · ${lastTest.latencyMs} ms", G.success, G.successTint)
+                                                    else -> Triple("失败 · 退出码 ${lastTest.exitCode} · ${lastTest.latencyMs} ms", G.danger, G.dangerTint)
                                                 }
                                                 val snippet = (lastTest.stderr.ifBlank { lastTest.stdout }).lines().firstOrNull { it.isNotBlank() }.orEmpty()
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     TagPill(label, fg = fg, bg = bg)
                                                     if (snippet.isNotBlank()) {
-                                                        Text(snippet, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                        Text(snippet, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                                     }
                                                 }
                                             }
@@ -976,17 +976,17 @@ fun ExtensionsScreen(app: GaliaisApplication, snackbar: SnackbarHostState, onBac
             )
             "skill" -> Triple(
                 "粘贴导入 SKILL.md",
-                "支持标准 YAML Frontmatter（name / description）+ Markdown 正文",
+                "支持 YAML 元数据和 Markdown 正文",
                 "---\nname: my-skill\ndescription: 何时触发\n---\n\n# 步骤\n...",
             )
             "subagent" -> Triple(
                 "粘贴导入子代理 .md",
-                "支持 YAML Frontmatter（name / description / model / tools / disallowedTools / permissionMode / maxTurns）",
+                "YAML 支持 name、description、model、tools、disallowedTools、permissionMode 和 maxTurns",
                 "---\nname: code-reviewer\ndescription: 只读审查\ntools: Read, Grep, Glob\n---\n\n你是一名代码审查专家...",
             )
             else -> Triple(
                 "导入资源库备份 JSON",
-                "合并导入指令、MCP、子代理、钩子与插件包元信息（不覆盖加密密钥）",
+                "合并导入指令、MCP、子代理、钩子和插件包信息，保留已有加密密钥",
                 "{\"format\": \"solbraid-extensions-v1\", \"registry\": {...}}",
             )
         }

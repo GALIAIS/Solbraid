@@ -5,7 +5,7 @@ const net = require("node:net");
 const {spawn} = require("node:child_process");
 const session = require("./vm-session.cjs");
 const config = session.load(), base = session.directory;
-let bundledCodexVersion = "0.174.0";
+let bundledCodexVersion = "0.177.3";
 try {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "components.json"), "utf8"));
   if (typeof manifest?.engines?.codex === "string" && manifest.engines.codex.trim()) {

@@ -1,5 +1,17 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,8 +37,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -56,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisIcons
@@ -79,7 +90,7 @@ fun resolveSolSwipeSnap(
     velocityPxPerSec: Float,
     revealWidthPx: Float,
 ): SolSwipeSnap {
-    if (revealWidthPx <= 0f) return SolSwipeSnap.CLOSED
+    if (!revealWidthPx.isFinite() || revealWidthPx <= 0f || !offsetPx.isFinite() || !velocityPxPerSec.isFinite()) return SolSwipeSnap.CLOSED
     return when {
         velocityPxPerSec <= -450f -> SolSwipeSnap.OPEN
         velocityPxPerSec >= 450f -> SolSwipeSnap.CLOSED
@@ -106,8 +117,8 @@ fun computeSolSplitFraction(
 ): Float {
     val safeMin = if (minFraction.isFinite()) minFraction else 0.05f
     val safeMax = if (maxFraction.isFinite()) maxFraction else 0.95f
-    val lo = minOf(safeMin, safeMax)
-    val hi = maxOf(safeMin, safeMax)
+    val lo = minOf(safeMin, safeMax).coerceIn(0f, 1f)
+    val hi = maxOf(safeMin, safeMax).coerceIn(0f, 1f)
     if (!widthPx.isFinite() || widthPx <= 0f || !pointerX.isFinite()) return 0.5f.coerceIn(lo, hi)
     return (pointerX / widthPx).coerceIn(lo, hi)
 }
@@ -146,10 +157,12 @@ fun SolSwipeRevealRow(
     val reducedMotion = LocalReducedMotion.current
     val haptics = rememberSolbraidHaptics()
     val density = LocalDensity.current
-    val revealWidthDp = (actions.size * 68).coerceIn(72, 220).dp
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val direction = if (rtl) -1f else 1f
+    val revealWidthDp = (actions.size.coerceAtMost(4) * 68).coerceIn(72, 220).dp
     val revealWidthPx = with(density) { revealWidthDp.toPx() }
 
-    var isOpen by remember { mutableStateOf(false) }
+    var isOpen by remember(actions.map { it.id }) { mutableStateOf(false) }
     var rawOffset by remember { mutableFloatStateOf(0f) }
     var dragging by remember { mutableStateOf(false) }
 
@@ -167,20 +180,23 @@ fun SolSwipeRevealRow(
             .height(IntrinsicSize.Min)
             .clip(d.cardShape)
             .semantics {
-                stateDescription = if (isOpen) "操作栏已展开" else "可向左滑动查看更多操作"
+                stateDescription = if (isOpen) "操作栏已展开" else if (rtl) "右滑显示操作" else "左滑显示操作"
                 customActions = actions.map { act ->
                     CustomAccessibilityAction(act.label) {
+                        isOpen = false
                         act.onClick()
                         true
                     }
                 }
             },
     ) {
-        Row(
+        // A closed tray must neither receive taps through transparent content nor expose hidden controls.
+        if (isOpen || dragging || effectiveOffset < -0.5f) Row(
             modifier = Modifier
                 .align(Alignment.CenterEnd)
                 .width(revealWidthDp)
                 .fillMaxHeight()
+                .horizontalScroll(rememberScrollState())
                 .padding(start = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
@@ -189,11 +205,11 @@ fun SolSwipeRevealRow(
                 val colors = rememberSolToneColors(tone = act.tone, variant = SolButtonVariant.Solid)
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .widthIn(min = 64.dp)
                         .fillMaxHeight()
                         .clip(d.shape(10.dp))
                         .background(colors.container)
-                        .clickable(role = Role.Button) {
+                        .clickable(enabled = isOpen && !dragging, role = Role.Button) {
                             if (act.tone == SolTone.Danger) haptics.reject() else haptics.confirm()
                             isOpen = false
                             act.onClick()
@@ -203,7 +219,7 @@ fun SolSwipeRevealRow(
                     verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
                 ) {
                     if (act.icon != null) {
-                        Icon(
+                        SolIcon(
                             imageVector = act.icon,
                             contentDescription = null,
                             tint = colors.content,
@@ -213,7 +229,7 @@ fun SolSwipeRevealRow(
                     SolSingleLineText(
                         text = act.label,
                         color = colors.content,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
@@ -224,16 +240,19 @@ fun SolSwipeRevealRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(effectiveOffset.roundToInt(), 0) }
-                .pointerInput(revealWidthPx) {
-                    var lastDragDelta = 0f
+                .pointerInput(revealWidthPx, rtl) {
+                    val velocity = VelocityTracker()
+                    // The row moves under the pointer. Accumulate deltas in a stationary coordinate space.
+                    var distance = 0f
                     detectHorizontalDragGestures(
                         onDragStart = {
                             dragging = true
                             rawOffset = if (isOpen) -revealWidthPx else 0f
-                            lastDragDelta = 0f
+                            distance = 0f
+                            velocity.resetTracking()
                         },
                         onDragEnd = {
-                            val snap = resolveSolSwipeSnap(rawOffset, lastDragDelta * 30f, revealWidthPx)
+                            val snap = resolveSolSwipeSnap(rawOffset, direction * velocity.calculateVelocity().x / density.density, revealWidthPx)
                             val nextOpen = snap == SolSwipeSnap.OPEN
                             if (nextOpen != isOpen) haptics.threshold()
                             isOpen = nextOpen
@@ -243,9 +262,10 @@ fun SolSwipeRevealRow(
                             dragging = false
                             rawOffset = if (isOpen) -revealWidthPx else 0f
                         },
-                        onHorizontalDrag = { _, dragAmount ->
-                            lastDragDelta = dragAmount
-                            rawOffset = (rawOffset + dragAmount).coerceIn(-revealWidthPx, 0f)
+                        onHorizontalDrag = { change, dragAmount ->
+                            distance += dragAmount
+                            velocity.addPosition(change.uptimeMillis, Offset(distance, 0f))
+                            rawOffset = (rawOffset + direction * dragAmount).coerceIn(-revealWidthPx, 0f)
                         },
                     )
                 }
@@ -365,7 +385,7 @@ fun <T> SolSortableList(
                             },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
+                        SolIcon(
                             imageVector = GaliaisIcons.SwapHoriz,
                             contentDescription = "拖拽调整顺序",
                             tint = if (isDragging) g.accent else g.inkMuted,
@@ -439,6 +459,16 @@ fun SolCompareSlider(
             .clip(shape)
             .border(d.borderWidth, g.border, shape)
             .onSizeChanged { measuredWidthPx = it.width.toFloat() }
+            .progressSemantics(fraction, 0.05f..0.95f)
+            .semantics {
+                contentDescription = listOf(beforeLabel, afterLabel).filter(String::isNotBlank).joinToString("与").ifBlank { "内容对比" }
+                stateDescription = "左侧占比 ${(fraction * 100).roundToInt()}%"
+                setProgress { target ->
+                    val next = target.coerceIn(0.05f, 0.95f)
+                    if (!next.isFinite() || next == fraction) false else { fraction = next; true }
+                }
+                customActions = listOf(CustomAccessibilityAction("等宽显示") { fraction = 0.5f; true })
+            }
             .pointerInput(Unit) {
                 detectTapGestures { pos ->
                     val next = computeSolSplitFraction(pos.x, this.size.width.toFloat())
@@ -476,14 +506,14 @@ fun SolCompareSlider(
             SolBadge(
                 text = beforeLabel,
                 tone = SolTone.Neutral,
-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                modifier = Modifier.align(AbsoluteAlignment.TopLeft).padding(8.dp),
             )
         }
         if (afterLabel.isNotBlank()) {
             SolBadge(
                 text = afterLabel,
                 tone = SolTone.Accent,
-                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                modifier = Modifier.align(AbsoluteAlignment.TopRight).padding(8.dp),
             )
         }
 
@@ -507,17 +537,17 @@ fun SolCompareSlider(
             val knobOffsetX = with(density) { (resolvedWidthPx * fraction - 13.dp.toPx()).roundToInt() }
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .offset { IntOffset(knobOffsetX, 0) }
+                    .align(AbsoluteAlignment.CenterLeft)
+                    .absoluteOffset { IntOffset(knobOffsetX, 0) }
                     .size(26.dp)
                     .clip(CircleShape)
                     .background(g.surfaceElevated)
                     .border(1.5.dp, g.accent, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                SolIcon(
                     imageVector = GaliaisIcons.SwapHoriz,
-                    contentDescription = "拖动对比分割线",
+                    contentDescription = null,
                     tint = g.accent,
                     modifier = Modifier.size(14.dp),
                 )

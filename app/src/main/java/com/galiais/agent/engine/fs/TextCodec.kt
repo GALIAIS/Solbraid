@@ -92,12 +92,15 @@ object TextCodec {
         "properties", "env", "xml", "css", "scss", "less", "sql", "graphql", "proto", "gradle",
         "groovy", "vue", "svelte", "tex", "bib", "diff", "patch", "log", "txt", "gitignore",
         "dockerfile", "makefile", "cmake", "lock", "rc", "service", "rules", "list",
+        "smali", "zig", "zon", "nix", "glsl", "vert", "frag", "geom", "tesc", "tese", "comp",
+        "hlsl", "hlsli", "fx", "dts", "dtsi", "lrc", "lyrics", "latex", "sty", "cls",
     )
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "bmp", "heic", "heif", "avif", "ico", "tif", "tiff")
     private val ANIM_IMAGE_EXTS = setOf("gif", "webp")
     private val VIDEO_EXTS = setOf("mp4", "mkv", "webm", "mov", "3gp", "m4v", "ts", "avi", "flv")
     private val AUDIO_EXTS = setOf("mp3", "aac", "m4a", "flac", "ogg", "opus", "wav", "amr", "wma", "mid")
-    private val ARCHIVE_EXTS = setOf("zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z", "jar", "aar", "war")
+    private val ARCHIVE_EXTS = setOf("zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst", "7z", "rar", "jar", "aar", "war")
+    private val APK_BUNDLE_EXTS = setOf("apk", "apks", "xapk", "apkm")
     private val FONT_EXTS = setOf("ttf", "otf", "woff", "woff2")
     private val SQLITE_EXTS = setOf("db", "sqlite", "sqlite3", "db3")
 
@@ -111,7 +114,7 @@ object TextCodec {
             MediaFilter.VIDEO -> ext in VIDEO_EXTS
             MediaFilter.AUDIO -> ext in AUDIO_EXTS
             MediaFilter.DOC -> ext in setOf("pdf", "md", "markdown", "txt", "html", "htm", "csv", "tsv", "tex", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
-            MediaFilter.ARCHIVE -> ext in ARCHIVE_EXTS || ext == "apk"
+            MediaFilter.ARCHIVE -> ext in ARCHIVE_EXTS || ext in APK_BUNDLE_EXTS
         }
     }
 
@@ -138,11 +141,13 @@ object TextCodec {
             "flac" -> "audio/flac"
             "ogg", "opus" -> "audio/ogg"
             "wav" -> "audio/wav"
-            "apk" -> "application/vnd.android.package-archive"
+            "apk", "apks", "xapk", "apkm" -> "application/vnd.android.package-archive"
             "zip", "jar", "aar" -> "application/zip"
             "gz", "tgz" -> "application/gzip"
             "tar" -> "application/x-tar"
             "xz", "txz" -> "application/x-xz"
+            "zst", "tzst" -> "application/zstd"
+            "rar" -> "application/vnd.rar"
             "7z" -> "application/x-7z-compressed"
             "json" -> "application/json"
             "xml" -> "application/xml"
@@ -161,7 +166,7 @@ object TextCodec {
     fun classifyFile(name: String, headerBytes: ByteArray): ViewerCategory {
         val ext = name.substringAfterLast('.', "").lowercase()
         val lowerName = name.lowercase()
-        if (ext == "apk") return ViewerCategory.APK
+        if (ext in APK_BUNDLE_EXTS) return ViewerCategory.APK
         if (ext == "pdf" || startsWithAscii(headerBytes, "%PDF-")) return ViewerCategory.PDF
         if (ext == "svg") return ViewerCategory.SVG
         if (ext in ANIM_IMAGE_EXTS) return ViewerCategory.ANIMATED_IMAGE
@@ -193,7 +198,7 @@ object TextCodec {
     }
 
     fun detectMagicDescription(header: ByteArray): String {
-        if (header.isEmpty()) return "空文件 (0 bytes)"
+        if (header.isEmpty()) return "空文件"
         return when {
             startsWithAscii(header, "%PDF-") -> "PDF 文档"
             startsWithAscii(header, "SQLite format 3") -> "SQLite 3 数据库"
@@ -207,11 +212,11 @@ object TextCodec {
             header.size >= 6 && header[0] == 0xFD.toByte() && header[1] == 0x37.toByte() && header[2] == 0x7A.toByte() -> "XZ 压缩流"
             startsWithAscii(header, "7z\u00BC\u00AF") -> "7-Zip 归档"
             startsWithAscii(header, "dex\n") -> "Android Dalvik DEX 字节码"
-            startsWithAscii(header, "ID3") -> "MP3 音频 (ID3)"
+            startsWithAscii(header, "ID3") -> "MP3 音频 · ID3"
             startsWithAscii(header, "fLaC") -> "FLAC 无损音频"
             startsWithAscii(header, "OggS") -> "OGG / Opus 容器"
             header.size >= 8 && startsWithAscii(header.copyOfRange(4, 8), "ftyp") -> "MP4 / MOV / HEIF 媒体容器"
-            startsWithAscii(header, "#!") -> "可执行脚本（Shebang）"
+            startsWithAscii(header, "#!") -> "可执行脚本"
             looksBinary(header) -> "未知二进制数据"
             else -> "纯文本 / 源码"
         }
@@ -368,7 +373,7 @@ object TextCodec {
         val input = java.nio.CharBuffer.wrap(finalText)
         fun encodingFailure(index: Int): Nothing {
             val code = finalText.codePointAt(index).toString(16).uppercase()
-            throw TextEncodingException("${encoding.label} 无法无损编码 U+$code（输出文本 UTF-16 偏移 $index），请检查字符或改选 UTF-8")
+            throw TextEncodingException("${encoding.label} 无法编码 U+$code。请检查 UTF-16 偏移量 $index 处的字符或改用 UTF-8")
         }
         val encoded = try {
             charset.newEncoder().onMalformedInput(CodingErrorAction.REPORT)

@@ -1,5 +1,6 @@
 package com.galiais.agent
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
@@ -497,12 +498,12 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
         check(!ready) { "Linux 已安装，无需重复安装" }
         onProgress(0.08f, if (isProot) "正在检查 PRoot 组件" else "正在检查 Root 与 chroot 权限")
         if (isProot) {
-            check(prootBinariesPresent(context)) { "安装包缺少内置 PRoot 组件（libproot.so / libproot-loader.so）" }
+            check(prootBinariesPresent(context)) { "安装包缺少 PRoot 组件 libproot.so 或 libproot-loader.so" }
         } else {
             requireRoot(control)
         }
         val rootfsTar = File(context.applicationInfo.nativeLibraryDir, "libpayload_rootfs.so")
-        check(rootfsTar.isFile) { "安装包缺少 Linux 系统文件（libpayload_rootfs.so）" }
+        check(rootfsTar.isFile) { "安装包缺少 Linux 系统文件 libpayload_rootfs.so" }
         check(context.filesDir.usableSpace > 1_000_000_000L) { "至少需要 1 GB 可用空间" }
         val stagePrefix = if (isProot) "linux-proot-install-" else "linux-install-"
         val stage = File(context.filesDir, "$stagePrefix${newId()}")
@@ -727,7 +728,7 @@ class LinuxRuntime(private val context: Context, val mode: String = RUNTIME_MODE
                 file.delete()
                 throw IllegalStateException(
                     if (isProot) "无法启动免 Root PRoot 脚本进程"
-                    else "未找到可调用的 su。请在 KernelSU 等管理器中为 Solbraid 授权 Root 后重试，或切换为免 Root 模式。",
+                    else "未找到可调用的 su。请在 KernelSU 等管理器中为 $APP_NAME 授权 Root 后重试，或切换为免 Root 模式。",
                     error,
                 )
             }

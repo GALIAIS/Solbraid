@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -26,8 +27,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -160,14 +159,14 @@ internal fun TerminalExtraKeysDock(
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     if (commandLine.isEmpty()) {
-                        Text("命令行直发（支持中文与语法着色）", fontFamily = Mono, fontSize = 11.sp, color = palette.mutedFg, maxLines = 1)
+                        Text("命令行直发", style = SolTextRole.CodeCaption.style(), color = palette.mutedFg, maxLines = 1)
                     }
                     BasicTextField(
                         value = commandLine,
                         onValueChange = onCommandLineChange,
                         enabled = usable,
                         singleLine = true,
-                        textStyle = TextStyle(color = scheme.fgColor, fontFamily = Mono, fontSize = 12.sp),
+                        textStyle = SolTextRole.Code.style().copy(color = scheme.fgColor),
                         cursorBrush = SolidColor(scheme.accentColor),
                         visualTransformation = psHighlightTransform,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -186,7 +185,7 @@ internal fun TerminalExtraKeysDock(
                 ) {
                     Text(
                         "执行",
-                        fontSize = 12.sp,
+                        style = SolTextRole.Supporting.style(),
                         fontWeight = FontWeight.SemiBold,
                         color = if (usable && commandLine.isNotEmpty()) scheme.bgColor else palette.disabledFg,
                     )
@@ -211,7 +210,7 @@ internal fun TerminalExtraKeysDock(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RepeatableIconKeyCell(GaliaisIcons.ArrowLeft, "左方向键", scheme = scheme, palette = palette, enabled = usable, modifier = Modifier.weight(0.95f), onFire = { onDispatchKey(TerminalKey.LEFT) })
-                    RepeatableIconKeyCell(GaliaisIcons.ArrowForward, "右方向键", scheme = scheme, palette = palette, enabled = usable, modifier = Modifier.weight(0.95f), onFire = { onDispatchKey(TerminalKey.RIGHT) })
+                    RepeatableIconKeyCell(GaliaisIcons.ArrowRight, "右方向键", scheme = scheme, palette = palette, enabled = usable, modifier = Modifier.weight(0.95f), onFire = { onDispatchKey(TerminalKey.RIGHT) })
                     ExtraKeyCell("/", scheme = scheme, palette = palette, enabled = usable, modifier = Modifier.weight(0.8f), onClick = { onSendRaw("/") })
                     ExtraKeyCell("-", scheme = scheme, palette = palette, enabled = usable, modifier = Modifier.weight(0.8f), onClick = { onSendRaw("-") })
                     ExtraKeyCell("|", scheme = scheme, palette = palette, enabled = usable, modifier = Modifier.weight(0.8f), onClick = { onSendRaw("|") })
@@ -282,7 +281,7 @@ internal fun TerminalExtraKeysDock(
                     .semantics { contentDescription = if (deckExpanded) "收起扩展键排" else "展开符号与功能键" },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                SolIcon(
                     GaliaisIcons.ChevronDown,
                     contentDescription = null,
                     tint = if (deckExpanded) palette.accentFgOnSurface else palette.iconFg,
@@ -299,7 +298,7 @@ internal fun TerminalExtraKeysDock(
                     .clickable(onClick = onToggleIme),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                SolIcon(
                     GaliaisIcons.Keyboard,
                     contentDescription = if (imeOpen) "收起键盘" else "展开键盘",
                     tint = if (imeOpen) palette.accentFgOnSurface else palette.iconFg,
@@ -329,7 +328,7 @@ private fun IconKeyCell(
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        SolIcon(
             icon,
             contentDescription = null,
             tint = if (enabled) palette.iconFg else palette.disabledFg,
@@ -376,9 +375,7 @@ private fun ModifierKeyCell(
     ) {
         Text(
             text = if (state == ModifierKeyState.LOCKED) "$label*" else label,
-            style = TextStyle(
-                fontFamily = Mono,
-                fontSize = 10.sp,
+            style = SolTextRole.CodeCaption.style().copy(
                 fontWeight = FontWeight.SemiBold,
                 color = textColor,
                 textAlign = TextAlign.Center,
@@ -488,7 +485,7 @@ private fun RepeatableIconKeyCell(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
+        SolIcon(
             icon,
             contentDescription = null,
             tint = if (enabled) palette.iconFg else palette.disabledFg,

@@ -3,6 +3,7 @@
 /**/build/
 /local.properties
 /downloads/
+/dist/
 /vendor/
 /.agent-notes/
 *.iml

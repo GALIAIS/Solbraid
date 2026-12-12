@@ -34,11 +34,11 @@ test("flowchart construction checks individual and cumulative budgets", () => {
   const {SolbraidMermaid: engine} = viewer().window;
   assert.match(engine.render(diagram(20)), /<svg/);
   for (const arrow of ["-->", "-- label -->"]) {
-    assert.throws(() => engine.render(diagram(21, arrow)), /边数超出预算/);
+    assert.throws(() => engine.render(diagram(21, arrow)), /边数超过上限 400/);
   }
-  assert.throws(() => engine.render(diagram(20) + "\nL0 --> R0"), /边数超出预算/);
+  assert.throws(() => engine.render(diagram(20) + "\nL0 --> R0"), /边数超过上限 400/);
   const nodes = Array.from({length: 201}, (_, i) => `N${i}[Label]`).join("\n");
-  assert.throws(() => engine.render("flowchart TD\n" + nodes), /节点超出预算/);
+  assert.throws(() => engine.render("flowchart TD\n" + nodes), /节点数超过上限 200/);
 });
 
 test("math and document entry points return escaped source when a budget is exhausted", () => {
@@ -60,7 +60,7 @@ test("renderer removes previous canvas before reporting current failure", () => 
   assert.match(stage.innerHTML, /previous canvas/);
   window.SolbraidStudio.render({kind: "mermaid", content: diagram(21)});
   assert.equal(writes.at(-2), "");
-  assert.match(stage.innerHTML, /mermaid 渲染失败.*边数超出预算/);
+  assert.match(stage.innerHTML, /mermaid 渲染失败.*边数超过上限 400/);
   window.SolbraidStudio.render({kind: "code", content: "next canvas"});
   assert.match(stage.innerHTML, /next canvas/);
 });

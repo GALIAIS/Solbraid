@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -7,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,8 +47,9 @@ fun CliUpdateControls(
     var confirmRestart by remember { mutableStateOf(false) }
     var changelogText by remember { mutableStateOf<String?>(null) }
     var loadingChangelog by remember { mutableStateOf(false) }
-    LaunchedEffect(runtime.ready, agentId) {
-        if (runtime.ready && state == null) {
+    val navSettled = rememberNavTransitionSettled(key = "cli-upd:$agentId")
+    LaunchedEffect(runtime.ready, agentId, navSettled) {
+        if (runtime.ready && state == null && navSettled) {
             try { updater.refresh() }
             catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { app.conversations.notify("读取版本状态失败：" + (error.message ?: "请重试")) }
@@ -64,24 +64,24 @@ fun CliUpdateControls(
         state?.let {
             if (showVersionLine) {
                 Text(
-                    "当前版本 ${it.currentVersion}" + if (it.bundled) "（内置默认）" else "（在线更新）",
-                    style = MaterialTheme.typography.bodySmall,
+                    "当前版本 ${it.currentVersion}" + if (it.bundled) " · 内置" else " · 在线更新",
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
             if (isThisReloading) {
-                Text("正在加载 ${it.installedVersion}…", style = MaterialTheme.typography.bodySmall, color = G.accent)
+                Text("正在加载 ${it.installedVersion}…", style = SolTheme.typography.bodySmall, color = G.accent)
             } else if (it.pendingRestart) {
                 Text(
                     if (supportsHotReload) "已安装 ${it.installedVersion}，重新加载引擎后生效" else "已安装 ${it.installedVersion}，重启后生效",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.accent,
                 )
             } else if (it.latestVersion != null && it.error == null) {
                 if (it.updateAvailable || showVersionLine) {
                     Text(
                         if (it.latestVersion == it.installedVersion) "已是最新版本" else "最新发布 " + it.latestVersion,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = if (it.updateAvailable) G.accent else G.inkMuted,
                     )
                 }
@@ -92,7 +92,7 @@ fun CliUpdateControls(
                     val totalPart = it.totalBytes?.takeIf { t -> t > 0L }?.let { total ->
                         val totalMb = String.format(Locale.ROOT, "%.1f", total / 1048576.0)
                         val pct = ((it.downloadedBytes * 100L) / total).coerceIn(0L, 100L)
-                        " $doneMb / $totalMb MB ($pct%)"
+                        " $doneMb / $totalMb MB · $pct%"
                     } ?: " $doneMb MB"
                     val speedPart = when {
                         it.speedBytesPerSec >= 1048576L -> " · " + String.format(Locale.ROOT, "%.1f MB/s", it.speedBytesPerSec / 1048576.0)
@@ -103,11 +103,11 @@ fun CliUpdateControls(
                 } else ""
                 Text(
                     it.label + dlInfo,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.accent,
                 )
                 it.detail?.takeIf { d -> d.isNotBlank() }?.let { detailText ->
-                    Text(detailText, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text(detailText, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 GaliaisProgressBar(
                     progress = if (it.phase == "downloading" && (it.totalBytes ?: 0) > 0)
@@ -118,9 +118,9 @@ fun CliUpdateControls(
                 val totalHint = it.totalBytes?.takeIf { t -> t > 0L }?.let { t ->
                     " / " + String.format(Locale.ROOT, "%.1f MB", t / 1048576.0)
                 } ?: " MB"
-                Text("已保留断点缓存 $cachedMb$totalHint，点击继续下载", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("已保留断点缓存 $cachedMb$totalHint，点击继续下载", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             }
-            it.error?.let { message -> Text(message, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            it.error?.let { message -> Text(message, style = SolTheme.typography.bodySmall, color = G.danger) }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showCheck) CompactActionButton("检查更新", icon = GaliaisIcons.Refresh, enabled = runtime.ready && state?.working != true && !isThisReloading, onClick = { updater.check(agentId) })
@@ -182,7 +182,7 @@ fun CliUpdateControls(
             dismissText = null,
         ) {
             Column(Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                Text(logBody.take(12_000), fontFamily = Mono, fontSize = 12.sp, lineHeight = 16.sp, color = G.inkMuted)
+                Text(logBody.take(12_000), style = SolTextRole.Code.style(), lineHeight = 16.sp, color = G.inkMuted)
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.galiais.agent
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.content.Context
 import android.os.Build
 import java.io.File
@@ -66,7 +67,7 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
                     connection.connectTimeout = 20_000
                     connection.readTimeout = 30_000
                     connection.setRequestProperty("Accept-Encoding", "identity")
-                    connection.setRequestProperty("User-Agent", "Solbraid/${BuildConfig.VERSION_NAME}")
+                    connection.setRequestProperty("User-Agent", "$APP_NAME/${BuildConfig.VERSION_NAME}")
                     if (offset > 0) connection.setRequestProperty("Range", "bytes=$offset-")
                     try {
                         val status = connection.responseCode
@@ -82,7 +83,7 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
                             check(range.groupValues[1].toLong() == offset && range.groupValues[3].toLong() == artifact.size &&
                                 range.groupValues[2].toLong() == artifact.size - 1) { "下载续传范围与官方文件不符" }
                         } else {
-                            check(status == 200) { "$label 下载失败（HTTP $status）" }
+                            check(status == 200) { "$label 下载失败 · HTTP $status" }
                             offset = 0
                         }
                         var written = offset
@@ -99,7 +100,7 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
                                 if (written - reported >= 2 * 1024 * 1024 || written == artifact.size) {
                                     val mbDone = written / (1024 * 1024)
                                     val mbTotal = artifact.size / (1024 * 1024)
-                                    progress(written, artifact.size, "$label：${written * 100 / artifact.size}%（$mbDone / $mbTotal MB）")
+                                    progress(written, artifact.size, "$label：${written * 100 / artifact.size}% · $mbDone / $mbTotal MB")
                                     reported = written
                                 }
                             }
@@ -142,11 +143,11 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
             534451850,
         )
         private val codexArm64 = RuntimeArtifact(
-            "codex-0.174.0-linux-arm64.tgz",
-            "https://registry.npmmirror.com/@openai/codex/-/codex-0.174.0-linux-arm64.tgz",
-            "f31e3687226ad881b746dae00d8398c00883c694c69b5f8672bcf1ef0534b4f2",
-            155233583,
-            fallbackUrls = listOf("https://registry.npmjs.org/@openai/codex/-/codex-0.174.0-linux-arm64.tgz"),
+            "codex-0.177.3-linux-arm64.tgz",
+            "https://registry.npmmirror.com/@openai/codex/-/codex-0.177.3-linux-arm64.tgz",
+            "b0e25a0111b6302ede307ce9736daa7623c88cfe174dab345d0a94f6840a91dd",
+            158888667,
+            fallbackUrls = listOf("https://registry.npmjs.org/@openai/codex/-/codex-0.177.3-linux-arm64.tgz"),
         )
         val nodeArm64 = RuntimeArtifact(
             "node-v22.14.0-linux-arm64.tar.gz",
@@ -156,16 +157,16 @@ class RuntimeArtifacts(private val context: Context, private val cancelled: Atom
             fallbackUrls = listOf("https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-arm64.tar.gz"),
         )
         private val claudeAmd64 = RuntimeArtifact(
-            "claude-code-2.1.336-linux-x64",
-            "https://downloads.claude.ai/claude-code-releases/2.1.336/linux-x64/claude",
-            "5d3404165dbce2799e52375361a3704151c927cdb1c7d2b42ec7847aa21f26da",
-            425918952,
+            "claude-code-2.1.346-linux-x64",
+            "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-x64/claude",
+            "b76dfbed1b73751a5485bb8d44ea15325854909ac82010a77143b6210c220d06",
+            305488744,
         )
         private val claudeArm64 = RuntimeArtifact(
-            "claude-code-2.1.336-linux-arm64",
-            "https://downloads.claude.ai/claude-code-releases/2.1.336/linux-arm64/claude",
-            "5b207a0c4799f8bc968e43015ea783449df6467bd5b4e44b565d199afaad1267",
-            408675840,
+            "claude-code-2.1.346-linux-arm64",
+            "https://downloads.claude.ai/claude-code-releases/2.1.346/linux-arm64/claude",
+            "da5e5a2b886c5d1322ceaeb7f187007f7fb43bed5420e570d8de7f136d2f9efb",
+            327739136,
         )
         private val imageAmd64 = RuntimeArtifact(
             "ubuntu-24.04-minimal-cloudimg-amd64-20261105.img",

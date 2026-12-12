@@ -1,7 +1,7 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -80,7 +80,7 @@ class ActivityRowsAcceptanceTest {
                 .fetchSemanticsNode().boundsInRoot.top
         }
         assertEquals("Activities must retain their original order", positions.sorted(), positions)
-        compose.onNodeWithText("exit 1").assertIsDisplayed()
+        compose.onNodeWithText("退出码 1", useUnmergedTree = true).assertIsDisplayed()
         screenshot("${kind.id}-direct-activities")
         // Each activity opens its own details with one tap, without opening a containing group.
         for (id in ids) {

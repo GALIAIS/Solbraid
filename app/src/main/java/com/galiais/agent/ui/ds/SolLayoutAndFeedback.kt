@@ -1,5 +1,6 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -28,10 +30,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -47,20 +45,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.AmbientAnimationClock
 import com.galiais.agent.ui.CardGroupPos
 import com.galiais.agent.ui.D
@@ -68,15 +67,11 @@ import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisIcons
 import com.galiais.agent.ui.Hairline
 import com.galiais.agent.ui.LocalReducedMotion
-import com.galiais.agent.ui.Mono
 import com.galiais.agent.ui.rememberAmbientAnimationActive
 import com.galiais.agent.ui.rememberAmbientElapsedMsState
 import com.galiais.agent.ui.rememberSolbraidHaptics
 
-/**
- * Solbraid 内置组件库 Layer 2（复合卡片、折叠器、语义横幅、快捷键徽标、空态与量表 Meter）：
- * 遵循 Base UI + shadcn/ui + Cilo 的复合槽位（Compound Slots）范式。
- */
+/** 卡片、折叠、提示、进度与滚动。 */
 
 /** 复合结构卡片：统一承载 Header / Body / Footer 槽位，自动响应分组圆角与嵌套扁平上下文。 */
 @Composable
@@ -127,24 +122,10 @@ fun SolCardHeader(
                 horizontalArrangement = Arrangement.spacedBy(d.space(SolSpacing.Sm)),
             ) {
                 leading?.invoke()
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    SolSingleLineText(
-                        text = title,
-                        color = G.ink,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    if (!subtitle.isNullOrBlank()) {
-                        SolSingleLineText(
-                            text = subtitle,
-                            color = G.inkMuted,
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                }
+                SolLabelBlock(
+                    title, Modifier.weight(1f), subtitle,
+                    subtitleRole = SolTextRole.Caption, subtitleLines = 1,
+                )
                 if (trailing != null) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -221,8 +202,9 @@ fun SolDisclosure(
     val reducedMotion = LocalReducedMotion.current
     val haptics = rememberSolbraidHaptics()
     val dur = SolMotionTokens.resolveDuration(SolMotionTokens.EXPAND_MS, reducedMotion)
-    val chevronAngle by animateFloatAsState(
-        targetValue = if (state.expanded) 90f else 0f,
+    val expandedAngle = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -90f else 90f
+    val chevronAngle = animateFloatAsState(
+        targetValue = if (state.expanded) expandedAngle else 0f,
         animationSpec = tween(dur, easing = SolMotionTokens.EaseOut),
         label = "solDisclosureChevron",
     )
@@ -244,31 +226,32 @@ fun SolDisclosure(
                         state.toggle()
                     },
                 )
-                .padding(horizontal = d.space(SolSpacing.Sm), vertical = d.space(SolSpacing.Sm)),
+                .heightIn(min = SolControlSpec.DisclosureMinHeight)
+                .padding(horizontal = d.space(SolSpacing.Sm), vertical = d.space(SolSpacing.Xs)),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(d.space(SolSpacing.Sm)),
         ) {
-            Icon(
+            SolIcon(
                 imageVector = GaliaisIcons.ChevronRight,
                 contentDescription = null,
                 tint = G.inkSubtle,
                 modifier = Modifier
                     .size(15.dp)
-                    .graphicsLayer { rotationZ = chevronAngle },
+                    .graphicsLayer { rotationZ = chevronAngle.value },
             )
             leading?.invoke()
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 SolSingleLineText(
                     text = title,
                     color = G.ink,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = SolTheme.typography.labelLarge,
                     fontWeight = FontWeight.Medium,
                 )
                 if (!subtitle.isNullOrBlank()) {
                     SolSingleLineText(
                         text = subtitle,
                         color = G.inkMuted,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                     )
                 }
             }
@@ -344,28 +327,15 @@ fun SolCallout(
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(d.space(SolSpacing.Sm)),
         ) {
-            Icon(
+            SolIcon(
                 imageVector = resolvedIcon,
                 contentDescription = null,
                 tint = colors.content,
                 modifier = Modifier.padding(top = 2.dp).size(16.dp),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = title,
-                    color = colors.content,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!body.isNullOrBlank()) {
-                    Text(
-                        text = body,
-                        color = G.ink,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
+                SolText(title, SolTextRole.ActionLarge, color = colors.content, maxLines = 2)
+                if (!body.isNullOrBlank()) SolText(body, SolTextRole.Supporting, color = G.ink)
             }
         }
         if (actions != null) {
@@ -394,8 +364,7 @@ fun SolKbd(
         SolSingleLineText(
             text = keys,
             color = g.inkMuted,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-            fontFamily = Mono,
+            style = SolTextRole.Keycap.style(),
             fontWeight = FontWeight.Medium,
         )
     }
@@ -428,7 +397,7 @@ fun SolEmptyState(
                     .border(d.hairline, g.border, d.shape(12.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                SolIcon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = g.inkMuted,
@@ -436,20 +405,9 @@ fun SolEmptyState(
                 )
             }
         }
-        Text(
-            text = title,
-            color = g.ink,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-        )
+        SolText(title, SolTextRole.Title, textAlign = TextAlign.Center)
         if (!description.isNullOrBlank()) {
-            Text(
-                text = description,
-                color = g.inkMuted,
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.Center,
-            )
+            SolText(description, SolTextRole.Supporting, textAlign = TextAlign.Center)
         }
         if (action != null) {
             Box(Modifier.padding(top = d.space(SolSpacing.Xs))) {
@@ -473,9 +431,11 @@ fun resolveSolMeterTone(
     baseTone: SolTone = SolTone.Accent,
 ): SolTone {
     val clamped = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+    val warn = warningAt.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.75f
+    val danger = dangerAt.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.90f
     return when {
-        clamped >= dangerAt -> SolTone.Danger
-        clamped >= warningAt -> SolTone.Warning
+        clamped >= maxOf(warn, danger) -> SolTone.Danger
+        clamped >= minOf(warn, danger) -> SolTone.Warning
         else -> baseTone
     }
 }
@@ -490,7 +450,7 @@ fun computeSolProgressFillWidth(
         return 0f
     }
     val clamped = fraction.coerceIn(0f, 1f)
-    if (clamped <= 0.001f) return 0f
+    if (clamped == 0f) return 0f
     val minCap = minOf(heightPx.coerceAtLeast(0f), totalWidthPx)
     return (totalWidthPx * clamped).coerceIn(minCap, totalWidthPx)
 }
@@ -525,8 +485,8 @@ fun SolLinearProgress(
     shape: Shape = CircleShape,
     animate: Boolean = true,
 ) {
-    if (progress != null) {
-        val target = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val target = normalizedSolProgress(progress)
+    if (target != null) {
         val reducedMotion = LocalReducedMotion.current
         val animatedState = animateFloatAsState(
             targetValue = target,
@@ -549,13 +509,14 @@ fun SolLinearProgress(
                 val radius = CornerRadius(this.size.height / 2f, this.size.height / 2f)
                 drawRoundRect(
                     color = color,
+                    topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) this.size.width - fillW else 0f, 0f),
                     size = Size(fillW, this.size.height),
                     cornerRadius = radius,
                 )
             }
         }
     } else {
-        val animateNow = rememberAmbientAnimationActive(active = true)
+        val animateNow = rememberAmbientAnimationActive(active = animate)
         val clockMs = if (animateNow) rememberAmbientElapsedMsState(smoothMotion = true, active = true) else null
         Canvas(
             modifier = modifier
@@ -575,7 +536,7 @@ fun SolLinearProgress(
                 val radius = CornerRadius(this.size.height / 2f, this.size.height / 2f)
                 drawRoundRect(
                     color = color,
-                    topLeft = Offset(this.size.width * startFrac, 0f),
+                    topLeft = Offset(this.size.width * if (layoutDirection == LayoutDirection.Rtl) 1f - endFrac else startFrac, 0f),
                     size = Size(spanW, this.size.height),
                     cornerRadius = radius,
                 )
@@ -601,16 +562,7 @@ fun SolMeter(
 ) {
     val g = G
     val d = D
-    val reducedMotion = LocalReducedMotion.current
-    val clamped = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
-    val animatedFraction by animateFloatAsState(
-        targetValue = clamped,
-        animationSpec = tween(
-            durationMillis = SolMotionTokens.resolveDuration(SolMotionTokens.NAV_MS, reducedMotion),
-            easing = SolMotionTokens.EaseOut,
-        ),
-        label = "solMeterFraction",
-    )
+    val progress = normalizedSolProgress(fraction)
     val fillTone = rememberSolToneColors(tone = tone, variant = SolButtonVariant.Solid)
     val trackColor = g.border.copy(alpha = if (g.dark) 0.55f else 0.72f)
 
@@ -621,7 +573,12 @@ fun SolMeter(
                 verticalArrangement = Arrangement.spacedBy(d.space(SolSpacing.Xxs)),
             ) {
                 if (!label.isNullOrBlank() || !valueText.isNullOrBlank()) {
-                    Row(
+                    if (LocalDensity.current.fontScale >= SolLayoutSpec.LargeFontScale &&
+                        !valueText.isNullOrBlank() && !label.isNullOrBlank()
+                    ) {
+                        SolText(label, SolTextRole.Caption)
+                        SolText(valueText, SolTextRole.Code, weight = FontWeight.SemiBold)
+                    } else Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(SolSpacing.Sm),
@@ -630,7 +587,7 @@ fun SolMeter(
                             SolSingleLineText(
                                 text = label,
                                 color = g.inkMuted,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -638,87 +595,44 @@ fun SolMeter(
                             SolSingleLineText(
                                 text = valueText,
                                 color = g.ink,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 tabularNumbers = true,
                             )
                         }
                     }
                 }
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(barHeight)
-                        .clip(RoundedCornerShape(999.dp))
-                        .progressSemantics(clamped),
-                ) {
-                    val radius = CornerRadius(this.size.height / 2f, this.size.height / 2f)
-                    drawRoundRect(color = trackColor, cornerRadius = radius)
-                    val fillW = computeSolProgressFillWidth(animatedFraction, this.size.width, this.size.height)
-                    if (fillW > 0f) {
-                        drawRoundRect(
-                            color = fillTone.container,
-                            size = Size(fillW, this.size.height),
-                            cornerRadius = radius,
-                        )
-                    }
-                }
+                SolLinearProgress(progress, color = fillTone.container, trackColor = trackColor, height = barHeight)
             }
         }
         SolMeterStyle.Ring -> {
+            val largeText = LocalDensity.current.fontScale >= SolLayoutSpec.LargeFontScale
+            val outside = largeText || ringSize < 48.dp || (valueText?.length ?: 0) > 4
             Row(
                 modifier = modifier,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(d.space(SolSpacing.Sm)),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(ringSize)
-                        .progressSemantics(clamped),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Canvas(Modifier.matchParentSize()) {
-                        val strokePx = 3.dp.toPx()
-                        val pad = strokePx / 2f
-                        val arcSize = Size(this.size.width - strokePx, this.size.height - strokePx)
-                        val stroke = Stroke(width = strokePx, cap = StrokeCap.Round)
-                        drawArc(
-                            color = trackColor,
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            topLeft = Offset(pad, pad),
-                            size = arcSize,
-                            style = stroke,
-                        )
-                        if (animatedFraction > 0.005f) {
-                            drawArc(
-                                color = fillTone.container,
-                                startAngle = -90f,
-                                sweepAngle = 360f * animatedFraction,
-                                useCenter = false,
-                                topLeft = Offset(pad, pad),
-                                size = arcSize,
-                                style = stroke,
-                            )
-                        }
-                    }
-                    if (!valueText.isNullOrBlank()) {
+                Box(contentAlignment = Alignment.Center) {
+                    SolProgressArc(
+                        color = fillTone.container, size = ringSize, progress = progress,
+                        strokeWidth = 3.dp, trackColor = trackColor,
+                    )
+                    if (!outside && !valueText.isNullOrBlank()) {
                         SolSingleLineText(
-                            text = valueText,
-                            color = g.ink,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            tabularNumbers = true,
+                            valueText, color = g.ink, style = SolTextRole.CodeCaption.style(),
+                            fontWeight = FontWeight.SemiBold, tabularNumbers = true,
                         )
                     }
                 }
-                if (!label.isNullOrBlank()) {
+                if (outside && !valueText.isNullOrBlank()) {
                     SolSingleLineText(
-                        text = label,
-                        color = g.inkMuted,
-                        style = MaterialTheme.typography.labelSmall,
+                        valueText, color = g.ink, style = SolTextRole.Code.style(),
+                        fontWeight = FontWeight.SemiBold, tabularNumbers = true,
                     )
+                }
+                if (!label.isNullOrBlank()) {
+                    SolSingleLineText(label, color = g.inkMuted, style = SolTextRole.Caption.style())
                 }
             }
         }

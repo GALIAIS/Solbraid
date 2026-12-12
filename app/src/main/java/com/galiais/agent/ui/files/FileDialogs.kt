@@ -1,14 +1,15 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.ds.SolTextRole
 import com.galiais.agent.ui.CompactActionButton
 
 import com.galiais.agent.ui.GaliaisTextField
-
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.AnnotatedString
-import com.galiais.agent.ui.CodeContent
+import com.galiais.agent.ui.LinePairDiffBox
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -36,10 +37,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,7 +54,6 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.fs.DirStats
 import com.galiais.agent.engine.fs.DiskUsageEntry
@@ -73,6 +69,7 @@ import com.galiais.agent.engine.fs.formatFileSize
 import com.galiais.agent.engine.fs.saveFileToDownloads
 import com.galiais.agent.ui.CrispCard
 import com.galiais.agent.ui.ds.SolLinearProgress
+import com.galiais.agent.ui.AnimatedTabContent
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisAlertDialog
@@ -154,7 +151,7 @@ fun FilePropertiesSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(node.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(node.name, style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                 TagPill(node.scope.shortLabel, fg = if (node.scope.isRootElevated) G.warning else G.accent, bg = if (node.scope.isRootElevated) G.warningTint else G.accentContainer)
             }
 
@@ -167,19 +164,19 @@ fun FilePropertiesSheet(
                         if (node.isDirectory) {
                             when {
                                 statsLoading -> "统计中…"
-                                dirStats != null -> "${formatFileSize(dirStats!!.totalBytes)}（${dirStats!!.fileCount} 文件 · ${dirStats!!.dirCount} 子目录）"
+                                dirStats != null -> "${formatFileSize(dirStats!!.totalBytes)} · ${dirStats!!.fileCount} 文件 · ${dirStats!!.dirCount} 子目录"
                                 else -> "目录"
                             }
-                        } else "${formatFileSize(node.size)}（${node.size} B）",
+                        } else "${formatFileSize(node.size)} · ${node.size} B",
                     )
                     PropRow("修改时间", fmtTime)
                     PropRow("类型 / MIME", node.mimeType.ifBlank { if (node.isDirectory) "目录" else "文件" })
-                    if (node.permissions.isNotBlank()) PropRow("当前权限", "${node.permissions} (${node.octalMode})")
+                    if (node.permissions.isNotBlank()) PropRow("当前权限", "${node.permissions} · ${node.octalMode}")
                     if (node.owner.isNotBlank()) PropRow("属主 / 属组", "${node.owner}:${node.group}")
                     node.selinuxContext?.let { PropRow("SELinux", it) }
-                    mountInfo?.let { m -> PropRow("挂载点", "${m.mountPoint} (${m.fsType} · ${if (m.readOnly) "只读 ro" else "读写 rw"})") }
+                    mountInfo?.let { m -> PropRow("挂载点", "${m.mountPoint} · ${m.fsType} · ${if (m.readOnly) "只读 ro" else "读写 rw"}") }
                     node.symlinkTarget?.let { tgt ->
-                        PropRow("链接目标", tgt + if (node.isBrokenSymlink) "（断链）" else "")
+                        PropRow("链接目标", tgt + if (node.isBrokenSymlink) " · 链接失效" else "")
                         if (!node.isBrokenSymlink) {
                             CompactActionButton(text = "跳转到目标", tonal = true, onClick = {
                                 val resolved = if (tgt.startsWith("/")) tgt else "${node.ref.parentPath.trimEnd('/')}/$tgt"
@@ -200,20 +197,20 @@ fun FilePropertiesSheet(
             }
 
             // 权限矩阵与属主/SELinux 编辑器
-            SectionLabel("权限与安全属性（chmod / chown / SELinux）")
+            SectionLabel("权限与安全属性")
             CrispCard(padding = PaddingValues(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("八进制：$octalString", fontFamily = Mono, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = G.accent)
+                        Text("八进制：$octalString", style = SolTextRole.CodeBody.style(), fontWeight = FontWeight.Bold, color = G.accent)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf("0644" to 0x1A4, "0755" to 0x1ED, "0600" to 0x180, "0777" to 0x1FF).forEach { (label, bits) ->
                                 SelectableChip(label, selected = (modeBits and 0xFFF) == bits, onClick = { modeBits = bits })
                             }
                         }
                     }
-                    PermBitRow("所有者 (U)", modeBits, 0x100, 0x080, 0x040) { modeBits = it }
-                    PermBitRow("用户组 (G)", modeBits, 0x020, 0x010, 0x008) { modeBits = it }
-                    PermBitRow("其他人 (O)", modeBits, 0x004, 0x002, 0x001) { modeBits = it }
+                    PermBitRow("所有者", modeBits, 0x100, 0x080, 0x040) { modeBits = it }
+                    PermBitRow("用户组", modeBits, 0x020, 0x010, 0x008) { modeBits = it }
+                    PermBitRow("其他用户", modeBits, 0x004, 0x002, 0x001) { modeBits = it }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PermToggle("SUID", modeBits and 0x800 != 0) { modeBits = modeBits xor 0x800 }
                         PermToggle("SGID", modeBits and 0x400 != 0) { modeBits = modeBits xor 0x400 }
@@ -222,32 +219,32 @@ fun FilePropertiesSheet(
                     if (node.isDirectory) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clickable { recursive = !recursive }) {
                             GaliaisCheckbox(recursive)
-                            Text("递归应用到所有子目录与文件", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                            Text("递归应用到所有子目录与文件", style = SolTheme.typography.bodySmall, color = G.ink)
                         }
                     }
                     GaliaisTextField(
                         value = ownerDraft,
                         onValueChange = { ownerDraft = it },
-                        label = { Text("属主:属组 (chown，例如 root:root)") },
+                        label = { Text("所有者和用户组，如 root:root") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     if (node.scope.isRootElevated || node.selinuxContext != null) {
                         GaliaisTextField(
                             value = selinuxDraft,
                             onValueChange = { selinuxDraft = it },
-                            label = { Text("SELinux 上下文 (chcon)") },
+                            label = { Text("SELinux 上下文") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+                    error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PrimaryPillButton(
                             text = "应用权限",
@@ -304,7 +301,7 @@ fun FilePropertiesSheet(
                 SectionLabel("文件完整性哈希校验")
                 CrispCard(padding = PaddingValues(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SecondaryPillButton(if (hashing) "计算中…" else "计算文件哈希 (MD5 / SHA-256)", enabled = !hashing, onClick = {
+                        SecondaryPillButton(if (hashing) "计算中…" else "计算 MD5 和 SHA-256", enabled = !hashing, onClick = {
                             scope.launch {
                                 hashing = true
                                 hashes = runCatching { fm.computeHashes(node.ref) }.onFailure { error = it.message }.getOrNull()
@@ -314,10 +311,10 @@ fun FilePropertiesSheet(
                         hashes?.let { h ->
                             SelectionContainer {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Text("MD5:    ${h.md5}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                                    Text("SHA1:   ${h.sha1}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                                    Text("SHA256: ${h.sha256}", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
-                                    Text("SHA512: ${h.sha512.take(64)}…", fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
+                                    Text("MD5:    ${h.md5}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
+                                    Text("SHA1:   ${h.sha1}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
+                                    Text("SHA256: ${h.sha256}", style = SolTextRole.CodeCaption.style(), color = G.ink)
+                                    Text("SHA512: ${h.sha512.take(64)}…", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                                 }
                             }
                             GaliaisTextField(
@@ -327,14 +324,14 @@ fun FilePropertiesSheet(
                                 singleLine = true,
                                 shape = D.fieldShape,
                                 colors = galiaisTextFieldColors(),
-                                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             if (expectedHash.isNotBlank()) {
                                 val exp = expectedHash.lowercase()
                                 val match = exp == h.md5 || exp == h.sha1 || exp == h.sha256 || exp == h.sha512
                                 TagPill(
-                                    text = if (match) "✓ 校验一致（文件完整无篡改）" else "✕ 校验不匹配",
+                                    text = if (match) "校验值一致" else "✕ 校验不匹配",
                                     fg = if (match) G.success else G.danger,
                                     bg = if (match) G.successTint else G.dangerTint,
                                 )
@@ -350,9 +347,9 @@ fun FilePropertiesSheet(
 @Composable
 private fun PropRow(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(0.32f))
+        Text(label, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(0.32f))
         SelectionContainer(Modifier.weight(0.68f)) {
-            Text(value, fontFamily = Mono, fontSize = 12.sp, color = G.ink)
+            Text(value, style = SolTextRole.Code.style(), color = G.ink)
         }
     }
 }
@@ -360,7 +357,7 @@ private fun PropRow(label: String, value: String) {
 @Composable
 private fun PermBitRow(label: String, bits: Int, rMask: Int, wMask: Int, xMask: Int, onChange: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
+        Text(label, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f))
         PermToggle("读 R", bits and rMask != 0) { onChange(bits xor rMask) }
         PermToggle("写 W", bits and wMask != 0) { onChange(bits xor wMask) }
         PermToggle("执 X", bits and xMask != 0) { onChange(bits xor xMask) }
@@ -407,103 +404,112 @@ fun FileBookmarksAndTrashSheet(
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("快捷导航 · 书签 · 回收站", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
+            Text("快捷导航 · 书签 · 回收站", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
             SegmentedPillBar(
                 options = listOf(
-                    "bookmarks" to "书签 (${bookmarks.size})",
-                    "recent" to "最近 (${recent.size})",
-                    "trash" to "回收站 (${trash.size})",
+                    "bookmarks" to "书签 · ${bookmarks.size}",
+                    "recent" to "最近 · ${recent.size}",
+                    "trash" to "回收站 · ${trash.size}",
                 ),
                 selected = tab,
                 onSelect = { tab = it },
             )
-            when (tab) {
-                "bookmarks" -> {
-                    bookmarks.forEach { bm ->
-                        Surface(
-                            onClick = { onDismiss(); onNavigate(bm.scope, bm.path) },
-                            shape = D.shape(10.dp),
-                            color = G.surfaceSubtle,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(bm.title, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${bm.scope.shortLabel} · ${bm.path}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (!bm.builtIn) {
-                                    CompactActionButton(text = "移除", danger = true, onClick = { fm.removeBookmark(bm.id) })
-                                }
-                            }
-                        }
-                    }
-                    SectionLabel("已挂载外部 SAF 目录（免 Root 跨区读写）")
-                    safTrees.forEach { tree ->
-                        Surface(
-                            onClick = { onDismiss(); onNavigate(FileScope.ANDROID_STORAGE, "saf://${tree.id}") },
-                            shape = D.shape(10.dp),
-                            color = G.surfaceSubtle,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(tree.displayName, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val subtitle = tree.workspaceMirrorPath?.replaceFirst("/home/agent", "~")?.let { "工作区镜像：$it" }
-                                        ?: "SAF 持久化直读挂载"
-                                    Text(subtitle, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (!tree.workspaceMirrorPath.isNullOrBlank()) {
-                                    CompactActionButton(text = "工作区", tonal = true, onClick = {
-                                        onDismiss()
-                                        onNavigate(FileScope.LINUX_WORKSPACE, tree.workspaceMirrorPath)
-                                    })
-                                }
-                                CompactActionButton(text = "卸载", danger = true, onClick = { fm.unmountSafTree(tree.id) })
-                            }
-                        }
-                    }
-                    SecondaryPillButton("+ 挂载外部手机目录 (SAF)", onClick = { onDismiss(); onMountSafTree() })
-                }
-                "recent" -> {
-                    if (recent.isEmpty()) {
-                        Text("暂无最近打开的文件记录。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    } else {
-                        recent.forEach { ref ->
-                            Surface(
-                                onClick = { onDismiss(); onOpenRecentFile(ref) },
-                                shape = D.shape(10.dp),
-                                color = G.surfaceSubtle,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                                    Text(ref.name, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${ref.scope.shortLabel} · ${ref.path}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                            }
-                        }
-                    }
-                }
-                "trash" -> {
-                    if (trash.isEmpty()) {
-                        Text("回收站为空。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    } else {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            SecondaryPillButton("清空回收站", danger = true, onClick = { confirmEmptyTrash = true })
-                        }
-                        trash.forEach { item ->
-                            Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(item.name, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text("${item.originalPath} · ${formatFileSize(item.size)}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    CompactActionButton(text = "还原", tonal = true, onClick = {
-                                        scope.launch {
-                                            runCatching { fm.restoreTrash(item) }
-                                                .onSuccess { app.conversations.notify("已还原 ${item.name}"); onRestored() }
-                                                .onFailure { app.conversations.notify("还原失败：${it.message}") }
+            AnimatedTabContent(
+                targetState = tab,
+                tabOrder = listOf("bookmarks", "recent", "trash"),
+                modifier = Modifier.fillMaxWidth(),
+                label = "fileBookmarksTab",
+            ) { activeTab ->
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    when (activeTab) {
+                        "bookmarks" -> {
+                            bookmarks.forEach { bm ->
+                                Surface(
+                                    onClick = { onDismiss(); onNavigate(bm.scope, bm.path) },
+                                    shape = D.shape(10.dp),
+                                    color = G.surfaceSubtle,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(bm.title, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${bm.scope.shortLabel} · ${bm.path}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                    })
+                                        if (!bm.builtIn) {
+                                            CompactActionButton(text = "移除", danger = true, onClick = { fm.removeBookmark(bm.id) })
+                                        }
+                                    }
+                                }
+                            }
+                            SectionLabel("已挂载外部目录")
+                            safTrees.forEach { tree ->
+                                Surface(
+                                    onClick = { onDismiss(); onNavigate(FileScope.ANDROID_STORAGE, "saf://${tree.id}") },
+                                    shape = D.shape(10.dp),
+                                    color = G.surfaceSubtle,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(tree.displayName, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            val subtitle = tree.workspaceMirrorPath?.replaceFirst("/home/agent", "~")?.let { "工作区镜像：$it" }
+                                                ?: "SAF 持久化直读挂载"
+                                            Text(subtitle, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (!tree.workspaceMirrorPath.isNullOrBlank()) {
+                                            CompactActionButton(text = "工作区", tonal = true, onClick = {
+                                                onDismiss()
+                                                onNavigate(FileScope.LINUX_WORKSPACE, tree.workspaceMirrorPath)
+                                            })
+                                        }
+                                        CompactActionButton(text = "卸载", danger = true, onClick = { fm.unmountSafTree(tree.id) })
+                                    }
+                                }
+                            }
+                            SecondaryPillButton("挂载外部目录", onClick = { onDismiss(); onMountSafTree() })
+                        }
+                        "recent" -> {
+                            if (recent.isEmpty()) {
+                                Text("暂无最近打开的文件记录。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                            } else {
+                                recent.forEach { ref ->
+                                    Surface(
+                                        onClick = { onDismiss(); onOpenRecentFile(ref) },
+                                        shape = D.shape(10.dp),
+                                        color = G.surfaceSubtle,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                                            Text(ref.name, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("${ref.scope.shortLabel} · ${ref.path}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        "trash" -> {
+                            if (trash.isEmpty()) {
+                                Text("回收站为空。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                            } else {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    SecondaryPillButton("清空回收站", danger = true, onClick = { confirmEmptyTrash = true })
+                                }
+                                trash.forEach { item ->
+                                    Surface(shape = D.shape(10.dp), color = G.surfaceSubtle, modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(item.name, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${item.originalPath} · ${formatFileSize(item.size)}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            CompactActionButton(text = "还原", tonal = true, onClick = {
+                                                scope.launch {
+                                                    runCatching { fm.restoreTrash(item) }
+                                                        .onSuccess { app.conversations.notify("已还原 ${item.name}"); onRestored() }
+                                                        .onFailure { app.conversations.notify("还原失败：${it.message}") }
+                                                }
+                                            })
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -515,7 +521,7 @@ fun FileBookmarksAndTrashSheet(
     if (confirmEmptyTrash) {
         GaliaisConfirmDialog(
             title = "永久清空回收站？",
-            message = "将彻底删除回收站中的 ${trash.size} 个文件/目录，操作不可撤销。",
+            message = "将永久删除回收站中的 ${trash.size} 项，操作无法撤销。",
             confirmText = "永久清空",
             danger = true,
             onConfirm = {
@@ -560,10 +566,10 @@ fun DiskUsageAnalyzerSheet(
                 .padding(bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("磁盘空间分析 · ${path.substringAfterLast('/').ifEmpty { "/" }}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-            Text("总占用约 ${formatFileSize(items.sumOf { it.bytes })}（按大小降序，点击目录直接进入）", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text("磁盘空间分析 · ${path.substringAfterLast('/').ifEmpty { "/" }}", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
+            Text("共占用约 ${formatFileSize(items.sumOf { it.bytes })}，按大小降序排列", style = SolTheme.typography.bodySmall, color = G.inkMuted)
             if (loading) SolLinearProgress(modifier = Modifier.fillMaxWidth(), height = 3.dp)
-            error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+            error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
             items.take(40).forEach { entry ->
                 val ratio = (entry.bytes.toFloat() / total.toFloat()).coerceIn(0.01f, 1f)
                 Surface(
@@ -574,14 +580,14 @@ fun DiskUsageAnalyzerSheet(
                 ) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(
+                            SolIcon(
                                 if (entry.isDirectory) GaliaisIcons.Folder else GaliaisIcons.File,
                                 contentDescription = null,
                                 tint = if (entry.isDirectory) G.codex else G.inkMuted,
                                 modifier = Modifier.size(15.dp),
                             )
-                            Text(entry.name, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${formatFileSize(entry.bytes)} (${(ratio * 100).toInt()}%)", fontFamily = Mono, fontSize = 11.sp, color = G.accent)
+                            Text(entry.name, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${formatFileSize(entry.bytes)} · ${(ratio * 100).toInt()}%", style = SolTextRole.CodeCaption.style(), color = G.accent)
                         }
                         SolLinearProgress(progress = ratio, modifier = Modifier.fillMaxWidth(), color = G.accent, trackColor = G.border, height = 5.dp)
                     }
@@ -627,7 +633,7 @@ fun BatchRenameDialog(
 
     GaliaisAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = "批量重命名 (${refs.size} 项)",
+        title = "批量重命名 · ${refs.size} 项",
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -636,19 +642,23 @@ fun BatchRenameDialog(
                 }
                 GaliaisTextField(value = findText, onValueChange = { findText = it }, label = { Text("查找文本") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
                 GaliaisTextField(value = replaceText, onValueChange = { replaceText = it }, label = { Text("替换为") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     SelectableChip("正则", selected = useRegex, onClick = { useRegex = !useRegex })
-                    SelectableChip("末尾递增序号 _001", selected = addNumbering, onClick = { addNumbering = !addNumbering })
+                    SelectableChip("序号 _001", selected = addNumbering, onClick = { addNumbering = !addNumbering })
+                    SelectableChip("{E} 拍摄时间", selected = "{E}" in prefix || "{E}" in suffix, onClick = {
+                        prefix = if ("{E}" in prefix) prefix.replace("{E}_", "").replace("{E}", "") else "{E}_$prefix"
+                    })
                 }
+                Text("支持在前缀/后缀/替换中使用 {E} 自动引用照片 EXIF 拍摄时间。", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                     Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("预览：", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text("预览：", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         preview.forEach { (old, next) ->
-                            Text("$old → $next", fontFamily = Mono, fontSize = 11.sp, color = if (old != next) G.accent else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("$old → $next", style = SolTextRole.CodeCaption.style(), color = if (old != next) G.accent else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
-                error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+                error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
@@ -666,9 +676,15 @@ fun BatchRenameDialog(
     )
 }
 
-/** 5. 双文件文本行级 Diff 对比弹窗。 */
+/** 5. 双文件文本行级 Diff 对比弹窗（支持一键切换 Hex 二进制对比）。 */
 @Composable
-fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, onDismiss: () -> Unit) {
+fun TwoFileDiffSheet(
+    app: GaliaisApplication,
+    first: FileRef,
+    second: FileRef,
+    onSwitchHexCompare: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
     var diffLines by remember(first, second) { mutableStateOf<List<Pair<Char, String>>>(emptyList()) }
     var loading by remember(first, second) { mutableStateOf(true) }
     var error by remember(first, second) { mutableStateOf<String?>(null) }
@@ -685,20 +701,20 @@ fun TwoFileDiffSheet(app: GaliaisApplication, first: FileRef, second: FileRef, o
 
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("文件差异对比", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-            Text("- ${first.name}   /   + ${second.name}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
-            if (loading) SolLinearProgress(modifier = Modifier.fillMaxWidth(), height = 3.dp)
-            error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
-            Surface(Modifier.fillMaxWidth().heightIn(max = 440.dp), shape = D.codeShape, color = G.codeBg, border = BorderStroke(D.borderWidth, G.codeBorder)) {
-                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), contentPadding = PaddingValues(10.dp)) {
-                    items(diffLines.size, key = { it }, contentType = { "diff-line" }) { idx ->
-                        val (prefix, line) = diffLines[idx]
-                        val c = when (prefix) { '+' -> G.diffAddedInk; '-' -> G.diffRemovedInk; else -> G.codeMuted }
-                        val bg = when (prefix) { '+' -> G.diffAddedBg; '-' -> G.diffRemovedBg; else -> androidx.compose.ui.graphics.Color.Transparent }
-                        CodeContent(AnnotatedString("$prefix $line", SpanStyle(color = c)), modifier = Modifier.background(bg), baseSize = 11f, contentPadding = 4.dp)
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("文件差异对比", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink, modifier = Modifier.weight(1f))
+                onSwitchHexCompare?.let { sw ->
+                    CompactActionButton("Hex 对比", tonal = true, onClick = { onDismiss(); sw() })
                 }
             }
+            Text("- ${first.name}   /   + ${second.name}", style = SolTextRole.Code.style(), color = G.inkMuted)
+            if (loading) SolLinearProgress(modifier = Modifier.fillMaxWidth(), height = 3.dp)
+            error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
+            LinePairDiffBox(
+                lines = diffLines,
+                maxHeight = 460.dp,
+                loading = loading,
+            )
         }
     }
 }
@@ -720,14 +736,14 @@ fun ExportFileSheet(
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp).padding(bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("保存到外部存储", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-                Text(fileRef.name, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("保存到外部存储", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
+                Text(fileRef.name, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             CrispCard(padding = PaddingValues(0.dp)) {
                 SettingsNavRow(
                     icon = GaliaisIcons.Download,
                     title = "保存到手机下载目录",
-                    subtitle = "保存到 Download/Solbraid",
+                    subtitle = "保存到 Download/$APP_NAME",
                     onClick = {
                         onDismiss()
                         actionScope.launch {
@@ -742,7 +758,7 @@ fun ExportFileSheet(
                     SettingsNavRow(
                         icon = GaliaisIcons.Image,
                         title = "保存到系统相册",
-                        subtitle = "${if (isVideo) "Movies" else "Pictures"}/Solbraid",
+                        subtitle = "${if (isVideo) "Movies" else "Pictures"}/$APP_NAME",
                         onClick = {
                             onDismiss()
                             actionScope.launch {
@@ -810,13 +826,13 @@ fun UploadOptionsSheet(
 ) {
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("从外部上传到当前目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
-            Text("目标：$targetDir（流式写入，无 4MB 上限）", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            PrimaryPillButton("上传单个或多个文件（原样保存）", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onPickMultiFiles() })
-            SecondaryPillButton("上传整个文件夹（递归保留目录树）", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onPickFolderTree() })
+            Text("从外部上传到当前目录", style = SolTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = G.ink)
+            Text("保存到 $targetDir", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            PrimaryPillButton("上传文件", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onPickMultiFiles() })
+            SecondaryPillButton("上传文件夹并保留目录结构", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onPickFolderTree() })
             SecondaryPillButton("选择 ZIP 并自动解压导入", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onPickZipExtract() })
             Hairline()
-            SecondaryPillButton("挂载手机外部文件夹到书签（SAF 免拷贝直读）", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onMountSafTree() })
+            SecondaryPillButton("将手机文件夹添加到书签", modifier = Modifier.fillMaxWidth(), onClick = { onDismiss(); onMountSafTree() })
         }
     }
 }

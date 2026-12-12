@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -8,12 +9,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -63,12 +64,13 @@ internal fun DebugNetworkPanel(
         item(key = "net-form") {
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("网络与协议实验室（所选目标：${target.title}）", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("http" to "HTTP 探针", "dns" to "DNS 解析", "tcp" to "TCP 拨测", "tls" to "TLS 证书").forEach { (id, label) ->
-                            DebugSubTabChip(text = label, active = tool == id, onClick = { tool = id })
-                        }
-                    }
+                    Text("网络与协议诊断 · ${target.title}", style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                    SegmentedPillBar(
+                        options = listOf("http" to "HTTP", "dns" to "DNS", "tcp" to "TCP", "tls" to "TLS"),
+                        selected = tool,
+                        onSelect = { tool = it },
+                        compact = true,
+                    )
                     GaliaisTextField(
                         value = input,
                         onValueChange = { input = it },
@@ -113,7 +115,7 @@ internal fun DebugNetworkPanel(
             }
         }
         if (results.isNotEmpty()) {
-            item(key = "net-sec") { SectionLabel("探测记录（${results.size}）") }
+            item(key = "net-sec") { SectionLabel("探测记录 · ${results.size}") }
             itemsIndexed(results, key = { idx, r -> "net-$idx-${r.tool}-${r.target}-${r.totalMs}" }) { _, r ->
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -123,7 +125,7 @@ internal fun DebugNetworkPanel(
                                 fg = if (r.ok) G.success else G.danger,
                                 bg = if (r.ok) G.successTint else G.dangerTint,
                             )
-                            Text("${r.tool} · ${r.summary}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                            Text("${r.tool} · ${r.summary}", style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                         }
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             TagPill(r.originLabel)
@@ -134,7 +136,7 @@ internal fun DebugNetworkPanel(
                             TagPill("总计 ${r.totalMs}ms")
                         }
                         if (r.details.isNotBlank()) {
-                            Text(r.details, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, lineHeight = 15.sp)
+                            Text(r.details, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, lineHeight = 15.sp)
                         }
                     }
                 }
@@ -154,7 +156,7 @@ internal fun DebugDeviceOsPanel(
     val scope = rememberCoroutineScope()
     val subTabs = remember(target.kind) {
         when (target.kind) {
-            DebugTargetKind.ANDROID_HOST -> listOf("display" to "显示/ADB", "ui" to "UI 层级树", "apps" to "应用包", "props" to "getprop")
+            DebugTargetKind.ANDROID_HOST -> listOf("floating" to "悬浮工具", "display" to "显示/ADB", "ui" to "UI 层级树", "apps" to "应用包", "props" to "getprop")
             DebugTargetKind.PC_AGENT -> listOf("os_info" to "系统深度", "ui" to "窗口/UI树", "cdp" to "浏览器 CDP", "containers" to "容器")
             DebugTargetKind.SSH_HOST -> listOf("os_info" to "系统深度", "containers" to "Docker/Podman")
             DebugTargetKind.LINUX_VM -> listOf("os_info" to "VM 工具链与环境")
@@ -219,19 +221,30 @@ internal fun DebugDeviceOsPanel(
         if (q.isEmpty()) cache.androidApps else cache.androidApps.filter { it.label.contains(q, true) || it.packageName.contains(q, true) }
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = DebugSystemPadding,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item(key = "dev-toolbar") {
+    val subTabIds = remember(subTabs) { subTabs.map { it.first } }
+    val subTabSet = remember(subTabIds) { subTabIds.toSet() }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        subTabs.forEach { (id, label) ->
-                            DebugSubTabChip(text = label, active = sub == id, onClick = { sub = id })
-                        }
+                    if (subTabs.size > 3) {
+                        GaliaisScrollableTabBar(
+                            options = subTabs,
+                            selected = sub,
+                            onSelect = { sub = it },
+                        )
+                    } else {
+                        SegmentedPillBar(
+                            options = subTabs,
+                            selected = sub,
+                            onSelect = { sub = it },
+                            compact = true,
+                        )
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CompactActionButton(text = if (busy) "读取中…" else "刷新", icon = GaliaisIcons.Refresh, enabled = !busy, onClick = { loadSub() })
@@ -246,157 +259,175 @@ internal fun DebugDeviceOsPanel(
             }
         }
 
-        when (sub) {
-            "display", "os_info" -> {
-                item(key = "dev-info") {
-                    CrispCard {
-                        Text(
-                            text = infoText.ifBlank { if (busy) "正在采集系统信息…" else "暂无数据" },
-                            fontFamily = Mono,
-                            fontSize = 11.sp,
-                            color = G.ink,
-                            lineHeight = 16.sp,
-                        )
-                    }
-                }
-            }
-            "ui" -> {
-                if (uiHeader.isNotBlank()) {
-                    item(key = "ui-header") {
-                        CrispCard { Text(uiHeader, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.accent) }
-                    }
-                }
-                if (uiNodes.isEmpty()) {
-                    item(key = "ui-empty") {
-                        CrispCard { Text(if (busy) "正在抓拍界面层级树…" else "未获取到 UI 节点", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
-                    }
-                } else {
-                    itemsIndexed(uiNodes, key = { idx, n -> "ui-${n.index}-$idx" }) { _, n ->
-                        CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-                            Text(
-                                text = "#${n.index} [${n.className}] ${n.text.ifBlank { n.desc }.ifBlank { "(无文本)" }} ${n.bounds}${if (n.clickable) " · 可点" else ""}",
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
-                                color = if (n.clickable) G.ink else G.inkMuted,
-                            )
+        KeepAliveTabHost(
+            activeTab = sub,
+            validTabs = subTabSet,
+            tabOrder = subTabIds,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+        ) { activeSub ->
+            val subListState = if (activeSub == subTabs.first().first) listState else rememberLazyListState()
+            LazyColumn(
+                state = subListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (activeSub) {
+                    "floating" -> {
+                        item(key = "dev-floating-tools") {
+                            DebugFloatingToolsCard(app = app)
                         }
                     }
-                }
-            }
-            "props" -> {
-                item(key = "props-search") {
-                    CrispCard {
-                        GaliaisTextField(
-                            value = propQuery,
-                            onValueChange = { propQuery = it },
-                            placeholder = { Text("检索 getprop（如 ro.build / persist / adb）…") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                }
-                itemsIndexed(shownProps, key = { idx, p -> "prop-${p.key}-$idx" }) { _, p ->
-                    CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(p.key, fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.accent)
-                            Text(p.value, fontFamily = Mono, fontSize = 11.sp, color = G.ink)
-                        }
-                    }
-                }
-            }
-            "apps" -> {
-                item(key = "apps-search") {
-                    CrispCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GaliaisTextField(
-                                value = appQuery,
-                                onValueChange = { appQuery = it },
-                                placeholder = { Text("按应用名或包名搜索…") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            SettingsToggleRow(
-                                title = "包含系统应用",
-                                subtitle = "默认仅显示第三方已装应用",
-                                checked = includeSystemApps,
-                                onCheckedChange = {
-                                    includeSystemApps = it
-                                    loadSub(target, "apps")
-                                },
-                            )
-                        }
-                    }
-                }
-                itemsIndexed(shownApps, key = { _, a -> "app-${a.packageName}" }) { _, a ->
-                    CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Column(Modifier.weight(1f)) {
-                                Text("${a.label} (${a.versionName})", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                                Text("${a.packageName} · uid=${a.uid}", fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            if (target.privilege.canMutate && a.packageName != app.packageName) {
-                                CompactActionButton(text = "强停", danger = true, onClick = { stopPkgConfirm = a })
+                    "display", "os_info" -> {
+                        item(key = "dev-info") {
+                            CrispCard {
+                                Text(
+                                    text = infoText.ifBlank { if (busy) "正在采集系统信息…" else "暂无数据" },
+                                    style = SolTextRole.CodeCaption.style(),
+                                    color = G.ink,
+                                    lineHeight = 16.sp,
+                                )
                             }
                         }
                     }
-                }
-            }
-            "containers" -> {
-                if (containers.isEmpty()) {
-                    item(key = "ct-empty") {
-                        CrispCard {
-                            Text(if (busy) "正在查询 Docker / Podman 容器…" else "未检测到容器或宿主机未安装 Docker/Podman", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                        }
-                    }
-                } else {
-                    itemsIndexed(containers, key = { idx, c -> "ct-${c.id}-$idx" }) { _, c ->
-                        CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("${c.name} (${c.id.take(12)})", fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                                Text("${c.image} · ${c.status}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
-                                if (c.ports.isNotBlank()) Text(c.ports, fontFamily = Mono, fontSize = 10.sp, color = G.accent)
+                    "ui" -> {
+                        if (uiHeader.isNotBlank()) {
+                            item(key = "ui-header") {
+                                CrispCard { Text(uiHeader, fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.accent) }
                             }
                         }
-                    }
-                }
-            }
-            "cdp" -> {
-                item(key = "cdp-box") {
-                    CrispCard {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                CompactActionButton(text = "标签页", onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        cache.cdpByTarget[target.id] = runCatching { app.debugToolbox.runPcBrowserCdp(target, "tabs") }.getOrElse { "失败：${it.message}" }
-                                        busy = false
-                                    }
-                                })
-                                CompactActionButton(text = "页面快照", onClick = {
-                                    scope.launch {
-                                        busy = true
-                                        cache.cdpByTarget[target.id] = runCatching { app.debugToolbox.runPcBrowserCdp(target, "snapshot") }.getOrElse { "失败：${it.message}" }
-                                        busy = false
-                                    }
-                                })
+                        if (uiNodes.isEmpty()) {
+                            item(key = "ui-empty") {
+                                CrispCard { Text(if (busy) "正在读取界面层级…" else "未获取到 UI 节点", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
                             }
-                            GaliaisTextField(
-                                value = cdpExpr,
-                                onValueChange = { cdpExpr = it },
-                                placeholder = { Text("只读 JS 调试表达式…") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            CompactActionButton(text = "执行 Eval", icon = GaliaisIcons.Play, tonal = true, enabled = !busy, onClick = {
-                                scope.launch {
-                                    busy = true
-                                    cache.cdpByTarget[target.id] = runCatching { app.debugToolbox.runPcBrowserCdp(target, "eval", cdpExpr) }.getOrElse { "失败：${it.message}" }
-                                    busy = false
+                        } else {
+                            itemsIndexed(uiNodes, key = { idx, n -> "ui-${n.index}-$idx" }) { _, n ->
+                                CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                    Text(
+                                        text = "#${n.index} [${n.className}] ${n.text.ifBlank { n.desc }.ifBlank { "无文本" }} ${n.bounds}${if (n.clickable) " · 可点" else ""}",
+                                        style = SolTextRole.CodeCaption.style(),
+                                        color = if (n.clickable) G.ink else G.inkMuted,
+                                    )
                                 }
-                            })
-                            if (cdpOutput.isNotBlank()) {
-                                Hairline()
-                                Text(cdpOutput, fontFamily = Mono, fontSize = 11.sp, color = G.ink, lineHeight = 15.sp)
+                            }
+                        }
+                    }
+                    "props" -> {
+                        item(key = "props-search") {
+                            CrispCard {
+                                GaliaisTextField(
+                                    value = propQuery,
+                                    onValueChange = { propQuery = it },
+                                    placeholder = { Text("搜索系统属性") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        itemsIndexed(shownProps, key = { idx, p -> "prop-${p.key}-$idx" }) { _, p ->
+                            CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(p.key, style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.accent)
+                                    Text(p.value, style = SolTextRole.CodeCaption.style(), color = G.ink)
+                                }
+                            }
+                        }
+                    }
+                    "apps" -> {
+                        item(key = "apps-search") {
+                            CrispCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GaliaisTextField(
+                                        value = appQuery,
+                                        onValueChange = { appQuery = it },
+                                        placeholder = { Text("按应用名或包名搜索…") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    SettingsToggleRow(
+                                        title = "包含系统应用",
+                                        subtitle = "默认仅显示第三方已装应用",
+                                        checked = includeSystemApps,
+                                        onCheckedChange = {
+                                            includeSystemApps = it
+                                            loadSub(target, "apps")
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        itemsIndexed(shownApps, key = { _, a -> "app-${a.packageName}" }) { _, a ->
+                            CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${a.label} · ${a.versionName}", style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                        Text("${a.packageName} · uid=${a.uid}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (target.privilege.canMutate && a.packageName != app.packageName) {
+                                        CompactActionButton(text = "强停", danger = true, onClick = { stopPkgConfirm = a })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "containers" -> {
+                        if (containers.isEmpty()) {
+                            item(key = "ct-empty") {
+                                CrispCard {
+                                    Text(if (busy) "正在查询 Docker / Podman 容器…" else "未检测到容器或宿主机未安装 Docker/Podman", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                                }
+                            }
+                        } else {
+                            itemsIndexed(containers, key = { idx, c -> "ct-${c.id}-$idx" }) { _, c ->
+                                CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("${c.name} · ${c.id.take(12)}", fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                        Text("${c.image} · ${c.status}", style = SolTheme.typography.labelSmall, color = G.inkMuted)
+                                        if (c.ports.isNotBlank()) Text(c.ports, style = SolTextRole.CodeCaption.style(), color = G.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "cdp" -> {
+                        item(key = "cdp-box") {
+                            CrispCard {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        CompactActionButton(text = "标签页", onClick = {
+                                            scope.launch {
+                                                busy = true
+                                                cache.cdpByTarget[target.id] = runCatching { app.debugToolbox.runPcBrowserCdp(target, "tabs") }.getOrElse { "失败：${it.message}" }
+                                                busy = false
+                                            }
+                                        })
+                                        CompactActionButton(text = "页面快照", onClick = {
+                                            scope.launch {
+                                                busy = true
+                                                cache.cdpByTarget[target.id] = runCatching { app.debugToolbox.runPcBrowserCdp(target, "snapshot") }.getOrElse { "失败：${it.message}" }
+                                                busy = false
+                                            }
+                                        })
+                                    }
+                                    GaliaisTextField(
+                                        value = cdpExpr,
+                                        onValueChange = { cdpExpr = it },
+                                        placeholder = { Text("只读 JS 调试表达式…") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    CompactActionButton(text = "执行 Eval", icon = GaliaisIcons.Play, tonal = true, enabled = !busy, onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            cache.cdpByTarget[target.id] = runCatching { app.debugToolbox.runPcBrowserCdp(target, "eval", cdpExpr) }.getOrElse { "失败：${it.message}" }
+                                            busy = false
+                                        }
+                                    })
+                                    if (cdpOutput.isNotBlank()) {
+                                        Hairline()
+                                        Text(cdpOutput, style = SolTextRole.CodeCaption.style(), color = G.ink, lineHeight = 15.sp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -420,7 +451,7 @@ internal fun DebugDeviceOsPanel(
             },
             onDismissRequest = { stopPkgConfirm = null },
         ) {
-            Text("确定强制停止 ${pkg.label} (${pkg.packageName}) 吗？", color = G.ink)
+            Text("确定要强制停止 ${pkg.label} 吗？应用包名为 ${pkg.packageName}。", color = G.ink)
         }
     }
 
@@ -484,13 +515,13 @@ internal fun DebugInternalsPanel(
         contentPadding = DebugSystemPadding,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "int-wiretap-sec") { SectionLabel("Agent RPC / MCP 协议抓包台 (Wiretap)") }
+        item(key = "int-wiretap-sec") { SectionLabel("Agent RPC 与 MCP 通信记录") }
         item(key = "int-wiretap-ctrl") {
             CrispCard {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SettingsToggleRow(
                         title = "开启实时 RPC 抓包录制",
-                        subtitle = "有界环形缓冲（上限 ${DebugWiretap.MAX_ENTRIES} 条、自动脱敏），关闭时零开销",
+                        subtitle = "最多保留 ${DebugWiretap.MAX_ENTRIES} 条记录，自动隐藏敏感字段",
                         checked = wiretapOn,
                         onCheckedChange = { DebugWiretap.setEnabled(it) },
                     )
@@ -498,7 +529,7 @@ internal fun DebugInternalsPanel(
                         GaliaisTextField(
                             value = filter,
                             onValueChange = { filter = it },
-                            placeholder = { Text("按通道或方法名筛选（如 sessions/fork）…") },
+                            placeholder = { Text("按通道或方法名筛选") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
@@ -507,7 +538,7 @@ internal fun DebugInternalsPanel(
                     if (shownWiretap.isEmpty()) {
                         Text(
                             text = if (wiretapOn) "抓包已开启，等待下一次引擎 / 网关 / Hub RPC 调用…" else "开启上方开关后，即可捕获 Codex / Claude / Antigravity / MCP 的原始协议耗时与报文。",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
@@ -529,18 +560,18 @@ internal fun DebugInternalsPanel(
                             fg = if (e.ok) G.success else G.danger,
                             bg = if (e.ok) G.successTint else G.dangerTint,
                         )
-                        Text("[${e.channel}] ${e.method}", fontFamily = Mono, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("#${e.seq}", fontFamily = Mono, fontSize = 10.sp, color = G.inkSubtle)
+                        Text("[${e.channel}] ${e.method}", fontFamily = Mono, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("#${e.seq}", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                     }
                     if (!e.errorMessage.isNullOrBlank()) {
-                        Text(e.errorMessage, fontFamily = Mono, fontSize = 11.sp, color = G.danger)
+                        Text(e.errorMessage, style = SolTextRole.CodeCaption.style(), color = G.danger)
                     }
                     if (expanded) {
                         if (e.requestSummary.isNotBlank()) {
-                            Text("REQ: ${e.requestSummary}", fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted)
+                            Text("REQ: ${e.requestSummary}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                         }
                         if (e.responseSummary.isNotBlank()) {
-                            Text("RES: ${e.responseSummary}", fontFamily = Mono, fontSize = 10.sp, color = G.ink)
+                            Text("RES: ${e.responseSummary}", style = SolTextRole.CodeCaption.style(), color = G.ink)
                         }
                     }
                 }
@@ -559,7 +590,7 @@ internal fun DebugInternalsPanel(
                     )
                     Hairline()
                     SettingsToggleRow(
-                        title = "GPU 渐进磨砂边缘 (Android 13+)",
+                        title = "GPU 边缘模糊 · Android 13 及以上",
                         subtitle = "排查渲染性能或耗电时可临时关闭对比",
                         checked = settings.progressiveGlassChrome,
                         onCheckedChange = app.settings::setProgressiveGlassChrome,
@@ -567,8 +598,8 @@ internal fun DebugInternalsPanel(
                     Hairline()
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
-                            Text("Antigravity 传输驱动", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
-                            Text("当前：${if (settings.antigravityTransport == "stream-json") "Headless (Stream-JSON)" else "ACP"}", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text("Antigravity 传输驱动", style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+                            Text("当前：${if (settings.antigravityTransport == "stream-json") "Headless · Stream-JSON" else "ACP"}", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                         CompactActionButton(
                             text = "ACP",
@@ -597,8 +628,8 @@ internal fun DebugInternalsPanel(
             CrispCard(padding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f)) {
-                        Text(b.label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                        Text("${formatDebugBytes(b.bytes)} · ${b.fileCount} 个文件", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                        Text(b.label, style = SolTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                        Text("${formatDebugBytes(b.bytes)} · ${b.fileCount} 个文件", fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                     }
                     if (b.clearable && b.bytes > 0L) {
                         CompactActionButton(text = "清理", danger = true, onClick = { clearConfirm = b })
@@ -626,7 +657,7 @@ internal fun DebugInternalsPanel(
             },
             onDismissRequest = { clearConfirm = null },
         ) {
-            Text("将清理 ${bucket.label} 下的 ${bucket.fileCount} 个文件（共 ${formatDebugBytes(bucket.bytes)}），不影响会话历史源文件。", color = G.ink)
+            Text("将清理 ${bucket.label} 中的 ${bucket.fileCount} 个文件，共 ${formatDebugBytes(bucket.bytes)}。会话历史不受影响。", color = G.ink)
         }
     }
 }

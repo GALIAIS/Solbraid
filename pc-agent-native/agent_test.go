@@ -520,7 +520,7 @@ func TestUsbHelloLoopbackAutostartAndInstanceLock(t *testing.T) {
 	reqPairOK.RemoteAddr = "127.0.0.1:51234"
 	recPairOK := httptest.NewRecorder()
 	handler.ServeHTTP(recPairOK, reqPairOK)
-	if recPairOK.Code != http.StatusOK || !strings.Contains(recPairOK.Body.String(), "Solbraid 电脑代理") {
+	if recPairOK.Code != http.StatusOK || !strings.Contains(recPairOK.Body.String(), "PurrCat 电脑代理") {
 		t.Fatalf("expected 200 HTML page on /pair-ui with key, got %d", recPairOK.Code)
 	}
 

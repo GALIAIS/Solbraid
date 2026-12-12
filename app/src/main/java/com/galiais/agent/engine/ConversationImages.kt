@@ -42,20 +42,48 @@ internal fun codexUserMessage(item: JSONObject): TimelineItem.UserMessage {
         imageCount = blocks.count { it.optString("type") in setOf("image", "localImage", "input_image", "image_url") }, images = images)
 }
 
+/** 提取 Claude `user` 事件中的原始文本内容（含合成中断标记，供中断判定与过滤共用）。 */
+internal fun extractClaudeUserRawText(message: JSONObject): String {
+    val content = message.optJSONObject("message")?.opt("content") ?: return ""
+    if (content is String) return content
+    val blocks = (content as? JSONArray)?.objects() ?: return ""
+    return blocks.filter { it.optString("type") == "text" }.joinToString("\n") { it.optString("text") }
+}
+
 /** Used by both Claude's live stream and its history reader, including image-only turns. */
 internal fun claudeUserMessage(message: JSONObject): TimelineItem.UserMessage? {
-    if (message.optBoolean("isSynthetic") || message.optBoolean("is_meta")) return null
+    if (
+        message.optBoolean("isSynthetic") ||
+        message.optBoolean("is_meta") ||
+        message.optBoolean("isMeta") ||
+        message.optBoolean("isCompactSummary") ||
+        message.optBoolean("isVisibleInTranscriptOnly") ||
+        message.optBoolean("isSidechain") ||
+        message.optBoolean("isVirtual") ||
+        message.optBoolean("isCompletedLocalCommand") ||
+        message.optBoolean("interruptedByShutdown")
+    ) return null
     val content = message.optJSONObject("message")?.opt("content") ?: return null
     val id = message.str("uuid") ?: newId()
-    if (content is String) return content.takeIf { it.isNotBlank() }?.let { TimelineItem.UserMessage(id, it) }
+    if (content is String) {
+        return content.takeIf { it.isNotBlank() && !isSyntheticNonUserTimelineMessage(it) }
+            ?.let { TimelineItem.UserMessage(id, it) }
+    }
     val blocks = (content as? JSONArray)?.objects() ?: return null
     val images = blocks.filter { it.optString("type") == "image" }
-    val text = blocks.filter { it.optString("type") == "text" }.joinToString("\n") { it.optString("text") }
-        .ifBlank { blocks.filter { it.optString("type") == "document" }.joinToString("\n") { it.str("title") ?: "[文档]" } }
-    if (text.isBlank() && images.isEmpty() && blocks.none { it.optString("type") == "document" }) return null
+    val visibleTexts = blocks
+        .filter { it.optString("type") == "text" }
+        .map { it.optString("text") }
+        .filter { it.isNotBlank() && !isSyntheticNonUserTimelineMessage(it) }
+    val joinedText = visibleTexts.joinToString("\n")
+    val cleanedText = joinedText.takeUnless { isSyntheticNonUserTimelineMessage(it) }.orEmpty()
     val documents = blocks.filter { it.optString("type") == "document" }.map {
         MessageDocument(it.str("title") ?: "文档", it.str("mimeType") ?: it.optJSONObject("source")?.str("media_type") ?: "application/octet-stream")
     }
+    val text = cleanedText.ifBlank {
+        if (documents.isNotEmpty()) documents.joinToString("\n") { it.name.ifBlank { "[文档]" } } else ""
+    }
+    if (text.isBlank() && images.isEmpty() && documents.isEmpty()) return null
     return TimelineItem.UserMessage(id, text, imageCount = images.size, images = messageImages(images), documents = documents)
 }
 

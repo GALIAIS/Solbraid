@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,11 +26,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +48,7 @@ import com.galiais.agent.ui.ds.SolMotionTokens
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -347,7 +344,7 @@ fun InlineVisualArtifactCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
+                SolIcon(
                     when (artifact.kind) {
                         ArtifactKind.MATH, ArtifactKind.LATEX -> GaliaisIcons.FileLines
                         ArtifactKind.CHART, ArtifactKind.CSV -> GaliaisIcons.Sparkles
@@ -360,7 +357,7 @@ fun InlineVisualArtifactCard(
                 )
                 Text(
                     artifact.title.ifBlank { artifact.kind.label },
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = G.ink,
                     maxLines = 1,
@@ -403,7 +400,7 @@ fun InlineVisualArtifactCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     TypingWaveDots(accent, dotSize = 4.5.dp)
-                    Text("正在生成${artifact.kind.label}，完成后自动离线渲染…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("正在生成${artifact.kind.label}，完成后自动离线渲染…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
             } else if (recovery.failed && !showSource) {
                 PreviewRecoveryCard(recovery)
@@ -470,7 +467,7 @@ fun InlineVisualArtifactCard(
                 }
                 Box(Modifier.fillMaxWidth().height(contentHeightDp.coerceIn(minH, maxH).dp), contentAlignment = Alignment.Center) {
                     if (!mountWebView) {
-                        Text("正在准备${artifact.kind.label}预览…", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        Text("正在准备${artifact.kind.label}预览…", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                     } else {
                         androidx.compose.runtime.key(artifact.id, showSource) {
                             AndroidView(
@@ -570,7 +567,7 @@ fun InlineVisualArtifactCard(
                             )
                         }
                         if (!pageLoaded) {
-                            Text("正在离线渲染${artifact.kind.label}…", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                            Text("正在离线渲染${artifact.kind.label}…", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                         }
                     }
                 }
@@ -663,20 +660,25 @@ fun InlineCsvTableCard(
         }
     }
 
+    val fontScale = LocalDensity.current.fontScale.coerceIn(0.85f, 1.5f)
+    val rawColWidthsDp = remember(headers, rawRows, fontScale) {
+        computeStringTableColumnWidthsDp(headers, rawRows, minColDp = 84f, maxColDp = 240f, fontScale = fontScale)
+    }
+
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = D.shape(12.dp),
         color = G.surface,
         border = BorderStroke(0.75.dp, G.border),
     ) {
-        Column {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 Modifier.fillMaxWidth().background(G.surfaceSubtle).padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
-                Text("数据表 · ${rawRows.size} 行 × ${headers.size} 列（点击表头可排序）", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                SolIcon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
+                Text("数据表 · ${rawRows.size} 行 × ${headers.size} 列 · 点按表头排序", style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 CompactActionButton(text = if (showRaw) "表格" else "源码", onClick = { showRaw = !showRaw })
                 if (onOpenStudio != null) {
                     TagPill("图表视图", fg = G.accent, bg = G.accentContainer, onClick = onOpenStudio)
@@ -686,45 +688,67 @@ fun InlineCsvTableCard(
             if (showRaw) {
                 CodeBlock(csvText, "csv", modifier = Modifier.padding(8.dp))
             } else {
-                Column(Modifier.horizontalScroll(rememberScrollState())) {
-                    Row(Modifier.background(if (G.dark) G.surfaceElevated else G.surfaceSubtle)) {
-                        headers.forEachIndexed { idx, h ->
-                            val marker = if (sortCol == idx) (if (sortAsc) " ↑" else " ↓") else ""
-                            Text(
-                                "$h$marker",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (sortCol == idx) G.accent else G.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .width(124.dp)
-                                    .clickable {
-                                        if (sortCol == idx) sortAsc = !sortAsc else { sortCol = idx; sortAsc = true }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                            )
-                        }
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val containerWidthDp = maxWidth.value
+                    val colWidths = remember(rawColWidthsDp, containerWidthDp) {
+                        expandTableColumnWidthsToFill(rawColWidthsDp, containerWidthDp).map { it.dp }
                     }
-                    Hairline()
-                    sortedRows.forEachIndexed { rIdx, row ->
-                        Row(Modifier.background(if (rIdx % 2 == 1) G.surfaceSubtle.copy(alpha = 0.45f) else Color.Transparent)) {
-                            headers.indices.forEach { cIdx ->
-                                Text(
-                                    row.getOrNull(cIdx).orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = G.ink,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.width(124.dp).padding(horizontal = 10.dp, vertical = 7.dp),
-                                )
+                    val totalWidth = remember(colWidths, maxWidth) {
+                        val sum = colWidths.fold(0.dp) { acc, w -> acc + w }
+                        if (sum >= maxWidth) sum else maxWidth
+                    }
+                    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        Column(Modifier.width(totalWidth)) {
+                            Row(Modifier.width(totalWidth).background(if (G.dark) G.surfaceElevated else G.surfaceSubtle)) {
+                                headers.forEachIndexed { idx, h ->
+                                    val cellWidth = colWidths.getOrElse(idx) { 124.dp }
+                                    val marker = if (sortCol == idx) (if (sortAsc) " ↑" else " ↓") else ""
+                                    Text(
+                                        "$h$marker",
+                                        style = SolTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (sortCol == idx) G.accent else G.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .width(cellWidth)
+                                            .clickable {
+                                                if (sortCol == idx) sortAsc = !sortAsc else { sortCol = idx; sortAsc = true }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    )
+                                }
+                            }
+                            HorizontalDivider(Modifier.width(totalWidth), thickness = D.hairline, color = G.border)
+                            sortedRows.forEachIndexed { rIdx, row ->
+                                Row(Modifier.width(totalWidth).background(if (rIdx % 2 == 1) G.surfaceSubtle.copy(alpha = 0.45f) else Color.Transparent)) {
+                                    headers.indices.forEach { cIdx ->
+                                        val cellWidth = colWidths.getOrElse(cIdx) { 124.dp }
+                                        Text(
+                                            row.getOrNull(cIdx).orEmpty(),
+                                            style = SolTheme.typography.bodySmall,
+                                            color = G.ink,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.width(cellWidth).padding(horizontal = 10.dp, vertical = 7.dp),
+                                        )
+                                    }
+                                }
+                                if (rIdx < sortedRows.lastIndex) {
+                                    HorizontalDivider(Modifier.width(totalWidth), thickness = D.hairline, color = G.border)
+                                }
                             }
                         }
-                        if (rIdx < sortedRows.lastIndex) Hairline()
                     }
-                    if (preview.rowsTruncated || preview.columnsTruncated) {
-                        Text("仅预览前 ${rawRows.size} 行 × ${headers.size} 列，共 ${preview.totalRows} 行 × ${preview.totalColumns} 列。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, modifier = Modifier.padding(10.dp))
-                    }
+                }
+                if (preview.rowsTruncated || preview.columnsTruncated) {
+                    Hairline()
+                    Text(
+                        "仅预览前 ${rawRows.size} 行 × ${headers.size} 列，共 ${preview.totalRows} 行 × ${preview.totalColumns} 列。",
+                        style = SolTheme.typography.labelSmall,
+                        color = G.inkSubtle,
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    )
                 }
             }
         }

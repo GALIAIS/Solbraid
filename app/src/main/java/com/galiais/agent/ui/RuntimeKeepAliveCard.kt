@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,9 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -140,7 +139,7 @@ internal fun RuntimeKeepAliveSection(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     if (isProot) "PRoot 后台保活" else "Root 后台保活",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = G.ink,
                 )
@@ -150,7 +149,7 @@ internal fun RuntimeKeepAliveSection(
                     } else {
                         "隔离 Cgroup、调整进程 OOM 优先级并按需持有唤醒锁；空闲时释放本功能持有的唤醒锁与网络锁。"
                     },
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
@@ -163,10 +162,10 @@ internal fun RuntimeKeepAliveSection(
             )
 
             if (busyLabel != null) {
-                Text(busyLabel!!, style = MaterialTheme.typography.labelSmall, color = G.accent)
+                Text(busyLabel!!, style = SolTheme.typography.labelSmall, color = G.accent)
             }
             diag.error?.takeIf { it.isNotBlank() }?.let { err ->
-                Text(err, style = MaterialTheme.typography.labelSmall, color = G.warning)
+                Text(err, style = SolTheme.typography.labelSmall, color = G.warning)
             }
 
             if (!isProot) {
@@ -224,7 +223,7 @@ internal fun RuntimeKeepAliveSection(
 
                 SettingsToggleRow(
                     title = "进程优先级与 Cgroup 守护",
-                    subtitle = "仅在运行时调整宿主与子进程 OOM 及 Cgroup，不修改系统分区；关闭后停止加固（已调整的 Cgroup 不会自动恢复）",
+                    subtitle = "运行时调整应用和子进程的 OOM 优先级与控制组，不修改系统分区。关闭后需手动恢复控制组设置。",
                     checked = settings.chrootSystemHardening,
                     enabled = busyLabel == null,
                     onCheckedChange = { enabled ->
@@ -305,7 +304,7 @@ internal fun RuntimeKeepAliveSection(
                 )
                 Hairline()
                 SettingsToggleRow(
-                    title = if (diag.bootDirAvailable) "开机自启脚本 (service.d)" else "开机自动恢复",
+                    title = if (diag.bootDirAvailable) "开机自启脚本 · service.d" else "开机自动恢复",
                     subtitle = if (diag.bootDirAvailable) {
                         if (diag.bootScriptInstalled) "已安装 /data/adb/service.d/99-solbraid-chroot.sh"
                         else "安装 service.d 开机脚本，重启后自动初始化运行环境"
@@ -339,25 +338,25 @@ internal fun RuntimeKeepAliveSection(
                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                "系统化常驻模块 (Magisk / KernelSU)",
-                                style = MaterialTheme.typography.titleSmall,
+                                "常驻模块 · Magisk 或 KernelSU",
+                                style = SolTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = G.ink,
                             )
                             Text(
                                 when {
                                     diag.isSystemApp && diag.isPersistentApp ->
-                                        "当前已作为系统常驻应用运行（/system/priv-app）；系统常驻模式通过模块更新，重启后生效。"
+                                        "当前以系统常驻应用运行。更新模块后请重启设备。"
                                     diag.systemModuleInstalled && diag.systemModuleMode == "privapp" ->
-                                        "已安装系统应用模块（priv-app 与系统白名单），重启设备后生效；标记卸载后重启生效。"
+                                        "系统应用模块已安装。安装或卸载后需重启设备。"
                                     diag.systemModuleInstalled ->
-                                        "已安装系统白名单模块（/system/etc/sysconfig），重启设备后生效。"
+                                        "系统白名单模块已安装，重启设备后生效。"
                                     diag.systemModulePendingRemove ->
                                         "已标记卸载模块，重启后生效。"
                                     else ->
-                                        "通过 Systemless 模块挂载系统白名单或 priv-app（不修改只读分区）。模块安装或卸载后需重启生效；启动异常时需在安全模式或 Root 管理器中禁用或移除模块。"
+                                        "通过 Systemless 模块挂载系统白名单或特权应用，不修改只读分区。安装或卸载后需重启。若启动异常，请在安全模式或 Root 管理器中停用或移除模块。"
                                 },
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = G.inkMuted,
                             )
                         }
@@ -521,13 +520,13 @@ internal fun RuntimeKeepAliveSection(
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         "后台运行设置",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = G.ink,
                     )
                     Text(
                         "后台行为取决于系统设置；设为无限制电池策略可降低被终止的概率。通知使用权和无障碍服务用于相应操控功能。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -536,7 +535,7 @@ internal fun RuntimeKeepAliveSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     CompactActionButton(
-                        text = if (notifBound) "通知使用权（已开）" else "通知使用权",
+                        text = if (notifBound) "通知访问已开启" else "通知使用权",
                         tonal = notifBound,
                         onClick = {
                             runCatching {
@@ -545,7 +544,7 @@ internal fun RuntimeKeepAliveSection(
                         },
                     )
                     CompactActionButton(
-                        text = if (a11yBound) "无障碍服务（已开）" else "无障碍服务",
+                        text = if (a11yBound) "无障碍服务已开启" else "无障碍服务",
                         tonal = a11yBound,
                         onClick = {
                             runCatching {
@@ -575,8 +574,8 @@ internal fun RuntimeKeepAliveSection(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    if (isProot) "查看说明与 ADB 命令" else "查看进程与内存状态（${diag.liveCount} 通道）",
-                    style = MaterialTheme.typography.labelMedium,
+                    if (isProot) "查看说明与 ADB 命令" else "查看进程与内存状态 · ${diag.liveCount} 通道",
+                    style = SolTheme.typography.labelMedium,
                     color = G.inkMuted,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),
@@ -592,44 +591,42 @@ internal fun RuntimeKeepAliveSection(
                     Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (!isProot) {
                             val wlText = when {
-                                diag.kernelWakelockHeld -> "已持有（活跃通道：${diag.activeTurnChannels.ifBlank { "运行中" }}）"
-                                diag.guardRunning -> "空闲待命（未持锁 · PID ${diag.guardPid}）"
+                                diag.kernelWakelockHeld -> "已持有 · 活跃通道 ${diag.activeTurnChannels.ifBlank { "运行中" }}"
+                                diag.guardRunning -> "空闲 · 未持锁 · PID ${diag.guardPid}"
                                 else -> "未运行"
                             }
-                            Text("唤醒锁守卫：$wlText", style = MaterialTheme.typography.labelSmall, color = G.ink)
+                            Text("唤醒锁守卫：$wlText", style = SolTheme.typography.labelSmall, color = G.ink)
                             val hostStatus = if (!diag.systemHardeningEnabled) {
-                                "已关闭（OOM ${diag.appOomScoreAdj}）"
+                                "已关闭 · OOM ${diag.appOomScoreAdj}"
                             } else if (diag.appProcessHardened) {
-                                "已启用（PID ${diag.appPid} · OOM ${diag.appOomScoreAdj}）"
+                                "已启用 · PID ${diag.appPid} · OOM ${diag.appOomScoreAdj}"
                             } else {
-                                "未生效（PID ${diag.appPid} · OOM ${diag.appOomScoreAdj}）"
+                                "未生效 · PID ${diag.appPid} · OOM ${diag.appOomScoreAdj}"
                             }
-                            Text("宿主状态：$hostStatus", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("宿主状态：$hostStatus", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                             val sysState = when {
-                                diag.isSystemApp && diag.isPersistentApp -> "系统常驻应用（FLAG_SYSTEM + PERSISTENT）"
-                                diag.isSystemApp -> "系统应用（FLAG_SYSTEM）"
+                                diag.isSystemApp && diag.isPersistentApp -> "系统常驻应用"
+                                diag.isSystemApp -> "系统应用"
                                 diag.systemWhitelistMounted -> "系统白名单已挂载"
-                                diag.systemModuleInstalled -> "模块已安装（${diag.systemModuleMode}，待重启生效）"
+                                diag.systemModuleInstalled -> "已安装 ${diag.systemModuleMode} 模块，重启后生效"
                                 else -> "普通用户应用"
                             }
-                            Text("系统化状态：$sysState", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text("系统化状态：$sysState", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                             if (diag.sampleCgroup.isNotBlank()) {
-                                Text("守护 Cgroup：${diag.sampleCgroup}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                                Text("守护 Cgroup：${diag.sampleCgroup}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                             }
                             if (diag.channels.isEmpty()) {
-                                Text("当前尚无运行中的 chroot 守护通道。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                                Text("当前尚无运行中的 chroot 守护通道。", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                             } else {
                                 Text(
                                     "活跃通道总内存：${String.format(Locale.US, "%.1f MB", diag.totalRssMb)}",
-                                    fontFamily = Mono,
-                                    fontSize = 11.sp,
+                                    style = SolTextRole.CodeCaption.style(),
                                     color = G.accent,
                                 )
                                 diag.channels.forEach { ch ->
                                     Text(
                                         "${ch.name} · PID ${ch.pid} · OOM ${ch.oomScoreAdj} · ${String.format(Locale.US, "%.1f MB", ch.rssMb)} · ${if (ch.escaped) "已隔离" else "默认组"}",
-                                        fontFamily = Mono,
-                                        fontSize = 11.sp,
+                                        style = SolTextRole.CodeCaption.style(),
                                         color = G.inkMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -639,15 +636,14 @@ internal fun RuntimeKeepAliveSection(
                         } else {
                             Text(
                                 "• 空闲时释放本功能持有的唤醒锁与网络锁。\n" +
-                                    "• 建议在「最近任务」锁定 Solbraid，并将电池策略设为「无限制」。\n" +
+                                    "• 建议在「最近任务」锁定 $APP_NAME，并将电池策略设为「无限制」。\n" +
                                     "• 连接 USB 调试后可执行下方命令配置本应用的电池与后台权限：",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.inkMuted,
                             )
                             Text(
                                 RuntimeKeepAliveManager.adbShellBoostCommand(context.packageName),
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
+                                style = SolTextRole.CodeCaption.style(),
                                 lineHeight = 15.sp,
                                 color = G.ink,
                             )
@@ -679,13 +675,13 @@ internal fun RuntimeKeepAliveSection(
             },
         ) {
             Text(
-                "将在 /data/adb/modules/solbraid_systemize（已挂载时写入 modules_update）生成 Systemless 模块，挂载系统 Doze 白名单、权限配置并将当前 APK 及可执行原生组件放入 /system/priv-app/Solbraid（重启后生效）。",
-                style = MaterialTheme.typography.bodySmall,
+                "将在 /data/adb/modules/solbraid_systemize 创建模块。已挂载的模块会写入 modules_update。重启后加载 Doze 白名单和权限配置，并将当前 APK 和原生组件挂载到 /system/priv-app/Solbraid。",
+                style = SolTheme.typography.bodySmall,
                 color = G.ink,
             )
             Text(
-                "注意事项：系统常驻模式启用后，Android 会禁止普通覆盖安装更新；升级新版请使用「从 APK 更新模块」并重启生效，或先标记卸载重启后再常规安装。启动异常时请在安全模式或 Root 管理器中禁用或移除模块。",
-                style = MaterialTheme.typography.labelSmall,
+                "启用后无法直接覆盖安装。请使用「从 APK 更新模块」并重启，或先标记卸载模块，重启后再安装。若启动异常，请在安全模式或 Root 管理器中停用或移除模块。",
+                style = SolTheme.typography.labelSmall,
                 color = G.inkMuted,
             )
         }

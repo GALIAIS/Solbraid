@@ -1,5 +1,8 @@
 package com.galiais.agent.ui.ds
 
+import android.media.AudioManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberUpdatedState
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -103,7 +106,7 @@ private object SolSoundPlaybackEngine {
                         .setTransferMode(AudioTrack.MODE_STATIC)
                         .build()
                     try {
-                        track.write(pcm, 0, pcm.size)
+                        if (track.write(pcm, 0, pcm.size) != pcm.size) return@launch
                         track.play()
                         kotlinx.coroutines.delay(cue.durationMs.toLong() + 25L)
                     } finally {
@@ -128,6 +131,13 @@ class SolSoundKit(private val enabledProvider: () -> Boolean) {
 
 @Composable
 fun rememberSolSoundKit(): SolSoundKit {
-    val enabled = LocalSolSoundEnabled.current
-    return remember(enabled) { SolSoundKit { enabled } }
+    val enabled = rememberUpdatedState(LocalSolSoundEnabled.current)
+    val context = LocalContext.current.applicationContext
+    return remember(context) {
+        SolSoundKit {
+            enabled.value && runCatching {
+                context.getSystemService(AudioManager::class.java)?.ringerMode == AudioManager.RINGER_MODE_NORMAL
+            }.getOrDefault(false)
+        }
+    }
 }

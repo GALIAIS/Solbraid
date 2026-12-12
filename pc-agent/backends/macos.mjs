@@ -85,7 +85,7 @@ tell application "System Events"
   return outList as string
 end tell`;
   const raw = await osascript(script, 20_000).catch(e => {
-    throw new Error(`读取 macOS 辅助功能树失败（请在 系统设置 → 隐私与安全性 → 辅助功能 中授权终端/Node）：${e.message}`);
+    throw new Error(`无法读取 macOS 辅助功能树。请在系统设置的「隐私与安全性 → 辅助功能」中授权终端或 Node。${e.message}`);
   });
   const nodes = raw.split(/\r?\n/).filter(Boolean).map((entry, idx) => {
     const [role = "", name = "", rect = ""] = entry.split("||");

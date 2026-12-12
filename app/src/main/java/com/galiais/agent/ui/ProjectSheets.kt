@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
+import com.galiais.agent.ui.ds.SolTouchTargets
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyColumn
 import android.content.ClipData
@@ -12,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -22,14 +25,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -52,7 +49,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.DEFAULT_WORKSPACE
 import com.galiais.agent.engine.FileEntry
@@ -100,39 +96,40 @@ fun ProjectGroupHeader(
     )
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = D.shape(12.dp),
+        shape = D.cardShape,
         color = headerBg,
         border = BorderStroke(D.borderWidth, if (hasPending) G.warning.copy(alpha = 0.5f) else G.border),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = SolTouchTargets.Accessible)
                 .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
                 .clickable(role = Role.Button, onClick = onToggle)
-                .padding(start = 10.dp, end = 4.dp),
+                .padding(start = 12.dp, end = 6.dp, top = D.space(6.dp), bottom = D.space(6.dp)),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             AnimatedChevron(expanded = expanded, tint = G.inkMuted, size = 16.dp)
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(32.dp)
                     .clip(D.controlShape)
                     .background(if (isDefault) G.accentContainer else G.surfaceSubtle),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
+                SolIcon(
                     GaliaisIcons.Folder,
                     contentDescription = null,
                     tint = if (isDefault) G.accent else G.inkMuted,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         projectDisplayName(path),
-                        style = MaterialTheme.typography.titleSmall,
+                        style = SolTheme.typography.titleSmall,
                         color = G.ink,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -144,8 +141,7 @@ fun ProjectGroupHeader(
                 }
                 if (showParent && isRealDir) Text(
                     projectShortPath(path.substringBeforeLast('/').ifEmpty { "/" }),
-                    fontFamily = Mono,
-                    fontSize = 11.sp,
+                    style = SolTextRole.CodeCaption.style(),
                     color = G.inkSubtle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -161,14 +157,14 @@ fun ProjectGroupHeader(
                     onClick = onNewChat,
                     modifier = Modifier.size(36.dp),
                 ) {
-                    Icon(GaliaisIcons.Add, contentDescription = "在 ${projectDisplayName(path)} 新建会话", tint = G.accent, modifier = Modifier.size(17.dp))
+                    SolIcon(GaliaisIcons.Add, contentDescription = "在 ${projectDisplayName(path)} 新建会话", tint = G.accent, modifier = Modifier.size(17.dp))
                 }
             }
             if (isRealDir) {
                 ConversationOverflowMenu("项目操作", menu, { menu = it }) {
                     Text(
                         path,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkMuted,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                     )
@@ -253,7 +249,7 @@ fun AddProjectSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("添加项目", style = MaterialTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
+                Text("添加项目", style = SolTheme.typography.titleLarge, color = G.ink, modifier = Modifier.weight(1f))
                 if (runtime.ready && mode == "local") {
                     SecondaryPillButton("新建文件夹", onClick = { creatingSubdir = true })
                 }
@@ -266,173 +262,181 @@ fun AddProjectSheet(
                 enabled = !saving,
             )
 
-            if (mode == "git") {
-                GaliaisTextField(
-                    value = repoUrl,
-                    onValueChange = { url ->
-                        repoUrl = url
-                        error = null
-                        if (!cloneTargetEdited) {
-                            val guessed = url.trim().removeSuffix("/").removeSuffix(".git")
-                                .substringAfterLast('/').substringAfterLast(':')
-                                .replace(Regex("[^a-zA-Z0-9._-]"), "")
-                            if (guessed.isNotBlank()) cloneTarget = "/home/agent/$guessed"
-                        }
-                    },
-                    label = { Text("仓库地址（HTTPS 或 SSH）") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                GaliaisTextField(
-                    value = cloneTarget,
-                    onValueChange = { cloneTarget = it; cloneTargetEdited = true; error = null },
-                    label = { Text("克隆目录") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                GaliaisTextField(
-                    value = cloneBranch,
-                    onValueChange = { cloneBranch = it },
-                    label = { Text("分支（可选，留空为默认分支）") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (repoUrl.trim().startsWith("https://")) {
-                    GaliaisTextField(
-                        value = httpsToken,
-                        onValueChange = { httpsToken = it },
-                        label = { Text("HTTPS 访问令牌（可选，不保存）") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = D.fieldShape,
-                        colors = galiaisTextFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CompactActionButton(text = "复制 SSH 公钥", tonal = true, onClick = {
-                        scope.launch {
-                            try {
-                                val key = app.conversations.hub.getGitSshKey()
-                                sshKey = key
-                                clipboard.setClipEntry(ClipData.newPlainText("ssh-pub", key).toClipEntry())
-                                app.conversations.notify("已复制 SSH 公钥")
-                            } catch (e: Exception) {
-                                error = e.message ?: "读取 SSH 公钥失败"
-                            }
-                        }
-                    })
-                    Text("将公钥添加到代码托管平台后，可通过 SSH 访问仓库。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                }
-                sshKey?.let { pub ->
-                    Surface(Modifier.fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(1.dp, G.codeBorder)) {
-                        SelectionContainer {
-                            Text(pub, fontFamily = Mono, fontSize = 11.sp, color = G.codeInk, modifier = Modifier.padding(10.dp))
-                        }
-                    }
-                }
-                if (saving && cloneLogs.isNotEmpty()) {
-                    Surface(Modifier.fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(1.dp, G.codeBorder)) {
-                        Column(Modifier.fillMaxWidth().heightIn(max = 130.dp).verticalScroll(rememberScrollState()).padding(10.dp)) {
-                            cloneLogs.takeLast(12).forEach { line ->
-                                Text(line, fontFamily = Mono, fontSize = 11.sp, color = G.codeInk)
-                            }
-                        }
-                    }
-                }
-            } else {
-                GaliaisTextField(
-                    value = pathInput,
-                    onValueChange = { pathInput = it; error = null },
-                    label = { Text("工作目录（Linux 路径）") },
-                    singleLine = true,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
-            if (runtime.ready) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = D.shape(12.dp),
-                    color = G.surfaceSubtle,
-                    border = BorderStroke(D.borderWidth, G.border),
-                ) {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (browseDir != "/") {
-                                IconButton(
-                                    onClick = { browseDir = parentDir; pathInput = parentDir },
-                                    modifier = Modifier.size(38.dp),
-                                ) {
-                                    Icon(GaliaisIcons.ArrowBack, contentDescription = "上级目录", tint = G.inkMuted, modifier = Modifier.size(16.dp))
+            AnimatedTabContent(
+                targetState = mode,
+                tabOrder = listOf("local", "git"),
+                modifier = Modifier.fillMaxWidth(),
+                label = "addProjectMode",
+            ) { activeMode ->
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (activeMode == "git") {
+                        GaliaisTextField(
+                            value = repoUrl,
+                            onValueChange = { url ->
+                                repoUrl = url
+                                error = null
+                                if (!cloneTargetEdited) {
+                                    val guessed = url.trim().removeSuffix("/").removeSuffix(".git")
+                                        .substringAfterLast('/').substringAfterLast(':')
+                                        .replace(Regex("[^a-zA-Z0-9._-]"), "")
+                                    if (guessed.isNotBlank()) cloneTarget = "/home/agent/$guessed"
                                 }
-                            }
-                            Text(
-                                browseDir,
-                                fontFamily = Mono,
-                                fontSize = 12.sp,
-                                color = G.inkMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f).padding(start = if (browseDir == "/") 6.dp else 0.dp),
+                            },
+                            label = { Text("HTTPS 或 SSH 仓库地址") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        GaliaisTextField(
+                            value = cloneTarget,
+                            onValueChange = { cloneTarget = it; cloneTargetEdited = true; error = null },
+                            label = { Text("克隆目录") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        GaliaisTextField(
+                            value = cloneBranch,
+                            onValueChange = { cloneBranch = it },
+                            label = { Text("分支，留空使用默认分支") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (repoUrl.trim().startsWith("https://")) {
+                            GaliaisTextField(
+                                value = httpsToken,
+                                onValueChange = { httpsToken = it },
+                                label = { Text("HTTPS 访问令牌，用后不保存") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                shape = D.fieldShape,
+                                colors = galiaisTextFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            CompactActionButton(text = "选择当前目录", tonal = true, onClick = { pathInput = browseDir })
                         }
-                        HeaderProgressSlot(loading)
-                        LazyColumn(
-                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                        ) {
-                            if (!loading && subdirs.isEmpty()) item(key = "empty", contentType = "empty") {
-                                Text(
-                                    "暂无子文件夹。可新建文件夹或选择当前目录。",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = G.inkSubtle,
-                                    modifier = Modifier.padding(12.dp),
-                                )
-                            }
-                            itemsIndexed(subdirs, key = { _, entry -> entry.name }, contentType = { _, _ -> "subdir" }) { idx, entry ->
-                                val full = browseDir.trimEnd('/') + "/" + entry.name
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(role = Role.Button) {
-                                            browseDir = full
-                                            pathInput = full
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Icon(GaliaisIcons.Folder, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
-                                    Text(entry.name, style = MaterialTheme.typography.bodyMedium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CompactActionButton(text = "复制 SSH 公钥", tonal = true, onClick = {
+                                scope.launch {
+                                    try {
+                                        val key = app.conversations.hub.getGitSshKey()
+                                        sshKey = key
+                                        clipboard.setClipEntry(ClipData.newPlainText("ssh-pub", key).toClipEntry())
+                                        app.conversations.notify("已复制 SSH 公钥")
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "读取 SSH 公钥失败"
+                                    }
                                 }
-                                if (idx < subdirs.lastIndex) Hairline(Modifier.padding(start = 36.dp))
+                            })
+                            Text("将公钥添加到代码托管平台后，可通过 SSH 访问仓库。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                        }
+                        sshKey?.let { pub ->
+                            Surface(Modifier.fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(1.dp, G.codeBorder)) {
+                                SelectionContainer {
+                                    Text(pub, style = SolTextRole.CodeCaption.style(), color = G.codeInk, modifier = Modifier.padding(10.dp))
+                                }
+                            }
+                        }
+                        if (saving && cloneLogs.isNotEmpty()) {
+                            Surface(Modifier.fillMaxWidth(), shape = D.codeShape, color = G.codeBg, border = BorderStroke(1.dp, G.codeBorder)) {
+                                Column(Modifier.fillMaxWidth().heightIn(max = 130.dp).verticalScroll(rememberScrollState()).padding(10.dp)) {
+                                    cloneLogs.takeLast(12).forEach { line ->
+                                        Text(line, style = SolTextRole.CodeCaption.style(), color = G.codeInk)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        GaliaisTextField(
+                            value = pathInput,
+                            onValueChange = { pathInput = it; error = null },
+                            label = { Text("Linux 工作目录") },
+                            singleLine = true,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        if (runtime.ready) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = D.shape(12.dp),
+                                color = G.surfaceSubtle,
+                                border = BorderStroke(D.borderWidth, G.border),
+                            ) {
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (browseDir != "/") {
+                                            IconButton(
+                                                onClick = { browseDir = parentDir; pathInput = parentDir },
+                                                modifier = Modifier.size(38.dp),
+                                            ) {
+                                                SolIcon(GaliaisIcons.ArrowBack, contentDescription = "上级目录", tint = G.inkMuted, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                        Text(
+                                            browseDir,
+                                            style = SolTextRole.Code.style(),
+                                            color = G.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(start = if (browseDir == "/") 6.dp else 0.dp),
+                                        )
+                                        CompactActionButton(text = "选择当前目录", tonal = true, onClick = { pathInput = browseDir })
+                                    }
+                                    HeaderProgressSlot(loading)
+                                    LazyColumn(
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                                    ) {
+                                        if (!loading && subdirs.isEmpty()) item(key = "empty", contentType = "empty") {
+                                            Text(
+                                                "暂无子文件夹。可新建文件夹或选择当前目录。",
+                                                style = SolTheme.typography.bodySmall,
+                                                color = G.inkSubtle,
+                                                modifier = Modifier.padding(12.dp),
+                                            )
+                                        }
+                                        itemsIndexed(subdirs, key = { _, entry -> entry.name }, contentType = { _, _ -> "subdir" }) { idx, entry ->
+                                            val full = browseDir.trimEnd('/') + "/" + entry.name
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(role = Role.Button) {
+                                                        browseDir = full
+                                                        pathInput = full
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                SolIcon(GaliaisIcons.Folder, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                                                Text(entry.name, style = SolTheme.typography.bodyMedium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                                SolIcon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
+                                            }
+                                            if (idx < subdirs.lastIndex) Hairline(Modifier.padding(start = 36.dp))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
             }
 
             error?.let {
                 Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.dangerTint) {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(10.dp))
+                    Text(it, style = SolTheme.typography.bodySmall, color = G.danger, modifier = Modifier.padding(10.dp))
                 }
             }
 

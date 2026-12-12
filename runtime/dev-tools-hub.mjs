@@ -102,7 +102,7 @@ export function createDevToolsHub({home, baseEnv, notify, prepareSshPtyLaunch = 
       child.once("close", c => resolve(c ?? 1));
     }).finally(() => { clearTimeout(timer); clones.delete(child); });
     if (timedOut) throw new Error("git clone 超时，已停止；目标目录可能包含未完成的下载");
-    if (code !== 0) throw new Error(`git clone 失败（退出码 ${code}）`);
+    if (code !== 0) throw new Error(`git clone 失败 · 退出码 ${code}`);
     return {ok: true, path: dest};
   }
 

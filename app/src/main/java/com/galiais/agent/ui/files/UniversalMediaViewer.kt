@@ -1,5 +1,11 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.IconButton
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.ds.SolTextRole
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
@@ -43,11 +49,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -76,7 +77,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -103,7 +103,6 @@ import com.galiais.agent.ui.GaliaisMenuRow
 import com.galiais.agent.ui.GaliaisSlider
 import com.galiais.agent.ui.HeaderProgressSlot
 import com.galiais.agent.ui.MenuDivider
-import com.galiais.agent.ui.Mono
 import com.galiais.agent.ui.PrimaryPillButton
 import com.galiais.agent.ui.SecondaryPillButton
 import com.galiais.agent.ui.SelectableChip
@@ -165,6 +164,7 @@ fun UniversalFileViewerDialog(
     var error by remember(fileRef) { mutableStateOf<String?>(null) }
     var initialFile by remember(fileRef) { mutableStateOf<File?>(null) }
     var stagedFile by remember(fileRef) { mutableStateOf<File?>(null) }
+    var writableOriginal by remember(fileRef) { mutableStateOf<File?>(null) }
     var category by remember(fileRef) { mutableStateOf(initialCategory) }
     var preview by remember(fileRef) { mutableStateOf<StudioPreview?>(null) }
     var forceHex by remember(fileRef) { mutableStateOf(false) }
@@ -176,7 +176,9 @@ fun UniversalFileViewerDialog(
             val head = fm.readHeaderBytes(fileRef, 512)
             val resolvedCat = TextCodec.classifyFile(fileRef.name, head)
             val studio = resolvedCat in setOf(ViewerCategory.SVG, ViewerCategory.MARKDOWN, ViewerCategory.HTML)
-            val file = fm.stageReadableFile(fileRef, maxBytes = if (studio) 4L * 1024 * 1024 + 1 else -1L)
+            val staged = fm.stageViewerFile(fileRef, maxBytes = if (studio) 4L * 1024 * 1024 + 1 else -1L)
+            val file = staged.file
+            writableOriginal = file.takeIf { staged.writableOriginal }
             val loadedText = if (studio) withContext(Dispatchers.IO) { loadStudioPreview(file) } else null
             initialFile = file
             stagedFile = file
@@ -229,19 +231,18 @@ fun UniversalFileViewerDialog(
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 // 单层融合顶栏（56/64dp）：保留 1 个高频动作 + 溢出菜单，彻底去除旧版重复双顶栏
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(horizontal = 6.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     IconButton(onClick = onDismiss) {
-                        Icon(GaliaisIcons.ArrowBack, contentDescription = "关闭", tint = G.ink, modifier = Modifier.size(20.dp))
+                        SolIcon(GaliaisIcons.ArrowBack, contentDescription = "关闭", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(activeRef.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(activeRef.name, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             "${stagedFile?.let { formatFileSize(it.length()) } ?: "…"} · ${activeRef.scope.shortLabel}",
-                            fontFamily = Mono,
-                            fontSize = 11.sp,
+                            style = SolTextRole.CodeCaption.style(),
                             color = G.inkMuted,
                             maxLines = 1,
                         )
@@ -253,7 +254,7 @@ fun UniversalFileViewerDialog(
                     }
                     Box {
                         IconButton(onClick = { viewerMenu = true }) {
-                            Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
+                            SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
                         }
                         GaliaisDropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }) {
                             Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -310,7 +311,7 @@ fun UniversalFileViewerDialog(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
                         error != null -> Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
-                            CrispCard { Text(error!!, color = G.danger, style = MaterialTheme.typography.bodyMedium) }
+                            CrispCard { Text(error!!, color = G.danger, style = SolTheme.typography.bodyMedium) }
                         }
                         initialFile == null -> Unit
                         !forceHex && category in setOf(ViewerCategory.IMAGE, ViewerCategory.ANIMATED_IMAGE) -> ImageGalleryViewer(
@@ -321,17 +322,17 @@ fun UniversalFileViewerDialog(
                             onActiveChanged = { ref, file -> activeRef = ref; stagedFile = file },
                         )
                         stagedFile == null -> Unit
-                        forceHex || category == ViewerCategory.BINARY_HEX -> HexBinaryInspector(app, activeRef, stagedFile!!)
+                        forceHex || category == ViewerCategory.BINARY_HEX -> HexProEditorViewer(app, stagedFile!!, stagedFile == writableOriginal)
                         category == ViewerCategory.PDF -> NativePdfViewer(stagedFile!!)
                         category == ViewerCategory.VIDEO -> NativeVideoPlayer(stagedFile!!)
                         category == ViewerCategory.AUDIO -> NativeAudioPlayer(stagedFile!!, activeRef.name)
                         category == ViewerCategory.JSON_STRUCTURED -> JsonTreeViewer(app, stagedFile!!)
                         category == ViewerCategory.CSV_TABLE -> CsvTableViewer(stagedFile!!, isTsv = activeRef.name.lowercase().endsWith(".tsv"))
-                        category == ViewerCategory.SQLITE -> SqliteBrowserViewer(stagedFile!!)
-                        category == ViewerCategory.ARCHIVE -> ArchiveInspectorViewer(app, activeRef, stagedFile!!, onExtracted = onExtracted)
-                        category == ViewerCategory.APK -> ApkInspectorViewer(app, stagedFile!!)
+                        category == ViewerCategory.SQLITE -> SqliteProEditorViewer(app, stagedFile!!, stagedFile == writableOriginal)
+                        category == ViewerCategory.ARCHIVE -> ArchiveProViewer(app, activeRef, stagedFile!!, onExtracted = onExtracted)
+                        category == ViewerCategory.APK -> ApkBundleProViewer(app, stagedFile!!)
                         category == ViewerCategory.FONT -> FontSpecimenViewer(stagedFile!!)
-                        else -> HexBinaryInspector(app, activeRef, stagedFile!!)
+                        else -> HexProEditorViewer(app, stagedFile!!, stagedFile == writableOriginal)
                     }
                 }
             }
@@ -507,7 +508,7 @@ private fun ImageGalleryViewer(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("${pager.currentPage + 1} / ${siblings.size}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+            Text("${pager.currentPage + 1} / ${siblings.size}", style = SolTextRole.Code.style(), color = G.inkMuted)
             Spacer(Modifier.weight(1f))
             CompactActionButton(text = "旋转 90°", onClick = { rotation = (rotation + 90f) % 360f })
             CompactActionButton(text = if (checkerboard) "深色底" else "透明网格", onClick = { checkerboard = !checkerboard })
@@ -518,20 +519,29 @@ private fun ImageGalleryViewer(
             val exifSummary by produceState("正在读取拍摄信息…", exifFile) {
                 value = withContext(Dispatchers.IO) {
                 runCatching {
-                    val ex = ExifInterface(exifFile.absolutePath)
+                    val parsed = com.galiais.agent.engine.fs.ExifReader.readExif(exifFile)
+                    val ex = runCatching { ExifInterface(exifFile.absolutePath) }.getOrNull()
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeFile(exifFile.absolutePath, opts)
+                    val w = parsed?.width ?: opts.outWidth
+                    val h = parsed?.height ?: opts.outHeight
                     buildList {
-                        add("分辨率：${opts.outWidth} × ${opts.outHeight}")
-                        ex.getAttribute(ExifInterface.TAG_MODEL)?.let { add("设备：$it") }
-                        ex.getAttribute(ExifInterface.TAG_DATETIME)?.let { add("拍摄时间：$it") }
-                        ex.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { add("光圈：f/$it") }
-                        ex.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.let { add("ISO：$it") }
-                    }.joinToString(" · ")
+                        if (w > 0 && h > 0) add("分辨率：${w} × ${h}")
+                        val cam = listOfNotNull(parsed?.make, parsed?.model).distinct().joinToString(" ").ifBlank { ex?.getAttribute(ExifInterface.TAG_MODEL).orEmpty() }
+                        if (cam.isNotBlank()) add("设备：$cam")
+                        (parsed?.dateTimeOriginal ?: ex?.getAttribute(ExifInterface.TAG_DATETIME))?.let { add("时间：$it") }
+                        (parsed?.fNumber ?: ex?.getAttribute(ExifInterface.TAG_F_NUMBER)?.let { "f/$it" })?.let { add("光圈：$it") }
+                        parsed?.exposureTime?.let { add("快门：$it") }
+                        (parsed?.iso ?: ex?.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS))?.let { add("ISO：$it") }
+                        parsed?.focalLength?.let { add("焦距：$it") }
+                        if (parsed?.gpsLatitude != null && parsed.gpsLongitude != null) {
+                            add("GPS：%.5f, %.5f".format(parsed.gpsLatitude, parsed.gpsLongitude))
+                        }
+                    }.joinToString(" · ").ifBlank { "无 EXIF 拍摄信息" }
                 }.getOrDefault("无 EXIF 拍摄信息")
                 }
             }
-            Text(exifSummary, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.fillMaxWidth().background(G.surfaceSubtle).padding(horizontal = 14.dp, vertical = 8.dp))
+            Text(exifSummary, style = SolTheme.typography.labelSmall, color = G.inkMuted, modifier = Modifier.fillMaxWidth().background(G.surfaceSubtle).padding(horizontal = 14.dp, vertical = 8.dp))
         }
     }
 }
@@ -558,7 +568,7 @@ private fun NativePdfViewer(file: File) {
             rendererHolder = pair
             pageCount = pair.second.pageCount
         }.onFailure {
-            error = "PDF 打开失败（可能加密或损坏）：${it.message}"
+            error = "无法打开 PDF，文件可能已加密或损坏 · ${it.message}"
         }
     }
     DisposableEffect(rendererHolder) {
@@ -581,7 +591,7 @@ private fun NativePdfViewer(file: File) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text("共 $pageCount 页", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+            Text("共 $pageCount 页", style = SolTextRole.Code.style(), color = G.inkMuted)
             Spacer(Modifier.weight(1f))
             CompactActionButton(text = "缩放 ${(scale * 100).toInt()}%", onClick = {
                 scale = when { scale < 1.3f -> 1.5f; scale < 1.9f -> 2.0f; else -> 1.0f }
@@ -656,10 +666,10 @@ private fun NativePdfViewer(file: File) {
                                 }
                             } else {
                                 Box(Modifier.fillMaxWidth().aspectRatio(0.72f), contentAlignment = Alignment.Center) {
-                                    Text("渲染第 ${idx + 1} 页…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                    Text("渲染第 ${idx + 1} 页…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 }
                             }
-                            Text("第 ${idx + 1} / $pageCount 页", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, modifier = Modifier.align(Alignment.End).padding(6.dp))
+                            Text("第 ${idx + 1} / $pageCount 页", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, modifier = Modifier.align(Alignment.End).padding(6.dp))
                         }
                     }
                 }
@@ -752,7 +762,7 @@ private fun NativeVideoPlayer(file: File) {
         }
         Surface(color = G.surface, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (meta.isNotBlank()) Text(meta, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
+                if (meta.isNotBlank()) Text(meta, style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
                 GaliaisSlider(
                     value = if (durationMs > 0) (posMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                     onValueChange = { frac ->
@@ -762,7 +772,7 @@ private fun NativeVideoPlayer(file: File) {
                     },
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${formatMediaMs(posMs)} / ${formatMediaMs(durationMs)}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                    Text("${formatMediaMs(posMs)} / ${formatMediaMs(durationMs)}", style = SolTextRole.Code.style(), color = G.inkMuted)
                     Spacer(Modifier.weight(1f))
                     CompactActionButton(text = "${speed}x", onClick = {
                         speed = when { speed < 0.9f -> 1.0f; speed < 1.2f -> 1.25f; speed < 1.45f -> 1.5f; speed < 1.9f -> 2.0f; else -> 0.5f }
@@ -828,11 +838,11 @@ private fun NativeAudioPlayer(file: File, fileName: String) {
     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
         CrispCard(padding = PaddingValues(20.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(meta.first, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(meta.first, style = SolTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (meta.second.isNotBlank() || meta.third.isNotBlank()) {
-                    Text(listOf(meta.second, meta.third).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text(listOf(meta.second, meta.third).filter { it.isNotBlank() }.joinToString(" · "), style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
-                error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+                error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
                 GaliaisSlider(
                     value = if (durationMs > 0) (posMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
                     onValueChange = { frac ->
@@ -840,7 +850,7 @@ private fun NativeAudioPlayer(file: File, fileName: String) {
                         runCatching { mp?.seekTo(t); posMs = t.toLong() }
                     },
                 )
-                Text("${formatMediaMs(posMs)} / ${formatMediaMs(durationMs)}", fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                Text("${formatMediaMs(posMs)} / ${formatMediaMs(durationMs)}", style = SolTextRole.Code.style(), color = G.inkMuted)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     SecondaryPillButton("-10s", onClick = { mp?.let { it.seekTo((it.currentPosition - 10_000).coerceAtLeast(0)) } })
                     PrimaryPillButton(if (playing) "暂停" else "播放", enabled = mp != null, onClick = {

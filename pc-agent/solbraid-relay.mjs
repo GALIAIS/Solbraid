@@ -50,7 +50,7 @@ export function verifyRelayChannelAuth(headers, relaySecret, pairId, endpoint, s
   const ts = Number(tsRaw);
   const now = Date.now();
   if (!Number.isFinite(ts) || Math.abs(now - ts) > 120_000) {
-    return {ok: false, error: "中继鉴权时间戳超出窗口（±120s）"};
+    return {ok: false, error: "中继请求时间与本机时间相差超过 120 秒"};
   }
   const msg = `${tsRaw}.${nonce}.${pairId}.${endpoint}`;
   const expected = createHmac("sha256", relaySecret).update(msg).digest("hex");
@@ -62,7 +62,7 @@ export function verifyRelayChannelAuth(headers, relaySecret, pairId, endpoint, s
   if (seenNonces) {
     const key = `${pairId}:${endpoint}:${nonce}`;
     if (seenNonces.has(key)) {
-      return {ok: false, error: "检测到中继重放请求（重复 nonce）"};
+      return {ok: false, error: "中继请求的 nonce 重复，已拒绝重放请求"};
     }
     if (seenNonces.size > 10_000) {
       for (const [k, seenAt] of seenNonces) {
@@ -243,7 +243,7 @@ export function createRelayServer(options = {}) {
         dropPending();
         try {
           res.writeHead(504, {"content-type": "application/json"});
-          res.end(JSON.stringify({ok: false, error: "等待电脑代理通过中继响应超时（请确认电脑端正在运行 --relay）"}));
+          res.end(JSON.stringify({ok: false, error: "等待中继响应超时，请确认电脑代理已启用 --relay"}));
         } catch {}
       }, waitMs);
       ch.waitingReplies.set(reqId, {res, timer});

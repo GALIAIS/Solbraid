@@ -100,5 +100,5 @@ export function providerErrorMessage(error) {
     if (Array.isArray(value.errors)) value.errors.slice(0, 8).forEach(e => visit(e, depth + 1));
   };
   visit(error);
-  return `${error?.message || String(error)}${details.size ? `（${[...details].join("；")}）` : ""}`;
+  return `${error?.message || String(error)}${details.size ? ` · ${[...details].join("；")}` : ""}`;
 }

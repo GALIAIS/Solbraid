@@ -241,7 +241,7 @@ export function computeUnifiedDiff(filePath, oldText, newText, contextOrOpts = 3
     const header = `@@ -${oldLine},${oldCount} +${newLine},${newCount} @@\n`;
     const block = header + body.join("");
     if (totalLen + block.length > maxOutputChars && parts.length > 1) {
-      parts.push(`@@ ... 其余变更已省略（共 ${changedIndices.length} 处行变动） @@\n`);
+      parts.push(`@@ ... 其余变更已省略，共 ${changedIndices.length} 行变动 @@\n`);
       break;
     }
     parts.push(block);
@@ -285,7 +285,7 @@ export async function resolveSafeHomePath(rawPath, {
   const resolved = path.resolve(baseDir, rawPath.trim());
   const rootPrefix = rootDir.endsWith(path.sep) ? rootDir : (rootDir + path.sep);
   if (resolved !== rootDir && !resolved.startsWith(rootPrefix)) {
-    throw new Error(`路径超出安全工作目录范围（拒绝访问）：${rawPath}`);
+    throw new Error(`路径超出工作目录，已拒绝访问 · ${rawPath}`);
   }
   let ancestor = resolved;
   while (true) {
@@ -294,7 +294,7 @@ export async function resolveSafeHomePath(rawPath, {
       const realRoot = await fs.realpath(rootDir).catch(() => rootDir);
       const realRootPrefix = realRoot.endsWith(path.sep) ? realRoot : (realRoot + path.sep);
       if (real !== realRoot && !real.startsWith(realRootPrefix)) {
-        throw new Error(`符号链接指向工作目录之外（拒绝访问）：${rawPath}`);
+        throw new Error(`符号链接指向工作目录之外，已拒绝访问 · ${rawPath}`);
       }
       return path.join(real, path.relative(ancestor, resolved));
     } catch (error) {
@@ -503,7 +503,7 @@ function gbFourFor(ch, code, decoder) {
 }
 
 function encodingError(enc, code, offset) {
-  return new Error(`${enc} 无法无损编码 U+${code.toString(16).toUpperCase()}（UTF-16 偏移 ${offset}），请检查字符或选择 UTF-8`);
+  return new Error(`${enc} 无法无损编码 U+${code.toString(16).toUpperCase()}。请检查 UTF-16 偏移量 ${offset} 处的字符或改用 UTF-8`);
 }
 
 export function encodeTextBuffer(text, encoding = "utf-8", lineEnding = "LF", preserveTrailingNewline = null) {
@@ -664,7 +664,7 @@ export async function safeReadTextFile(targetPath, options = {}) {
     if (truncated) {
       const nextLine = startLine + outLines.length;
       const reason = hitByteCap ? `reached ${Math.round(maxReturnBytes / 1024)} KB read limit` : `reached ${maxLines}-line read limit`;
-      content += `\n[Solbraid: output truncated (${reason}); showing lines ${startLine}-${nextLine - 1} of ${totalLines}. Pass line=${nextLine} and limit to read more.]`;
+      content += `\n[PurrCat: output truncated (${reason}); showing lines ${startLine}-${nextLine - 1} of ${totalLines}. Pass line=${nextLine} and limit to read more.]`;
     }
     return {
       content,
@@ -733,7 +733,7 @@ export async function safeReadTextFile(targetPath, options = {}) {
     const reason = meta.size > maxFullBytes && !requestedLimit
       ? `file is ${(meta.size / (1024 * 1024)).toFixed(1)} MB`
       : (hitByteCap ? `reached ${Math.round(maxReturnBytes / 1024)} KB read limit` : `reached ${maxLines}-line read limit`);
-    content += `\n[Solbraid: output truncated (${reason}); showing lines ${startLine}-${nextLine - 1}. Pass line=${nextLine} and limit to read more.]`;
+    content += `\n[PurrCat: output truncated (${reason}); showing lines ${startLine}-${nextLine - 1}. Pass line=${nextLine} and limit to read more.]`;
   }
   const sha256 = meta.size <= 4 * 1024 * 1024
     ? await sha256OfFile(targetPath).catch(() => "")
@@ -1174,7 +1174,7 @@ export async function safeCreateFile(targetPath, content = "", options = {}) {
           finalPath = await pickUnique(targetPath);
           continue;
         }
-        throw new Error(`EEXIST: 目标文件已存在，为防覆写原内容已阻止创建（可改用 safeEditFile 或传入 conflictPolicy="auto_rename" / "overwrite_with_backup"）：${finalPath}`);
+        throw new Error(`EEXIST: 目标文件已存在，已取消创建。可使用 safeEditFile，或将 conflictPolicy 设为 "auto_rename" 或 "overwrite_with_backup" · ${finalPath}`);
       }
       throw e;
     }
@@ -1358,7 +1358,7 @@ export async function safeEditFile(targetPath, options = {}) {
   if (hasRange && meta.size > DEFAULT_STREAM_EDIT_THRESHOLD && (meta.encoding === "utf-8" || meta.encoding === "utf-8-bom")) {
     const curAnchor = `${meta.size}:${Math.floor(meta.st.mtimeMs || 0)}`;
     if (options.expectedSha256 && options.expectedSha256 !== curAnchor && options.expectedSha256 !== await sha256OfFile(resolvedTarget)) {
-      throw new Error(`CONFLICT: 文件自上次读取后已变化（当前修订 ${curAnchor} ≠ 预期 ${options.expectedSha256}），请重新读取后再编辑`);
+      throw new Error(`CONFLICT: 文件已更改，请重新读取后再编辑。当前修订 ${curAnchor}，预期 ${options.expectedSha256}`);
     }
     return await streamPatchLargeLineRange(resolvedTarget, {
       startLine: Math.floor(Number(options.startLine)),
@@ -1380,7 +1380,7 @@ export async function safeEditFile(targetPath, options = {}) {
     ? `${meta.size}:${Math.floor(meta.st.mtimeMs || 0)}`
     : decoded.sha256;
   if (options.expectedSha256 && options.expectedSha256 !== readRevision && options.expectedSha256 !== decoded.sha256) {
-    throw new Error(`CONFLICT: 文件内容自上次读取后已变化（磁盘 sha256=${decoded.sha256.slice(0, 12)} ≠ 预期 ${String(options.expectedSha256).slice(0, 12)}），为防覆盖并发修改已中止，请重新读取`);
+    throw new Error(`CONFLICT: 文件已更改，已停止写入。请重新读取。当前 sha256 为 ${decoded.sha256.slice(0, 12)}，预期 ${String(options.expectedSha256).slice(0, 12)}`);
   }
 
   let nextText = decoded.text;
@@ -1402,7 +1402,7 @@ export async function safeEditFile(targetPath, options = {}) {
       if (!oldNorm) throw new Error(`第 ${i + 1} 条编辑缺少非空 oldText`);
       const firstIdx = nextText.indexOf(oldNorm);
       if (firstIdx < 0) {
-        throw new Error(`第 ${i + 1} 条编辑未在文件中找到匹配的 oldText（请确认上下文或先重新读取）`);
+        throw new Error(`第 ${i + 1} 条编辑未匹配到 oldText，请检查上下文或重新读取文件`);
       }
       if (ed.replaceAll) {
         nextText = nextText.split(oldNorm).join(newNorm);

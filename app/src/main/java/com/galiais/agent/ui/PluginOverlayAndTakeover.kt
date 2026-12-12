@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,11 +28,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -56,7 +52,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ArtifactKind
 import com.galiais.agent.engine.ChatArtifact
@@ -214,14 +209,13 @@ fun PluginGlobalOverlayLayer(
                                 color = G.surfaceElevated.copy(alpha = 0.98f),
                                 border = BorderStroke(0.9.dp, G.borderStrong),
                                 shadowElevation = 0.dp,
-                                tonalElevation = 0.dp,
                             ) {
                                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
+                                        SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
                                         Text(
                                             liveCard.title.ifBlank { slot.label },
-                                            style = MaterialTheme.typography.labelMedium,
+                                            style = SolTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = G.ink,
                                             maxLines = 1,
@@ -252,14 +246,13 @@ fun PluginGlobalOverlayLayer(
                                 color = G.accent,
                                 contentColor = G.onAccent,
                                 shadowElevation = 0.dp,
-                                tonalElevation = 0.dp,
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     val txt = slot.badge.ifBlank { slot.label.take(2) }
                                     if (txt.isNotBlank()) {
-                                        Text(txt, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        Text(txt, style = SolTextRole.Caption.style(), fontWeight = FontWeight.Bold, maxLines = 1)
                                     } else {
-                                        Icon(GaliaisIcons.Sparkles, contentDescription = slot.label, modifier = Modifier.size(20.dp))
+                                        SolIcon(GaliaisIcons.Sparkles, contentDescription = slot.label, modifier = Modifier.size(20.dp))
                                     }
                                 }
                             }
@@ -271,17 +264,16 @@ fun PluginGlobalOverlayLayer(
                                 color = G.surfaceElevated.copy(alpha = 0.98f),
                                 border = BorderStroke(0.9.dp, G.accent.copy(alpha = 0.45f)),
                                 shadowElevation = 0.dp,
-                                tonalElevation = 0.dp,
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
+                                    SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
                                     Text(
                                         slot.badge.ifBlank { slot.label.ifBlank { "插件" } },
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = SolTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = G.ink,
                                         maxLines = 1,
@@ -408,18 +400,18 @@ fun PluginFullPageRouteScreen(
             .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(start = 4.dp, end = 8.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(start = 4.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(onClick = onBack) {
-                Icon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = G.ink, modifier = Modifier.size(20.dp))
+                SolIcon(GaliaisIcons.ArrowBack, contentDescription = "返回", tint = G.ink, modifier = Modifier.size(20.dp))
             }
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         payload?.title?.ifBlank { surfaceId } ?: surfaceId,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = SolTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = G.ink,
                         maxLines = 1,
@@ -429,11 +421,11 @@ fun PluginFullPageRouteScreen(
                     TagPill("原生页面", fg = G.accent, bg = G.accentContainer)
                 }
                 payload?.subtitle?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(it, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             IconButton(onClick = { reloadSeq += 1 }, enabled = !loading) {
-                Icon(GaliaisIcons.Refresh, contentDescription = "刷新", tint = if (loading) G.inkSubtle else G.inkMuted, modifier = Modifier.size(19.dp))
+                SolIcon(GaliaisIcons.Refresh, contentDescription = "刷新", tint = if (loading) G.inkSubtle else G.inkMuted, modifier = Modifier.size(19.dp))
             }
         }
         HeaderProgressSlot(loading)
@@ -447,14 +439,14 @@ fun PluginFullPageRouteScreen(
             when {
                 error != null -> Surface(Modifier.fillMaxWidth(), shape = D.shape(10.dp), color = G.dangerTint) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(error ?: "", style = MaterialTheme.typography.bodySmall, color = G.danger)
+                        Text(error ?: "", style = SolTheme.typography.bodySmall, color = G.danger)
                         SecondaryPillButton("返回上一页", onClick = onBack)
                     }
                 }
                 payload != null -> payload!!.nodes.forEach { node ->
                     PluginSduiNode(node = node, formState = formState, onAction = ::dispatchPageAction)
                 }
-                loading -> Text("正在加载插件页面…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                loading -> Text("正在加载插件页面…", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
             }
             Spacer(Modifier.height(20.dp))
         }
@@ -508,11 +500,10 @@ fun PluginPageTakeoverHost(
                 color = G.accentContainer,
                 border = BorderStroke(D.borderWidth, G.accent.copy(alpha = 0.5f)),
                 shadowElevation = 0.dp,
-                tonalElevation = 0.dp,
             ) {
                 Text(
                     "切回插件页",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = G.accent,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),

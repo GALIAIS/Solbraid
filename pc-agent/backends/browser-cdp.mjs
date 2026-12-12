@@ -289,7 +289,7 @@ async function fetchCdpTargets(port, forceRefresh = false) {
   const cached = !forceRefresh ? tabCache.get(port) : null;
   if (cached && Date.now() - cached.ts < TAB_CACHE_TTL_MS) return cached.tabs;
   const res = await fetch(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(4000)});
-  if (!res.ok) throw new Error(`CDP 端口 ${port} 响应异常 (${res.status})`);
+  if (!res.ok) throw new Error(`CDP 端口 ${port} 响应异常 · ${res.status}`);
   const list = await res.json();
   const pages = Array.isArray(list) ? list.filter(t => t.type === "page") : [];
   tabCache.set(port, {ts: Date.now(), tabs: pages});
@@ -389,7 +389,7 @@ export async function handleBrowserCdp(params = {}, defaultPort = 9222, isolated
     try {
       tabs = await fetchCdpTargets(port, act === "tabs" || act === "open" || act === "close");
     } catch (err) {
-      throw new Error(`未检测到本机 CDP 浏览器（127.0.0.1:${port}）：${err.message}。可先调用 solbraid pc browser --json '{"action":"launch"}' 启动带调试端口的 Chrome/Edge。`);
+      throw new Error(`无法连接本机 CDP 浏览器 127.0.0.1:${port} · ${err.message}。请运行 solbraid pc browser --json '{"action":"launch"}' 启动 Chrome 或 Edge 并开启调试端口。`);
     }
   }
 
@@ -426,7 +426,7 @@ export async function handleBrowserCdp(params = {}, defaultPort = 9222, isolated
     if (hit?.webSocketDebuggerUrl) evictPooledWs(hit.webSocketDebuggerUrl);
     const r = await fetch(`http://127.0.0.1:${port}/json/close/${encodeURIComponent(closeId)}`, {signal: AbortSignal.timeout(5000)});
     invalidateTabCache(port);
-    if (!r.ok) throw new Error(`关闭标签页失败 (${r.status})`);
+    if (!r.ok) throw new Error(`关闭标签页失败 · ${r.status}`);
     return {ok: true, closedId: closeId};
   }
 
@@ -500,7 +500,7 @@ export async function handleBrowserCdp(params = {}, defaultPort = 9222, isolated
       if (val?.matched) return {ok: true, targetId: target.id, ...val};
       await new Promise(r => setTimeout(r, 150));
     }
-    throw new Error(`等待超时 (${Math.round(waitMs / 1000)}s)：未匹配 ${sel || wantText || "页面加载完成"}`);
+    throw new Error(`等待超时 · ${Math.round(waitMs / 1000)}s：未匹配 ${sel || wantText || "页面加载完成"}`);
   }
 
   if (act === "snapshot") {
@@ -564,10 +564,10 @@ export async function handleBrowserCdp(params = {}, defaultPort = 9222, isolated
     let y = hasCoords ? Number(params.y) : NaN;
     let meta = {};
     if (!hasCoords) {
-      if (!ref && !sel) throw new Error("click 需提供 ref、selector 或 (x, y) 坐标");
+      if (!ref && !sel) throw new Error("click 需要 ref、selector 或坐标 x 和 y");
       const locateExpr = `(() => {
         const el = ${ref ? `(window.__solbraidRefs && window.__solbraidRefs[${JSON.stringify(ref)}])` : `document.querySelector(${JSON.stringify(sel)})`};
-        if (!el || !el.isConnected) return {ok:false, error:"未匹配到元素（请先重新 snapshot 刷新元素编号）"};
+        if (!el || !el.isConnected) return {ok:false, error:"未找到元素，请重新运行 snapshot 刷新元素编号"};
         el.scrollIntoView({block:"center", inline:"center"});
         const r = el.getBoundingClientRect();
         return {ok:true, tag:el.tagName, text:(el.innerText||"").trim().slice(0,80), x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), zeroBox: r.width <= 0 || r.height <= 0};
@@ -630,7 +630,7 @@ export async function handleBrowserCdp(params = {}, defaultPort = 9222, isolated
 
   if (act === "press") {
     const key = String(params.key || "").trim();
-    if (!key) throw new Error("press 需提供 key（例如 Enter、Escape、Tab、ArrowDown）");
+    if (!key) throw new Error("press 需要 key 参数，例如 Enter、Escape、Tab 或 ArrowDown");
     const keyCodes = {Enter: 13, Escape: 27, Tab: 9, Backspace: 8, Space: 32, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39};
     const vk = keyCodes[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
     await execCdp("Input.dispatchKeyEvent", {type: "keyDown", key, code: key, ...(vk ? {windowsVirtualKeyCode: vk} : {})});

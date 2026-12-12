@@ -1,5 +1,5 @@
-# Solbraid Windows 一键安装与后台托盘驻留脚本.
-# 功能：安装开机自启 + 无窗口后台驻留 + 系统托盘最小化图标 + 插上运行 Solbraid 的手机自动识别.
+# PurrCat Windows 一键安装与后台托盘驻留脚本.
+# 功能：安装开机自启 + 无窗口后台驻留 + 系统托盘最小化图标 + 插上运行 PurrCat 的手机自动识别.
 # 用法：powershell -ExecutionPolicy Bypass -File pc-agent\install-windows.ps1 [-BindHost 0.0.0.0] [-Port 29840] [-Permission operate] [-Uninstall]
 param(
     [string]$BindHost = "0.0.0.0",
@@ -37,7 +37,7 @@ function Find-NativeExe {
 }
 
 if ($Uninstall) {
-    Write-Host "正在停止 Solbraid 电脑代理并卸载开机自启..." -ForegroundColor Yellow
+    Write-Host "正在停止 PurrCat 电脑代理并卸载开机自启..." -ForegroundColor Yellow
     if (Test-Path $nativeTarget) {
         & $nativeTarget --uninstall-service 2>$null
     }
@@ -48,7 +48,7 @@ if ($Uninstall) {
     Remove-ItemProperty -Path $runRegPath -Name $taskName -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $runRegPath -Name "SolbraidPcAgent" -ErrorAction SilentlyContinue
     Stop-Process -Name "solbraid-desktop" -Force -ErrorAction SilentlyContinue
-    Write-Host "已卸载 Solbraid 电脑代理开机自启并停止后台进程." -ForegroundColor Green
+    Write-Host "已卸载 PurrCat 电脑代理开机自启并停止后台进程." -ForegroundColor Green
     exit 0
 }
 
@@ -67,7 +67,7 @@ if ($foundNative) {
     if ($Relay) { $argsList += @("--relay", $Relay) }
     if ($RelaySecret) { $argsList += @("--relay-secret", $RelaySecret) }
     $argsList += "--install"
-    Write-Host "正在安装原生 Solbraid 电脑代理（开机自启 + 最小化托盘 + USB 自动识别）..." -ForegroundColor Cyan
+    Write-Host "正在安装 PurrCat 电脑代理，启用开机自启、托盘驻留和 USB 自动识别…" -ForegroundColor Cyan
     & $nativeTarget @argsList | Out-Host
     Write-Host "安装完成! 可在任务栏右下角托盘图标右键复制配对令牌/JSON 或管理急停/开机自启." -ForegroundColor Green
     exit 0
@@ -126,15 +126,15 @@ $proc = [System.Diagnostics.Process]::Start($psi)
 
 $tray = New-Object System.Windows.Forms.NotifyIcon
 $tray.Icon = [System.Drawing.SystemIcons]::Application
-$tray.Text = "Solbraid 电脑代理 · 在线 (:$Port) · USB 自动识别"
+$tray.Text = "PurrCat 电脑代理 · 在线 · 端口 $Port · USB 自动识别"
 $tray.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
-$itemStatus = $menu.Items.Add("Solbraid 电脑代理 · 监听 $BindHost`:$Port")
+$itemStatus = $menu.Items.Add("PurrCat 电脑代理 · 监听 $BindHost`:$Port")
 $itemStatus.Enabled = $false
 $menu.Items.Add("-") | Out-Null
 
-$itemCopy = $menu.Items.Add("复制配对 JSON (粘贴到手机)")
+$itemCopy = $menu.Items.Add("复制配对 JSON")
 $itemCopy.Add_Click({
     try {
         $cfg = Get-Content (Join-Path $cfgDir "config.json") -Raw | ConvertFrom-Json
@@ -150,18 +150,18 @@ $itemCopy.Add_Click({
             token = $cfg.token
         } | ConvertTo-Json -Compress
         [System.Windows.Forms.Clipboard]::SetText($pair)
-        $tray.ShowBalloonTip(2500, "Solbraid 电脑代理", "已复制配对 JSON，请在手机端粘贴配对.", [System.Windows.Forms.ToolTipIcon]::Info)
+        $tray.ShowBalloonTip(2500, "PurrCat 电脑代理", "已复制配对 JSON，请在手机端粘贴配对.", [System.Windows.Forms.ToolTipIcon]::Info)
     } catch {}
 })
 
-$itemStop = $menu.Items.Add("急停保护 (暂停/恢复手机控制)")
+$itemStop = $menu.Items.Add("急停与恢复")
 $itemStop.Add_Click({
     if (Test-Path $stopFile) {
         Remove-Item $stopFile -Force -ErrorAction SilentlyContinue
-        $tray.ShowBalloonTip(2000, "Solbraid 电脑代理", "已解除急停保护.", [System.Windows.Forms.ToolTipIcon]::Info)
+        $tray.ShowBalloonTip(2000, "PurrCat 电脑代理", "已解除急停保护.", [System.Windows.Forms.ToolTipIcon]::Info)
     } else {
         Set-Content -Path $stopFile -Value "stopped"
-        $tray.ShowBalloonTip(2000, "Solbraid 电脑代理", "已开启急停保护，所有远程控制已拦截.", [System.Windows.Forms.ToolTipIcon]::Warning)
+        $tray.ShowBalloonTip(2000, "PurrCat 电脑代理", "已开启急停保护，所有远程控制已拦截.", [System.Windows.Forms.ToolTipIcon]::Warning)
     }
 })
 
@@ -169,7 +169,7 @@ $itemDir = $menu.Items.Add("打开配置与日志目录")
 $itemDir.Add_Click({ Start-Process explorer.exe $cfgDir })
 
 $menu.Items.Add("-") | Out-Null
-$itemQuit = $menu.Items.Add("停止并退出 Solbraid 电脑代理")
+$itemQuit = $menu.Items.Add("停止并退出 PurrCat 电脑代理")
 $itemQuit.Add_Click({
     try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
     $tray.Visible = $false
@@ -178,7 +178,7 @@ $itemQuit.Add_Click({
 })
 
 $tray.ContextMenuStrip = $menu
-$tray.ShowBalloonTip(2500, "Solbraid 电脑代理已驻留", "后台运行中 (:$Port)，插上运行 Solbraid 的手机将自动识别.", [System.Windows.Forms.ToolTipIcon]::Info)
+$tray.ShowBalloonTip(2500, "PurrCat 电脑代理已驻留", "代理已在端口 $Port 运行。通过 USB 连接手机后将自动识别。", [System.Windows.Forms.ToolTipIcon]::Info)
 [System.Windows.Forms.Application]::Run()
 '@
 
@@ -221,4 +221,4 @@ if ($LASTEXITCODE -ne 0) {
 Remove-Item $tmpXml -Force -ErrorAction SilentlyContinue
 
 Start-Process -FilePath $psExe -ArgumentList $trayArgs -WindowStyle Hidden
-Write-Host "已安装开机自启并在后台启动最小化系统托盘代理 (:$Port)! 插上运行 Solbraid 的手机将自动识别." -ForegroundColor Green
+Write-Host "已启用开机自启，代理已在端口 $Port 运行。通过 USB 连接手机后将自动识别。" -ForegroundColor Green

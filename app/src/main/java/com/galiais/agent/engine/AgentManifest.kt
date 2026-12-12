@@ -9,8 +9,8 @@ import org.json.JSONObject
 enum class AgentProtocol(val wireId: String, val badge: String, val description: String) {
     CODEX_NATIVE("codex-native", "Codex Native", "官方 Codex app-server v2 原生协议"),
     CLAUDE_NATIVE("claude-native", "Claude SDK", "官方 Claude Agent SDK 原生协议"),
-    ACP("acp", "ACP", "开放标准 Agent Client Protocol（JSON-RPC 2.0 over stdio）"),
-    PI_RPC("pi-rpc", "Pi RPC", "Pi 原生 JSONL RPC 双向流式协议（支持原生引导与排队）"),
+    ACP("acp", "ACP", "Agent Client Protocol · 标准输入输出上的 JSON-RPC 2.0"),
+    PI_RPC("pi-rpc", "Pi RPC", "Pi JSONL RPC 支持双向流式通信、实时引导和排队"),
     NDJSON("ndjson", "NDJSON", "通用 stream-json / JSONL 流式命令行桥接"),
     EXEC_STREAM("exec-stream", "CLI Exec", "通用命令行标准输出流式桥接");
 
@@ -291,9 +291,9 @@ data class AgentManifest(
 
         fun fromJson(obj: JSONObject, builtIn: Boolean = false, preinstalled: Boolean = false): AgentManifest {
             val id = (obj.str("id") ?: "").trim().lowercase()
-            require(ID_RE.matches(id)) { "Agent ID 仅允许小写字母、数字、连字符和下划线（1～48 位）" }
+            require(ID_RE.matches(id)) { "Agent ID 需为 1 至 48 个字符，只能使用小写字母、数字、连字符和下划线" }
             val name = (obj.str("name") ?: "").trim()
-            require(name.isNotBlank() && name.length <= 60) { "请填写 Agent 名称（不超过 60 字）" }
+            require(name.isNotBlank() && name.length <= 60) { "请填写 Agent 名称，最多 60 字" }
             val protocol = AgentProtocol.of(obj.str("protocol"))
             val capFallback = when (protocol) {
                 AgentProtocol.CODEX_NATIVE -> AgentCapabilities.CODEX
@@ -456,7 +456,7 @@ object BuiltInAgents {
         id = "pi",
         name = "Pi",
         vendor = "Earendil / Mario Zechner",
-        description = "轻量可扩展多模型编码 Agent，原生支持实时引导（steer）、排队、会话分支、技能、扩展包与多服务商接入。",
+        description = "Pi 支持多模型编程、实时引导、消息排队、会话分支、技能和扩展包。",
         accentHex = 0xFF4F8EB3,
         protocol = AgentProtocol.PI_RPC,
         builtIn = true,

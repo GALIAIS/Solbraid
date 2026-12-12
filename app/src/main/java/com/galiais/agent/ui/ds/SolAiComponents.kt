@@ -1,5 +1,8 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,8 +18,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -39,23 +40,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.galiais.agent.ui.SolIcon
 import com.galiais.agent.ui.AmbientAnimationClock
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.GaliaisIcons
 import com.galiais.agent.ui.LocalReducedMotion
 import com.galiais.agent.ui.StatusGlyph
-import com.galiais.agent.ui.StatusProgressArc
 import com.galiais.agent.ui.StatusVisual
 import com.galiais.agent.ui.rememberAmbientAnimationActive
 import com.galiais.agent.ui.rememberAmbientElapsedMsState
 import kotlin.math.PI
 import kotlin.math.sin
 
-/**
- * Solbraid 内置组件库 Layer 3（AI-Native & 多 Agent 协作组件）：
- * 吸收 Beautiful UI 20 原语、affectUI 多代理编排、Cilo AI 指示器、Rare UI 微状态与 Libraries.dev 节制法则。
- */
+/** 智能体状态、任务、审批与引用。 */
 
 /** 纯函数格式化耗时短文（供思考指示器、任务行等 `tnum` 展示）。 */
 fun formatSolElapsedShort(elapsedMs: Long): String {
@@ -77,6 +75,17 @@ fun solStatusVisual(status: SolStatusKind): StatusVisual = when (status) {
     SolStatusKind.Skipped -> StatusVisual.SKIPPED
     SolStatusKind.Pending -> StatusVisual.PENDING
 }
+
+internal val SolStatusKind.accessibleLabel: String
+    get() = when (this) {
+        SolStatusKind.Pending -> "待处理"
+        SolStatusKind.Running -> "进行中"
+        SolStatusKind.Paused -> "已暂停"
+        SolStatusKind.WaitingApproval -> "等待审批"
+        SolStatusKind.Completed -> "已完成"
+        SolStatusKind.Failed -> "失败"
+        SolStatusKind.Skipped -> "已跳过"
+    }
 
 fun solStatusTone(status: SolStatusKind): SolTone = when (status) {
     SolStatusKind.Running -> SolTone.Accent
@@ -180,7 +189,7 @@ fun SolThinkingIndicator(
     val accent = rememberSolToneColors(tone = tone, variant = SolButtonVariant.Solid).container
 
     Row(
-        modifier = modifier,
+        modifier = modifier.solNaturalRowWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(SolSpacing.Xs),
     ) {
@@ -207,14 +216,15 @@ fun SolThinkingIndicator(
             }
             SolThinkingStyle.WorkingArc -> {
                 if (active) {
-                    StatusProgressArc(
+                    SolProgressArc(
                         color = accent,
                         size = 13.dp,
-                        progress = if (effectLevel == SolAiEffectLevel.NONE) 0.35f else null,
+                        animateWaiting = effectLevel != SolAiEffectLevel.NONE,
+                        decorative = true,
                         strokeWidth = 1.7.dp,
                     )
                 } else {
-                    Icon(
+                    SolIcon(
                         imageVector = GaliaisIcons.CheckCircle,
                         contentDescription = null,
                         tint = g.success,
@@ -223,7 +233,7 @@ fun SolThinkingIndicator(
                 }
             }
             SolThinkingStyle.Shimmer -> {
-                Icon(
+                SolIcon(
                     imageVector = GaliaisIcons.Sparkles,
                     contentDescription = null,
                     tint = if (active) accent else g.inkSubtle,
@@ -231,25 +241,24 @@ fun SolThinkingIndicator(
                 )
             }
         }
-        val textAlpha = if (style == SolThinkingStyle.Shimmer && clockMs != null) {
-            0.52f + 0.48f * AmbientAnimationClock.breathOf(clockMs.value, 1_500)
-        } else {
-            1f
-        }
         SolSingleLineText(
             text = label,
             color = if (active) g.ink else g.inkMuted,
-            style = MaterialTheme.typography.labelMedium,
+            style = SolTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .graphicsLayer { alpha = textAlpha },
+                .graphicsLayer {
+                    alpha = if (style == SolThinkingStyle.Shimmer && clockMs != null) {
+                        0.52f + 0.48f * AmbientAnimationClock.breathOf(clockMs.value, 1_500)
+                    } else 1f
+                },
         )
         if (elapsedMs >= 1_000L) {
             SolSingleLineText(
                 text = formatSolElapsedShort(elapsedMs),
                 color = g.inkSubtle,
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 tabularNumbers = true,
             )
         }
@@ -279,7 +288,8 @@ fun SolToolChip(
     Row(
         modifier = modifier
             .let { if (onClick != null) it.solPressScale(interaction, enabled = true, pressedScale = 0.96f) else it }
-            .defaultMinSize(minHeight = 28.dp)
+            .defaultMinSize(minHeight = if (onClick == null) 24.dp else 28.dp)
+            .semantics(mergeDescendants = true) { stateDescription = status.accessibleLabel }
             .clip(shape)
             .background(if (status == SolStatusKind.Completed) g.surfaceSubtle else resolved.container)
             .border(
@@ -294,12 +304,13 @@ fun SolToolChip(
                     it
                 }
             }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+            .solNaturalRowWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null && status != SolStatusKind.Running) {
-            Icon(
+            SolIcon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = if (status == SolStatusKind.Completed) g.inkMuted else resolved.content,
@@ -315,7 +326,7 @@ fun SolToolChip(
         SolSingleLineText(
             text = name,
             color = if (status == SolStatusKind.Completed) g.ink else resolved.content,
-            style = MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f, fill = false),
         )
@@ -323,7 +334,7 @@ fun SolToolChip(
             SolSingleLineText(
                 text = meta,
                 color = g.inkSubtle,
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 tabularNumbers = true,
             )
         }
@@ -355,6 +366,7 @@ fun SolTaskRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
+            .semantics { stateDescription = status.accessibleLabel }
             .background(g.surfaceSubtle.copy(alpha = if (g.dark) 0.52f else 0.62f))
             .border(d.hairline, g.border.copy(alpha = 0.68f), shape)
             .let { if (onClick != null) it.clickable(role = Role.Button, onClick = onClick) else it }
@@ -370,28 +382,18 @@ fun SolTaskRow(
                 visual = solStatusVisual(status),
                 color = accent,
                 size = 15.dp,
-                progress = progress,
+                progress = progress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
             )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                SolSingleLineText(
-                    text = title,
-                    color = g.ink,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Medium,
-                )
-                if (!subtitle.isNullOrBlank()) {
-                    SolSingleLineText(
-                        text = subtitle,
-                        color = g.inkMuted,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                }
-            }
+            SolLabelBlock(
+                title, Modifier.weight(1f), subtitle,
+                titleRole = SolTextRole.ActionLarge, subtitleRole = SolTextRole.Caption,
+                titleWeight = FontWeight.Medium, subtitleLines = 1, gap = 1.dp,
+            )
             if (!meta.isNullOrBlank()) {
                 SolSingleLineText(
                     text = meta,
                     color = g.inkSubtle,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     tabularNumbers = true,
                 )
             }
@@ -435,7 +437,7 @@ fun SolApprovalFrame(
             title = title,
             subtitle = subtitle,
             leading = {
-                Icon(
+                SolIcon(
                     imageVector = GaliaisIcons.ShieldCheck,
                     contentDescription = null,
                     tint = resolvedAccent,
@@ -489,11 +491,11 @@ fun SolCitationStrip(
                     .background(g.surfaceSubtle)
                     .border(d.hairline, g.border.copy(alpha = 0.75f), shape)
                     .clickable(role = Role.Button) { onSelect(item) }
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                Icon(
+                SolIcon(
                     imageVector = GaliaisIcons.Globe,
                     contentDescription = null,
                     tint = g.inkMuted,
@@ -502,21 +504,21 @@ fun SolCitationStrip(
                 SolSingleLineText(
                     text = item.badge?.takeIf { it.isNotBlank() } ?: "${idx + 1}",
                     color = g.accent,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     tabularNumbers = true,
                 )
                 SolSingleLineText(
                     text = item.title,
                     color = g.ink,
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     fontWeight = FontWeight.Medium,
                 )
                 if (item.domain.isNotBlank()) {
                     SolSingleLineText(
                         text = item.domain,
                         color = g.inkSubtle,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                     )
                 }
             }

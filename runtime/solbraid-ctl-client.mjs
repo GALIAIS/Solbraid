@@ -1,4 +1,4 @@
-// Solbraid 统一宿主控制总线客户端（零第三方依赖）。
+// PurrCat 统一宿主控制总线客户端（零第三方依赖）。
 // 供原生 `solbraid` CLI、Claude 进程内 SDK 工具、Codex 原生工具以及兼容层 MCP 共享：
 // - 统一解析 `~/.galiais/run/plugin-ctl.sock` 与 0600 令牌文件，执行四重 Socket 安全校验；
 // - 按动作精细化超时（长委派 / 异步等待支持无上限 0），仅对幂等只读操作在瞬态断开时做单次退避重试；
@@ -211,7 +211,7 @@ function sendControlFrameOnce({socketPath, token, action, params, timeoutMs, sig
       resolve(val);
     };
     const timer = timeoutMs > 0
-      ? setTimeout(() => finish({ok: false, error: `控制通道请求超时（>${Math.round(timeoutMs / 1000)}s）`, timedOut: true}), timeoutMs)
+      ? setTimeout(() => finish({ok: false, error: `控制通道请求超时，已超过 ${Math.round(timeoutMs / 1000)} 秒`, timedOut: true}), timeoutMs)
       : null;
     if (signal) signal.addEventListener("abort", onAbort, {once: true});
     conn.once("connect", () => {
@@ -245,14 +245,14 @@ function sendControlFrameOnce({socketPath, token, action, params, timeoutMs, sig
     });
     conn.once("error", err => {
       const retryable = ["ECONNRESET", "EAGAIN", "EPIPE", "ENOENT", "ECONNREFUSED"].includes(err?.code);
-      finish({ok: false, error: `无法连接控制通道 (${socketPath})：${err.message}`, retryable});
+      finish({ok: false, error: `无法连接控制通道 · ${socketPath}：${err.message}`, retryable});
     });
     conn.once("close", () => finish({ok: false, error: "控制通道已关闭", retryable: true}));
   });
 }
 
 /**
- * 调用 Solbraid 统一宿主控制总线。
+ * 调用 PurrCat 统一宿主控制总线。
  * @param {string} action 动作名
  * @param {object} [params] 参数对象
  * @param {object} [options] { socketPath?, token?, timeoutMs?, signal?, env?, saveScreenshotsToFile?, stripInlineImage? }
@@ -267,7 +267,7 @@ export async function callHostControl(action, params = {}, options = {}) {
   const socketPath = options.socketPath || resolved.socketPath;
   const token = options.token || resolved.token;
   if (!token) {
-    return {ok: false, error: "Solbraid 宿主控制通道令牌未就绪，请确认 agent-hub 正在运行"};
+    return {ok: false, error: "PurrCat 宿主控制通道令牌未就绪，请确认 agent-hub 正在运行"};
   }
   const hasExplicitTimeout = typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs >= 0;
   const timeoutMs = hasExplicitTimeout

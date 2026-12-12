@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,13 +23,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,14 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.toClipEntry
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.galiais.agent.GaliaisApplication
@@ -93,11 +88,11 @@ fun SftpTransferPanel(app: GaliaisApplication, hostId: String, onCompleted: () -
                 "completed" -> "传输完成"
                 else -> "传输失败"
             }
-            Text(label, style = MaterialTheme.typography.bodySmall, color = if (transfer.phase == "failed") G.danger else G.ink)
+            Text(label, style = SolTheme.typography.bodySmall, color = if (transfer.phase == "failed") G.danger else G.ink)
             if (transfer.active) {
-                if (transfer.progressLabel.isNotEmpty()) Text(transfer.progressLabel, style = MaterialTheme.typography.bodySmall)
+                if (transfer.progressLabel.isNotEmpty()) Text(transfer.progressLabel, style = SolTheme.typography.bodySmall)
                 GaliaisProgressBar(progress = transfer.progressPercent?.let { it / 100f })
-                if (transfer.progressPercent != null) Text("当前进度 ${transfer.progressPercent}%", style = MaterialTheme.typography.labelSmall)
+                if (transfer.progressPercent != null) Text("当前进度 ${transfer.progressPercent}%", style = SolTheme.typography.labelSmall)
                 SecondaryPillButton("取消传输", enabled = transfer.phase == "running", onClick = {
                     scope.launch {
                         try { app.envSsh.cancelTransfer(transfer.id) }
@@ -106,7 +101,7 @@ fun SftpTransferPanel(app: GaliaisApplication, hostId: String, onCompleted: () -
                     }
                 })
             } else if (transfer.phase == "failed" || transfer.phase == "cancelled") {
-                transfer.error?.let { Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall) }
+                transfer.error?.let { Text(it, color = G.danger, style = SolTheme.typography.bodySmall) }
                 SecondaryPillButton("重新传输", enabled = transfers.none { it.active }, onClick = {
                     scope.launch {
                         try {
@@ -117,10 +112,10 @@ fun SftpTransferPanel(app: GaliaisApplication, hostId: String, onCompleted: () -
                         catch (e: Exception) { error = e.message ?: "重试失败" }
                     }
                 })
-            } else transfer.resultPath?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+            } else transfer.resultPath?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.inkMuted) }
         }
     }
-    error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+    error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
 }
 
 private fun octalPermissions(permissions: String): String {
@@ -148,7 +143,7 @@ fun SftpEntryActionDialog(app: GaliaisApplication, host: SshHostConfig, entry: S
                 if (action == "delete") {
                     Text(
                         if (entry.directory) "将递归删除此目录及其全部内容，删除后无法恢复。" else "删除后无法恢复。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 } else GaliaisTextField(
@@ -158,11 +153,11 @@ fun SftpEntryActionDialog(app: GaliaisApplication, host: SshHostConfig, entry: S
                     label = { Text(if (action == "chmod") "八进制权限，例如 644 / 755" else "新名称") },
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = {
@@ -249,21 +244,21 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .defaultMinSize(minHeight = 48.dp)
                     .background(G.surface)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 IconButton(onClick = ::dismiss, modifier = Modifier.size(36.dp)) {
-                    Icon(GaliaisIcons.ArrowBack, contentDescription = "关闭", tint = G.ink, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.ArrowBack, contentDescription = "关闭", tint = G.ink, modifier = Modifier.size(18.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        if (dirty) Icon(GaliaisIcons.Edit, contentDescription = "未保存", tint = G.warning, modifier = Modifier.size(13.dp))
+                        if (dirty) SolIcon(GaliaisIcons.Edit, contentDescription = "未保存", tint = G.warning, modifier = Modifier.size(13.dp))
                         Text(
                             path.substringAfterLast('/').ifBlank { path },
-                            style = MaterialTheme.typography.titleSmall,
+                            style = SolTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = G.ink,
                             maxLines = 1,
@@ -272,8 +267,7 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
                     }
                     Text(
                         "${host.alias}:$path · ${text.count { it == '\n' } + 1} 行",
-                        fontFamily = Mono,
-                        fontSize = 11.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -289,7 +283,7 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
                     },
                     modifier = Modifier.size(36.dp),
                 ) {
-                    Icon(GaliaisIcons.Copy, contentDescription = "复制", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.Copy, contentDescription = "复制", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
                 IconButton(
                     enabled = !busy,
@@ -298,10 +292,11 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
                     },
                     modifier = Modifier.size(36.dp),
                 ) {
-                    Icon(GaliaisIcons.Refresh, contentDescription = "重新读取", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.Refresh, contentDescription = "重新读取", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
-                PrimaryPillButton(
+                CompactActionButton(
                     text = if (busy) "保存中" else "保存",
+                    primary = true,
                     enabled = !busy && format?.encoding != null && dirty,
                     onClick = {
                         busy = true
@@ -337,7 +332,7 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
             HeaderProgressSlot(busy)
             error?.let {
                 Box(Modifier.fillMaxWidth().background(G.dangerTint).padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    Text(it, color = G.danger, style = MaterialTheme.typography.bodySmall)
+                    Text(it, color = G.danger, style = SolTheme.typography.bodySmall)
                 }
             }
             Box(
@@ -350,18 +345,13 @@ fun SftpTextEditor(app: GaliaisApplication, host: SshHostConfig, path: String, o
                     .padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 if (busy && revision == null) {
-                    Text("正在通过 SFTP 读取远端文本…", fontFamily = Mono, fontSize = 12.sp, color = G.codeMuted)
+                    Text("正在通过 SFTP 读取远端文本…", style = SolTextRole.Code.style(), color = G.codeMuted)
                 } else {
                     BasicTextField(
                         value = text,
                         onValueChange = { text = it },
                         enabled = !busy && format?.encoding != null,
-                        textStyle = TextStyle(
-                            color = G.codeInk,
-                            fontFamily = Mono,
-                            fontSize = 13.sp,
-                            lineHeight = 20.sp,
-                        ),
+                        textStyle = SolTextRole.CodeBody.style().copy(color = G.codeInk),
                         cursorBrush = SolidColor(G.codeAccent),
                         visualTransformation = highlightTransform,
                         modifier = Modifier.fillMaxSize(),

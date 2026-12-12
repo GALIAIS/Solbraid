@@ -933,7 +933,7 @@ async function testLargeSessionForkAndCrossSessionLinks() {
       assert.ok(forkResp.rawBytes < 64 * 1024, `sessions/fork frame must stay lightweight (<64KB), got ${forkResp.rawBytes}`);
       assert.equal(forkResp.result.session.messages, undefined, "sessions/fork must omit messages array");
       assert.equal(forkResp.result.session.messageCount, bigMessages.length);
-      assert.equal(forkResp.result.session.title, "第一条用户消息：排查构建问题（分支）", "forked Antigravity session must preserve clean branch title");
+      assert.equal(forkResp.result.session.title, "第一条用户消息：排查构建问题 · 分支", "forked Antigravity session must preserve clean branch title");
       assert.equal(forkResp.result.session.parentSessionId, bigSessionId, "forked session must persist parentSessionId");
       assert.equal(forkResp.result.session.parentKind, "fork", "forked session must persist parentKind=fork");
       const forkedId = forkResp.result.session.id;
@@ -957,7 +957,7 @@ async function testLargeSessionForkAndCrossSessionLinks() {
       }));
       const hubList = await hubCall("sessions/list", {agentId: "antigravity"});
       const forkedListed = hubList.result.sessions.find(s => s.id === forkedId);
-      assert.equal(forkedListed.title, "第一条用户消息：排查构建问题（分支）");
+      assert.equal(forkedListed.title, "第一条用户消息：排查构建问题 · 分支");
       assert.equal(forkedListed.parentSessionId, bigSessionId);
       assert.equal(forkedListed.parentKind, "fork");
       const dirtyListed = hubList.result.sessions.find(s => s.id === dirtyId);

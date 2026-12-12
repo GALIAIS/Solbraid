@@ -1,4 +1,4 @@
-// Solbraid 用量账本引擎：
+// PurrCat 用量账本引擎：
 // 以只追加 JSONL (~/.galiais/usage/ledger.jsonl) 记录网关与直连 CLI 的 Token、缓存、思维链、TTFT、吞吐率与估算费用，
 // 支持 12 周热力图、多维筛选（周期/日期/Agent/服务商/模型/仅异常/关键词）、明细追踪、CSV 导出与按维度清空。
 import fs from "node:fs/promises";
@@ -734,7 +734,7 @@ function computeLargeSummary(params) {
     const worker = new Worker(new URL(import.meta.url), {workerData: {task: "usage-summary", params}, execArgv: []});
     worker.once("message", resolve);
     worker.once("error", reject);
-    worker.once("exit", code => reject(new Error(`用量读取进程已结束（${code}）`)));
+    worker.once("exit", code => reject(new Error(`用量读取进程已结束 · ${code}`)));
   });
 }
 
@@ -796,7 +796,7 @@ export async function exportUsageCsv(params = {}) {
   return {
     csv: lines.join("\n") + "\n",
     count: records.length,
-    filename: `solbraid-usage-${period}-${dayKey(Date.now())}.csv`,
+    filename: `PurrCat-usage-${period}-${dayKey(Date.now())}.csv`,
   };
 }
 

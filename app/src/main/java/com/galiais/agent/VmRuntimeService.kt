@@ -1,5 +1,6 @@
 package com.galiais.agent
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -72,6 +73,22 @@ class VmRuntimeService : Service() {
         private const val GUEST_NODE = "/opt/galiais-codex/usr/lib/chatgpt/resources/node"
         private const val GUEST_MUX = "/opt/galiais-codex/android/guest-mux.mjs"
         @Volatile private var activeInstance: VmRuntimeService? = null
+
+        /** 只更新仍在显示的运行通知，保留当前进度、操作和唤醒提示。 */
+        internal fun refreshStatusIcon() {
+            val service = activeInstance ?: return
+            if (service.destroyed.get() || !service.startedByCommand) return
+            runCatching {
+                val manager = service.getSystemService(NotificationManager::class.java)
+                val current = manager.activeNotifications.firstOrNull { it.id == NOTIFICATION && it.tag == null }
+                    ?: return
+                val updated = Notification.Builder.recoverBuilder(service, current.notification)
+                    .setSmallIcon(service.statusIcon())
+                    .setOnlyAlertOnce(true)
+                    .build()
+                manager.notify(NOTIFICATION, updated)
+            }
+        }
 
         /** 同进程内直接请求停止正在运行的运行服务，避免 Android 12+ 后台调用 startService() 抛出异常。 */
         fun requestStopIfRunning(): Boolean {
@@ -421,7 +438,7 @@ class VmRuntimeService : Service() {
         if (needsForeground) {
             runCatching {
                 val initText = when {
-                    state == "ready" -> if (activeTurnRunning) "Agent 任务执行中（熄屏防休眠）" else message
+                    state == "ready" -> if (activeTurnRunning) "任务执行中，熄屏后保持唤醒" else message
                     busy -> message
                     intent?.action == STANDBY -> "Agent 与耗电模块已停止，随时可启动"
                     else -> "正在准备本地运行环境"
@@ -617,7 +634,7 @@ class VmRuntimeService : Service() {
         check(!cancelled.get()) { "启动已取消" }
         if (!recovered) checkpoint.selectInstalledNative()
         if (mode == RUNTIME_MODE_PROOT) {
-            check(LinuxRuntime.prootBinariesPresent(this)) { "安装包缺少内置 PRoot 用户态引擎（libproot.so）" }
+            check(LinuxRuntime.prootBinariesPresent(this)) { "安装包缺少 libproot.so" }
         }
         update("preparing", if (firstTimeSetup) "正在准备安装文件" else "正在检查本地运行环境",
             progress = if (firstTimeSetup) 0.05f else 0.18f, step = 1, label = if (firstTimeSetup) "安装 Linux 系统" else "检查运行环境")
@@ -1041,7 +1058,7 @@ class VmRuntimeService : Service() {
             return future
         }
         if (state != "ready" || stopping.get() || maintaining) {
-            future.completeExceptionally(IllegalStateException("当前运行环境状态不允许热重载（$state）"))
+            future.completeExceptionally(IllegalStateException("当前状态不支持热重载 · $state"))
             return future
         }
         if (!reloadingChannels.add(channel)) {
@@ -1176,7 +1193,7 @@ class VmRuntimeService : Service() {
                     turnWifiLock = null
                 }
                 main.postDelayed(wakeLockRenewRunnable, 15 * 60 * 1000L)
-                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("Agent 任务执行中（熄屏防休眠）"))
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION, notification("任务执行中，熄屏后保持唤醒"))
                 broadcastPowerStateToMux()
             } else {
                 turnWakeLockStartedAtMs = 0L
@@ -1269,7 +1286,7 @@ class VmRuntimeService : Service() {
                 releaseStartupWakeLock()
                 val modeTag = if (proot) "免 Root" else "Root"
                 val readyText = when {
-                    recovered -> "$modeTag 环境已就绪（安全模式）"
+                    recovered -> "$modeTag 安全模式已就绪"
                     restoredSnapshot -> "$modeTag 环境已就绪，项目备份已恢复"
                     reattached -> if (proot) "PRoot 后台运行中" else "Root 后台运行中"
                     settings.keepRuntimeOnExit && !proot -> "Root 后台运行中"
@@ -1349,7 +1366,7 @@ class VmRuntimeService : Service() {
                                 engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", info).toString() }
                                 broadcastPowerStateToMux()
                                 scheduleAsyncRootHardening(mode)
-                                update("ready", if (proot) "PRoot 前台低耗能保活中（已自愈）" else "Root 系统级低耗能保活中（已自愈）", progress = 1f)
+                                update("ready", if (proot) "PRoot 前台保活已恢复" else "Root 系统保活已恢复", progress = 1f)
                             } else {
                                 synchronized(processLock) {
                                     if (agentHub === hubConnection) agentHub = null
@@ -1364,7 +1381,7 @@ class VmRuntimeService : Service() {
                             hubAutoHealing.set(false)
                             engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", JSONObject().put("error", reason)).toString() }
                             engineEvent("agent-hub", JSONObject().put("method", "hub/disconnected").put("params", JSONObject().put("message", reason)))
-                            update(state, "外部 Agent 服务已断开：$reason（可点击「重启环境」恢复）", progress = progress)
+                            update(state, "外部 Agent 服务已断开 · $reason。请重启运行环境", progress = progress)
                         }
                     }
                 }
@@ -1372,7 +1389,7 @@ class VmRuntimeService : Service() {
             }
             engineInfo = engineInfo?.let { JSONObject(it).put("agentHub", JSONObject().put("error", reason)).toString() }
             engineEvent("agent-hub", JSONObject().put("method", "hub/disconnected").put("params", JSONObject().put("message", reason)))
-            update(state, "外部 Agent 服务已断开：$reason（可点击「重启环境」恢复）", progress = progress)
+            update(state, "外部 Agent 服务已断开 · $reason。请重启运行环境", progress = progress)
         }
     }
 
@@ -1734,11 +1751,11 @@ class VmRuntimeService : Service() {
         )
         val isStandby = state == "standby"
         val title = when {
-            state == "ready" -> "Solbraid · 本地环境运行中"
-            isStandby -> "Solbraid · 常驻待命"
-            else -> "Solbraid 本地运行环境"
+            state == "ready" -> "$APP_NAME · 本地环境运行中"
+            isStandby -> "$APP_NAME · 常驻待命"
+            else -> "$APP_NAME 本地运行环境"
         }
-        val builder = Notification.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_notif_runtime)
+        val builder = Notification.Builder(this, CHANNEL).setSmallIcon(statusIcon())
             .setContentTitle(title)
             .setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open).setOngoing(busy || isStandby).setShowWhen(false)
@@ -1800,7 +1817,7 @@ private fun handleNotificationDecision(app: GaliaisApplication, intent: Intent) 
     val locked = app.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false
     if (locked || conversation.isNullOrBlank()) {
         // Legacy notifications have no bound conversation. Open the normal keyguard-protected UI for review.
-        android.widget.Toast.makeText(app, "请进入 Solbraid 查看待处理审批", android.widget.Toast.LENGTH_SHORT).show()
+        android.widget.Toast.makeText(app, "请进入 $APP_NAME 查看待处理审批", android.widget.Toast.LENGTH_SHORT).show()
         val review = Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra(DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ENGINE, engine)
             .putExtra(DynamicIslandNotificationAdapter.EXTRA_OPEN_CONV_ID, conversation)

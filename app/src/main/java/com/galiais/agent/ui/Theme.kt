@@ -3,23 +3,15 @@ package com.galiais.agent.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
+import android.graphics.ImageDecoder
 import android.net.Uri
-import android.os.Build
+import android.util.LruCache
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
-import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -52,10 +44,10 @@ import androidx.compose.ui.unit.sp
 import com.galiais.agent.R
 import com.galiais.agent.engine.ThemeConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
-import java.util.concurrent.ConcurrentHashMap
+import java.io.IOException
 import kotlin.math.roundToInt
 
 /** 内置开源 JetBrains Mono 等宽字体（Regular + Medium），确保代码块、Diff 行号与终端在各机型拥有一致的高级排版观感。 */
@@ -181,7 +173,6 @@ enum class CardGroupPos { SINGLE, FIRST, MIDDLE, LAST }
 /** 形状、密度、7 维外观组件令牌与代码排版令牌。 */
 @Immutable
 data class GaliaisDesign(
-    val material: Boolean,
     val corner: Float,
     val cardStyle: String,
     val navBarStyle: String,
@@ -199,18 +190,12 @@ data class GaliaisDesign(
     val backdropArt: String = "none",
     val backdropOpacity: Float = 0.28f,
     val customBackdropPath: String = "",
+    val yarnCat: Boolean = false,
 ) {
-    /** 把设计稿圆角映射到当前设计语言与圆角强度；≥100dp 表示胶囊。 */
+    /** 把设计稿圆角映射到当前圆角强度；≥100dp 表示胶囊。 */
     fun radius(base: Dp): Dp {
         if (base.value >= 100f) return if (corner >= 0.75f) 999.dp else (20f * corner).coerceAtLeast(3f).dp
-        val snapped = if (!material) base.value else when {
-            base.value <= 5f -> 4f
-            base.value <= 10f -> 8f
-            base.value <= 14f -> 12f
-            base.value <= 20f -> 16f
-            else -> 28f
-        }
-        return (snapped * corner).dp
+        return (base.value * corner).dp
     }
 
     fun shape(base: Dp): RoundedCornerShape = RoundedCornerShape(radius(base))
@@ -261,7 +246,7 @@ data class GaliaisDesign(
         "chamfer_tactile" -> RoundedCornerShape(4.dp)
         "squircle" -> RoundedCornerShape(radius(8.dp).coerceAtMost(10.dp))
         "tonal_soft" -> RoundedCornerShape(radius(8.dp).coerceAtMost(10.dp))
-        else -> if (material) RoundedCornerShape(radius(8.dp).coerceAtMost(10.dp)) else shape(999.dp)
+        else -> shape(999.dp)
     }
     val buttonShape: RoundedCornerShape = when (buttonStyle) {
         "pill" -> shape(999.dp)
@@ -290,10 +275,10 @@ data class GaliaisDesign(
         else -> ((26f * corner).coerceAtLeast(10f) - 4f).coerceAtLeast(4f).dp
     }
     val floatingNavInnerShape: RoundedCornerShape = RoundedCornerShape(floatingNavInnerRadius)
-    val fieldRadius: Dp = if (cardStyle == "hardware_tactile") 5.dp else radius(if (material) 10.dp else 11.dp).coerceAtMost(12.dp)
+    val fieldRadius: Dp = if (cardStyle == "hardware_tactile") 5.dp else radius(11.dp).coerceAtMost(12.dp)
     val fieldShape: RoundedCornerShape = RoundedCornerShape(fieldRadius)
     val dialogShape: RoundedCornerShape =
-        RoundedCornerShape(if (cardStyle == "hardware_tactile") 8.dp else radius(if (material) 22.dp else 20.dp).coerceAtMost(24.dp))
+        RoundedCornerShape(if (cardStyle == "hardware_tactile") 8.dp else radius(20.dp).coerceAtMost(24.dp))
 
     /** R2 锚定浮层菜单圆角（封顶 14dp）及严格同心菜单项圆角（`popupRadius - 5dp`）。 */
     val popupRadius: Dp = if (cardStyle == "hardware_tactile") 6.dp else radius(13.dp).coerceIn(6.dp, 14.dp)
@@ -304,23 +289,23 @@ data class GaliaisDesign(
     val codeShape: RoundedCornerShape =
         RoundedCornerShape(if (cardStyle == "hardware_tactile") 5.dp else radius(11.dp).coerceAtMost(13.dp))
     val composerShape: RoundedCornerShape =
-        RoundedCornerShape(if (cardStyle == "hardware_tactile") 8.dp else radius(if (material) 24.dp else 22.dp).coerceAtMost(26.dp))
+        RoundedCornerShape(if (cardStyle == "hardware_tactile") 8.dp else radius(22.dp).coerceAtMost(26.dp))
     val fabShape: RoundedCornerShape = when (buttonStyle) {
         "chamfer_tactile" -> RoundedCornerShape(6.dp)
         "squircle" -> RoundedCornerShape(radius(14.dp).coerceAtMost(15.dp))
-        else -> if (material) RoundedCornerShape(radius(16.dp).coerceAtMost(16.dp)) else shape(999.dp)
+        else -> shape(999.dp)
     }
     val sheetShape: RoundedCornerShape = when (cardStyle) {
         "hardware_tactile" -> RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)
-        else -> radius(if (material) 24.dp else 22.dp).coerceAtMost(26.dp).let { RoundedCornerShape(topStart = it, topEnd = it) }
+        else -> radius(22.dp).coerceAtMost(26.dp).let { RoundedCornerShape(topStart = it, topEnd = it) }
     }
     val borderWidth: Dp = if (cardStyle == "hardware_tactile") 1.25.dp else 0.75.dp
-    val hairline: Dp = if (cardStyle == "hardware_tactile") 1.dp else if (material) 0.85.dp else 0.65.dp
+    val hairline: Dp = if (cardStyle == "hardware_tactile") 1.dp else 0.65.dp
     val borderFocused: Dp = if (cardStyle == "hardware_tactile") 1.5.dp else 1.25.dp
 }
 
-val LocalGaliaisColors = staticCompositionLocalOf { galiaisColors(ThemeConfig(), false) }
-val LocalDesign = staticCompositionLocalOf { designOf(ThemeConfig(), false) }
+val LocalGaliaisColors = staticCompositionLocalOf { galiaisColors(ThemeConfig.DEFAULT, false) }
+val LocalDesign = staticCompositionLocalOf { designOf(ThemeConfig.DEFAULT, false) }
 val LocalRenderPrefs = staticCompositionLocalOf { com.galiais.agent.engine.SettingsState() }
 /** 当前页面底部固定栏（底栏 / 聊天输入栏）占位高度，供全局插件悬浮层自动避让；使用 dynamic CompositionLocal 避免切页整树重组。 */
 val LocalBottomChromeInset = androidx.compose.runtime.compositionLocalOf { 0.dp }
@@ -336,7 +321,12 @@ val D: GaliaisDesign
 val RPrefs: com.galiais.agent.engine.SettingsState
     @Composable get() = LocalRenderPrefs.current
 
-private val GaliaisTypography = Typography(
+private val GaliaisTypography = SolTypography(
+    displayLarge = TextStyle(fontSize = 36.sp, lineHeight = 44.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+    displayMedium = TextStyle(fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.4).sp),
+    displaySmall = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+    headlineLarge = TextStyle(fontSize = 26.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
+    headlineMedium = TextStyle(fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
     headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp),
     titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
     titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
@@ -348,11 +338,6 @@ private val GaliaisTypography = Typography(
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.05.sp),
     labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp),
 )
-
-/** Material 3 官方字阶（Roboto / 系统字体），只把正文行高稍放宽以适合长文阅读。 */
-private val MaterialTypography = Typography().let { t ->
-    t.copy(bodyLarge = t.bodyLarge.copy(lineHeight = 24.sp))
-}
 
 /** 极客等宽排印：标题与标签采用等宽字体并启用等宽数字，正文保持舒适易读。 */
 private val MonoTechTypography = GaliaisTypography.copy(
@@ -386,16 +371,12 @@ private val RoundedTypography = GaliaisTypography.copy(
 )
 
 fun designOf(config: ThemeConfig, dark: Boolean): GaliaisDesign = GaliaisDesign(
-    material = config.isMaterial,
     corner = config.corner,
     cardStyle = when (config.cardStyle) {
-        "auto" -> if (config.isMaterial) "filled" else "glass_hairline"
+        "auto" -> "glass_hairline"
         else -> config.cardStyle
     },
-    navBarStyle = when (config.navBarStyle) {
-        "auto" -> if (config.isMaterial) "m3_expressive" else "floating_glass"
-        else -> config.navBarStyle
-    },
+    navBarStyle = config.normalizedNavBarStyle.takeUnless { it == "auto" } ?: "floating_glass",
     canvasTexture = config.canvasTexture,
     buttonStyle = config.buttonStyle,
     approvalStyle = config.approvalStyle,
@@ -404,15 +385,16 @@ fun designOf(config: ThemeConfig, dark: Boolean): GaliaisDesign = GaliaisDesign(
     density = when (config.density) { "compact" -> 0.82f; "relaxed" -> 1.18f; else -> 1f },
     codeFontScale = config.codeFontScale,
     codeLineNumbers = config.codeLineNumbers,
-    code = CodePalettes.resolve(config.codeTheme, config.isMaterial, dark),
+    code = CodePalettes.resolve(config.codeTheme, dark),
     inlineCodeStyle = config.inlineCodeStyle,
     linkStyle = config.linkStyle,
     backdropArt = config.backdropArt,
     backdropOpacity = config.backdropOpacity,
     customBackdropPath = config.customBackdropPath,
+    yarnCat = config.illustrationStyle == ThemeConfig.YARN_CAT,
 )
 
-/** 双设计语言共用的状态与引擎色（与背景解耦，保证在任意主题下语义一致）。 */
+/** 各主题共用的状态色与引擎色。 */
 private data class FixedTones(
     val codex: Color, val codexTint: Color, val claude: Color, val claudeTint: Color,
     val success: Color, val successTint: Color, val warning: Color, val warningTint: Color,
@@ -431,7 +413,7 @@ private val DarkFixed = FixedTones(
     Color(0xFF132D20), Color(0xFF6EE7B7), Color(0xFF37181D), Color(0xFFFCA5A5), Color(0xFF1B2638), Color(0xFF93C5FD),
 )
 
-/** 中性基底：6 种浅色纸张色调与 6 种深色基调。 */
+/** 浅色纸张和深色基底。 */
 private data class Neutrals(
     val canvas: Color, val surface: Color, val subtle: Color, val border: Color, val borderStrong: Color,
     val ink: Color, val inkMuted: Color, val inkSubtle: Color, val onInk: Color,
@@ -439,6 +421,8 @@ private data class Neutrals(
 
 private fun neutrals(config: ThemeConfig, dark: Boolean): Neutrals {
     val palette = if (!dark) when (config.paper) {
+        "milk" -> Neutrals(Color(0xFFF9F8F6), Color.White, Color(0xFFF5EDE5), Color(0xFFE7E0D9), Color(0xFFD0BFAF),
+            Color(0xFF333333), Color(0xFF655F5B), Color(0xFF787069), Color.White)
         "parchment" -> Neutrals(Color(0xFFFAF9F5), Color.White, Color(0xFFF2EBDF), Color(0xFFE5DED1), Color(0xFFCEC6B8),
             Color(0xFF141413), Color(0xFF5E5D59), Color(0xFF87867F), Color.White)
         "neutral" -> Neutrals(Color(0xFFF7F8FA), Color.White, Color(0xFFF3F3F3), Color(0xFFE5E5E5), Color(0xFFCDCDCD),
@@ -454,6 +438,8 @@ private fun neutrals(config: ThemeConfig, dark: Boolean): Neutrals {
         else -> Neutrals(Color(0xFFF8F6F1), Color.White, Color(0xFFEFECE4), Color(0xFFE3DFD6), Color(0xFFCEC9BE),
             Color(0xFF181715), Color(0xFF69655C), Color(0xFF9A9489), Color.White)
     } else when (config.darkTone) {
+        "cocoa" -> Neutrals(Color(0xFF211E1D), Color(0xFF2D2927), Color(0xFF413832), Color(0xFF49403B), Color(0xFF6F5E51),
+            Color(0xFFFFF7EF), Color(0xFFD8C9BD), Color(0xFFB4A59A), Color(0xFF282423))
         "graphite" -> Neutrals(Color(0xFF212121), Color(0xFF303030), Color(0xFF414141), Color(0xFF3E3E3E), Color(0xFF565656),
             Color(0xFFFFFFFF), Color(0xFFAFAFAF), Color(0xFF8A8A8A), Color(0xFF0D0D0D))
         "charcoal" -> Neutrals(Color(0xFF1B1A19), Color(0xFF242321), Color(0xFF30302E), Color(0xFF353431), Color(0xFF4B4A46),
@@ -594,16 +580,22 @@ private fun resolveCodeSurfaceTones(code: CodePalette, accent: Color, accentIsNe
     )
 }
 
-/** GALIAIS 编辑风：中性纸张/深色基调 + 可选强调色（默认墨色）。 */
+/** 根据纸张、深色基调和强调色生成界面配色。 */
 fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
     val n = neutrals(config, dark)
     val f = if (dark) DarkFixed else LightFixed
-    val code = CodePalettes.resolve(config.codeTheme, false, dark)
+    val code = CodePalettes.resolve(config.codeTheme, dark)
     val accent: Color
     val accentContainer: Color
     val onAccentContainer: Color
     if (config.accent == 0L) {
-        accent = n.ink; accentContainer = n.subtle; onAccentContainer = n.ink
+        accent = n.ink
+        accentContainer = when {
+            dark && config.darkTone == "cocoa" -> Color(0xFF564338)
+            !dark && config.paper == "milk" -> Color(0xFFF0DFCE)
+            else -> n.subtle
+        }
+        onAccentContainer = n.ink
     } else {
         val lch = ColorEngine.toOklch(config.accent)
         val exact = Color(config.accent.toInt())
@@ -629,7 +621,12 @@ fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
     val accentBubble = config.bubbleStyle == "accent"
     val filledBg = lerp(n.surface, n.subtle, if (dark) 0.52f else 0.55f)
     val elevatedBg = if (dark) lerp(n.surface, n.subtle, 0.55f) else n.surface
-    val defaultLink = if (config.accent != 0L) accent else f.codex
+    val defaultLink = when {
+        config.accent != 0L -> accent
+        dark && config.darkTone == "cocoa" -> Color(0xFFF3C996)
+        !dark && config.paper == "milk" -> Color(0xFF865830)
+        else -> f.codex
+    }
     val inlineTokens = resolveInlineTextTokens(
         config = config,
         dark = dark,
@@ -679,123 +676,25 @@ fun galiaisColors(config: ThemeConfig, dark: Boolean): GaliaisColors {
     )
 }
 
-/** Material 3：把 ColorScheme 的标准角色映射到语义令牌。 */
-fun materialColors(scheme: ColorScheme, config: ThemeConfig, dark: Boolean): GaliaisColors {
-    val f = if (dark) DarkFixed else LightFixed
-    val code = CodePalettes.resolve(config.codeTheme, true, dark)
-    val neutralBubble = config.bubbleStyle == "neutral"
-    // Resolve transparency into a solid token quieter than inkMuted while staying readable.
-    val inkSubtle = listOf(scheme.surface, scheme.surfaceContainerLow).fold(
-        lerp(scheme.surface, scheme.onSurfaceVariant, 0.78f),
-    ) { ink, background ->
-        ColorEngine.ensureTextContrast(ink, background, 3.2, preferDarker = !dark)
-    }
-    val elevatedBg = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
-    val inlineTokens = resolveInlineTextTokens(
-        config = config,
-        dark = dark,
-        canvas = scheme.surface,
-        surface = scheme.surfaceContainerLow,
-        surfaceSubtle = scheme.surfaceContainerHighest,
-        surfaceElevated = elevatedBg,
-        border = scheme.outlineVariant,
-        ink = scheme.onSurface,
-        defaultLink = scheme.primary,
-    )
-    val codeTones = resolveCodeSurfaceTones(code, scheme.primary, accentIsNeutral = false)
-    return GaliaisColors(
-        dark = dark,
-        canvas = scheme.surface,
-        surface = scheme.surfaceContainerLow,
-        surfaceSubtle = scheme.surfaceContainerHighest,
-        surfaceFilled = scheme.surfaceContainer,
-        surfaceElevated = elevatedBg,
-        border = scheme.outlineVariant,
-        borderStrong = scheme.outline,
-        ink = scheme.onSurface,
-        inkMuted = scheme.onSurfaceVariant,
-        inkSubtle = inkSubtle,
-        onInk = scheme.surface,
-        accent = scheme.primary,
-        onAccent = scheme.onPrimary,
-        accentContainer = scheme.secondaryContainer,
-        onAccentContainer = scheme.onSecondaryContainer,
-        inverseSurface = scheme.inverseSurface,
-        inverseOnSurface = scheme.inverseOnSurface,
-        userBubble = if (neutralBubble) scheme.surfaceContainerHigh else scheme.primaryContainer,
-        onUserBubble = if (neutralBubble) scheme.onSurface else scheme.onPrimaryContainer,
-        userBubbleBorder = Color.Transparent,
-        codex = f.codex, codexTint = f.codexTint, claude = f.claude, claudeTint = f.claudeTint,
-        success = f.success, successTint = f.successTint, warning = f.warning, warningTint = f.warningTint,
-        danger = scheme.error, dangerTint = scheme.errorContainer, onDanger = scheme.onError,
-        codeBg = code.bg, codeHeader = code.header, codeBorder = code.border, codeInk = codeTones.ink, codeMuted = codeTones.muted,
-        diffAddedBg = f.diffAddedBg, diffAddedInk = f.diffAddedInk, diffRemovedBg = f.diffRemovedBg,
-        diffRemovedInk = f.diffRemovedInk, diffHunkBg = f.diffHunkBg, diffHunkInk = f.diffHunkInk,
-        onSuccess = readableOn(f.success),
-        onWarning = readableOn(f.warning),
-        onCodex = readableOn(f.codex),
-        artifact = scheme.tertiary,
-        artifactTint = scheme.tertiaryContainer,
-        chartSeries = if (dark) DarkChartSeries else LightChartSeries,
-        link = inlineTokens.link,
-        inlineCodeBg = inlineTokens.codeBg,
-        inlineCodeFg = inlineTokens.codeFg,
-        inlineCodeBorder = inlineTokens.codeBorder,
-        codeAccent = codeTones.accent,
-        codeSuccess = codeTones.success,
-        codeDanger = codeTones.danger,
-        codeCodex = codeTones.codex,
-    )
+@Composable
+internal fun rememberPreviewColors(config: ThemeConfig, systemDark: Boolean): GaliaisColors {
+    val dark = config.mode == "dark" || (config.mode == "system" && systemDark)
+    return remember(config, dark) { galiaisColors(config, dark) }
 }
-
-/** GALIAIS 风格下也提供完整的 M3 ColorScheme 容器层级，让系统组件与自定义令牌高度统一。 */
-private fun schemeFromGaliais(p: GaliaisColors): ColorScheme {
-    val base = if (p.dark) darkColorScheme() else lightColorScheme()
-    return base.copy(
-        primary = p.accent, onPrimary = p.onAccent,
-        primaryContainer = p.accentContainer, onPrimaryContainer = p.onAccentContainer,
-        secondary = p.accent, onSecondary = p.onAccent, secondaryContainer = p.accentContainer, onSecondaryContainer = p.onAccentContainer,
-        tertiary = p.artifact, onTertiary = readableOn(p.artifact), tertiaryContainer = p.artifactTint, onTertiaryContainer = p.artifact,
-        background = p.canvas, onBackground = p.ink,
-        surface = p.surface, onSurface = p.ink, surfaceVariant = p.surfaceSubtle, onSurfaceVariant = p.inkMuted,
-        surfaceTint = Color.Transparent,
-        surfaceContainerLowest = p.canvas, surfaceContainerLow = p.surface, surfaceContainer = p.surfaceFilled,
-        surfaceContainerHigh = p.surfaceElevated, surfaceContainerHighest = p.surfaceSubtle,
-        surfaceBright = p.surfaceElevated, surfaceDim = p.canvas,
-        inverseSurface = p.inverseSurface, inverseOnSurface = p.inverseOnSurface, inversePrimary = p.accentContainer,
-        outline = p.borderStrong, outlineVariant = p.border,
-        error = p.danger, onError = p.onDanger, errorContainer = p.dangerTint, onErrorContainer = p.danger,
-    )
-}
-
-fun dynamicColorSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 @Composable
 fun GaliaisTheme(
-    config: ThemeConfig = ThemeConfig(),
+    config: ThemeConfig = ThemeConfig.DEFAULT,
     dark: Boolean,
     reducedMotion: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val (colors, scheme) = remember(config, dark) {
-        if (config.isMaterial) {
-            val s = if (config.dynamicColor && dynamicColorSupported()) {
-                if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            } else {
-                ColorEngine.scheme(config.seedColor, config.paletteStyle, dark)
-            }
-            materialColors(s, config, dark) to s
-        } else {
-            val p = galiaisColors(config, dark)
-            p to schemeFromGaliais(p)
-        }
-    }
+    val colors = remember(config, dark) { galiaisColors(config, dark) }
     val design = remember(config, dark) { designOf(config, dark) }
     val shapes = remember(design) {
-        Shapes(
+        SolShapes(
             extraSmall = design.shape(4.dp), small = design.shape(8.dp), medium = design.shape(12.dp),
-            large = design.shape(16.dp), extraLarge = design.shape(28.dp),
+            large = design.shape(16.dp), extraLarge = design.shape(24.dp),
         )
     }
     val baseDensity = LocalDensity.current
@@ -804,147 +703,68 @@ fun GaliaisTheme(
         "serif_editorial" -> SerifEditorialTypography
         "mono_tech" -> MonoTechTypography
         "rounded" -> RoundedTypography
-        else -> if (config.isMaterial) MaterialTypography else GaliaisTypography
+        else -> GaliaisTypography
     }
     val effectiveReducedMotion = reducedMotion ?: rememberSystemReducedMotion()
     CompositionLocalProvider(
         LocalGaliaisColors provides colors,
         LocalDesign provides design,
+        LocalSolTypography provides resolvedTypography,
+        LocalSolShapes provides shapes,
+        LocalContentColor provides colors.ink,
+        LocalTextStyle provides resolvedTypography.bodyMedium,
         LocalDensity provides scaledDensity,
         LocalReducedMotion provides effectiveReducedMotion,
-    ) {
-        MaterialTheme(
-            colorScheme = scheme,
-            typography = resolvedTypography,
-            shapes = shapes,
-            content = content,
-        )
-    }
+        content = content,
+    )
 }
 
-/** 用户自定义背景图片的沙箱存储与压缩导入（支持 EXIF 旋转校正、大图安全降采样与孤立文件清理）。 */
+internal class BackdropWriteException(cause: IOException) : IOException(cause)
+
 object ThemeBackdropStore {
-    private const val DIR_NAME = "theme_backdrops"
-    private const val MAX_EDGE_PX = 1440
+    fun backdropDir(context: Context): File = File(context.filesDir, "theme_backdrops")
 
-    fun backdropDir(context: Context): File = File(context.filesDir, DIR_NAME)
+    fun resolveCustomFile(context: Context, name: String): File? =
+        BackdropFiles.resolve(backdropDir(context), name)
 
-    fun resolveCustomFile(context: Context, name: String): File? {
-        val safe = ThemeConfig.sanitizeCustomBackdropName(name)
-        if (safe.isEmpty()) return null
-        val dir = backdropDir(context)
-        val candidate = File(dir, safe)
-        return runCatching {
-            val baseCanon = dir.canonicalFile.path
-            val targetCanon = candidate.canonicalFile.path
-            if (targetCanon.startsWith(baseCanon + File.separator)) candidate else null
-        }.getOrNull()
-    }
-
-    suspend fun importFromUri(
-        context: Context,
-        uri: Uri,
-        keepNames: Set<String> = emptySet(),
-    ): String = withContext(Dispatchers.IO) {
-        val appCtx = context.applicationContext
-        val resolver = appCtx.contentResolver
-
-        // Pass 1: 安全探测尺寸，防止 50MP 原图直接解码 OOM
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-            ?: error("无法读取所选图片")
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
-        require(rawW > 0 && rawH > 0) { "所选文件不是有效图片" }
-
-        var sample = 1
-        val maxRaw = maxOf(rawW, rawH)
-        while (maxRaw / (sample * 2) >= MAX_EDGE_PX) {
-            sample *= 2
+    suspend fun importFromUri(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+        val app = context.applicationContext
+        // Let Android read the picker grant once, applying EXIF orientation during decode.
+        val source = ImageDecoder.createSource(app.contentResolver, uri)
+        val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val (width, height) = BackdropFiles.targetSize(info.size.width, info.size.height)
+            decoder.setTargetSize(width, height)
         }
-
-        // 读取 EXIF 方向（API 28+ 原生支持 InputStream）
-        val orientation = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-            } ?: ExifInterface.ORIENTATION_NORMAL
-        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-        // Pass 2: 解码并按需旋转 + 等比缩放至 MAX_EDGE_PX 以内
-        val decodeOpts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
-            ?: error("图片解码失败")
-        val processed = try {
-            val matrix = Matrix().apply {
-                when (orientation) {
-                    ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(90f)
-                    ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(180f)
-                    ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(270f)
-                    ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
-                    ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
-                    ExifInterface.ORIENTATION_TRANSPOSE -> { postRotate(90f); postScale(-1f, 1f) }
-                    ExifInterface.ORIENTATION_TRANSVERSE -> { postRotate(270f); postScale(-1f, 1f) }
-                }
-            }
-            val rotated = if (!matrix.isIdentity) {
-                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            } else decoded
-            if (rotated !== decoded) decoded.recycle()
-            val curMax = maxOf(rotated.width, rotated.height)
-            if (curMax > MAX_EDGE_PX) {
-                val ratio = MAX_EDGE_PX.toFloat() / curMax.toFloat()
-                val tw = (rotated.width * ratio).roundToInt().coerceAtLeast(1)
-                val th = (rotated.height * ratio).roundToInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(rotated, tw, th, true)
-                if (scaled !== rotated) rotated.recycle()
-                scaled
-            } else rotated
-        } catch (e: Throwable) {
-            if (!decoded.isRecycled) decoded.recycle()
-            throw e
-        }
-
-        val dir = backdropDir(appCtx).apply { mkdirs() }
-        val fileName = "custom_${System.currentTimeMillis()}.jpg"
-        val tmpFile = File(dir, "$fileName.tmp")
-        val targetFile = File(dir, fileName)
         try {
-            FileOutputStream(tmpFile).use { out ->
-                check(processed.compress(Bitmap.CompressFormat.JPEG, 86, out)) { "保存背景图失败" }
-                out.fd.sync()
+            ensureActive()
+            val alpha = bitmap.hasAlpha()
+            val format = if (alpha) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+            BackdropFiles.save(backdropDir(app), alpha) { out ->
+                bitmap.compress(format, 90, out).also { ensureActive() }
             }
-            check(tmpFile.renameTo(targetFile)) { "写入背景图文件失败" }
-        } catch (e: Throwable) {
-            tmpFile.delete()
-            throw e
+        } catch (e: IOException) {
+            throw BackdropWriteException(e)
         } finally {
-            if (!processed.isRecycled) processed.recycle()
+            bitmap.recycle()
         }
-
-        // 清理多余孤立背景图，保留收藏主题引用的文件及最近 8 张
-        val protectedSet = keepNames.map(ThemeConfig::sanitizeCustomBackdropName).filter(String::isNotEmpty).toSet() + fileName
-        val extras = dir.listFiles()?.filter { it.isFile && it.name.startsWith("custom_") && it.name.endsWith(".jpg") && it.name !in protectedSet }
-            ?.sortedByDescending { it.lastModified() }
-            .orEmpty()
-        extras.drop(8).forEach { old ->
-            old.delete()
-            ThemeBackdropCache.evictCustom(old.name)
-        }
-        fileName
     }
 
-    fun deleteCustom(context: Context, name: String) {
-        val file = resolveCustomFile(context.applicationContext, name) ?: return
-        runCatching { file.delete() }
-        ThemeBackdropCache.evictCustom(file.name)
+    suspend fun prune(context: Context, keepNames: Set<String>) = withContext(Dispatchers.IO) {
+        BackdropFiles.prune(backdropDir(context), keepNames, ThemeBackdropCache::evictCustom)
+    }
+
+    suspend fun deleteCustom(context: Context, name: String) = withContext(Dispatchers.IO) {
+        val file = resolveCustomFile(context.applicationContext, name) ?: return@withContext
+        if (file.delete() || !file.exists()) ThemeBackdropCache.evictCustom(file.name)
     }
 }
 
 private object ThemeBackdropCache {
-    private val cache = ConcurrentHashMap<String, ImageBitmap>()
+    // A count-only limit can retain dozens of full-resolution images after theme switches.
+    private val cache = object : LruCache<String, ImageBitmap>(20 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
 
     fun cacheKey(artId: String, customPath: String, thumbnail: Boolean): String = when (artId) {
         ThemeConfig.BACKDROP_CUSTOM -> "custom:${ThemeConfig.sanitizeCustomBackdropName(customPath)}:${if (thumbnail) "thumb" else "full"}"
@@ -960,6 +780,7 @@ private object ThemeBackdropCache {
         cache.remove("custom:$safe:full")
     }
 
+    @Synchronized
     fun decode(context: Context, artId: String, customPath: String, thumbnail: Boolean): ImageBitmap? {
         if (artId.isBlank() || artId == "none" || artId !in ThemeConfig.BACKDROP_ARTS) return null
         val key = cacheKey(artId, customPath, thumbnail)
@@ -967,7 +788,7 @@ private object ThemeBackdropCache {
         return runCatching {
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = if (thumbnail) 4 else 1
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = if (artId == ThemeConfig.BACKDROP_CUSTOM) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
             }
             val bmp = if (artId == ThemeConfig.BACKDROP_CUSTOM) {
                 val file = ThemeBackdropStore.resolveCustomFile(context, customPath) ?: return null
@@ -979,42 +800,45 @@ private object ThemeBackdropCache {
                 }
             }
             bmp?.asImageBitmap()?.also { img ->
-                if (cache.size > 24) cache.clear()
-                cache[key] = img
+                cache.put(key, img)
             }
         }.getOrNull()
     }
 }
+
+@Immutable
+internal data class BackdropImageState(val image: ImageBitmap?, val loading: Boolean = false)
 
 @Composable
 internal fun rememberThemeBackdropImage(
     backdropArt: String,
     customBackdropPath: String = "",
     thumbnail: Boolean = false,
-): ImageBitmap? {
-    val context = LocalContext.current
-    val safeCustom = ThemeConfig.sanitizeCustomBackdropName(customBackdropPath)
-    val enabled = backdropArt != "none" &&
-        backdropArt in ThemeConfig.BACKDROP_ARTS &&
-        (backdropArt != ThemeConfig.BACKDROP_CUSTOM || safeCustom.isNotEmpty())
-    val cacheKey = if (enabled) ThemeBackdropCache.cacheKey(backdropArt, safeCustom, thumbnail) else ""
-    val initial = remember(cacheKey) {
-        if (!enabled) null else ThemeBackdropCache.peek(cacheKey)
+): ImageBitmap? = rememberBackdropState(backdropArt, customBackdropPath, thumbnail).image
+
+@Composable
+internal fun rememberBackdropState(backdropArt: String, customPath: String, thumbnail: Boolean): BackdropImageState {
+    val context = LocalContext.current.applicationContext
+    val safe = ThemeConfig.sanitizeCustomBackdropName(customPath)
+    if (backdropArt == "none" || backdropArt !in ThemeConfig.BACKDROP_ARTS ||
+        backdropArt == ThemeConfig.BACKDROP_CUSTOM && safe.isEmpty()
+    ) return BackdropImageState(null)
+    val cacheKey = ThemeBackdropCache.cacheKey(backdropArt, safe, thumbnail)
+    return key(cacheKey) {
+        val initial = remember {
+            val cached = ThemeBackdropCache.peek(cacheKey)
+            BackdropImageState(cached, loading = cached == null)
+        }
+        val loaded by produceState(initial) {
+            if (initial.loading) {
+                val bitmap = withContext(Dispatchers.IO) {
+                    ThemeBackdropCache.decode(context, backdropArt, safe, thumbnail)
+                }
+                value = BackdropImageState(bitmap)
+            }
+        }
+        loaded
     }
-    val loaded by produceState(initialValue = initial, key1 = cacheKey) {
-        if (!enabled) {
-            value = null
-            return@produceState
-        }
-        ThemeBackdropCache.peek(cacheKey)?.let {
-            value = it
-            return@produceState
-        }
-        value = withContext(Dispatchers.IO) {
-            ThemeBackdropCache.decode(context.applicationContext, backdropArt, safeCustom, thumbnail)
-        }
-    }
-    return loaded
 }
 
 internal fun computeCenterCropBounds(
@@ -1144,5 +968,5 @@ fun Modifier.galiaisCanvasBackground(): Modifier = composed {
                 drawRect(brush = paperBrush)
             }
         }
-    }
+    }.let { if (texture == "yarn") it.yarnTrail() else it }
 }

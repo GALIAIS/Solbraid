@@ -1,4 +1,4 @@
-// Solbraid Mobile Super-Agent 工单隔离与 Git Worktree 管理器（零第三方依赖）。
+// PurrCat Mobile Super-Agent 工单隔离与 Git Worktree 管理器（零第三方依赖）。
 // 为并行工单提供独立 git worktree 隔离、增量 Diff 统计、一键合并或安全丢弃，以及工单状态持久化。
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -43,7 +43,7 @@ async function git(args, cwd, timeout = 30_000) {
 async function ensureGitIdentity(cwd) {
   const check = await git(["config", "user.email"], cwd, 8_000);
   if (!check.ok || !check.stdout.trim()) {
-    await checkedGit(["config", "user.name", "Solbraid Agent"], cwd, 8_000);
+    await checkedGit(["config", "user.name", "PurrCat Agent"], cwd, 8_000);
     await checkedGit(["config", "user.email", "agent@solbraid.local"], cwd, 8_000);
   }
 }
@@ -351,7 +351,7 @@ export async function mergeWorktree({repoRoot, worktreePath, branch, baseBranch,
     await checkedGit(["add", "-A"], worktreePath, 20_000);
     const status = await checkedGit(["status", "--porcelain"], worktreePath, 10_000);
     if (status.trim()) {
-      const msg = String(commitMessage || `Solbraid ticket: ${branch}`).slice(0, 120);
+      const msg = String(commitMessage || `PurrCat ticket: ${branch}`).slice(0, 120);
       const committed = await git(["commit", "-m", msg], worktreePath, 25_000);
       if (!committed.ok) throw new Error(`工单分支暂存提交失败：${committed.stderr.trim()}`);
     }
@@ -376,17 +376,17 @@ export async function mergeWorktree({repoRoot, worktreePath, branch, baseBranch,
           await checkedGit(["reset", "--merge"], repoRoot, 15_000);
         }
       }
-      return {ok: false, conflicts, message: `合并存在冲突，已自动还原主工作区并保留工单分支（${branch}），请解决冲突后重试。${merged.stderr.trim()}`};
+      return {ok: false, conflicts, message: `合并冲突，已还原主工作区并保留工单分支 ${branch}。请解决冲突后重试。${merged.stderr.trim()}`};
     }
     if (squash) {
-      const msg = String(commitMessage || `Solbraid: ${branch}`).slice(0, 120);
+      const msg = String(commitMessage || `PurrCat: ${branch}`).slice(0, 120);
       const hasStaged = (await checkedGit(["diff", "--cached", "--name-only"], repoRoot)).trim();
       if (hasStaged) {
         const c = await git(["commit", "-m", msg], repoRoot, 20_000);
         if (!c.ok) {
           await checkedGit(["reset", "--merge"], repoRoot, 15_000);
           await fs.rm(path.join(repoRoot, ".git", "SQUASH_MSG"), {force: true}).catch(() => {});
-          return {ok: false, conflicts: [], message: `合并提交失败，已自动回滚主工作区并保留工单分支（${branch}）：${c.stderr.trim()}`};
+          return {ok: false, conflicts: [], message: `合并提交失败，已还原主工作区并保留工单分支 ${branch}。${c.stderr.trim()}`};
         }
       } else {
         await fs.rm(path.join(repoRoot, ".git", "SQUASH_MSG"), {force: true}).catch(() => {});

@@ -18,6 +18,8 @@ class SettingsAndProviderUiTest {
         val expected = mapOf(
             "MCP" to "settings/extensions",
             "深色" to "settings/theme",
+            "用户消息样式" to "settings/theme",
+            "柔和底栏" to "settings/theme",
             "shizuku" to "settings/mobileuse",
             "apk" to "settings/selfbuild",
             "ssh" to "tab/ssh",
@@ -52,6 +54,15 @@ class SettingsAndProviderUiTest {
         assertTrue(agentRoutes.indexOf("settings/runtime") > agentRoutes.indexOf("settings/superagent"))
     }
 
+    @Test fun productSearchFindsTheRebrandedAboutPage() {
+        assertEquals("PurrCat", BuildConfig.APP_NAME)
+        for (query in listOf("PurrCat", "purrcat", "PURRCAT")) {
+            val entry = searchSettingsDestinations(query).first()
+            assertEquals("settings/about", entry.route)
+            assertEquals("关于 PurrCat", entry.title)
+        }
+    }
+
     @Test fun catalogIncludesEveryNavigableDestinationExactlyOnce() {
         val expected = mapOf(
             "本地运行环境" to "settings/runtime",
@@ -69,7 +80,7 @@ class SettingsAndProviderUiTest {
             "手机操控" to "settings/mobileuse",
             "电脑操控" to "settings/computeruse",
             "本机构建 APK" to "settings/selfbuild",
-            "关于 Solbraid" to "settings/about",
+            "关于 PurrCat" to "settings/about",
         )
         val entries = expected.map { (title, route) ->
             val matches = searchSettingsDestinations(title)
@@ -166,7 +177,7 @@ class SettingsAndProviderUiTest {
         listOf("[]", "[{\"temperature\": 0.7}]", "not JSON", "{\"temperature\":", "null", "42", "\"text\"",
             "{} trailing", "{} {}").forEach { body ->
             val result = validate(extraBodyJson = body)
-            assertEquals(body, "扩展请求体须为合法 JSON 对象（例如 {\"temperature\": 0.7}）", result.extraBodyJsonError)
+            assertEquals(body, "扩展请求体必须是有效的 JSON 对象", result.extraBodyJsonError)
             assertFalse(body, result.isValid)
         }
     }

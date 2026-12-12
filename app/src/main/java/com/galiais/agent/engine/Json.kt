@@ -33,5 +33,5 @@ fun Any?.pretty(limit: Int = 4000): String {
         is JSONArray -> toString(2)
         else -> toString()
     }
-    return if (text.length > limit) text.take(limit) + "\n…（已截断 ${text.length - limit} 字符）" else text
+    return if (text.length > limit) text.take(limit) + "\n已截断 ${text.length - limit} 个字符" else text
 }

@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 import org.json.JSONObject
 import java.net.URI
@@ -441,7 +442,7 @@ fun parseProviderImportUri(rawUri: String): ParsedProviderDraft? {
                 currency = params["balanceCurrency"]?.trim()?.ifEmpty { "USD" } ?: "USD",
             )
         } else {
-            warning = "已忽略与主服务商不同源（协议/主机/端口不一致）的自定义余额地址，拒绝自动继承主 API Key（安全保护）"
+            warning = "余额地址与服务商不同源，已忽略该地址，未共享 API Key"
         }
     }
     val rate = params["priceRate"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
@@ -521,7 +522,7 @@ private fun parseFreeTextDraft(clean: String): ParsedProviderDraft? {
     }
     return ParsedProviderDraft(
         sourceKind = "text",
-        sourceLabel = if (foundKey.isNotEmpty()) "文本（地址 + Key）" else "服务商地址",
+        sourceLabel = if (foundKey.isNotEmpty()) "地址和密钥" else "服务商地址",
         name = inferNameFromUrl(baseUrl),
         baseUrl = baseUrl,
         protocol = proto,
@@ -531,7 +532,7 @@ private fun parseFreeTextDraft(clean: String): ParsedProviderDraft? {
     )
 }
 
-/** 统一智能粘贴识别入口：支持 Deep-Link / cURL / OpenCode / Claude settings / .env / Solbraid JSON / 裸文本。 */
+/** 统一智能粘贴识别入口：支持 Deep-Link / cURL / OpenCode / Claude settings / .env / PurrCat JSON / 裸文本。 */
 fun parsePastedProvider(raw: String): ParsedProviderDraft? = runCatching {
     val clean = cleanPastedText(raw)
     if (clean.length < 8) return@runCatching null
@@ -539,7 +540,7 @@ fun parsePastedProvider(raw: String): ParsedProviderDraft? = runCatching {
     parseCurlDraft(clean)?.let { return@runCatching it }
     parseOpenCodeDraft(clean)?.let { return@runCatching it }
     parseEnvDraft(clean)?.let { return@runCatching it }
-    // Solbraid single-provider JSON object
+    // PurrCat single-provider JSON object
     if (clean.startsWith("{") && clean.contains("\"baseUrl\"")) {
         runCatching {
             val (list, _) = parseProvidersBundleJson(clean)
@@ -550,12 +551,12 @@ fun parsePastedProvider(raw: String): ParsedProviderDraft? = runCatching {
                 val validBal = normalizeParsedUrl(p.balanceConfig.url)
                 if (validBal == null || !isSameExactOrigin(validBal, p.baseUrl)) {
                     balCfg = null
-                    warning = "已忽略与主服务商不同源（协议/主机/端口不一致）的自定义余额地址，拒绝自动继承主 API Key（安全保护）"
+                    warning = "余额地址与服务商不同源，已忽略该地址，未共享 API Key"
                 }
             }
             ParsedProviderDraft(
                 sourceKind = "json",
-                sourceLabel = "Solbraid JSON",
+                sourceLabel = "$APP_NAME JSON",
                 name = p.name,
                 baseUrl = p.baseUrl,
                 protocol = p.protocol,

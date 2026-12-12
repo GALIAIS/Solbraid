@@ -2,6 +2,7 @@ import {spawn} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import {isDuplicateErrorAgentText, isSoftAgentErrorReply, isSyntheticInterruptMessageText} from "./acp-driver.mjs";
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const SETTLE_FALLBACK_AFTER_END_MS = 1500;
@@ -129,7 +130,7 @@ function buildPiConfigOptions({thinkingLevel, availableThinkingLevels, steeringM
  * - 复用用户基础目录的 settings/auth/extensions/skills/prompts/mcp/AGENTS.md（软链）
  * - 生成仅含 $SOLBRAID_GATEWAY_TOKEN 占位引用的 models.json（绝不将密钥写入磁盘）
  */
-export async function preparePiGatewayAgentDir({baseAgentDir, overlayDir, providerInfo, gatewayConfig, sessionId, modelId}) {
+export async function preparePiGatewayAgentDir({baseAgentDir, overlayDir, providerInfo, gatewayConfig, sessionId, modelId, agentId = "pi"}) {
   await fs.mkdir(overlayDir, {recursive: true, mode: 0o700});
   const sharedNames = [
     "settings.json",
@@ -172,7 +173,7 @@ export async function preparePiGatewayAgentDir({baseAgentDir, overlayDir, provid
     route = "openai-responses";
     authHeader = true;
   }
-  const baseUrl = `http://127.0.0.1:${gatewayConfig.port}/${route}/${encodeURIComponent(providerInfo.id)}${sidSeg}`;
+  const baseUrl = `http://127.0.0.1:${gatewayConfig.port}/${route}/${encodeURIComponent(providerInfo.id)}${sidSeg}/profile/${encodeURIComponent(agentId)}`;
   const rawModels = Array.isArray(providerInfo?.models) && providerInfo.models.length
     ? providerInfo.models
     : (modelId ? [modelId] : (providerInfo?.model ? [providerInfo.model] : ["default"]));
@@ -181,7 +182,7 @@ export async function preparePiGatewayAgentDir({baseAgentDir, overlayDir, provid
   const modelsJson = {
     providers: {
       solbraid: {
-        name: providerInfo?.name || "Solbraid Gateway",
+        name: providerInfo?.name || "PurrCat Gateway",
         baseUrl,
         apiKey: "$SOLBRAID_GATEWAY_TOKEN",
         api,
@@ -284,6 +285,7 @@ export class PiRpcDriver {
       const safeSid = String(this.sessionId || randomUUID()).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
       const overlayDir = path.join(baseAgentDir, ".solbraid-sessions", safeSid);
       const prepared = await preparePiGatewayAgentDir({
+        agentId: this.agentId,
         baseAgentDir,
         overlayDir,
         providerInfo: this.providerInfo,
@@ -314,12 +316,12 @@ export class PiRpcDriver {
       this.stderrTail = (this.stderrTail + chunk.toString("utf8")).slice(-4000);
     });
     child.on("error", err => {
-      this._failAll(new Error(`无法启动 Pi CLI (${cmd})：${err.message}`));
+      this._failAll(new Error(`无法启动 Pi CLI · ${cmd}：${err.message}`));
     });
     child.on("close", (code, signal) => {
       const reason = this.stderrTail.trim()
-        ? `Pi RPC 进程已退出（${signal || `退出码 ${code}`}）：${this.stderrTail.trim().slice(-400)}`
-        : `Pi RPC 进程已退出（${signal || `退出码 ${code}`}）`;
+        ? `Pi RPC 进程已退出 · ${signal || `退出码 ${code}`}：${this.stderrTail.trim().slice(-400)}`
+        : `Pi RPC 进程已退出 · ${signal || `退出码 ${code}`}`;
       this.child = null;
       this._failAll(new Error(reason));
       try { this.onExit?.(); } catch {}
@@ -394,7 +396,7 @@ export class PiRpcDriver {
         this.pending.delete(reqId);
         clearTimeout(pending.timer);
         if (msg.success) pending.resolve(msg.data ?? {});
-        else pending.reject(new Error(msg.error || `Pi RPC 命令失败 (${msg.command || pending.command})`));
+        else pending.reject(new Error(msg.error || `Pi RPC 命令失败 · ${msg.command || pending.command}`));
       }
       return;
     }
@@ -430,8 +432,25 @@ export class PiRpcDriver {
       } else if (ame.type === "done" && ame.message?.usage) {
         const norm = normalizePiUsage(ame.message.usage);
         if (norm && active) active.usage = norm;
-      } else if (ame.type === "error" && ame.error?.errorMessage) {
-        if (active) active.lastError = String(ame.error.errorMessage);
+      } else if (ame.type === "error") {
+        const reason = String(ame.reason || ame.error?.stopReason || "").toLowerCase();
+        if (reason === "aborted" || reason === "cancelled" || reason === "canceled") {
+          if (active) active.aborted = true;
+        } else if (ame.error?.errorMessage || ame.errorMessage) {
+          if (active) active.lastError = String(ame.error?.errorMessage || ame.errorMessage);
+        }
+      }
+      return;
+    }
+
+    if (type === "message_end") {
+      if (active && evt.message?.role === "assistant") {
+        const sr = String(evt.message.stopReason || "").toLowerCase();
+        if (sr === "aborted" || sr === "cancelled" || sr === "canceled") {
+          active.aborted = true;
+        } else if (sr === "error" && evt.message.errorMessage && !active.lastError) {
+          active.lastError = String(evt.message.errorMessage);
+        }
       }
       return;
     }
@@ -532,7 +551,7 @@ export class PiRpcDriver {
       const maxAttempts = evt.maxAttempts || 3;
       this.onEvent?.({
         kind: "acp-update",
-        update: {sessionUpdate: "focus_update", focus: `网络波动，Pi 自动重试（第 ${attempt}/${maxAttempts} 次）…`},
+        update: {sessionUpdate: "focus_update", focus: `网络波动，Pi 正在自动重试 · 第 ${attempt}/${maxAttempts} 次`},
       });
       return;
     }
@@ -596,7 +615,16 @@ export class PiRpcDriver {
       active.endTimer = null;
     }
     const isAborted = Boolean(aborted || active.aborted);
-    if (!isAborted && active.lastError && !active.text.trim()) {
+    if (
+      !isAborted &&
+      active.lastError &&
+      (
+        !active.text.trim() ||
+        isSoftAgentErrorReply(active.text) ||
+        isSyntheticInterruptMessageText(active.text) ||
+        isDuplicateErrorAgentText(active.text, active.lastError)
+      )
+    ) {
       active.reject(new Error(active.lastError));
       return;
     }
@@ -701,7 +729,7 @@ export class PiRpcDriver {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) {
-          reject(new Error(`Pi RPC 命令超时 (${commandObj.type})`));
+          reject(new Error(`Pi RPC 命令超时 · ${commandObj.type}`));
         }
       }, timeoutMs);
       timer.unref?.();
@@ -768,7 +796,7 @@ export class PiRpcDriver {
   async prompt(_sessionId, text, {images = [], streamingBehavior = null} = {}) {
     await this.start();
     if (this.activePrompt) {
-      throw new Error("Pi 当前会话正在执行任务，请使用引导（steer）或排队（follow_up）");
+      throw new Error("Pi 正在执行任务，可用 steer 补充指令或用 follow_up 排队");
     }
     const piImages = (Array.isArray(images) ? images : [])
       .filter(img => img && (img.base64 || img.data))

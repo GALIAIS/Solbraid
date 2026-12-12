@@ -1,10 +1,10 @@
 package com.galiais.agent.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.galiais.agent.ui.ds.SolChoiceGrid
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -13,9 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -27,7 +24,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -119,15 +115,11 @@ fun CreateAgentCloneDialog(
         )
 
         if (!suiteMode) {
-            SectionLabel("基础引擎")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("codex" to "Codex", "claude" to "Claude Code", "antigravity" to "Antigravity").forEach { (id, label) ->
-                    SelectableChip(
-                        text = label,
-                        selected = baseEngineId == id,
-                        onClick = { baseEngineId = id; sourceProfileId = null },
-                    )
-                }
+            ModelOptionGroup("基础引擎", GaliaisIcons.Cpu) {
+                SolChoiceGrid(
+                    listOf("codex" to "Codex", "claude" to "Claude Code", "antigravity" to "Antigravity"),
+                    isSelected = { it == baseEngineId }, enabled = !busy,
+                ) { baseEngineId = it; sourceProfileId = null }
             }
             GaliaisTextField(
                 value = name,
@@ -153,14 +145,9 @@ fun CreateAgentCloneDialog(
         )
 
         if (settings.linuxEnvs.size > 1) {
-            SectionLabel("默认绑定 Linux 环境")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                settings.linuxEnvs.forEach { env ->
-                    SelectableChip(
-                        text = env.name,
-                        selected = targetLinuxEnvId == env.id,
-                        onClick = { targetLinuxEnvId = env.id },
-                    )
+            ModelOptionGroup("默认绑定 Linux 环境", GaliaisIcons.Terminal) {
+                SolChoiceGrid(settings.linuxEnvs.map { it.id to it.name }, isSelected = { it == targetLinuxEnvId }, enabled = !busy) {
+                    targetLinuxEnvId = it
                 }
             }
         }
@@ -172,40 +159,28 @@ fun CreateAgentCloneDialog(
             singleLine = true,
             shape = D.fieldShape,
             colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+            textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
             modifier = Modifier.fillMaxWidth(),
         )
 
         SectionLabel("标识色")
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(Modifier.fillMaxWidth().selectableGroup()) {
             CLONE_BADGE_COLORS.forEach { hex ->
-                val color = Color(AgentManifest.parseAccentHex(hex))
-                val picked = badgeHex == hex
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(color)
-                        .let { if (picked) it.border(2.dp, G.ink, CircleShape) else it }
-                        .clickable { badgeHex = hex },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (picked) Box(Modifier.size(9.dp).clip(CircleShape).background(Color.White))
-                }
+                CompactColorChoice(Color(AgentManifest.parseAccentHex(hex)), hex, badgeHex == hex, enabled = !busy) { badgeHex = hex }
             }
         }
 
-        SectionHeader(title = "初始化拷贝内容") {
+        SectionHeader(title = "选择要复制的内容") {
             CompactActionButton(text = "全选", ghost = true, onClick = { opts = AgentProfileCloneOptions.FULL_COPY })
             CompactActionButton(text = "空白开始", ghost = true, onClick = { opts = AgentProfileCloneOptions.BLANK })
         }
 
         CrispCard(padding = PaddingValues(0.dp)) {
-            CloneDimRow("配置文件", "拷贝 config.toml、settings.json、AGENTS.md、CLAUDE.md 等", opts.copyConfig) {
+            CloneDimRow("配置文件", "复制 config.toml、settings.json、AGENTS.md、CLAUDE.md 等", opts.copyConfig) {
                 opts = opts.copy(copyConfig = it)
             }
             Hairline(Modifier.padding(start = 48.dp))
-            CloneDimRow("扩展与规则", "拷贝 MCP 服务、Skills、Rules 与 Hooks", opts.copyExtensions) {
+            CloneDimRow("扩展与规则", "复制 MCP 服务、Skills、Rules 与 Hooks", opts.copyExtensions) {
                 opts = opts.copy(copyExtensions = it)
             }
             Hairline(Modifier.padding(start = 48.dp))
@@ -227,7 +202,7 @@ fun CreateAgentCloneDialog(
         }
 
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }
@@ -235,14 +210,14 @@ fun CreateAgentCloneDialog(
 @Composable
 private fun CloneDimRow(title: String, subtitle: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable { onChecked(!checked) }.padding(horizontal = 8.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onChecked).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        GaliaisCheckbox(checked = checked, onCheckedChange = onChecked)
+        GaliaisCheckbox(checked = checked)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text(title, style = SolTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = G.ink)
+            Text(subtitle, style = SolTheme.typography.bodySmall, color = G.inkMuted)
         }
     }
 }
@@ -345,105 +320,110 @@ fun AgentProfileEditorDialog(
             onSelect = { tab = it },
         )
 
-        when (tab) {
-            0 -> {
-                GaliaisTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(value = groupName, onValueChange = { groupName = it }, label = { Text("分组名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(value = description, onValueChange = { description = it }, label = { Text("备注") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                if (settings.linuxEnvs.size > 1) {
-                    SectionLabel("绑定 Linux 环境")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        settings.linuxEnvs.forEach { env ->
-                            SelectableChip(text = env.name, selected = defaultLinuxEnvId == env.id, onClick = { defaultLinuxEnvId = env.id })
+        AnimatedTabContent(
+            targetState = tab,
+            tabOrder = listOf(0, 1, 2),
+            modifier = Modifier.fillMaxWidth(),
+            label = "agentProfileTab",
+        ) { activeTab ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (activeTab) {
+                    0 -> {
+                        GaliaisTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                        GaliaisTextField(value = groupName, onValueChange = { groupName = it }, label = { Text("分组名称") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                        GaliaisTextField(value = description, onValueChange = { description = it }, label = { Text("备注") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                        if (settings.linuxEnvs.size > 1) {
+                            ModelOptionGroup("绑定 Linux 环境", GaliaisIcons.Terminal) {
+                                SolChoiceGrid(settings.linuxEnvs.map { it.id to it.name }, isSelected = { it == defaultLinuxEnvId }) {
+                                    defaultLinuxEnvId = it
+                                }
+                            }
+                        }
+                        GaliaisTextField(value = defaultCwd, onValueChange = { defaultCwd = it }, label = { Text("默认工作目录") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
+                        ModelOptionGroup("服务商绑定", GaliaisIcons.Server) {
+                            SolChoiceGrid(
+                                listOf("" to "官方默认") + settings.allSelectableProviders().map { it.id to it.name },
+                                isSelected = { it == providerId },
+                            ) { providerId = it }
+                        }
+                        GaliaisTextField(value = model, onValueChange = { model = it }, label = { Text("默认模型") }, placeholder = { Text("留空则跟随所选服务商") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                        GaliaisTextField(value = effort, onValueChange = { effort = it }, label = { Text("推理强度") }, placeholder = { Text("low / medium / high / xhigh / max") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                        GaliaisTextField(value = permissionMode, onValueChange = { permissionMode = it }, label = { Text("权限模式") }, placeholder = { Text("留空则跟随全局设置") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
+                        GaliaisTextField(
+                            value = systemPromptPrefix,
+                            onValueChange = { systemPromptPrefix = it },
+                            label = { Text("系统提示词前缀") },
+                            minLines = 3,
+                            maxLines = 6,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    1 -> {
+                        SolChoiceGrid(
+                            configFiles.map { it to it.substringAfter('/') }, isSelected = { it == selectedFile },
+                        ) { selectedFile = it }
+                        if (fileLoading) {
+                            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.Center) {
+                                StatusProgressArc(color = G.accent, size = 20.dp, strokeWidth = 2.dp)
+                            }
+                        } else {
+                            GaliaisTextField(
+                                value = fileContent,
+                                onValueChange = { fileContent = it },
+                                label = { Text(selectedFile) },
+                                minLines = 8,
+                                maxLines = 14,
+                                shape = D.fieldShape,
+                                colors = galiaisTextFieldColors(),
+                                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CompactActionButton(
+                                    text = "写入此文件",
+                                    tonal = true,
+                                    icon = GaliaisIcons.Check,
+                                    onClick = {
+                                        scope.launch {
+                                            runCatching { app.agentProfiles.writeConfigFile(profile.id, selectedFile, fileContent) }
+                                                .onSuccess { fileMessage = "已保存 $selectedFile" }
+                                                .onFailure { fileMessage = "保存失败：${it.message}" }
+                                        }
+                                    },
+                                )
+                                fileMessage?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.accent) }
+                            }
                         }
                     }
-                }
-                GaliaisTextField(value = defaultCwd, onValueChange = { defaultCwd = it }, label = { Text("默认工作目录") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth())
-                SectionLabel("服务商绑定")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectableChip(text = "官方默认", selected = providerId.isEmpty(), onClick = { providerId = "" })
-                    settings.allSelectableProviders().forEach { p ->
-                        SelectableChip(text = p.name, selected = providerId == p.id, onClick = { providerId = p.id })
-                    }
-                }
-                GaliaisTextField(value = model, onValueChange = { model = it }, label = { Text("默认模型") }, placeholder = { Text("留空则跟随所选服务商") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(value = effort, onValueChange = { effort = it }, label = { Text("推理强度") }, placeholder = { Text("low / medium / high / xhigh / max") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(value = permissionMode, onValueChange = { permissionMode = it }, label = { Text("权限模式") }, placeholder = { Text("留空则跟随全局设置") }, singleLine = true, shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth())
-                GaliaisTextField(
-                    value = systemPromptPrefix,
-                    onValueChange = { systemPromptPrefix = it },
-                    label = { Text("系统提示词前缀") },
-                    minLines = 3,
-                    maxLines = 6,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            1 -> {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    configFiles.forEach { rel ->
-                        SelectableChip(text = rel.substringAfter('/'), selected = selectedFile == rel, onClick = { selectedFile = rel })
-                    }
-                }
-                if (fileLoading) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.Center) {
-                        StatusProgressArc(color = G.accent, size = 20.dp, strokeWidth = 2.dp)
-                    }
-                } else {
-                    GaliaisTextField(
-                        value = fileContent,
-                        onValueChange = { fileContent = it },
-                        label = { Text(selectedFile) },
-                        minLines = 8,
-                        maxLines = 14,
-                        shape = D.fieldShape,
-                        colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        CompactActionButton(
-                            text = "写入此文件",
-                            tonal = true,
-                            icon = GaliaisIcons.Check,
-                            onClick = {
-                                scope.launch {
-                                    runCatching { app.agentProfiles.writeConfigFile(profile.id, selectedFile, fileContent) }
-                                        .onSuccess { fileMessage = "已保存 $selectedFile" }
-                                        .onFailure { fileMessage = "保存失败：${it.message}" }
-                                }
-                            },
+                    2 -> {
+                        GaliaisTextField(
+                            value = extraEnvText,
+                            onValueChange = { extraEnvText = it },
+                            label = { Text("独立环境变量") },
+                            placeholder = { Text("每行一项，格式为 KEY=VALUE") },
+                            minLines = 4,
+                            maxLines = 8,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        fileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.accent) }
+                        GaliaisTextField(
+                            value = extraArgsText,
+                            onValueChange = { extraArgsText = it },
+                            label = { Text("附加启动参数") },
+                            placeholder = { Text("每行一个命令行参数") },
+                            minLines = 3,
+                            maxLines = 6,
+                            shape = D.fieldShape,
+                            colors = galiaisTextFieldColors(),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
-            }
-            2 -> {
-                GaliaisTextField(
-                    value = extraEnvText,
-                    onValueChange = { extraEnvText = it },
-                    label = { Text("独立环境变量") },
-                    placeholder = { Text("每行一项，格式为 KEY=VALUE") },
-                    minLines = 4,
-                    maxLines = 8,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                GaliaisTextField(
-                    value = extraArgsText,
-                    onValueChange = { extraArgsText = it },
-                    label = { Text("附加启动参数") },
-                    placeholder = { Text("每行一个命令行参数") },
-                    minLines = 3,
-                    maxLines = 6,
-                    shape = D.fieldShape,
-                    colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
-                    modifier = Modifier.fillMaxWidth(),
-                )
             }
         }
     }

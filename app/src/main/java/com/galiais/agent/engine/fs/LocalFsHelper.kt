@@ -320,7 +320,7 @@ internal object LocalFsHelper {
     } catch (e: UnsupportedOperationException) {
         throw IllegalStateException("当前文件提供程序不支持$actionName", e)
     } catch (e: IllegalArgumentException) {
-        throw IllegalStateException("外部目录地址无效（$actionName），请重新挂载", e)
+        throw IllegalStateException("$actionName 失败，外部目录地址无效，请重新挂载", e)
     }
 
     /** 列出已挂载 SAF 目录下的子项（使用 DocumentsContract 零依赖高效查询）。 */
@@ -471,7 +471,7 @@ internal object LocalFsHelper {
         runSafIo("创建外部文档") {
             val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
             val created = DocumentsContract.createDocument(context.contentResolver, parentUri, mimeType, displayName)
-                ?: error("无法在外部 SAF 目录中创建：$displayName（请确认目录具备写入权限）")
+                ?: error("无法在外部目录中创建 $displayName，请检查写入权限")
             DocumentsContract.getDocumentId(created)
         }
 

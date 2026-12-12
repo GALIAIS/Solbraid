@@ -59,7 +59,7 @@ func (v *AuthVerifier) Verify(headers map[string]string, rawBody []byte) (int, s
 	nonce := strings.TrimSpace(headers["x-solbraid-nonce"])
 	sig := strings.ToLower(strings.TrimSpace(headers["x-solbraid-signature"]))
 	if tsRaw == "" || nonce == "" || sig == "" {
-		return http.StatusUnauthorized, "缺少 Solbraid HMAC 认证头"
+		return http.StatusUnauthorized, "缺少 PurrCat HMAC 认证头"
 	}
 	ts, err := strconv.ParseInt(tsRaw, 10, 64)
 	if err != nil {
@@ -67,7 +67,7 @@ func (v *AuthVerifier) Verify(headers map[string]string, rawBody []byte) (int, s
 	}
 	now := time.Now().UnixMilli()
 	if math.Abs(float64(now-ts)) > 120_000 {
-		return http.StatusUnauthorized, "请求时间戳超出允许窗口（±120s）"
+		return http.StatusUnauthorized, "请求时间与本机时间相差超过 120 秒"
 	}
 
 	bh := sha256.Sum256(rawBody)
@@ -79,7 +79,7 @@ func (v *AuthVerifier) Verify(headers map[string]string, rawBody []byte) (int, s
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if _, dup := v.seenNonce[nonce]; dup {
-		return http.StatusUnauthorized, "检测到重放请求（重复 nonce）"
+		return http.StatusUnauthorized, "检测到重复 nonce，已拒绝重放请求"
 	}
 	if len(v.seenNonce) >= 4096 {
 		for k, seenTs := range v.seenNonce {

@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 
 import org.json.JSONObject
@@ -70,7 +71,7 @@ object RemoteQrParser {
         val raw = rawInput.trim()
         require(raw.isNotEmpty()) { "二维码内容为空" }
 
-        // 1. JSON 格式（Solbraid 远端端点 / DesktopHost / PC Agent）
+        // 1. JSON 格式（PurrCat 远端端点 / DesktopHost / PC Agent）
         if (raw.startsWith("{") && raw.endsWith("}")) {
             val obj = runCatching { JSONObject(raw) }.getOrNull()
             if (obj != null) {
@@ -80,8 +81,8 @@ object RemoteQrParser {
                     obj.optString("kind").isBlank()
                 ) {
                     return ParsedRemoteQr.PcAgentHint(
-                        label = "Solbraid 电脑操控配对码",
-                        detail = "识别到 Solbraid 电脑操控（PC Agent）配对信息，请前往「设置 → 电脑操控」导入。",
+                        label = "$APP_NAME 电脑操控配对码",
+                        detail = "这是电脑配对信息，请在「设置 → 电脑操控」中导入。",
                         raw = raw,
                     )
                 }
@@ -129,7 +130,7 @@ object RemoteQrParser {
         if (raw.contains("BEGIN PUBLIC KEY")) {
             val fp = computeDesktopHostShortFingerprint(raw)
             return ParsedRemoteQr.UpsertEndpoint(
-                label = "Antigravity DesktopHost ($fp)",
+                label = "Antigravity DesktopHost · $fp",
                 endpoint = RemoteEndpointConfig(
                     engine = "antigravity",
                     kind = RemoteEndpointKind.ANTIGRAVITY_DESKTOP_HOST,
@@ -151,7 +152,7 @@ object RemoteQrParser {
         } else bareClaudeSessionRegex.matchEntire(raw)?.groupValues?.getOrNull(1)
         if (!claudeSid.isNullOrBlank()) {
             return ParsedRemoteQr.UpsertEndpoint(
-                label = "Claude 桌面会话 (${claudeSid.take(14)})",
+                label = "Claude 桌面会话 · ${claudeSid.take(14)}",
                 endpoint = RemoteEndpointConfig(
                     engine = "claude",
                     kind = RemoteEndpointKind.CLAUDE_CCR,
@@ -183,7 +184,7 @@ object RemoteQrParser {
                 if (uri.port > 0) append(":${uri.port}")
             }
             return ParsedRemoteQr.UpsertEndpoint(
-                label = "Codex 桌面 ($hostLabel)",
+                label = "Codex 桌面 · $hostLabel",
                 endpoint = RemoteEndpointConfig(
                     engine = "codex",
                     kind = RemoteEndpointKind.CODEX_WS,
@@ -216,7 +217,7 @@ object RemoteQrParser {
                 else -> "Codex"
             }
             return ParsedRemoteQr.UpsertEndpoint(
-                label = "$prefix SSH ($host)",
+                label = "$prefix SSH · $host",
                 endpoint = RemoteEndpointConfig(
                     engine = eng,
                     kind = kind,
@@ -240,7 +241,7 @@ object RemoteQrParser {
             if (pubKey.isNotBlank()) {
                 val fp = computeDesktopHostShortFingerprint(pubKey)
                 return ParsedRemoteQr.UpsertEndpoint(
-                    label = "$name ($fp)",
+                    label = "$name · $fp",
                     endpoint = RemoteEndpointConfig(
                         engine = "antigravity",
                         kind = RemoteEndpointKind.ANTIGRAVITY_DESKTOP_HOST,
@@ -266,7 +267,7 @@ object RemoteQrParser {
                 engine = "codex",
                 label = "ChatGPT Codex 远控",
                 webUrl = raw,
-                detail = "已识别 ChatGPT Codex 远控链接，可在浏览器中打开；若需在 Solbraid 对话中直连，请在电脑运行 codex app-server --listen ws://0.0.0.0:4500 或使用 SSH。",
+                detail = "已识别 ChatGPT Codex 远控链接，可在浏览器中打开；若需在 $APP_NAME 对话中直连，请在电脑运行 codex app-server --listen ws://0.0.0.0:4500 或使用 SSH。",
             )
         }
 
@@ -276,11 +277,11 @@ object RemoteQrParser {
                 engine = "claude",
                 label = "Claude Code 远控页",
                 webUrl = raw,
-                detail = "已识别 claude.ai/code 链接（未包含具体 session ID），可直接打开或点「刷新同账号桌面」自动发现会话。",
+                detail = "链接未指定会话，请打开链接或刷新同账号桌面。",
             )
         }
 
-        throw IllegalArgumentException("未能识别该二维码格式（支持 Claude 远控链接、Codex ws(s)://、SSH URI、Antigravity 链接/公钥及 JSON 配置）")
+        throw IllegalArgumentException("无法识别二维码。支持 Claude 远控链接、Codex WebSocket、SSH URI、Antigravity 链接或公钥及 JSON 配置")
     }
 
     private fun parseQueryParams(rawQuery: String?): Map<String, String> {

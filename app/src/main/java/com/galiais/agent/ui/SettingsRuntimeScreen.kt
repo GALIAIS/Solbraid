@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,10 +23,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -124,7 +121,7 @@ fun RuntimeSettingsScreen(
                     if (runtime.reattached) "已重新连接后台引擎。"
                     else if (isProot) "后台运行已开启。可从通知栏返回或停止；系统可能限制后台进程。"
                     else "后台运行已开启。再次打开应用时会尝试重新连接。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.ink,
                 )
             }
@@ -155,7 +152,7 @@ fun RuntimeSettingsScreen(
                             false -> StatusVisual.WARNING
                         }
                         StatusGlyph(visual = rootVisual, color = rootColor, size = 14.dp)
-                        Text(rootText, style = MaterialTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
+                        Text(rootText, style = SolTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
                     }
                     TagPill(
                         text = if (requestingRoot) "检查中…" else if (rootAvailable == true) "已授权" else "重新检查",
@@ -214,7 +211,7 @@ fun RuntimeSettingsScreen(
                         "PRoot 用户态容器，无需 Root，数据与 Root 模式隔离。"
                     else
                         "Linux chroot 模式，需要设备 Root 授权。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
@@ -259,7 +256,7 @@ fun RuntimeSettingsScreen(
                 SettingsToggleRow(
                     title = "关闭应用后保持运行",
                     subtitle = if (settings.keepRuntimeOnExit) {
-                        if (isProot) "划掉后台继续运行（START_STICKY），强行停止会中断任务"
+                        if (isProot) "移出最近任务后尝试继续运行，强行停止会中断任务"
                         else "划掉/杀后台与熄屏均保持系统级低耗能运行"
                     } else "划掉后台时停止引擎",
                     checked = settings.keepRuntimeOnExit,
@@ -328,7 +325,7 @@ fun RuntimeSettingsScreen(
                 val installedExtCount = AgentCatalog.external().count { it.preinstalled || hubStatuses[it.id]?.installed == true }
 
                 ChannelStatusRow(
-                    title = "协议网关 (Gateway)",
+                    title = "协议网关",
                     ok = runtime.ready && gw != null,
                     warning = coolingTotal > 0,
                     detail = when {
@@ -353,7 +350,7 @@ fun RuntimeSettingsScreen(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.weight(1f)) {
                         ChannelStatusRow(
-                            title = "Agent Hub（外部 CLI / 终端 / Git）",
+                            title = "Agent Hub · 外部 CLI、终端和 Git",
                             ok = runtime.ready && app.runtime.hubAvailable,
                             warning = runtime.ready && hubErr != null,
                             detail = when {
@@ -376,7 +373,7 @@ fun RuntimeSettingsScreen(
                         val st = cliStates[id]
                         val text = when {
                             st == null -> "$label —"
-                            st.pendingRestart -> "$label ${st.installedVersion}（待重启）"
+                            st.pendingRestart -> "$label ${st.installedVersion} · 待重启"
                             st.updateAvailable && !st.latestVersion.isNullOrBlank() -> "$label ${st.currentVersion} → ${st.latestVersion}"
                             st.currentVersion.isNotBlank() -> "$label ${st.currentVersion}"
                             else -> label
@@ -416,7 +413,7 @@ fun RuntimeSettingsScreen(
         SectionLabel("诊断与快捷维护")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("检测服务连通性与存储，或同步全部配置。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                Text("检测服务连通性与存储，或同步全部配置。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryPillButton(
                         text = if (diagnosing) "自检中…" else "运行环境自检",
@@ -439,13 +436,13 @@ fun RuntimeSettingsScreen(
                                     checks += Triple(
                                         "环境组件完整度",
                                         curEnv.fullyInstalled,
-                                        if (curEnv.fullyInstalled) "Ubuntu · Node · 3 大内置 CLI 完整" else "尚有组件未安装，启动环境将自动补齐",
+                                        if (curEnv.fullyInstalled) "Ubuntu、Node 和 3 个内置 CLI 已就绪" else "尚有组件未安装，启动环境将自动补齐",
                                     )
                                     val spaceOk = curEnv.freeSpaceBytes >= 1_000_000_000L
                                     checks += Triple(
                                         "可用存储空间",
                                         spaceOk,
-                                        "剩余 ${formatBytes(curEnv.freeSpaceBytes)}" + if (spaceOk) "（充裕）" else "（建议清理缓存或释放至 1 GB 以上）",
+                                        "剩余 ${formatBytes(curEnv.freeSpaceBytes)}" + if (spaceOk) " · 空间充足" else " · 建议至少保留 1 GB 可用空间",
                                     )
                                     if (runtime.ready) {
                                         val gwHealth = runCatching { app.conversations.fetchProviderHealth() }
@@ -497,7 +494,7 @@ fun RuntimeSettingsScreen(
                                                 val errText = st?.str("error")
                                                 val ver = st?.str("version")
                                                 checks += Triple(
-                                                    "Antigravity (ACP)",
+                                                    "Antigravity · ACP",
                                                     installed && errText.isNullOrBlank(),
                                                     when {
                                                         !errText.isNullOrBlank() -> "异常：$errText"
@@ -506,7 +503,7 @@ fun RuntimeSettingsScreen(
                                                     },
                                                 )
                                             }.onFailure { err ->
-                                                checks += Triple("Antigravity (ACP)", false, "异常：${err.message}")
+                                                checks += Triple("Antigravity · ACP", false, "异常：${err.message}")
                                             }
                                         }
                                     } else {
@@ -563,8 +560,8 @@ fun RuntimeSettingsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 val passCount = diagnosticItems.count { it.second }
                                 Text(
-                                    "自检结果（$passCount/${diagnosticItems.size} 项正常）",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    "自检结果 · $passCount/${diagnosticItems.size} 项正常",
+                                    style = SolTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (passCount == diagnosticItems.size) G.success else G.warning,
                                     modifier = Modifier.weight(1f),
@@ -580,8 +577,8 @@ fun RuntimeSettingsScreen(
                                         modifier = Modifier.padding(top = 1.dp),
                                     )
                                     Column(Modifier.weight(1f)) {
-                                        Text(title, style = MaterialTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
-                                        Text(msg, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                        Text(title, style = SolTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
+                                        Text(msg, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                     }
                                 }
                             }
@@ -623,7 +620,7 @@ fun RuntimeSettingsScreen(
                     onClick = { dialog = "delete" },
                 )
                 if (runtime.busy && !runtime.maintenance) {
-                    Text("维护操作会先停止引擎。", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+                    Text("维护操作会先停止引擎。", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
                 }
             }
         }
@@ -734,7 +731,7 @@ fun RuntimeSettingsScreen(
             else
                 "将永久删除 Root 环境中的项目、会话与登录状态，保留免 Root 环境及应用设置，重装无法恢复。",
             keyword = "删除",
-            options = listOf("同时清理历史缓存（${formatBytes(env.cacheBytes)}）" to false, "删除后重新安装并启动" to false),
+            options = listOf("同时清理历史缓存 · ${formatBytes(env.cacheBytes)}" to false, "删除后重新安装并启动" to false),
             confirm = "永久删除",
             onDismiss = { dialog = null },
             onConfirm = { values ->
@@ -769,7 +766,7 @@ private fun ArchitectureCard(
             ) {
                 Text(
                     "$distroLabel · ${if (isProot) "PRoot" else "chroot"} · $archName",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                     modifier = Modifier.weight(1f),
                 )
@@ -811,7 +808,7 @@ private fun ComponentPill(label: String, ok: Boolean, loading: Boolean) {
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         StatusGlyph(visual = visual, color = fg, size = 13.dp)
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (ok) G.ink else G.inkMuted, fontWeight = FontWeight.Medium)
+        Text(label, style = SolTheme.typography.labelSmall, color = if (ok) G.ink else G.inkMuted, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -836,10 +833,10 @@ private fun StorageCard(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("当前环境占用", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+                    Text("当前环境占用", style = SolTheme.typography.labelMedium, color = G.inkMuted)
                     Text(
                         if (env.loading && total == 0L) "统计中…" else formatBytes(total),
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = SolTheme.typography.headlineSmall,
                         color = G.ink,
                         fontWeight = FontWeight.Bold,
                     )
@@ -862,8 +859,8 @@ private fun StorageCard(
                 segments.forEach { (label, bytes, color) ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ColorSwatchPill(color)
-                        Text(label, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
-                        Text(formatBytes(bytes), fontFamily = Mono, fontSize = 12.sp, color = G.inkMuted)
+                        Text(label, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f))
+                        Text(formatBytes(bytes), style = SolTextRole.Code.style(), color = G.inkMuted)
                     }
                 }
             }
@@ -911,8 +908,8 @@ private fun MaintenanceRow(title: String, body: String, action: String, enabled:
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink)
-            Text(body, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+            Text(title, style = SolTheme.typography.titleSmall, color = G.ink)
+            Text(body, style = SolTheme.typography.bodySmall, color = G.inkMuted)
         }
         CompactActionButton(text = action, onClick = onClick, enabled = enabled, danger = true)
     }
@@ -950,7 +947,7 @@ private fun MaintenanceDialog(
         danger = true,
         onConfirm = { onConfirm(values) },
     ) {
-        Text(body, style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+        Text(body, style = SolTheme.typography.bodyMedium, color = G.inkMuted)
         options.forEachIndexed { index, (label, _) ->
             Row(
                 modifier = Modifier.fillMaxWidth().clip(D.shape(8.dp))
@@ -962,7 +959,7 @@ private fun MaintenanceDialog(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 GaliaisCheckbox(values[index])
-                Text(label, style = MaterialTheme.typography.bodyMedium, color = G.ink)
+                Text(label, style = SolTheme.typography.bodyMedium, color = G.ink)
             }
         }
         GaliaisTextField(
@@ -1021,11 +1018,10 @@ private fun ChannelStatusRow(title: String, ok: Boolean, detail: String, warning
             StatusGlyph(visual = visual, color = dot, size = 14.dp)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.5.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+            Text(title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
             Text(
                 detail,
-                fontFamily = Mono,
-                fontSize = 12.sp,
+                style = SolTextRole.Code.style(),
                 lineHeight = 16.sp,
                 color = if (warning) G.warning else G.inkMuted,
             )
@@ -1057,8 +1053,8 @@ fun DownloadAccelerationSheet(app: GaliaisApplication, onDismiss: () -> Unit) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text("下载与网络", style = MaterialTheme.typography.titleLarge, color = G.ink)
-                    Text("用于 Agent 安装、扩展依赖下载与仓库导入", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text("下载与网络", style = SolTheme.typography.titleLarge, color = G.ink)
+                    Text("用于 Agent 安装、扩展依赖下载与仓库导入", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
                 SecondaryPillButton("关闭", onClick = onDismiss)
             }
@@ -1130,7 +1126,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
     val body: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("下载来源", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                Text("下载来源", style = SolTheme.typography.titleSmall, color = G.ink)
                 SegmentedPillBar(
                     options = listOf("official" to "默认来源", "cn_mirror" to "国内镜像"),
                     selected = mirrorPreset,
@@ -1143,7 +1139,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         "npm 使用阿里云镜像，Python 使用清华镜像。"
                     else
                         "沿用工具原有来源，通过当前网络下载。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
@@ -1151,7 +1147,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
             Hairline()
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("下载代理", style = MaterialTheme.typography.titleSmall, color = G.ink)
+                Text("下载代理", style = SolTheme.typography.titleSmall, color = G.ink)
                 SegmentedPillBar(
                     options = listOf("system" to "跟随环境", "manual" to "手动代理", "none" to "不使用代理"),
                     selected = proxyMode,
@@ -1163,19 +1159,19 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                     "system" -> Text(
                         if (systemProxy != null) "使用系统代理：$systemProxy"
                         else "沿用系统网络与代理设置。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = if (systemProxy != null) G.success else G.inkMuted,
                     )
                     "manual" -> {
                         GaliaisTextField(
                             value = manualProxy,
                             onValueChange = { manualProxy = it },
-                            label = { Text("代理地址（HTTP / SOCKS5）") },
+                            label = { Text("HTTP 或 SOCKS5 代理地址") },
                             placeholder = { Text("http://127.0.0.1:7890") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1194,7 +1190,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                     }
                     else -> Text(
                         "禁用代理环境变量，仍受系统 VPN 影响。",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = SolTheme.typography.bodySmall,
                         color = G.inkMuted,
                     )
                 }
@@ -1212,7 +1208,7 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                 icon = GaliaisIcons.Globe,
             )
 
-            Collapsible("高级镜像配置（可选）", initiallyOpen = customNpm.isNotBlank() || ghMirror.isNotBlank()) {
+            Collapsible("高级镜像设置", initiallyOpen = customNpm.isNotBlank() || ghMirror.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     GaliaisTextField(
                         value = customNpm,
@@ -1222,18 +1218,18 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     GaliaisTextField(
                         value = ghMirror,
                         onValueChange = { ghMirror = it },
-                        label = { Text("GitHub 镜像前缀（用于仓库导入）") },
+                        label = { Text("仓库导入用 GitHub 镜像前缀") },
                         placeholder = { Text("例如 https://gh-proxy.com/") },
                         singleLine = true,
                         shape = D.fieldShape,
                         colors = galiaisTextFieldColors(),
-                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -1248,12 +1244,12 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
-                    Text("npm 源：$npmSummary", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
-                    Text("GitHub：$ghSummary", fontFamily = Mono, fontSize = 11.sp, color = G.ink)
+                    Text("npm 源：$npmSummary", style = SolTextRole.CodeCaption.style(), color = G.ink)
+                    Text("GitHub：$ghSummary", style = SolTextRole.CodeCaption.style(), color = G.ink)
                 }
             }
 
-            configError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+            configError?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryPillButton(
                     text = if (applying) "应用中…" else "保存并应用",
@@ -1281,9 +1277,9 @@ fun DownloadAccelerationCard(app: GaliaisApplication, wrapInCard: Boolean = true
                                     val res = app.conversations.hub.testDownloadNetwork(draft)
                                     val npmObj = res.optJSONObject("npm")
                                     val ghObj = res.optJSONObject("github")
-                                    val npmMsg = if (npmObj?.optBoolean("ok") == true) "连通 (${npmObj.optInt("ms")}ms)"
+                                    val npmMsg = if (npmObj?.optBoolean("ok") == true) "连通 · ${npmObj.optInt("ms")} ms"
                                         else "失败：${npmObj?.optString("error").orEmpty().ifBlank { "超时" }}"
-                                    val ghMsg = if (ghObj?.optBoolean("ok") == true) "连通 (${ghObj.optInt("ms")}ms)"
+                                    val ghMsg = if (ghObj?.optBoolean("ok") == true) "连通 · ${ghObj.optInt("ms")} ms"
                                         else "失败：${ghObj?.optString("error").orEmpty().ifBlank { "超时" }}"
                                     testResult = Triple(res.optBoolean("ok"), npmMsg, ghMsg)
                                 } catch (cancel: kotlinx.coroutines.CancellationException) {

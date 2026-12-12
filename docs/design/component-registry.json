@@ -1,70 +1,2053 @@
 {
-  "schemaVersion": "1.2.0",
+  "schemaVersion": "2.1.0",
   "package": "com.galiais.agent.ui.ds",
   "spec": "docs/design/SOLBRAID_UI_SPEC.md",
   "benchmark": "docs/design/UI_ECOSYSTEM_BENCHMARK.md",
-  "count": 61,
+  "count": 74,
   "components": [
-    { "id": "sol-tokens", "name": "SolTokens", "layer": "L0-tokens", "category": "foundation", "variants": ["Solid", "Tonal", "Outline", "Ghost"], "sizes": ["Xs", "Sm", "Md", "Lg"], "sduiNodeTypes": [] },
-    { "id": "sol-ai-effect-policy", "name": "SolAiEffectPolicy", "layer": "L0-tokens", "category": "ai-agent", "variants": ["NONE", "THINKING_INDICATOR", "BORDER_BEAM"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-hold-primitive", "name": "SolHoldSpec / resolveSolHoldOutcome", "layer": "L1-primitives", "category": "action", "variants": ["TAP", "HOLD_COMPLETED", "CANCELLED"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-disclosure-state", "name": "SolDisclosureState", "layer": "L1-primitives", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-selection-state", "name": "SolSelectionState", "layer": "L1-primitives", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-single-line-text", "name": "SolSingleLineText", "layer": "L1-primitives", "category": "foundation", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-adaptive-action-row", "name": "SolAdaptiveActionRow", "layer": "L1-primitives", "category": "surface", "variants": ["scroll", "wrap"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-surface", "name": "SolSurface", "layer": "L2-core", "category": "surface", "variants": ["Canvas", "Card", "Subtle", "Filled", "Elevated", "Code"], "sizes": [], "sduiNodeTypes": ["card", "container"] },
-    { "id": "sol-button", "name": "SolButton", "layer": "L2-core", "category": "action", "variants": ["Solid", "Tonal", "Outline", "Ghost"], "sizes": ["Xs", "Sm", "Md", "Lg"], "sduiNodeTypes": ["button", "action"] },
-    { "id": "sol-icon-button", "name": "SolIconButton", "layer": "L2-core", "category": "action", "variants": ["Solid", "Tonal", "Outline", "Ghost"], "sizes": ["Xs", "Sm", "Md", "Lg"], "sduiNodeTypes": [] },
-    { "id": "sol-hold-action-button", "name": "SolHoldActionButton", "layer": "L2-core", "category": "action", "variants": ["Danger", "Warning", "Accent"], "sizes": ["Xs", "Sm", "Md", "Lg"], "sduiNodeTypes": [] },
-    { "id": "sol-badge", "name": "SolBadge", "layer": "L2-core", "category": "feedback", "variants": ["Solid", "Tonal", "Outline"], "sizes": [], "sduiNodeTypes": ["badge", "tag"] },
-    { "id": "sol-chip", "name": "SolChip", "layer": "L2-core", "category": "action", "variants": ["unselected-outline", "selected-tonal"], "sizes": ["Xs", "Sm", "Md"], "sduiNodeTypes": ["chips", "select"] },
-    { "id": "sol-action-strip", "name": "SolActionStrip", "layer": "L2-core", "category": "action", "variants": ["scroll", "wrap"], "sizes": [], "sduiNodeTypes": ["actions", "row"] },
-    { "id": "sol-card", "name": "SolCard (+Header / Body / Footer)", "layer": "L2-core", "category": "surface", "variants": ["Card", "Subtle", "Filled", "Elevated", "Code"], "sizes": [], "sduiNodeTypes": ["card", "section"] },
-    { "id": "sol-disclosure", "name": "SolDisclosure", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["accordion", "collapsible"] },
-    { "id": "sol-callout", "name": "SolCallout", "layer": "L2-core", "category": "feedback", "variants": ["Info", "Success", "Warning", "Danger", "Neutral", "Accent"], "sizes": [], "sduiNodeTypes": ["callout", "alert"] },
-    { "id": "sol-kbd", "name": "SolKbd", "layer": "L2-core", "category": "data", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-empty-state", "name": "SolEmptyState", "layer": "L2-core", "category": "feedback", "variants": [], "sizes": [], "sduiNodeTypes": ["empty"] },
-    { "id": "sol-meter", "name": "SolMeter", "layer": "L2-core", "category": "data", "variants": ["Bar", "Ring"], "sizes": [], "sduiNodeTypes": ["meter", "progress"] },
-    { "id": "sol-border-beam", "name": "Modifier.solBorderBeam", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-thinking-indicator", "name": "SolThinkingIndicator", "layer": "L3-ai", "category": "ai-agent", "variants": ["Orbs", "WorkingArc", "Shimmer"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-tool-chip", "name": "SolToolChip", "layer": "L3-ai", "category": "ai-agent", "variants": ["Pending", "Running", "Paused", "WaitingApproval", "Completed", "Failed", "Skipped"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-task-row", "name": "SolTaskRow", "layer": "L3-ai", "category": "ai-agent", "variants": ["Pending", "Running", "Paused", "WaitingApproval", "Completed", "Failed", "Skipped"], "sizes": [], "sduiNodeTypes": ["task", "checklist"] },
-    { "id": "sol-approval-frame", "name": "SolApprovalFrame", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": ["approval", "confirmation"] },
-    { "id": "sol-citation-strip", "name": "SolCitationStrip", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": ["sources", "citations"] },
-    { "id": "sol-field", "name": "SolField", "layer": "L2-core", "category": "data", "variants": [], "sizes": [], "sduiNodeTypes": ["field", "form_item"] },
-    { "id": "sol-text-input", "name": "SolTextInput", "layer": "L2-core", "category": "data", "variants": ["singleLine", "multiLine", "monospace"], "sizes": [], "sduiNodeTypes": ["input", "textarea"] },
-    { "id": "sol-number-field", "name": "SolNumberField", "layer": "L2-core", "category": "data", "variants": [], "sizes": [], "sduiNodeTypes": ["number", "number_field"] },
-    { "id": "sol-otp-field", "name": "SolOtpField", "layer": "L2-core", "category": "data", "variants": ["digits", "alphanumeric", "masked"], "sizes": [], "sduiNodeTypes": ["otp"] },
-    { "id": "sol-combobox", "name": "SolCombobox", "layer": "L2-core", "category": "data", "variants": ["single", "multi"], "sizes": [], "sduiNodeTypes": ["combobox", "multi_select"] },
-    { "id": "sol-popover", "name": "SolPopover", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["popover"] },
-    { "id": "sol-toast-stack", "name": "SolToastController / SolToastStack", "layer": "L2-core", "category": "feedback", "variants": ["Neutral", "Accent", "Success", "Warning", "Danger"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-command-palette", "name": "SolCommandPalette", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["command_palette"] },
-    { "id": "sol-swipe-reveal-row", "name": "SolSwipeRevealRow", "layer": "L2-core", "category": "action", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-sortable-list", "name": "SolSortableList", "layer": "L2-core", "category": "action", "variants": [], "sizes": [], "sduiNodeTypes": ["sortable"] },
-    { "id": "sol-compare-slider", "name": "SolCompareSlider", "layer": "L2-core", "category": "data", "variants": [], "sizes": [], "sduiNodeTypes": ["compare", "before_after"] },
-    { "id": "sol-agent-branch-graph", "name": "SolAgentBranchGraph", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": ["agent_branches", "checkpoints"] },
-    { "id": "sol-trace-waterfall", "name": "SolTraceWaterfall", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": ["trace", "waterfall"] },
-    { "id": "sol-flowchart-canvas", "name": "SolFlowchartCanvas", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": ["flowchart", "graph", "dag"] },
-    { "id": "sol-fluid-orb", "name": "SolFluidOrb", "layer": "L3-ai", "category": "ai-agent", "variants": ["Idle", "Thinking", "Listening", "Speaking"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-voice-ring", "name": "SolVoiceRing", "layer": "L3-ai", "category": "ai-agent", "variants": ["Idle", "Thinking", "Listening", "Speaking"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-grid-reveal", "name": "SolGridReveal", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-liquid-sheen", "name": "Modifier.solLiquidSheen", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-gooey-indicator", "name": "SolGooeyIndicator", "layer": "L3-ai", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-sound-kit", "name": "SolSoundKit", "layer": "L0-tokens", "category": "feedback", "variants": ["Tap", "Toggle", "Confirm", "Reject", "Notify", "Send", "Receive", "Copy", "Expand", "Complete"], "sizes": [], "sduiNodeTypes": [] },
-    { "id": "sol-switch", "name": "SolSwitch", "layer": "L2-core", "category": "action", "variants": [], "sizes": [], "sduiNodeTypes": ["switch", "toggle"] },
-    { "id": "sol-checkbox", "name": "SolCheckbox", "layer": "L2-core", "category": "action", "variants": [], "sizes": [], "sduiNodeTypes": ["checkbox"] },
-    { "id": "sol-radio", "name": "SolRadio", "layer": "L2-core", "category": "action", "variants": [], "sizes": [], "sduiNodeTypes": ["radio"] },
-    { "id": "sol-slider", "name": "SolSlider", "layer": "L2-core", "category": "action", "variants": [], "sizes": [], "sduiNodeTypes": ["slider"] },
-    { "id": "sol-segmented-control", "name": "SolSegmentedControl", "layer": "L2-core", "category": "navigation", "variants": ["fixed", "scrollable"], "sizes": [], "sduiNodeTypes": ["segmented"] },
-    { "id": "sol-tabs", "name": "SolTabs", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["tabs"] },
-    { "id": "sol-stepper", "name": "SolStepper", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["stepper"] },
-    { "id": "sol-breadcrumb", "name": "SolBreadcrumb", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["breadcrumb"] },
-    { "id": "sol-menu", "name": "SolMenu", "layer": "L2-core", "category": "navigation", "variants": [], "sizes": [], "sduiNodeTypes": ["menu", "dropdown"] },
-    { "id": "sol-avatar", "name": "SolAvatar / SolAvatarGroup", "layer": "L2-core", "category": "data", "variants": [], "sizes": [], "sduiNodeTypes": ["avatar"] },
-    { "id": "sol-skeleton", "name": "SolSkeleton", "layer": "L2-core", "category": "feedback", "variants": [], "sizes": [], "sduiNodeTypes": ["skeleton"] },
-    { "id": "sol-context-meter", "name": "SolContextMeter", "layer": "L3-ai", "category": "ai-agent", "variants": [], "sizes": [], "sduiNodeTypes": ["context_meter"] },
-    { "id": "sol-banner", "name": "SolBanner", "layer": "L2-core", "category": "feedback", "variants": ["Info", "Success", "Warning", "Danger", "Neutral", "Accent"], "sizes": [], "sduiNodeTypes": ["banner"] },
-    { "id": "sol-dialog-frame", "name": "SolDialogFrame", "layer": "L2-core", "category": "surface", "variants": [], "sizes": [], "sduiNodeTypes": ["dialog"] },
-    { "id": "sol-sheet-frame", "name": "SolSheetFrame", "layer": "L2-core", "category": "surface", "variants": [], "sizes": [], "sduiNodeTypes": ["sheet"] }
+    {
+      "id": "sol-tokens",
+      "name": "SolTokens",
+      "layer": "L0-tokens",
+      "layerLabel": "设计令牌",
+      "dependencies": [],
+      "category": "foundation",
+      "title": "设计令牌",
+      "summary": "统一颜色、字号、间距和动效时长",
+      "accessibilityRule": "标签在常态和按下时都应清晰",
+      "variants": [
+        "Solid",
+        "Tonal",
+        "Outline",
+        "Ghost"
+      ],
+      "sizes": [
+        "Xs",
+        "Sm",
+        "Md",
+        "Lg"
+      ],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "交互过渡时长归零",
+      "narrowScreenRule": "间距随密度调整",
+      "inspiredBy": [
+        "shadcn/ui",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-ai-effect-policy",
+      "name": "SolAiEffectPolicy",
+      "layer": "L0-tokens",
+      "layerLabel": "设计令牌",
+      "dependencies": [],
+      "category": "ai-agent",
+      "title": "等待动效",
+      "summary": "等待满 2 秒可显示指示器，超过 3 秒可改用边框",
+      "accessibilityRule": "同时提供文字状态",
+      "variants": [
+        "NONE",
+        "THINKING_INDICATOR",
+        "BORDER_BEAM"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "关闭等待动效",
+      "narrowScreenRule": "动效不占布局空间",
+      "inspiredBy": [
+        "Libraries.dev"
+      ]
+    },
+    {
+      "id": "sol-hold-primitive",
+      "name": "SolHoldSpec / resolveSolHoldOutcome",
+      "layer": "L1-primitives",
+      "layerLabel": "行为原语",
+      "dependencies": [],
+      "category": "action",
+      "title": "长按判定",
+      "summary": "区分轻按、长按完成和移出取消",
+      "accessibilityRule": "为长按操作提供独立指令",
+      "variants": [
+        "TAP",
+        "HOLD_COMPLETED",
+        "CANCELLED"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "判定时长保持不变",
+      "narrowScreenRule": "轻按和长按共用按钮",
+      "inspiredBy": [
+        "Base UI",
+        "beUI",
+        "Inspora"
+      ]
+    },
+    {
+      "id": "sol-disclosure-state",
+      "name": "SolDisclosureState",
+      "layer": "L1-primitives",
+      "layerLabel": "行为原语",
+      "dependencies": [],
+      "category": "navigation",
+      "title": "折叠状态",
+      "summary": "保存和恢复展开状态",
+      "accessibilityRule": "告知内容已展开或折叠",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "直接更新状态",
+      "narrowScreenRule": "折叠次要信息",
+      "inspiredBy": [
+        "Base UI"
+      ]
+    },
+    {
+      "id": "sol-selection-state",
+      "name": "SolSelectionState",
+      "layer": "L1-primitives",
+      "layerLabel": "行为原语",
+      "dependencies": [],
+      "category": "navigation",
+      "title": "选择状态",
+      "summary": "管理一组选项的当前值",
+      "accessibilityRule": "区分单选、多选和标签页",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "直接更新选中项",
+      "narrowScreenRule": "选项较多时允许滚动",
+      "inspiredBy": [
+        "Base UI",
+        "Cilo"
+      ]
+    },
+    {
+      "id": "sol-single-line-text",
+      "name": "SolSingleLineText / SolAnimatedSingleLineText",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "foundation",
+      "title": "单行文本",
+      "summary": "限制为一行，可启用等宽数字",
+      "accessibilityRule": "保留完整文字供朗读",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "文字保持静止",
+      "narrowScreenRule": "过长时显示省略号",
+      "inspiredBy": [
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-adaptive-action-row",
+      "name": "SolAdaptiveActionRow",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [],
+      "category": "surface",
+      "title": "自适应操作行",
+      "summary": "横向滚动或自动换行",
+      "accessibilityRule": "按显示顺序访问操作",
+      "variants": [
+        "scroll",
+        "wrap"
+      ],
+      "sizes": [],
+      "slots": [
+        "content"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "仅跟随手势滚动",
+      "narrowScreenRule": "长操作组可换行",
+      "inspiredBy": [
+        "beUI",
+        "Base UI"
+      ]
+    },
+    {
+      "id": "sol-surface",
+      "name": "SolSurface",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "surface",
+      "title": "表面",
+      "summary": "按用途和嵌套层级选择背景、圆角和描边",
+      "accessibilityRule": "由内容提供可读说明",
+      "variants": [
+        "Canvas",
+        "Card",
+        "Subtle",
+        "Filled",
+        "Elevated",
+        "Code"
+      ],
+      "sizes": [],
+      "slots": [
+        "content"
+      ],
+      "sduiNodeTypes": [
+        "container"
+      ],
+      "reducedMotionRule": "背景保持静止",
+      "narrowScreenRule": "宽度受父容器约束",
+      "inspiredBy": [
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-button",
+      "name": "SolButton",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-action-state",
+        "sol-single-line-text",
+        "sol-progress-arc"
+      ],
+      "category": "action",
+      "title": "按钮",
+      "summary": "支持四种样式、四种尺寸和加载状态",
+      "accessibilityRule": "加载和禁用时不可操作",
+      "variants": [
+        "Solid",
+        "Tonal",
+        "Outline",
+        "Ghost"
+      ],
+      "sizes": [
+        "Xs",
+        "Sm",
+        "Md",
+        "Lg"
+      ],
+      "slots": [
+        "leadingIcon",
+        "trailingIcon"
+      ],
+      "sduiNodeTypes": [
+        "button",
+        "action"
+      ],
+      "reducedMotionRule": "取消按压缩放",
+      "narrowScreenRule": "文字单行显示，保留图标",
+      "inspiredBy": [
+        "shadcn/ui",
+        "beUI",
+        "Base UI"
+      ]
+    },
+    {
+      "id": "sol-icon-button",
+      "name": "SolIconButton",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-action-state",
+        "sol-tokens"
+      ],
+      "category": "action",
+      "title": "图标按钮",
+      "summary": "用图标触发单个操作",
+      "accessibilityRule": "提供说明操作结果的名称",
+      "variants": [
+        "Solid",
+        "Tonal",
+        "Outline",
+        "Ghost"
+      ],
+      "sizes": [
+        "Xs",
+        "Sm",
+        "Md",
+        "Lg"
+      ],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "取消按压缩放",
+      "narrowScreenRule": "保留独立触控区域",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-hold-action-button",
+      "name": "SolHoldActionButton",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-hold-primitive",
+        "sol-single-line-text"
+      ],
+      "category": "action",
+      "title": "长按确认",
+      "summary": "按满指定时长后执行一次，移出可取消",
+      "accessibilityRule": "提供长按确认指令和进度",
+      "variants": [
+        "Danger",
+        "Warning",
+        "Accent"
+      ],
+      "sizes": [
+        "Xs",
+        "Sm",
+        "Md",
+        "Lg"
+      ],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "用颜色表示进度",
+      "narrowScreenRule": "短标签保持单行",
+      "inspiredBy": [
+        "beUI",
+        "Rare UI",
+        "Inspora"
+      ]
+    },
+    {
+      "id": "sol-badge",
+      "name": "SolBadge",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "feedback",
+      "title": "徽标",
+      "summary": "显示状态、计数或标签",
+      "accessibilityRule": "用文字说明颜色的含义",
+      "variants": [
+        "Solid",
+        "Tonal",
+        "Outline"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "badge",
+        "tag"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "保持单行",
+      "inspiredBy": [
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-chip",
+      "name": "SolChip",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-action-state",
+        "sol-single-line-text"
+      ],
+      "category": "action",
+      "title": "筛选项",
+      "summary": "支持单选、多选和标签切换",
+      "accessibilityRule": "声明角色与选中状态",
+      "variants": [
+        "unselected-outline",
+        "selected-tonal",
+        "Filter"
+      ],
+      "sizes": [
+        "Xs",
+        "Sm",
+        "Md"
+      ],
+      "slots": [],
+      "sduiNodeTypes": [
+        "chips",
+        "select"
+      ],
+      "reducedMotionRule": "即时切换选中状态",
+      "narrowScreenRule": "长选项组可换行",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-action-strip",
+      "name": "SolActionStrip",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-adaptive-action-row"
+      ],
+      "category": "action",
+      "title": "操作条",
+      "summary": "在标题下方排列操作",
+      "accessibilityRule": "每个操作可单独访问",
+      "variants": [
+        "scroll",
+        "wrap"
+      ],
+      "sizes": [],
+      "slots": [
+        "content"
+      ],
+      "sduiNodeTypes": [
+        "actions",
+        "row"
+      ],
+      "reducedMotionRule": "仅跟随手势滚动",
+      "narrowScreenRule": "可横向滚动或换行",
+      "inspiredBy": [
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-card",
+      "name": "SolCard",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-surface",
+        "sol-action-strip"
+      ],
+      "category": "surface",
+      "title": "卡片",
+      "summary": "组合标题、正文和底栏",
+      "accessibilityRule": "标题概括内容，操作独立命名",
+      "variants": [
+        "Card",
+        "Subtle",
+        "Filled",
+        "Elevated",
+        "Code"
+      ],
+      "sizes": [],
+      "slots": [
+        "header",
+        "leading",
+        "trailing",
+        "actions",
+        "body",
+        "footer"
+      ],
+      "sduiNodeTypes": [
+        "card",
+        "section"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "多个操作另起一行",
+      "inspiredBy": [
+        "shadcn/ui",
+        "Base UI",
+        "Cilo"
+      ]
+    },
+    {
+      "id": "sol-disclosure",
+      "name": "SolDisclosure",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-disclosure-state",
+        "sol-single-line-text"
+      ],
+      "category": "navigation",
+      "title": "折叠面板",
+      "summary": "按需展开或收起详情",
+      "accessibilityRule": "朗读当前展开状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "leading",
+        "trailing",
+        "content"
+      ],
+      "sduiNodeTypes": [
+        "accordion",
+        "collapsible"
+      ],
+      "reducedMotionRule": "直接显示或隐藏内容",
+      "narrowScreenRule": "标题与摘要各占一行",
+      "inspiredBy": [
+        "Base UI",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-callout",
+      "name": "SolCallout",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-action-strip",
+        "sol-text"
+      ],
+      "category": "feedback",
+      "title": "提示框",
+      "summary": "显示说明、结果或风险提示",
+      "accessibilityRule": "用标题说明提示类型",
+      "variants": [
+        "Info",
+        "Success",
+        "Warning",
+        "Danger",
+        "Neutral",
+        "Accent"
+      ],
+      "sizes": [],
+      "slots": [
+        "actions"
+      ],
+      "sduiNodeTypes": [
+        "callout",
+        "alert"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "操作放在正文下方",
+      "inspiredBy": [
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-kbd",
+      "name": "SolKbd",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "data",
+      "title": "快捷键",
+      "summary": "显示按键组合或命令",
+      "accessibilityRule": "提供可读的按键名称",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "kbd"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "使用等宽单行文字",
+      "inspiredBy": [
+        "shadcn/ui",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-empty-state",
+      "name": "SolEmptyState",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-text"
+      ],
+      "category": "feedback",
+      "title": "空状态",
+      "summary": "说明暂无内容的原因和后续操作",
+      "accessibilityRule": "提供明确的标题和操作名称",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "action"
+      ],
+      "sduiNodeTypes": [
+        "empty"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "说明文字可换行",
+      "inspiredBy": [
+        "shadcn/ui",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-meter",
+      "name": "SolMeter",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-linear-progress",
+        "sol-progress-arc",
+        "sol-text"
+      ],
+      "category": "data",
+      "title": "用量表",
+      "summary": "以条形或环形显示用量和告警状态",
+      "accessibilityRule": "提供进度值和文字读数",
+      "variants": [
+        "Bar",
+        "Ring"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "meter"
+      ],
+      "reducedMotionRule": "直接更新读数",
+      "narrowScreenRule": "为读数预留空间",
+      "inspiredBy": [
+        "Base UI",
+        "Cilo",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-border-beam",
+      "name": "Modifier.solBorderBeam",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "ai-agent",
+      "title": "流光边框",
+      "summary": "标记当前活动区域",
+      "accessibilityRule": "用文字说明活动状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "改用静态描边",
+      "narrowScreenRule": "不改变内容尺寸",
+      "inspiredBy": [
+        "Libraries.dev",
+        "Cilo"
+      ]
+    },
+    {
+      "id": "sol-thinking-indicator",
+      "name": "SolThinkingIndicator",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-ai-effect-policy",
+        "sol-single-line-text",
+        "sol-progress-arc"
+      ],
+      "category": "ai-agent",
+      "title": "思考指示器",
+      "summary": "显示任务状态与已用时间",
+      "accessibilityRule": "提供实际任务名称",
+      "variants": [
+        "Orbs",
+        "WorkingArc",
+        "Shimmer"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "保留静态状态与计时",
+      "narrowScreenRule": "状态与计时分开显示",
+      "inspiredBy": [
+        "Libraries.dev",
+        "Cilo",
+        "Beautiful UI",
+        "Rare UI"
+      ]
+    },
+    {
+      "id": "sol-tool-chip",
+      "name": "SolToolChip",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "ai-agent",
+      "title": "工具标签",
+      "summary": "显示工具名称、执行状态和统计",
+      "accessibilityRule": "朗读工具状态",
+      "variants": [
+        "Pending",
+        "Running",
+        "Paused",
+        "WaitingApproval",
+        "Completed",
+        "Failed",
+        "Skipped"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "tool"
+      ],
+      "reducedMotionRule": "停止旋转",
+      "narrowScreenRule": "名称可省略，计数保持单行",
+      "inspiredBy": [
+        "Beautiful UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-task-row",
+      "name": "SolTaskRow",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-label-block",
+        "sol-single-line-text",
+        "sol-meter",
+        "sol-action-strip"
+      ],
+      "category": "ai-agent",
+      "title": "任务行",
+      "summary": "显示任务进度、说明和操作",
+      "accessibilityRule": "朗读任务状态和进度",
+      "variants": [
+        "Pending",
+        "Running",
+        "Paused",
+        "WaitingApproval",
+        "Completed",
+        "Failed",
+        "Skipped"
+      ],
+      "sizes": [],
+      "slots": [
+        "actions"
+      ],
+      "sduiNodeTypes": [
+        "task"
+      ],
+      "reducedMotionRule": "直接更新进度",
+      "narrowScreenRule": "操作放在标题下方",
+      "inspiredBy": [
+        "Beautiful UI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-approval-frame",
+      "name": "SolApprovalFrame",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-card",
+        "sol-card-header",
+        "sol-badge",
+        "sol-border-beam"
+      ],
+      "category": "ai-agent",
+      "title": "审批卡片",
+      "summary": "分步展示审批内容和可选操作",
+      "accessibilityRule": "明确说明每个选择的后果",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "body",
+        "footer"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "改用静态描边",
+      "narrowScreenRule": "底栏支持横向滚动",
+      "inspiredBy": [
+        "Beautiful UI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-citation-strip",
+      "name": "SolCitationStrip",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-action-strip",
+        "sol-single-line-text"
+      ],
+      "category": "ai-agent",
+      "title": "引用来源",
+      "summary": "按顺序查看资料来源",
+      "accessibilityRule": "每条来源可单独访问",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "sources",
+        "citations"
+      ],
+      "reducedMotionRule": "仅跟随手势滚动",
+      "narrowScreenRule": "横向滚动显示更多来源",
+      "inspiredBy": [
+        "Beautiful UI",
+        "Rare UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-field",
+      "name": "SolField",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-text"
+      ],
+      "category": "data",
+      "title": "表单字段",
+      "summary": "组合标签、必填标记、说明和错误信息",
+      "accessibilityRule": "错误信息关联字段",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "trailingLabel",
+        "control"
+      ],
+      "sduiNodeTypes": [
+        "field",
+        "form_item"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "为必填标记预留空间",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-text-input",
+      "name": "SolTextInput",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-icon-button"
+      ],
+      "category": "data",
+      "title": "文本输入框",
+      "summary": "支持焦点、错误提示、图标和清空操作",
+      "accessibilityRule": "提供字段名称和错误状态",
+      "variants": [
+        "singleLine",
+        "multiLine",
+        "monospace"
+      ],
+      "sizes": [],
+      "slots": [
+        "trailing"
+      ],
+      "sduiNodeTypes": [
+        "input",
+        "textarea"
+      ],
+      "reducedMotionRule": "直接切换边框",
+      "narrowScreenRule": "输入区使用剩余宽度",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-number-field",
+      "name": "SolNumberField",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-icon-button",
+        "sol-single-line-text"
+      ],
+      "category": "data",
+      "title": "数字步进器",
+      "summary": "按步长增减数值，限制取值范围",
+      "accessibilityRule": "到达边界时禁用对应按钮",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "number",
+        "number_field"
+      ],
+      "reducedMotionRule": "直接更新读数",
+      "narrowScreenRule": "读数与单位居中显示",
+      "inspiredBy": [
+        "Base UI",
+        "Cilo"
+      ]
+    },
+    {
+      "id": "sol-otp-field",
+      "name": "SolOtpField",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [],
+      "category": "data",
+      "title": "验证码",
+      "summary": "支持 4 至 8 位输入和掩码",
+      "accessibilityRule": "掩码模式使用密码语义",
+      "variants": [
+        "digits",
+        "alphanumeric",
+        "masked"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "直接切换焦点边框",
+      "narrowScreenRule": "各输入格等宽",
+      "inspiredBy": [
+        "Base UI",
+        "Rare UI",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-combobox",
+      "name": "SolCombobox",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-action-strip",
+        "sol-chip",
+        "sol-text-input",
+        "sol-surface",
+        "sol-single-line-text",
+        "sol-badge",
+        "sol-empty-state"
+      ],
+      "category": "data",
+      "title": "组合选择框",
+      "summary": "搜索选项，支持单选或多选",
+      "accessibilityRule": "按选择模式朗读选中状态",
+      "variants": [
+        "single",
+        "multi"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "combobox",
+        "multi_select"
+      ],
+      "reducedMotionRule": "直接更新结果",
+      "narrowScreenRule": "已选标签换行，列表可滚动",
+      "inspiredBy": [
+        "Base UI",
+        "beUI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-popover",
+      "name": "SolPopover",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-surface"
+      ],
+      "category": "navigation",
+      "title": "浮层",
+      "summary": "点击外部或按返回键关闭",
+      "accessibilityRule": "可聚焦浮层支持返回键",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "content"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "跳过缩放过渡",
+      "narrowScreenRule": "常规宽度为 164 至 248 dp",
+      "inspiredBy": [
+        "Base UI",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-toast-stack",
+      "name": "SolToastController / SolToastStack",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-button",
+        "sol-icon-button",
+        "sol-single-line-text"
+      ],
+      "category": "feedback",
+      "title": "通知栈",
+      "summary": "合并同一条通知，可定时或手动关闭",
+      "accessibilityRule": "播报更新并遵循系统延时设置",
+      "variants": [
+        "Neutral",
+        "Accent",
+        "Success",
+        "Warning",
+        "Danger"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "取消滑入和缩放",
+      "narrowScreenRule": "保留操作和关闭按钮",
+      "inspiredBy": [
+        "beUI",
+        "Base UI"
+      ]
+    },
+    {
+      "id": "sol-command-palette",
+      "name": "SolCommandPalette",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-surface",
+        "sol-text-input",
+        "sol-icon-button",
+        "sol-empty-state",
+        "sol-single-line-text",
+        "sol-kbd"
+      ],
+      "category": "navigation",
+      "title": "命令面板",
+      "summary": "按名称、分组或关键词搜索命令",
+      "accessibilityRule": "提供搜索框和关闭按钮",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "跟随系统弹窗设置",
+      "narrowScreenRule": "结果列表独立滚动",
+      "inspiredBy": [
+        "shadcn/ui",
+        "beUI",
+        "Beautiful UI"
+      ]
+    },
+    {
+      "id": "sol-swipe-reveal-row",
+      "name": "SolSwipeRevealRow",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "action",
+      "title": "滑动操作行",
+      "summary": "滑动显示行尾操作",
+      "accessibilityRule": "提供与滑动等效的操作指令",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "content",
+        "actions"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "直接切换开合状态",
+      "narrowScreenRule": "操作区宽度最多 220 dp，可滚动",
+      "inspiredBy": [
+        "beUI",
+        "Base UI"
+      ]
+    },
+    {
+      "id": "sol-sortable-list",
+      "name": "SolSortableList",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-icon-button"
+      ],
+      "category": "action",
+      "title": "排序列表",
+      "summary": "拖动手柄或点按按钮调整顺序",
+      "accessibilityRule": "提供上移和下移指令",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "itemContent"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "取消拖动缩放",
+      "narrowScreenRule": "保留手柄与操作按钮",
+      "inspiredBy": [
+        "Cilo",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-compare-slider",
+      "name": "SolCompareSlider",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-badge"
+      ],
+      "category": "data",
+      "title": "对比滑杆",
+      "summary": "拖动或点按分割线比较两侧内容",
+      "accessibilityRule": "可调节比例或恢复等宽",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "before",
+        "after"
+      ],
+      "sduiNodeTypes": [
+        "compare",
+        "before_after"
+      ],
+      "reducedMotionRule": "分割线跟随手势",
+      "narrowScreenRule": "两侧至少各保留 5%",
+      "inspiredBy": [
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-agent-branch-graph",
+      "name": "SolAgentBranchGraph",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-chip",
+        "sol-empty-state"
+      ],
+      "category": "ai-agent",
+      "title": "分支图",
+      "summary": "展示分支、合并和检查点",
+      "accessibilityRule": "朗读节点状态，回退操作单独命名",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "agent_branches",
+        "checkpoints"
+      ],
+      "reducedMotionRule": "停止状态动画",
+      "narrowScreenRule": "泳道宽度随分支数量调整",
+      "inspiredBy": [
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-trace-waterfall",
+      "name": "SolTraceWaterfall",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-badge",
+        "sol-empty-state"
+      ],
+      "category": "ai-agent",
+      "title": "耗时瀑布图",
+      "summary": "按起始时间和持续时长对齐任务",
+      "accessibilityRule": "朗读状态与时长",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "trace",
+        "waterfall"
+      ],
+      "reducedMotionRule": "保留静态时间条",
+      "narrowScreenRule": "优先保留时长",
+      "inspiredBy": [
+        "affectUI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-flowchart-canvas",
+      "name": "SolFlowchartCanvas",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-button"
+      ],
+      "category": "ai-agent",
+      "title": "流程画布",
+      "summary": "平移、缩放和重置工作流视角",
+      "accessibilityRule": "提供缩放、移动和重置指令",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "flowchart"
+      ],
+      "reducedMotionRule": "视角仅按输入变化",
+      "narrowScreenRule": "节点与连线共用视口",
+      "inspiredBy": [
+        "Beautiful UI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-fluid-orb",
+      "name": "SolFluidOrb",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "ai-agent",
+      "title": "状态光球",
+      "summary": "显示待机、思考、聆听和说话状态",
+      "accessibilityRule": "提供对应的文字状态",
+      "variants": [
+        "Idle",
+        "Thinking",
+        "Listening",
+        "Speaking"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "显示静态渐变",
+      "narrowScreenRule": "使用正方形画布",
+      "inspiredBy": [
+        "Rare UI",
+        "Libraries.dev",
+        "Inspora"
+      ]
+    },
+    {
+      "id": "sol-voice-ring",
+      "name": "SolVoiceRing",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "ai-agent",
+      "title": "语音光环",
+      "summary": "根据语音强度和当前状态调整光环",
+      "accessibilityRule": "提供语音状态说明",
+      "variants": [
+        "Idle",
+        "Thinking",
+        "Listening",
+        "Speaking"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "改用同心圆",
+      "narrowScreenRule": "保持圆形比例",
+      "inspiredBy": [
+        "Libraries.dev",
+        "Cilo"
+      ]
+    },
+    {
+      "id": "sol-grid-reveal",
+      "name": "SolGridReveal",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "ai-agent",
+      "title": "渐显网格",
+      "summary": "按进度逐格显示内容",
+      "accessibilityRule": "同时提供进度说明",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "content"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "只改变整体透明度",
+      "narrowScreenRule": "按容器尺寸划分网格",
+      "inspiredBy": [
+        "Rare UI",
+        "Libraries.dev"
+      ]
+    },
+    {
+      "id": "sol-liquid-sheen",
+      "name": "Modifier.solLiquidSheen",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "ai-agent",
+      "title": "扫光",
+      "summary": "在活动表面显示高光",
+      "accessibilityRule": "避免单靠高光表示状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "保留静态高光",
+      "narrowScreenRule": "不改变内容尺寸",
+      "inspiredBy": [
+        "Libraries.dev",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-gooey-indicator",
+      "name": "SolGooeyIndicator",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "navigation",
+      "title": "分页指示器",
+      "summary": "标记分页位置和切换进度",
+      "accessibilityRule": "提供页码与总页数",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "取消连接动画",
+      "narrowScreenRule": "圆点间距随宽度调整",
+      "inspiredBy": [
+        "Libraries.dev",
+        "Rare UI"
+      ]
+    },
+    {
+      "id": "sol-sound-kit",
+      "name": "SolSoundKit",
+      "layer": "L1-primitives",
+      "layerLabel": "行为原语",
+      "dependencies": [],
+      "category": "feedback",
+      "title": "提示音",
+      "summary": "按需合成十种短提示音，默认关闭",
+      "accessibilityRule": "声音不能替代文字提示",
+      "variants": [
+        "Tap",
+        "Toggle",
+        "Confirm",
+        "Reject",
+        "Notify",
+        "Send",
+        "Receive",
+        "Copy",
+        "Expand",
+        "Complete"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "播放开关独立于动效",
+      "narrowScreenRule": "不占界面空间",
+      "inspiredBy": [
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-switch",
+      "name": "SolSwitch",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "action",
+      "title": "开关",
+      "summary": "切换一项设置",
+      "accessibilityRule": "提供开关名称和开关状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "switch",
+        "toggle"
+      ],
+      "reducedMotionRule": "直接切换开关位置",
+      "narrowScreenRule": "轨道为 42 × 24 dp",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-checkbox",
+      "name": "SolCheckbox",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-label-block"
+      ],
+      "category": "action",
+      "title": "复选框",
+      "summary": "整行切换勾选状态",
+      "accessibilityRule": "朗读标签与勾选状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "checkbox",
+        "checklist"
+      ],
+      "reducedMotionRule": "取消按压缩放",
+      "narrowScreenRule": "标记为 18 dp，文字使用剩余宽度",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-radio",
+      "name": "SolRadio",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-text"
+      ],
+      "category": "action",
+      "title": "单选框",
+      "summary": "从同组候选项中选一项",
+      "accessibilityRule": "朗读选中状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "radio"
+      ],
+      "reducedMotionRule": "直接切换选中点",
+      "narrowScreenRule": "保留固定大小的标记",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-slider",
+      "name": "SolSlider",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "action",
+      "title": "滑块",
+      "summary": "点按、拖动或用方向键调节数值",
+      "accessibilityRule": "支持按范围调节进度",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "slider"
+      ],
+      "reducedMotionRule": "取消按压缩放",
+      "narrowScreenRule": "轨道两端为滑块留出空间",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-segmented-control",
+      "name": "SolSegmentedControl",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "navigation",
+      "title": "分段选择",
+      "summary": "等宽或滚动排列选项，支持图标和计数",
+      "accessibilityRule": "按标签页朗读当前选择",
+      "variants": [
+        "fixed",
+        "scrollable"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "segmented"
+      ],
+      "reducedMotionRule": "立即定位选中项",
+      "narrowScreenRule": "长标签组可横向滚动",
+      "inspiredBy": [
+        "Base UI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-tabs",
+      "name": "SolTabs",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-badge"
+      ],
+      "category": "navigation",
+      "title": "标签栏",
+      "summary": "横向切换页面并显示当前页",
+      "accessibilityRule": "朗读页签和选中状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "tabs"
+      ],
+      "reducedMotionRule": "直接移动指示线",
+      "narrowScreenRule": "自动滚动到选中项",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-stepper",
+      "name": "SolStepper",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "navigation",
+      "title": "步骤条",
+      "summary": "显示已完成、进行中、失败和待处理步骤",
+      "accessibilityRule": "朗读每一步的状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "stepper"
+      ],
+      "reducedMotionRule": "状态图标保持静止",
+      "narrowScreenRule": "序号固定，文字使用剩余宽度",
+      "inspiredBy": [
+        "Cilo",
+        "beUI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-breadcrumb",
+      "name": "SolBreadcrumb",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "navigation",
+      "title": "路径导航",
+      "summary": "保留首尾路径并折叠中间层级",
+      "accessibilityRule": "保留各路径的原始位置",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "breadcrumb"
+      ],
+      "reducedMotionRule": "仅跟随手势滚动",
+      "narrowScreenRule": "支持横向滚动",
+      "inspiredBy": [
+        "shadcn/ui",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-menu",
+      "name": "SolMenu",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-popover",
+        "sol-single-line-text",
+        "sol-kbd"
+      ],
+      "category": "navigation",
+      "title": "菜单",
+      "summary": "按分组显示命令、快捷键和当前选择",
+      "accessibilityRule": "标记选中项和禁用项",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "跳过缩放过渡",
+      "narrowScreenRule": "长菜单可纵向滚动",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-avatar",
+      "name": "SolAvatar / SolAvatarGroup",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text"
+      ],
+      "category": "data",
+      "title": "头像组",
+      "summary": "显示成员缩写、图标和在线状态",
+      "accessibilityRule": "朗读成员全名与在线状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "avatar"
+      ],
+      "reducedMotionRule": "保持静止",
+      "narrowScreenRule": "多余成员折叠为计数",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui",
+        "beUI"
+      ]
+    },
+    {
+      "id": "sol-skeleton",
+      "name": "SolSkeleton",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "feedback",
+      "title": "加载占位",
+      "summary": "在内容载入前预留空间",
+      "accessibilityRule": "由容器说明加载状态",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "skeleton"
+      ],
+      "reducedMotionRule": "停止扫光",
+      "narrowScreenRule": "按内容宽度占位",
+      "inspiredBy": [
+        "shadcn/ui",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-context-meter",
+      "name": "SolContextMeter",
+      "layer": "L4-business",
+      "layerLabel": "业务组件",
+      "dependencies": [
+        "sol-meter",
+        "sol-chip",
+        "sol-single-line-text"
+      ],
+      "category": "ai-agent",
+      "title": "上下文用量",
+      "summary": "显示已用量与上限，可在高占用时提供压缩操作",
+      "accessibilityRule": "同时提供文字读数与进度",
+      "variants": [],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "context_meter"
+      ],
+      "reducedMotionRule": "直接更新读数",
+      "narrowScreenRule": "压缩操作单独排列",
+      "inspiredBy": [
+        "beUI",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-banner",
+      "name": "SolBanner",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-progress-arc",
+        "sol-single-line-text",
+        "sol-button"
+      ],
+      "category": "feedback",
+      "title": "页内横幅",
+      "summary": "显示持续状态和后续操作",
+      "accessibilityRule": "提供状态说明与操作名称",
+      "variants": [
+        "Info",
+        "Success",
+        "Warning",
+        "Danger",
+        "Neutral",
+        "Accent"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "banner"
+      ],
+      "reducedMotionRule": "加载指示保持静止",
+      "narrowScreenRule": "限制操作宽度，保留正文",
+      "inspiredBy": [
+        "shadcn/ui",
+        "affectUI"
+      ]
+    },
+    {
+      "id": "sol-dialog-frame",
+      "name": "SolDialogFrame",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-surface",
+        "sol-card-header",
+        "sol-icon-button",
+        "sol-card"
+      ],
+      "category": "surface",
+      "title": "对话框",
+      "summary": "固定标题与底栏，正文可滚动",
+      "accessibilityRule": "提供关闭按钮",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "body",
+        "footer"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "跟随弹窗动效设置",
+      "narrowScreenRule": "底栏可横向滚动",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-sheet-frame",
+      "name": "SolSheetFrame",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-single-line-text",
+        "sol-icon-button",
+        "sol-action-strip"
+      ],
+      "category": "surface",
+      "title": "底部抽屉",
+      "summary": "避让键盘和导航栏，支持固定操作区",
+      "accessibilityRule": "提供关闭按钮",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "headerAction",
+        "content",
+        "footer"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "跟随抽屉动效设置",
+      "narrowScreenRule": "正文与操作区分开滚动",
+      "inspiredBy": [
+        "Base UI",
+        "shadcn/ui"
+      ]
+    },
+    {
+      "id": "sol-linear-progress",
+      "name": "SolLinearProgress",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [],
+      "category": "feedback",
+      "title": "线性进度条",
+      "summary": "显示确定进度或等待状态",
+      "accessibilityRule": "提供进度语义，区分未知进度",
+      "variants": [
+        "determinate",
+        "indeterminate"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "progress"
+      ],
+      "reducedMotionRule": "用静态短条表示等待",
+      "narrowScreenRule": "按容器宽度绘制",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-scroll-edge-fade",
+      "name": "Modifier.solScrollEdgeFade",
+      "layer": "L1-primitives",
+      "layerLabel": "行为原语",
+      "dependencies": [],
+      "category": "navigation",
+      "title": "滚动边缘渐变",
+      "summary": "按滚动位置提示剩余内容",
+      "accessibilityRule": "不得遮盖可操作内容",
+      "variants": [
+        "verticalScroll",
+        "lazyList",
+        "lazyGrid"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "仅跟随手势变化",
+      "narrowScreenRule": "渐变限制在视口边缘",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-copy-action",
+      "name": "SolCopyAction",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-button"
+      ],
+      "category": "action",
+      "title": "复制操作",
+      "summary": "复制内容，反馈结果并允许失败后重试",
+      "accessibilityRule": "说明复制对象，播报操作结果",
+      "variants": [
+        "idle",
+        "copying",
+        "copied",
+        "failed"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "保留结果文字",
+      "narrowScreenRule": "多项操作可换行",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-action-state",
+      "name": "SolActionState",
+      "layer": "L1-primitives",
+      "layerLabel": "行为原语",
+      "dependencies": [],
+      "category": "action",
+      "title": "操作状态",
+      "summary": "统一判断按钮是否可用",
+      "accessibilityRule": "禁用或加载时阻止重复提交",
+      "variants": [
+        "enabled",
+        "loading"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "状态切换立即生效",
+      "narrowScreenRule": "加载时保留原标签",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-text",
+      "name": "SolText",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-tokens"
+      ],
+      "category": "foundation",
+      "title": "语义文本",
+      "summary": "按用途设置字体、字重和颜色",
+      "accessibilityRule": "保留完整文字供读屏使用",
+      "variants": [
+        "Display",
+        "Heading",
+        "Title",
+        "Subtitle",
+        "Body",
+        "Supporting",
+        "Caption",
+        "Metadata",
+        "Code",
+        "CodeCaption",
+        "CodeBody",
+        "CodeHeading",
+        "CodeDisplay",
+        "Keycap",
+        "Action",
+        "ActionSmall",
+        "ActionLarge"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [
+        "text"
+      ],
+      "reducedMotionRule": "文字保持静止",
+      "narrowScreenRule": "按行数换行或省略",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-progress-arc",
+      "name": "SolProgressArc",
+      "layer": "L2-atoms",
+      "layerLabel": "原子组件",
+      "dependencies": [
+        "sol-tokens"
+      ],
+      "category": "feedback",
+      "title": "环形进度",
+      "summary": "区分等待、零进度和已知进度",
+      "accessibilityRule": "独立使用时报告进度，作为装饰时由父级说明状态",
+      "variants": [
+        "determinate",
+        "indeterminate"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "等待时显示静态圆弧",
+      "narrowScreenRule": "在给定尺寸内绘制",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-label-block",
+      "name": "SolLabelBlock",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-text"
+      ],
+      "category": "foundation",
+      "title": "标题与说明",
+      "summary": "按可用宽度排列主次文字",
+      "accessibilityRule": "忽略空白说明",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "title",
+        "subtitle"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "文字保持静止",
+      "narrowScreenRule": "为标题和说明分别限制行数",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-card-header",
+      "name": "SolCardHeader",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-label-block",
+        "sol-action-strip"
+      ],
+      "category": "surface",
+      "title": "卡片标题栏",
+      "summary": "排列标题、说明和附加操作",
+      "accessibilityRule": "图标操作需要描述",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "leading",
+        "title",
+        "subtitle",
+        "trailing",
+        "actions"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "状态变化保持布局稳定",
+      "narrowScreenRule": "额外操作另起一行",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-settings-link",
+      "name": "SolSettingsLink",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-label-block"
+      ],
+      "category": "navigation",
+      "title": "设置入口",
+      "summary": "显示图标、摘要和可选标记",
+      "accessibilityRule": "整行只提供一个跳转操作",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "icon",
+        "title",
+        "subtitle",
+        "badge"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "跳转服从系统动效设置",
+      "narrowScreenRule": "限制右侧标记宽度",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-settings-toggle",
+      "name": "SolSettingsToggle",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-label-block",
+        "sol-switch"
+      ],
+      "category": "action",
+      "title": "设置开关",
+      "summary": "点击整行切换选项",
+      "accessibilityRule": "整行报告一次开关状态",
+      "variants": [
+        "checked",
+        "unchecked",
+        "disabled"
+      ],
+      "sizes": [],
+      "slots": [
+        "icon",
+        "title",
+        "subtitle"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "开关立即切换",
+      "narrowScreenRule": "说明最多显示三行",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-search-field",
+      "name": "SolSearchField",
+      "layer": "L3-composites",
+      "layerLabel": "组合组件",
+      "dependencies": [
+        "sol-text-input"
+      ],
+      "category": "action",
+      "title": "搜索框",
+      "summary": "输入关键词或清除搜索条件",
+      "accessibilityRule": "为输入框和清除操作分别命名",
+      "variants": [
+        "empty",
+        "filled",
+        "disabled"
+      ],
+      "sizes": [],
+      "slots": [],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "焦点颜色立即切换",
+      "narrowScreenRule": "保留清除操作，提示限制为一行",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-workspace-frame",
+      "name": "SolWorkspaceFrame",
+      "layer": "L5-templates",
+      "layerLabel": "页面模板",
+      "dependencies": [],
+      "category": "surface",
+      "title": "工作区模板",
+      "summary": "固定工具栏，正文使用剩余空间",
+      "accessibilityRule": "工具栏在正文之前",
+      "variants": [],
+      "sizes": [],
+      "slots": [
+        "header",
+        "content"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "模板不添加动画",
+      "narrowScreenRule": "在有限高度内容器中使用权重布局",
+      "inspiredBy": []
+    },
+    {
+      "id": "sol-page-frame",
+      "name": "SolPageFrame",
+      "layer": "L5-templates",
+      "layerLabel": "页面模板",
+      "dependencies": [
+        "sol-scroll-edge-fade"
+      ],
+      "category": "surface",
+      "title": "子页面模板",
+      "summary": "处理滚动、键盘与系统边距",
+      "accessibilityRule": "确保最后一项可滚动到可见区域",
+      "variants": [
+        "scrollable",
+        "fixed"
+      ],
+      "sizes": [],
+      "slots": [
+        "content"
+      ],
+      "sduiNodeTypes": [],
+      "reducedMotionRule": "滚动仅跟随输入",
+      "narrowScreenRule": "滚动内容保留底部安全间距",
+      "inspiredBy": []
+    }
   ]
 }

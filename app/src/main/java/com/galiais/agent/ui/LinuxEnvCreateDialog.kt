@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -160,10 +158,10 @@ fun LinuxEnvCreateDialog(
                 CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(resolvedPreset.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
-                            Text("~${resolvedPreset.approxSizeMb} MB · ${selectedFamily.pkgManager}", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                            Text(resolvedPreset.label, style = SolTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            Text("~${resolvedPreset.approxSizeMb} MB · ${selectedFamily.pkgManager}", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                         }
-                        Text(selectedFamily.summary, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(selectedFamily.summary, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 }
 
@@ -220,7 +218,7 @@ fun LinuxEnvCreateDialog(
                     }
                 }
                 if (onlineVersionStatus.isNotBlank()) {
-                    Text(onlineVersionStatus, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    Text(onlineVersionStatus, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
 
                 GaliaisTextField(
@@ -250,12 +248,12 @@ fun LinuxEnvCreateDialog(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodyMedium.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
                     "按当前设备架构拉取 OCI v2 镜像层并解包为独立 RootFS，无需额外守护进程。",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
             }
@@ -287,7 +285,7 @@ fun LinuxEnvCreateDialog(
                     maxLines = 12,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -305,7 +303,7 @@ fun LinuxEnvCreateDialog(
         }
 
         if (!errorText.isNullOrBlank()) {
-            Text(errorText!!, style = MaterialTheme.typography.bodySmall, color = G.danger)
+            Text(errorText!!, style = SolTheme.typography.bodySmall, color = G.danger)
         }
     }
 }

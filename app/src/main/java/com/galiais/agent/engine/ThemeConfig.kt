@@ -4,10 +4,7 @@ import androidx.compose.runtime.Immutable
 
 import org.json.JSONObject
 
-/**
- * 外观主题配置：支持 24 套大师预设与 7 大正交外观维度自由拼装，同时兼容 Material 3 动态取色。
- * 所有字段均有白名单与范围校验，旧版配置 JSON 可无损平滑迁移。
- */
+/** 主题设置与收藏共用同一份配置。新增字段须为旧配置提供默认值。 */
 @Immutable
 data class ThemeConfig(
     val style: String = STYLE_GALIAIS,
@@ -39,9 +36,8 @@ data class ThemeConfig(
     val backdropArt: String = "none",
     val backdropOpacity: Float = 0.28f,
     val customBackdropPath: String = "",
+    val illustrationStyle: String = "standard",
 ) {
-    val isMaterial: Boolean get() = style == STYLE_MATERIAL
-
     fun toJson(): JSONObject = JSONObject()
         .put("style", style)
         .put("mode", mode)
@@ -72,47 +68,65 @@ data class ThemeConfig(
         .put("backdropArt", backdropArt)
         .put("backdropOpacity", backdropOpacity.toDouble())
         .put("customBackdropPath", customBackdropPath)
+        .put("illustrationStyle", illustrationStyle)
 
-    /** 统一做白名单与范围校验，保证任何来源的数据都能安全渲染。 */
+    /** 兼容旧收藏和直接传入预览的底栏样式。 */
+    internal val normalizedNavBarStyle: String
+        get() = when (navBarStyle) {
+            "m3_expressive" -> "tonal_bar"
+            in NAV_BAR_STYLES -> navBarStyle
+            else -> "floating_glass"
+        }
+
+    /** 统一校验主题选项及数值范围。 */
     fun sanitized(): ThemeConfig {
         val safeCustomBackdrop = sanitizeCustomBackdropName(customBackdropPath)
         val rawArt = backdropArt.takeIf { it in BACKDROP_ARTS } ?: "none"
         val resolvedArt = if (rawArt == BACKDROP_CUSTOM && safeCustomBackdrop.isEmpty()) "none" else rawArt
         return copy(
-        style = style.takeIf { it in STYLES } ?: STYLE_GALIAIS,
-        mode = mode.takeIf { it in MODES } ?: "system",
-        seedColor = seedColor or 0xFF000000,
-        paletteStyle = paletteStyle.takeIf { it in PALETTE_STYLES } ?: "tonal",
-        accent = if (accent == 0L) 0L else accent or 0xFF000000,
-        paper = paper.takeIf { it in PAPERS } ?: "warm",
-        darkTone = darkTone.takeIf { it in DARK_TONES } ?: "obsidian",
-        corner = corner.coerceIn(0f, 1.6f).takeIf { !it.isNaN() } ?: 1f,
-        cardStyle = cardStyle.takeIf { it in CARD_STYLES } ?: "glass_hairline",
-        navBarStyle = navBarStyle.takeIf { it in NAV_BAR_STYLES } ?: "floating_glass",
-        canvasTexture = canvasTexture.takeIf { it in CANVAS_TEXTURES } ?: "clean",
-        buttonStyle = buttonStyle.takeIf { it in BUTTON_STYLES } ?: "pill",
-        approvalStyle = approvalStyle.takeIf { it in APPROVAL_STYLES } ?: "top_glow",
-        listLayout = listLayout.takeIf { it in LIST_LAYOUTS } ?: "cards",
-        typographyStyle = typographyStyle.takeIf { it in TYPOGRAPHY_STYLES } ?: "editorial",
-        density = density.takeIf { it in DENSITIES } ?: "standard",
-        fontScale = fontScale.coerceIn(0.85f, 1.3f).takeIf { !it.isNaN() } ?: 1f,
-        codeFontScale = codeFontScale.coerceIn(0.8f, 1.4f).takeIf { !it.isNaN() } ?: 1f,
-        codeTheme = codeTheme.takeIf { it in CODE_THEMES } ?: "auto",
-        bubbleStyle = bubbleStyle.takeIf { it in BUBBLE_STYLES } ?: "auto",
-        inlineCodeStyle = inlineCodeStyle.takeIf { it in INLINE_CODE_STYLES } ?: "tinted_pill",
-        inlineCodeColor = if (inlineCodeColor == 0L) 0L else inlineCodeColor or 0xFF000000,
-        linkColor = if (linkColor == 0L) 0L else linkColor or 0xFF000000,
-        linkStyle = linkStyle.takeIf { it in LINK_STYLES } ?: "underline",
-        backdropArt = resolvedArt,
-        backdropOpacity = backdropOpacity.coerceIn(0.08f, 0.75f).takeIf { !it.isNaN() } ?: 0.28f,
-        customBackdropPath = safeCustomBackdrop,
-    )
+            style = STYLE_GALIAIS,
+            mode = mode.takeIf { it in MODES } ?: "system",
+            seedColor = seedColor or 0xFF000000,
+            paletteStyle = paletteStyle.takeIf { it in PALETTE_STYLES } ?: "tonal",
+            accent = if (accent == 0L) 0L else accent or 0xFF000000,
+            paper = paper.takeIf { it in PAPERS } ?: "warm",
+            darkTone = darkTone.takeIf { it in DARK_TONES } ?: "obsidian",
+            corner = corner.coerceIn(0f, 1.6f).takeIf { !it.isNaN() } ?: 1f,
+            cardStyle = cardStyle.takeIf { it in CARD_STYLES } ?: "glass_hairline",
+            navBarStyle = normalizedNavBarStyle,
+            canvasTexture = canvasTexture.takeIf { it in CANVAS_TEXTURES } ?: "clean",
+            buttonStyle = buttonStyle.takeIf { it in BUTTON_STYLES } ?: "pill",
+            approvalStyle = approvalStyle.takeIf { it in APPROVAL_STYLES } ?: "top_glow",
+            listLayout = listLayout.takeIf { it in LIST_LAYOUTS } ?: "cards",
+            typographyStyle = typographyStyle.takeIf { it in TYPOGRAPHY_STYLES } ?: "editorial",
+            density = density.takeIf { it in DENSITIES } ?: "standard",
+            fontScale = fontScale.coerceIn(0.85f, 1.3f).takeIf { !it.isNaN() } ?: 1f,
+            codeFontScale = codeFontScale.coerceIn(0.8f, 1.4f).takeIf { !it.isNaN() } ?: 1f,
+            codeTheme = codeTheme.takeIf { it in CODE_THEMES } ?: "auto",
+            bubbleStyle = bubbleStyle.takeIf { it in BUBBLE_STYLES } ?: "auto",
+            inlineCodeStyle = inlineCodeStyle.takeIf { it in INLINE_CODE_STYLES } ?: "tinted_pill",
+            inlineCodeColor = if (inlineCodeColor == 0L) 0L else inlineCodeColor or 0xFF000000,
+            linkColor = if (linkColor == 0L) 0L else linkColor or 0xFF000000,
+            linkStyle = linkStyle.takeIf { it in LINK_STYLES } ?: "underline",
+            backdropArt = resolvedArt,
+            backdropOpacity = backdropOpacity.coerceIn(0.08f, 0.75f).takeIf { !it.isNaN() } ?: 0.28f,
+            customBackdropPath = safeCustomBackdrop,
+            illustrationStyle = illustrationStyle.takeIf { it == YARN_CAT } ?: "standard",
+        )
     }
 
     companion object {
         const val STYLE_GALIAIS = "galiais"
-        const val STYLE_MATERIAL = "material"
         const val BACKDROP_CUSTOM = "custom"
+        const val YARN_CAT = "yarn_cat"
+
+        /** 应用默认主题。构造函数的基础值仍供其他预设和旧配置使用。 */
+        val DEFAULT = ThemeConfig(
+            accent = 0L, paper = "milk", darkTone = "cocoa",
+            canvasTexture = "yarn", illustrationStyle = YARN_CAT,
+            corner = 1.3f, typographyStyle = "rounded", approvalStyle = "badge_ring",
+        )
+
         private val CUSTOM_BACKDROP_NAME_RE = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
 
         fun sanitizeCustomBackdropName(raw: String?): String {
@@ -121,20 +135,20 @@ data class ThemeConfig(
             return if (CUSTOM_BACKDROP_NAME_RE.matches(s)) s else ""
         }
 
-        val STYLES = setOf(STYLE_GALIAIS, STYLE_MATERIAL)
+        val STYLES = setOf(STYLE_GALIAIS)
         val MODES = setOf("system", "light", "dark")
         val PALETTE_STYLES = setOf("tonal", "vibrant", "expressive", "mono")
-        val PAPERS = setOf("warm", "parchment", "neutral", "cool", "sand", "lavender", "mint")
-        val DARK_TONES = setOf("obsidian", "graphite", "charcoal", "dim", "amoled", "midnight", "forest", "espresso")
+        val PAPERS = setOf("warm", "parchment", "neutral", "cool", "sand", "lavender", "mint", "milk")
+        val DARK_TONES = setOf("obsidian", "graphite", "charcoal", "dim", "amoled", "midnight", "forest", "espresso", "cocoa")
         val CARD_STYLES = setOf(
             "auto", "glass_hairline", "hardware_tactile", "elevated",
             "grouped_expressive", "outlined", "filled",
         )
         val NAV_BAR_STYLES = setOf(
             "auto", "floating_glass", "split_fab", "hardware_slots",
-            "editorial_bar", "m3_expressive",
+            "editorial_bar", "tonal_bar",
         )
-        val CANVAS_TEXTURES = setOf("clean", "dot_grid", "paper_grain", "mesh_glow")
+        val CANVAS_TEXTURES = setOf("clean", "dot_grid", "paper_grain", "mesh_glow", "yarn")
         val BUTTON_STYLES = setOf("pill", "squircle", "chamfer_tactile", "tonal_soft")
         val APPROVAL_STYLES = setOf(
             "top_glow", "badge_ring", "accent_rail",
@@ -150,14 +164,20 @@ data class ThemeConfig(
         val BACKDROP_ARTS = setOf("none", "solbraid_aurora", "kyoto_washi", "cyber_atelier", "alpine_mist", BACKDROP_CUSTOM)
 
         fun fromJson(raw: String?, legacyMode: String? = null): ThemeConfig {
-            if (raw.isNullOrBlank()) return ThemeConfig(mode = legacyMode ?: "system").sanitized()
+            val fallback = legacyMode?.takeIf { it in MODES }?.let { DEFAULT.copy(mode = it) } ?: DEFAULT
+            if (raw.isNullOrBlank()) return fallback
             return try {
                 val o = JSONObject(raw)
+                if (o.length() == 0) return fallback
+                if (o.length() == 1 && o.has("mode")) {
+                    return DEFAULT.copy(mode = o.optString("mode").takeIf { it in MODES } ?: fallback.mode)
+                }
                 val d = ThemeConfig()
-                val legacyStyle = o.optString("style", d.style)
+                val rawStyle = o.optString("style", d.style)
                 val hasNewAxes = o.has("navBarStyle") || o.has("approvalStyle") || o.has("canvasTexture")
+                val rawNav = o.optString("navBarStyle", if (rawStyle == "material") "tonal_bar" else d.navBarStyle)
                 ThemeConfig(
-                    style = legacyStyle,
+                    style = STYLE_GALIAIS,
                     mode = o.optString("mode", d.mode),
                     dynamicColor = o.optBoolean("dynamicColor", d.dynamicColor),
                     seedColor = o.optLong("seedColor", d.seedColor),
@@ -167,7 +187,7 @@ data class ThemeConfig(
                     darkTone = o.optString("darkTone", d.darkTone),
                     corner = o.optDouble("corner", d.corner.toDouble()).toFloat(),
                     cardStyle = o.optString("cardStyle", if (hasNewAxes) d.cardStyle else "auto"),
-                    navBarStyle = o.optString("navBarStyle", if (legacyStyle == STYLE_MATERIAL) "m3_expressive" else d.navBarStyle),
+                    navBarStyle = rawNav,
                     canvasTexture = o.optString("canvasTexture", if (hasNewAxes) d.canvasTexture else "clean"),
                     buttonStyle = o.optString("buttonStyle", d.buttonStyle),
                     approvalStyle = o.optString("approvalStyle", d.approvalStyle),
@@ -186,9 +206,10 @@ data class ThemeConfig(
                     backdropArt = o.optString("backdropArt", d.backdropArt),
                     backdropOpacity = o.optDouble("backdropOpacity", d.backdropOpacity.toDouble()).toFloat(),
                     customBackdropPath = o.optString("customBackdropPath", d.customBackdropPath),
+                    illustrationStyle = o.optString("illustrationStyle", d.illustrationStyle),
                 ).sanitized()
             } catch (_: Exception) {
-                ThemeConfig(mode = legacyMode ?: "system").sanitized()
+                fallback
             }
         }
     }

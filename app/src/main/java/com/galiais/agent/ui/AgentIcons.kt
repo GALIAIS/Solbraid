@@ -10,19 +10,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -31,22 +33,48 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.galiais.agent.R
+import com.galiais.agent.yarnBadge
 import com.galiais.agent.engine.EngineKind
 import com.galiais.agent.ui.ds.SolMotionTokens
 import com.galiais.agent.ui.ds.solAnimatedSurface
 import com.galiais.agent.ui.ds.solPressScale
 
-/**
- * 真实官方 Agent 应用图标组件：
- * 为内置的 8 款主流 Agent（Codex、Claude Code、Antigravity、Gemini CLI、OpenCode、Qwen Code、Goose、Aider）
- * 渲染各自官方原色高清图标与自适应明暗模式的圆角应用底座，自定义 Agent 则渲染渐变品牌徽标。
- */
+@Composable
+internal fun YarnAgentBadge(baseId: String, label: String, size: Dp, modifier: Modifier = Modifier) {
+    val badge = yarnBadge(baseId)
+    Box(
+        modifier.size(size).clearAndSetSemantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(painterResource(badge ?: R.drawable.sol_yarn_agent_custom), null, Modifier.fillMaxSize())
+        if (badge == null) {
+            val name = label.trim().ifEmpty { "A" }
+            val initial = String(Character.toChars(Character.toUpperCase(name.codePointAt(0))))
+            val glyphSize = with(LocalDensity.current) { (size * 0.46f).toSp() }
+            Text(
+                initial,
+                modifier = Modifier.offset(y = size * 0.05f),
+                color = Color(0xFF333333),
+                fontWeight = FontWeight.Bold,
+                fontSize = glyphSize,
+                lineHeight = glyphSize,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
 @Composable
 fun AgentAppIcon(
     engine: EngineKind,
     size: Dp = 36.dp,
     modifier: Modifier = Modifier,
 ) {
+    if (D.yarnCat) {
+        YarnAgentBadge(engine.baseEngineId, engine.label, size, modifier)
+        return
+    }
     val dark = G.dark
     val shape = RoundedCornerShape((size.value * 0.24f).coerceAtLeast(3.5f).dp)
     val borderStroke = G.border.copy(alpha = if (dark) 0.85f else 0.7f)
@@ -109,7 +137,7 @@ fun AgentAppIcon(
     }
 }
 
-/** 带真实官方 Agent 图标的可选胶囊（用于新建会话单选 / 多 Agent 并行对比多选）。 */
+/** 新建会话和并行对比使用的 Agent 选择按钮。 */
 @Composable
 fun AgentSelectableChip(
     engine: EngineKind,
@@ -121,23 +149,9 @@ fun AgentSelectableChip(
     val d = D
     val reducedMotion = LocalReducedMotion.current
     val dur = SolMotionTokens.resolveDuration(SolMotionTokens.PRESS_MS, reducedMotion)
-    val targetFg = when {
-        d.material && selected -> g.onAccentContainer
-        d.material -> g.ink
-        selected -> g.onAccent
-        else -> g.ink
-    }
-    val targetBg = when {
-        d.material && selected -> g.accentContainer
-        d.material -> g.surfaceSubtle
-        selected -> g.accent
-        else -> g.surfaceSubtle
-    }
-    val targetBorder = when {
-        selected -> Color.Transparent
-        d.material -> g.borderStrong
-        else -> g.border
-    }
+    val targetFg = if (selected) g.onAccent else g.ink
+    val targetBg = if (selected) g.accent else g.surfaceSubtle
+    val targetBorder = if (selected) Color.Transparent else g.border
     val fg by animateColorAsState(targetFg, tween(dur), label = "agentChipFg")
     val bgState = animateColorAsState(targetBg, tween(dur), label = "agentChipBg")
     val borderState = animateColorAsState(targetBorder, tween(dur), label = "agentChipBorder")
@@ -146,7 +160,7 @@ fun AgentSelectableChip(
     Row(
         modifier = modifier
             .solPressScale(interaction, enabled = true, pressedScale = 0.965f)
-            .solAnimatedSurface(shape = shape, backgroundColor = bgState, borderColor = borderState, borderWidth = if (d.material) 1.dp else 0.75.dp)
+            .solAnimatedSurface(shape = shape, backgroundColor = bgState, borderColor = borderState, borderWidth = 0.75.dp)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -155,7 +169,7 @@ fun AgentSelectableChip(
         AgentAppIcon(engine = engine, size = 18.dp)
         Text(
             text = engine.label,
-            style = if (d.material) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelSmall,
+            style = SolTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = fg,
             maxLines = 1,

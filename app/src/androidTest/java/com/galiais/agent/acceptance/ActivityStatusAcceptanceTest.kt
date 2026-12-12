@@ -1,7 +1,7 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -43,6 +43,54 @@ class ActivityStatusAcceptanceTest {
     @Test fun claudeActivityStatus() = verify(EngineKind.CLAUDE)
     @Test fun antigravityActivityStatus() = verify(EngineKind.of("antigravity"))
 
+    @Test fun codexWireSummaryCommandAndExitStatus() {
+        start(EngineKind.CODEX)
+        update { it.copy(focusText = null, items = it.items.take(1)) }
+        fun send(method: String, payload: JSONObject) {
+            compose.runOnUiThread {
+                fixture.emit(key.engine, JSONObject().put("method", method)
+                    .put("params", payload.put("threadId", key.id).put("turnId", "status-turn")))
+            }
+        }
+        send("item/reasoning/summaryTextDelta", JSONObject().put("itemId", "r1").put("summaryIndex", 0).put("delta", "核对构建配置"))
+        waitForStatus("核对构建配置")
+        send("item/completed", JSONObject().put("item", JSONObject().put("id", "r1").put("type", "reasoning")))
+        val shell = JSONObject().put("id", "cmd").put("type", "commandExecution").put("command", "/bin/bash -lc 'npm test'")
+        send("item/started", JSONObject().put("item", shell.put("status", "inProgress")))
+        waitForStatus("正在运行命令 · npm test")
+        send("item/completed", JSONObject().put("item", shell.put("status", "completed").put("exitCode", 0)))
+        waitForStatus("等待响应 · 已完成 · npm test · 退出码 0")
+        screenshot("codex-wire-exit")
+    }
+
+    @Test fun claudeWireTaskProgressAndFile() {
+        start(EngineKind.CLAUDE)
+        update { it.copy(focusText = null, items = it.items.take(1)) }
+        fun send(message: JSONObject) {
+            compose.runOnUiThread {
+                fixture.emit(key.engine, JSONObject().put("method", "claude/message")
+                    .put("params", JSONObject().put("sessionId", key.id).put("message", message)))
+            }
+        }
+        send(JSONObject().put("type", "system").put("subtype", "task_progress")
+            .put("task_id", "review").put("summary", "核对依赖版本").put("description", "检查项目"))
+        waitForStatus("任务进度 · 核对依赖版本")
+        val tool = JSONObject().put("type", "tool_use").put("id", "read").put("name", "Read")
+            .put("input", JSONObject().put("file_path", "/workspace/README.md"))
+        send(JSONObject().put("type", "assistant").put("message",
+            JSONObject().put("id", "msg1").put("content", JSONArray().put(tool))))
+        waitForStatus("正在读取文件 · README.md")
+        screenshot("claude-wire-read")
+    }
+
+    private fun waitForStatus(expected: String) {
+        compose.waitUntil(5000) {
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodes(hasTestTag(header) and hasText(expected), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        node(header).assertIsDisplayed().assertTextEquals(expected)
+    }
+
     private fun start(kind: EngineKind, history: List<TimelineItem> = emptyList()) {
         compose.mainClock.autoAdvance = false
         app = compose.activity.application as GaliaisApplication
@@ -79,6 +127,10 @@ class ActivityStatusAcceptanceTest {
 
         requestApproval()
         node(header).assertTextEquals("等待确认")
+        if (kind == EngineKind.CLAUDE) {
+            compose.onNodeWithText("本次申请访问的域名").assertIsDisplayed()
+            compose.onNodeWithText("docs.example").assertIsDisplayed()
+        }
         animation(header, moving = false)
         animation(thinking, moving = false)
         compose.onNodeWithText("允许本次").performClick()
@@ -90,7 +142,7 @@ class ActivityStatusAcceptanceTest {
             if (item is TimelineItem.Reasoning) item.copy(streaming = false) else item
         } + TimelineItem.CommandRun("command", "cat README.md", app.filesDir.path, "", null, ItemStatus.RUNNING)
             + TimelineItem.ToolCall("trailing", "read_file", "{}", "Done", ItemStatus.COMPLETED)) }
-        node(header).assertTextEquals("正在读取文件")
+        node(header).assertTextEquals("正在读取文件 · README.md")
         animation(thinking, moving = false)
         screenshot("${kind.id}-tool-status")
         update { it.copy(items = it.items.map { item ->
@@ -98,7 +150,7 @@ class ActivityStatusAcceptanceTest {
         } + TimelineItem.AgentMessage("answer", "本轮已完成", streaming = true, phase = "final_answer")) }
         node(header).assertTextEquals("正在回复")
         update { it.copy(running = false, items = it.items.map { item -> item.finishStreaming(100L) }) }
-        node(header).assertTextEquals("执行过程")
+        node(header).assertTextEquals("执行记录 · 思考 · 2 步操作")
         animation(header, moving = false)
         // An interrupted provider may leave an old streaming flag in its last item.
         update { it.copy(items = it.items.filterNot { item -> item is TimelineItem.AgentMessage }.map { item ->
@@ -156,7 +208,7 @@ class ActivityStatusAcceptanceTest {
             }
             "claude" -> {
                 params.put("sessionId", key.id).put("kind", "permission").put("toolName", "Bash")
-                    .put("input", JSONObject().put("command", "pwd"))
+                    .put("input", JSONObject().put("command", "pwd").put("allowed_domains", JSONArray().put("docs.example")))
                 "galiais/userRequest"
             }
             else -> {
@@ -167,6 +219,7 @@ class ActivityStatusAcceptanceTest {
             }
         }
         compose.runOnUiThread { fixture.emit(key.engine, JSONObject().put("id", "status-approval").put("method", method).put("params", params)) }
+        compose.waitUntil(5000) { app.conversations.requests.value.any { it.requestId == "status-approval" } }
         settle()
     }
 

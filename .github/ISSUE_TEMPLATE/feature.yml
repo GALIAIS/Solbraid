@@ -39,7 +39,7 @@ body:
     id: outcome
     attributes:
       label: 期望方案与效果
-      description: 你希望 Solbraid 如何交互或实现？可以结合截图或参考案例描述。
+      description: 你希望 PurrCat 如何交互或实现？可以结合截图或参考案例描述。
     validations:
       required: true
 

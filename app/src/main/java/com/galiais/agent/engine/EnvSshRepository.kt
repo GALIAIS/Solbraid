@@ -184,7 +184,7 @@ class EnvSshRepository(
             val fingerprint = payload.toString()
             if (!force && fingerprint == syncedEnvironmentPayload) return@withLock jsonOf("ok" to true)
             val result = runtime.hubRequest("env/sync", payload, timeoutMs = 15_000)
-            runCatching { onReloadCodexMcp() }.onFailure { Log.w("GALIAIS", "重载 Codex MCP 配置失败（已忽略，不影响环境同步）", it) }
+            runCatching { onReloadCodexMcp() }.onFailure { Log.w("GALIAIS", "Codex MCP 配置重载失败，环境同步不受影响", it) }
             syncedEnvironmentPayload = fingerprint
             envSyncErrorFlow.value = null
             result
@@ -354,7 +354,7 @@ class EnvSshRepository(
             settings.setSshTunnelsJson(JSONArray().apply { updatedTunnels.forEach { put(it.toJson()) } }.toString())
         }
         persistHosts(sshHostsFlow.value.filterNot { it.id == host.id } + host)
-        onNotify("已保存 SSH 主机：${host.name}（ssh ${host.alias}）")
+        onNotify("已保存 SSH 主机 ${host.name} · ssh ${host.alias}")
     }
 
     fun deleteSshHost(id: String) {
@@ -387,7 +387,7 @@ class EnvSshRepository(
 
     suspend fun deployKeyToHost(host: SshHostConfig, keyName: String = "id_ed25519") {
         nativeSsh.deployPublicKey(host, sshHostsFlow.value, keyName)
-        onNotify("已部署公钥 $keyName 到 ${host.alias}，现在可切换密钥免密登录")
+        onNotify("已将公钥 $keyName 部署到 ${host.alias}，可切换到密钥登录")
     }
 
     suspend fun execSshCommand(host: SshHostConfig, command: String, remoteCwd: String = ""): SshExecResult =
@@ -476,7 +476,7 @@ class EnvSshRepository(
             onNotify("原生隧道已启动：${preset.name}")
             return
         }
-        check(runtime.hubAvailable) { "SOCKS5 动态代理 (-D) 需先启动本地运行环境；-L / -R 端口转发可直接原生运行" }
+        check(runtime.hubAvailable) { "SOCKS5 动态代理 -D 需要本地运行环境。-L 和 -R 端口转发可直接运行" }
         val sync = syncSshNow()
         val pins = nativeSsh.pinnedKeys(host)
         check(pins.isEmpty() || sync.optBoolean("nativeHostKeyChecking")) { "当前 SSH 运行环境不支持原生公钥校验" }
@@ -583,7 +583,7 @@ class EnvSshRepository(
                             }
                             nativeSftp.uploadFile(host, sshHostsFlow.value, file, targetDir, cancelled = cancelFlag) { pct ->
                                 val overall = ((idx * 100 + pct) / total).coerceIn(0, 100)
-                                acceptTransfer(initial.copy(progressPercent = overall, progressLabel = "${file.name} (${idx + 1}/$total)"))
+                                acceptTransfer(initial.copy(progressPercent = overall, progressLabel = "${file.name} · ${idx + 1}/$total"))
                             }
                         }
                         if (skipped.isNotEmpty()) {

@@ -106,6 +106,12 @@ val prepareOfflineBundle by tasks.registering(OfflineBundleTask::class) {
     outputDirectory.set(layout.buildDirectory.dir("generated/offlineJniLibs"))
 }
 
+val deviceAcceptance = providers.gradleProperty("solbraidDeviceAcceptance").orNull == "true"
+val designTools = deviceAcceptance || providers.gradleProperty("solbraidDesignTools").orNull == "true"
+val debuggable = providers.gradleProperty("solbraidDebuggable").orNull == "true"
+val debugR8 = providers.gradleProperty("solbraidR8").orNull?.toBooleanStrictOrNull()
+    ?: (!designTools && !debuggable)
+
 android {
     namespace = "com.galiais.agent"
     compileSdk = 36
@@ -113,8 +119,15 @@ android {
         applicationId = "com.galiais.agent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.0.5"
+        val appName = rootProject.name
+        buildConfigField("String", "APP_NAME", groovy.json.JsonOutput.toJson(appName))
+        resValue("string", "app_name", appName)
+        resValue("string", "runtime_tile_label", "$appName 环境")
+        resValue("string", "mobile_control_label", "$appName 手机操控")
+        resValue("string", "notification_listener_label", "$appName 通知读取与回复")
+        buildConfigField("boolean", "DESIGN_TOOLS", "false")
+        versionCode = 16
+        versionName = "1.0.6"
         testInstrumentationRunner = "com.galiais.agent.acceptance.DeviceAcceptanceRunner"
         val engines = componentConfig["engines"] as Map<*, *>
         for (id in listOf("codex", "claude", "antigravity")) {
@@ -136,6 +149,7 @@ android {
     }
     buildFeatures {
         buildConfig = true
+        resValues = true
         compose = true
         aidl = true
     }
@@ -148,30 +162,36 @@ android {
             excludes += setOf("META-INF/versions/9/OSGI-INF/MANIFEST.MF")
         }
     }
+    // Compile the frame probe with the target for isolated builds. R8 then optimizes
+    // the gallery and its caller together. Regular APKs never contain the probe.
+    if (designTools) sourceSets.getByName("debug").baselineProfiles.directories.add("src/designTools/baselineProfiles")
+    sourceSets.getByName(if (deviceAcceptance) "debug" else "androidTest") {
+        kotlin.directories.add("src/catalogBenchmark/kotlin")
+        if (deviceAcceptance) manifest.srcFile("src/catalogBenchmark/AndroidManifest.xml")
+    }
     buildTypes {
         debug {
-            if (providers.gradleProperty("solbraidDeviceAcceptance").orNull == "true") {
+            buildConfigField("boolean", "DESIGN_TOOLS", designTools.toString())
+            if (deviceAcceptance) {
                 applicationIdSuffix = ".acceptance"
+            } else if (designTools) {
+                applicationIdSuffix = ".design"
             }
-            // 本机自构建默认开启 AOT profileable 模式（保留原 Debug 签名实现无缝覆盖安装，同时允许 AGP 打入 baseline.prof 并由 ART 编译为 speed-profile，消除 JIT 掉帧）；
-            // 传入 -PsolbraidR8=true 可进一步开启同签名 R8 全量内联与资源裁剪（与正式 Release 同级性能）。
+            // 普通安装包按实际调用裁剪。开发调试和设备验收默认保留完整代码。
             val selfBuildAot = providers.gradleProperty("solbraidAot").orNull?.toBooleanStrictOrNull()
-                ?: (providers.gradleProperty("solbraidSigningProperties").orNull?.isNotBlank() == true &&
-                    providers.gradleProperty("solbraidDebuggable").orNull != "true")
-            val selfBuildR8 = providers.gradleProperty("solbraidR8").orNull == "true"
-            if (selfBuildAot || selfBuildR8) {
-                isDebuggable = false
-            }
-            if (selfBuildR8) {
+                ?: (providers.gradleProperty("solbraidSigningProperties").orNull?.isNotBlank() == true && !debuggable)
+            if (selfBuildAot || debugR8) isDebuggable = false
+            if (debugR8) {
                 isMinifyEnabled = true
                 isShrinkResources = true
                 proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                if (!designTools) proguardFile("standard-rules.pro")
             }
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro", "standard-rules.pro")
         }
     }
     lint {
@@ -260,6 +280,18 @@ android {
     }
 }
 
+// Contract tests inspect component declarations, compatibility entry points and the public catalog.
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    inputs.files(
+        fileTree("src/main/res/drawable") { include("sol_yarn_*.xml") },
+        rootProject.file("docs/design/component-registry.json"),
+        rootProject.file("docs/design/SOLBRAID_UI_SPEC.md"),
+        fileTree("src/main/java/com/galiais/agent/ui") {
+            include("**/*.kt")
+        },
+    )
+}
+
 androidComponents.onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(prepareRuntimeAssets, RuntimeAssetsTask::outputDirectory)
     variant.sources.jniLibs?.addGeneratedSourceDirectory(prepareOfflineBundle, OfflineBundleTask::outputDirectory)
@@ -280,13 +312,12 @@ dependencies {
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    debugImplementation("androidx.compose.ui:ui-tooling")
+    if (!debugR8) debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.navigation:navigation-compose:2.9.8")
+    implementation("androidx.navigationevent:navigationevent-compose:1.0.2")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.caverock:androidsvg-aar:1.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")

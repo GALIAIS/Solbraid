@@ -126,7 +126,8 @@ class ProviderUiComponentsTest {
         val parsed = parseProviderImportUri(evilLink)
         assertNotNull(parsed)
         assertNull("Cross-host balanceUrl must be rejected", parsed!!.balanceConfig)
-        assertTrue(parsed.warning.contains("安全保护"))
+        assertTrue(parsed.warning.contains("已忽略该地址"))
+        assertTrue(parsed.warning.contains("未共享 API Key"))
         assertFalse(parsed.headers.containsKey("Authorization"))
         assertEquals("Solbraid", parsed.headers["X-Title"])
 

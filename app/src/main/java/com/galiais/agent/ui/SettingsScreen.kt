@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,10 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,8 +46,8 @@ private val settingsSearchCatalog = listOf(
         "general", "editor", "编辑器", "纯文本", "Markdown", "实时预览", "助手", "富文本", "渲染", "输入", "卡片",
     )),
     SettingsSearchEntry("settings/theme", "主题与外观", "常规与个性化", listOf(
-        "theme", "appearance", "dark", "light", "深色", "暗黑", "浅色", "字体", "字号", "圆角", "Material", "对比度", "配色", "颜色", "行内代码", "链接颜色", "链接样式", "阴影",
-    )),
+        "theme", "appearance", "dark", "light", "默认主题", "线团猫", "yuidot", "猫爪线迹", "奶白纸", "可可夜", "插画", "主题预览", "桌面快捷方式", "深色", "暗黑", "浅色", "字体", "字号", "圆角", "柔和底栏", "用户消息样式", "对比度", "配色", "颜色", "行内代码", "链接颜色", "链接样式", "阴影",
+    ) + if (BuildConfig.DESIGN_TOOLS) listOf("组件库", "图标图鉴") else emptyList()),
     SettingsSearchEntry("settings/island", "灵动岛与实况通知", "常规与个性化", listOf(
         "island", "dynamic", "live", "update", "capsule", "灵动岛", "超级岛", "流体云", "原子岛", "实况通知", "焦点通知", "胶囊", "悬浮", "Now Bar", "Flyme", "HyperOS", "ColorOS", "OriginOS",
     )),
@@ -100,14 +97,17 @@ private val settingsSearchCatalog = listOf(
     SettingsSearchEntry("settings/selfbuild", "本机构建 APK", "协作与环境", listOf(
         "APK", "build", "compile", "signing", "编译", "构建", "签名", "ARM64", "工具链", "自更新", "看门狗",
     )),
+    SettingsSearchEntry("settings/mobile-server", "移动服务器", "协作与环境", listOf(
+        "MCP", "server", "Web", "LAN", "局域网", "扫码快传", "剪贴板", "ACL", "Token", "Bearer", "Web工作台", "文件管理",
+    )),
     SettingsSearchEntry("settings/debug", "调试工具箱", "协作与环境", listOf(
         "debug", "devtools", "toolbox", "调试", "工具箱", "体检", "诊断", "logcat", "日志", "dmesg", "journalctl", "EventLog",
         "进程", "端口", "服务", "网络", "DNS", "TCP", "TLS", "HTTP", "电池", "电流", "功耗", "刷新率", "HUD",
         "抓包", "Wiretap", "RPC", "MCP", "UI树", "getprop", "ADB", "CDP", "浏览器", "Docker", "缓存",
         "Android", "Linux", "Windows", "macOS", "SSH",
     )),
-    SettingsSearchEntry("settings/about", "关于 Solbraid", "其他", listOf(
-        "about", "version", "版本", "Solbraid", "开源", "许可", "license",
+    SettingsSearchEntry("settings/about", "关于 $APP_NAME", "其他", listOf(
+        "about", "version", "版本", APP_NAME, "开源", "许可", "license",
     )),
 )
 
@@ -144,6 +144,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
     val remoteConnState by app.remoteConnections.state.collectAsState()
     val tcSnap by app.toolchains.snapshot.collectAsState()
     val islandCaps by app.dynamicIsland.capabilities.collectAsState()
+    val mobileServerSnap by app.mobileServers.snapshot.collectAsState()
     androidx.compose.runtime.LaunchedEffect(runtime.ready, runtime.mode) {
         app.mobileUse.refreshStatus()
         if (runtime.ready) {
@@ -195,7 +196,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
     val hubDegraded = runtime.ready && !app.runtime.hubAvailable
     val runtimeSummary = remember(modeTag, hubDegraded, runtime, settings.keepRuntimeOnExit, settings.autoStartRuntime) {
         when {
-            hubDegraded -> "$modeTag · 服务异常（点此重启）"
+            hubDegraded -> "$modeTag · 服务异常，点按重启"
             runtime.ready -> if (settings.keepRuntimeOnExit) "$modeTag · 运行中 · 后台保活" else "$modeTag · 运行中"
             runtime.standby -> "$modeTag · 常驻待命"
             runtime.busy -> "$modeTag · ${runtime.message}"
@@ -249,7 +250,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
             else -> buildString {
                 append("已配对 ${pcHosts.size} 台")
                 if (defaultPc != null) {
-                    append(" · ${defaultPc.name}（${defaultPc.transportLabel}）")
+                    append(" · ${defaultPc.name} · ${defaultPc.transportLabel}")
                 }
             }
         }
@@ -267,6 +268,15 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
         }
     }
     val wiretapEnabled by com.galiais.agent.engine.debug.DebugWiretap.enabledFlow.collectAsState()
+    val mobileServerSummary = remember(mobileServerSnap) {
+        when {
+            mobileServerSnap.mcpRunning && mobileServerSnap.webRunning ->
+                "MCP :${mobileServerSnap.mcpPort} · Web :${mobileServerSnap.webPort} · ${mobileServerSnap.devices.size} 台设备"
+            mobileServerSnap.mcpRunning -> "MCP 运行中 · 端口 ${mobileServerSnap.mcpPort} · ${mobileServerSnap.clientCount} Token"
+            mobileServerSnap.webRunning -> "LAN Web 运行中 · 端口 ${mobileServerSnap.webPort} · 配对码 ${mobileServerSnap.pairingCode}"
+            else -> "手机端 MCP 服务 · 局域网 Web 文件管理 · 扫码快传"
+        }
+    }
     val debugSummary = remember(pcHosts.size, sshHosts.size, settings.debugHudEnabled, wiretapEnabled) {
         buildString {
             append("手机 · 机内 Linux")
@@ -303,10 +313,10 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
 
     Column(modifier.fillMaxSize().galiaisCanvasBackground()) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(if (D.material) 64.dp else 56.dp).padding(horizontal = 16.dp),
+            modifier = Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("设置", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink)
+            Text("设置", style = SolTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = G.ink)
             Spacer(Modifier.weight(1f))
             IconButton(
                 onClick = {
@@ -315,7 +325,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 },
                 modifier = Modifier.size(40.dp),
             ) {
-                Icon(
+                SolIcon(
                     if (searching) GaliaisIcons.Close else GaliaisIcons.Search,
                     contentDescription = if (searching) "关闭设置搜索" else "搜索设置",
                     tint = if (searching) G.accent else G.inkMuted,
@@ -349,7 +359,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text("未找到匹配「$searchQuery」的设置项", style = MaterialTheme.typography.bodyMedium, color = G.inkMuted)
+                            Text("未找到匹配「$searchQuery」的设置项", style = SolTheme.typography.bodyMedium, color = G.inkMuted)
                             SecondaryPillButton("清除搜索", onClick = { searchQuery = "" })
                         }
                     } else {
@@ -374,6 +384,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/mobileuse" -> mobileSummary
                                 "settings/computeruse" -> pcSummary
                                 "settings/selfbuild" -> selfBuildSummary
+                                "settings/mobile-server" -> mobileServerSummary
                                 "settings/debug" -> debugSummary
                                 else -> "版本 ${BuildConfig.VERSION_NAME}"
                             }
@@ -394,6 +405,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/workspace" -> GaliaisIcons.Layers
                                 "settings/mobileuse" -> GaliaisIcons.Smartphone
                                 "settings/computeruse" -> GaliaisIcons.Monitor
+                                "settings/mobile-server" -> GaliaisIcons.Globe
                                 "settings/debug" -> GaliaisIcons.Wrench
                                 "settings/about" -> GaliaisIcons.Info
                                 else -> GaliaisIcons.Gear
@@ -408,6 +420,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 "settings/mobileuse" -> if (mobileStatus.emergencyStopped) G.danger to G.dangerTint else if (mu.enabled) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
                                 "settings/computeruse" -> if (pcEmergencyStop) G.danger to G.dangerTint else if (pcHosts.isNotEmpty()) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
                                 "settings/selfbuild" -> if (sb.enabled) G.accent to G.accentContainer else G.inkMuted to G.surfaceSubtle
+                                "settings/mobile-server" -> if (mobileServerSnap.mcpRunning || mobileServerSnap.webRunning) G.success to G.successTint else G.accent to G.accentContainer
                                 "settings/debug" -> if (settings.debugHudEnabled || wiretapEnabled) G.accent to G.accentContainer else G.codex to G.codexTint
                                 else -> G.inkMuted to G.surfaceSubtle
                             }
@@ -434,7 +447,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
                                     "本地运行环境",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = SolTheme.typography.titleSmall,
                                     color = G.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -444,7 +457,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                             }
                             Text(
                                 runtimeSummary,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = SolTheme.typography.bodySmall,
                                 color = if (runtime.state == "error") G.danger else G.inkMuted,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -464,7 +477,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                                 enabled = runtime.bound,
                             )
                         }
-                        Icon(GaliaisIcons.ChevronRight, contentDescription = "查看运行环境详情", tint = G.inkSubtle, modifier = Modifier.size(18.dp))
+                        SolIcon(GaliaisIcons.ChevronRight, contentDescription = "查看运行环境详情", tint = G.inkSubtle, modifier = Modifier.size(18.dp))
                     }
                     if (runtime.busy) {
                         Spacer(Modifier.height(10.dp))
@@ -672,6 +685,21 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                     )
                     Hairline(Modifier.padding(start = 66.dp))
                     SettingsNavRow(
+                        icon = GaliaisIcons.Globe,
+                        title = "移动服务器",
+                        subtitle = mobileServerSummary,
+                        badge = when {
+                            mobileServerSnap.mcpRunning && mobileServerSnap.webRunning -> "MCP+Web"
+                            mobileServerSnap.mcpRunning -> "MCP"
+                            mobileServerSnap.webRunning -> "Web"
+                            else -> null
+                        },
+                        iconTint = if (mobileServerSnap.mcpRunning || mobileServerSnap.webRunning) G.success else G.accent,
+                        iconBg = if (mobileServerSnap.mcpRunning || mobileServerSnap.webRunning) G.successTint else G.accentContainer,
+                        onClick = { onNavigate("settings/mobile-server") },
+                    )
+                    Hairline(Modifier.padding(start = 66.dp))
+                    SettingsNavRow(
                         icon = GaliaisIcons.Wrench,
                         title = "调试工具箱",
                         subtitle = debugSummary,
@@ -698,7 +726,7 @@ fun SettingsScreen(app: GaliaisApplication, modifier: Modifier, onNavigate: (Str
                 CrispCard(padding = PaddingValues(0.dp)) {
                     SettingsNavRow(
                         icon = GaliaisIcons.Info,
-                        title = "关于 Solbraid",
+                        title = "关于 $APP_NAME",
                         subtitle = "版本 ${BuildConfig.VERSION_NAME}",
                         iconTint = G.inkMuted,
                         iconBg = G.surfaceSubtle,

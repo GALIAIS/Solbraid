@@ -286,7 +286,7 @@ func (t *TrayController) runMessageLoop(ready chan<- bool) {
 	}
 	pRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-	winTitle, _ := syscall.UTF16PtrFromString("Solbraid Desktop Agent")
+	winTitle, _ := syscall.UTF16PtrFromString("PurrCat Desktop Agent")
 	hwnd, _, _ := pCreateWindowExW.Call(
 		0,
 		uintptr(unsafe.Pointer(className)),
@@ -397,9 +397,9 @@ func (t *TrayController) buildTooltip() string {
 	}
 	usbCount := a.usbReadyCount()
 	if usbCount > 0 {
-		return fmt.Sprintf("Solbraid 电脑代理 · %s (:%d) · USB 已连接 %d 台手机", status, a.cfg.Port, usbCount)
+		return fmt.Sprintf("PurrCat 电脑代理 · %s · :%d · USB 已连接 %d 台手机", status, a.cfg.Port, usbCount)
 	}
-	return fmt.Sprintf("Solbraid 电脑代理 · %s (:%d) · 等待 USB/局域网连接", status, a.cfg.Port)
+	return fmt.Sprintf("PurrCat 电脑代理 · %s · :%d · 等待 USB/局域网连接", status, a.cfg.Port)
 }
 
 func (t *TrayController) addOrUpdateIcon(action uint32, balloonTitle, balloonBody string) {
@@ -444,11 +444,11 @@ func (t *TrayController) showContextMenu() {
 	if a.cfg.TLS {
 		scheme = "https"
 	}
-	statusLine := fmt.Sprintf("Solbraid 电脑代理 · %s://%s:%d", scheme, a.cfg.Host, a.cfg.Port)
+	statusLine := fmt.Sprintf("PurrCat 电脑代理 · %s://%s:%d", scheme, a.cfg.Host, a.cfg.Port)
 	appendTrayMenuItem(hMenu, mfString|mfGrayed, 0, statusLine)
 
 	usbDevs := a.usbDevicesSnapshot()
-	usbSummary := "USB 手机：等待插入（插上手机即自动识别）"
+	usbSummary := "等待连接 USB 手机"
 	if len(usbDevs) > 0 {
 		var labels []string
 		for _, d := range usbDevs {
@@ -457,11 +457,11 @@ func (t *TrayController) showContextMenu() {
 				name = d.Serial
 			}
 			if d.SolbraidRunning && d.Reversed {
-				labels = append(labels, name+" (Solbraid 运行中)")
+				labels = append(labels, name+" · PurrCat 运行中")
 			} else if d.SolbraidInstalled && d.Reversed {
-				labels = append(labels, name+" (已就绪)")
+				labels = append(labels, name+" · 已就绪")
 			} else if d.Reversed {
-				labels = append(labels, name+" (USB 通道已通)")
+				labels = append(labels, name+" · USB 通道已通")
 			} else {
 				labels = append(labels, name+" ("+d.State+")")
 			}
@@ -475,9 +475,9 @@ func (t *TrayController) showContextMenu() {
 	if len(tokPreview) > 16 {
 		tokPreview = tokPreview[:8] + "..." + tokPreview[len(tokPreview)-6:]
 	}
-	appendTrayMenuItem(hMenu, mfString, menuIDCopyToken, fmt.Sprintf("复制配对令牌 (%s)", tokPreview))
-	appendTrayMenuItem(hMenu, mfString, menuIDCopyPair, "复制配对 JSON（粘贴到手机配对）")
-	appendTrayMenuItem(hMenu, mfString, menuIDOpenPairUI, "打开本地配对与状态页（查看完整令牌）")
+	appendTrayMenuItem(hMenu, mfString, menuIDCopyToken, fmt.Sprintf("复制配对令牌 · %s", tokPreview))
+	appendTrayMenuItem(hMenu, mfString, menuIDCopyPair, "复制配对 JSON")
+	appendTrayMenuItem(hMenu, mfString, menuIDOpenPairUI, "打开配对与状态页，查看完整令牌")
 	appendTrayMenuItem(hMenu, mfString, menuIDRescanUSB, "立即重新识别 USB 手机")
 	appendTrayMenuItem(hMenu, mfSeparator, 0, "")
 
@@ -485,13 +485,13 @@ func (t *TrayController) showContextMenu() {
 	if a.stopFileExists() {
 		stopFlags |= mfChecked
 	}
-	appendTrayMenuItem(hMenu, stopFlags, menuIDToggleStop, "急停保护（暂停手机控制）")
+	appendTrayMenuItem(hMenu, stopFlags, menuIDToggleStop, "急停，暂停手机操控")
 
 	autostartFlags := uintptr(mfString)
 	if isAutostartInstalled() {
 		autostartFlags |= mfChecked
 	}
-	appendTrayMenuItem(hMenu, autostartFlags, menuIDToggleStartup, "开机自动启动（后台驻留）")
+	appendTrayMenuItem(hMenu, autostartFlags, menuIDToggleStartup, "开机自动启动")
 	appendTrayMenuItem(hMenu, mfString, menuIDOpenCfgDir, "打开配置与日志目录")
 	if getConsoleHwnd() != 0 {
 		label := "显示运行日志窗口"
@@ -501,7 +501,7 @@ func (t *TrayController) showContextMenu() {
 		appendTrayMenuItem(hMenu, mfString, menuIDToggleConsole, label)
 	}
 	appendTrayMenuItem(hMenu, mfSeparator, 0, "")
-	appendTrayMenuItem(hMenu, mfString, menuIDQuit, "停止并退出 Solbraid 电脑代理")
+	appendTrayMenuItem(hMenu, mfString, menuIDQuit, "停止并退出 PurrCat 电脑代理")
 
 	var pt trayPoint
 	pGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
@@ -529,7 +529,7 @@ func (t *TrayController) handleMenuCommand(id uint32) {
 	case menuIDCopyPair:
 		pairJSON := buildPairingJSON(a.cfg, a.tlsFingerprint)
 		if err := trayWriteClipboardText(pairJSON); err == nil {
-			t.Notify("配对 JSON 已复制", "请在手机 Solbraid「电脑操控 → 粘贴配对 JSON」中导入。")
+			t.Notify("配对 JSON 已复制", "请在手机 PurrCat「电脑操控 → 粘贴配对 JSON」中导入。")
 		} else {
 			t.Notify("复制失败", err.Error())
 		}
@@ -538,7 +538,7 @@ func (t *TrayController) handleMenuCommand(id uint32) {
 	case menuIDRescanUSB:
 		if a.usbWatcher != nil {
 			a.usbWatcher.ForceRescan()
-			t.Notify("正在识别 USB 手机", "已触发 ADB 通道刷新，运行 Solbraid 的手机将自动连接。")
+			t.Notify("正在识别 USB 手机", "已触发 ADB 通道刷新，运行 PurrCat 的手机将自动连接。")
 		}
 	case menuIDToggleStop:
 		if a.stopFileExists() {
@@ -552,7 +552,7 @@ func (t *TrayController) handleMenuCommand(id uint32) {
 	case menuIDToggleStartup:
 		if isAutostartInstalled() {
 			if err := manageAutostartService("uninstall", a.cfg); err == nil {
-				t.Notify("已关闭开机自启", "Solbraid 电脑代理不再随系统登录启动。")
+				t.Notify("已关闭开机自启", "PurrCat 电脑代理不再随系统登录启动。")
 			} else {
 				t.Notify("关闭开机自启失败", err.Error())
 			}
@@ -629,7 +629,7 @@ func trayWriteClipboardText(text string) error {
 }
 
 // createSolbraidTrayIcon synthesizes a crisp 32x32 terracotta rounded-square tray icon
-// with an "S" monogram and optional live green connection dot, requiring zero external .ico files.
+// with a "P" monogram and optional live green connection dot, requiring zero external .ico files.
 func createSolbraidTrayIcon(usbConnected bool) uintptr {
 	const size = 32
 	var bi trayBitmapInfo
@@ -681,20 +681,20 @@ func createSolbraidTrayIcon(usbConnected bool) uintptr {
 			if distSq >= 36 || x == 2 || x == 29 || y == 2 || y == 29 {
 				col = borderWarm
 			}
-			// Draw a clean crisp "S" glyph in the center (x: 10..21, y: 8..23).
-			isTopBar := y >= 8 && y <= 10 && x >= 11 && x <= 21
-			isMidBar := y >= 14 && y <= 16 && x >= 11 && x <= 20
-			isBotBar := y >= 21 && y <= 23 && x >= 10 && x <= 20
-			isLeftStem := x >= 10 && x <= 12 && y >= 9 && y <= 16
-			isRightStem := x >= 19 && x <= 21 && y >= 15 && y <= 22
-			if isTopBar || isMidBar || isBotBar || isLeftStem || isRightStem {
+			// Keep the P legible when Windows scales the icon down to 16 px.
+			stem := x >= 10 && x <= 13 && y >= 8 && y <= 23
+			bars := x >= 14 && x <= 18 && (y >= 8 && y <= 10 || y >= 16 && y <= 18)
+			bx, by := x-17, y-13
+			radiusSq := bx*bx + by*by
+			bowl := bx >= 0 && radiusSq <= 30 && radiusSq >= 6
+			if stem || bars || bowl {
 				col = inkWhite
 			}
 			pixels[y*size+x] = col
 		}
 	}
 
-	// Overlay a crisp live green status dot in bottom-right when a USB Solbraid phone is connected.
+	// Overlay a crisp live green status dot in bottom-right when a USB PurrCat phone is connected.
 	if usbConnected {
 		cx, cy := 25, 25
 		for y := 19; y <= 31; y++ {

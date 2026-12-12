@@ -1,14 +1,12 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -17,7 +15,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.*
 import org.json.JSONObject
 
@@ -37,8 +34,8 @@ internal fun SmartPasteImportBanner(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        if (detectedClipboardDraft != null) "检测到剪贴板配置（${detectedClipboardDraft.sourceLabel}）" else "智能粘贴导入配置",
-                        style = MaterialTheme.typography.labelMedium,
+                        if (detectedClipboardDraft != null) "检测到剪贴板配置 · ${detectedClipboardDraft.sourceLabel}" else "粘贴并导入配置",
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = if (detectedClipboardDraft != null) G.accent else G.ink,
                     )
@@ -52,14 +49,14 @@ internal fun SmartPasteImportBanner(
                         } else {
                             "支持粘贴 cURL、.env、Claude settings、OpenCode、链接或“地址+Key”"
                         },
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         color = G.inkMuted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (detectedClipboardDraft != null) {
-                    CompactActionButton(text = "一键填入", tonal = true, onClick = { onApplyDraft(detectedClipboardDraft) })
+                    CompactActionButton(text = "填入配置", tonal = true, onClick = { onApplyDraft(detectedClipboardDraft) })
                 }
                 CompactActionButton(text = "粘贴解析", onClick = onOpenManualPaste)
             }
@@ -77,13 +74,13 @@ internal fun SmartPasteInputDialog(
     val preview = remember(rawText) { parsePastedProvider(rawText) }
 
     GaliaisAlertDialog(
-        title = "智能粘贴识别配置",
+        title = "从剪贴板导入",
         onDismissRequest = onDismiss,
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "直接粘贴厂商文档或中转后台的 cURL 命令、export/.env、Claude settings.json、opencode.json、solbraid:// 链接或普通“地址 + API Key”文本，自动清洗全角符号并过滤占位符 Key。",
-                    style = MaterialTheme.typography.bodySmall,
+                    "可粘贴地址和 API Key、cURL 命令、export、.env、Claude settings.json、opencode.json 或 solbraid:// 链接。导入时会忽略示例密钥。",
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
                 GaliaisTextField(
@@ -94,14 +91,14 @@ internal fun SmartPasteInputDialog(
                     maxLines = 8,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 preview?.let { draft ->
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(9.dp), color = G.successTint) {
                         Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("已识别：${draft.sourceLabel}", style = MaterialTheme.typography.labelSmall, color = G.success, fontWeight = FontWeight.SemiBold)
-                            Text("地址：${draft.baseUrl}", fontFamily = Mono, fontSize = 11.sp, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("已识别：${draft.sourceLabel}", style = SolTheme.typography.labelSmall, color = G.success, fontWeight = FontWeight.SemiBold)
+                            Text("地址：${draft.baseUrl}", style = SolTextRole.CodeCaption.style(), color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val extras = buildList {
                                 draft.protocol?.let { add("协议 ${it.shortLabel}") }
                                 if (draft.apiKey.isNotBlank()) add("Key ${maskApiKey(draft.apiKey)}")
@@ -109,16 +106,16 @@ internal fun SmartPasteInputDialog(
                                 if (draft.headers.isNotEmpty()) add("${draft.headers.size} 个请求头")
                             }
                             if (extras.isNotEmpty()) {
-                                Text(extras.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text(extras.joinToString(" · "), style = SolTheme.typography.labelSmall, color = G.inkMuted)
                             }
                             if (draft.warning.isNotBlank()) {
-                                Text(draft.warning, style = MaterialTheme.typography.labelSmall, color = G.warning)
+                                Text(draft.warning, style = SolTheme.typography.labelSmall, color = G.warning)
                             }
                         }
                     }
                 }
                 parseErr?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger)
+                    Text(it, style = SolTheme.typography.bodySmall, color = G.danger)
                 }
             }
         },
@@ -150,23 +147,23 @@ internal fun OriginRewriteDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    "仅替换主地址与多协议端点的协议/主机/端口，自动保留各自的 API 路径（如 /v1、/anthropic、/v1beta）。适合切换局域网 IP:Port 或更换中转镜像域名。",
-                    style = MaterialTheme.typography.bodySmall,
+                    "只修改协议、主机和端口，保留各 API 路径。",
+                    style = SolTheme.typography.bodySmall,
                     color = G.inkMuted,
                 )
                 if (currentBaseUrl.isNotBlank()) {
-                    Text("当前主地址：$currentBaseUrl", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("当前主地址：$currentBaseUrl", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 GaliaisTextField(
                     value = newOrigin,
                     onValueChange = { newOrigin = it; err = null },
-                    label = { Text("新主机地址（如 192.168.1.8:11434 或 mirror.example.com）") },
+                    label = { Text("新主机地址") },
                     singleLine = true,
                     isError = err != null,
                     supportingText = err?.let { msg -> { Text(msg, color = G.danger) } },
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -200,9 +197,9 @@ internal fun ProviderDiagnosticsResultCard(
     ) {
         Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("诊断结果（${totalMs}ms）", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
+                Text("诊断结果 · ${totalMs}ms", style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f))
                 if (fixes != null && fixes.length() > 0) {
-                    CompactActionButton(text = "一键应用修复", tonal = true, onClick = { onApplyFixes(fixes) })
+                    CompactActionButton(text = "应用修复", tonal = true, onClick = { onApplyFixes(fixes) })
                 }
                 CompactActionButton(text = "收起", onClick = onDismiss)
             }
@@ -218,9 +215,9 @@ internal fun ProviderDiagnosticsResultCard(
                         color = if (ok) G.successTint else G.dangerTint,
                     ) {
                         Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(title, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = if (ok) G.success else G.danger)
+                            Text(title, style = SolTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = if (ok) G.success else G.danger)
                             if (detail.isNotBlank()) {
-                                Text(detail, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                Text(detail, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                             }
                         }
                     }
@@ -284,7 +281,7 @@ internal fun ProviderMatrixProbeDialog(
                 ) {
                     Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(model, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(model, style = SolTextRole.Code.style(), fontWeight = FontWeight.Medium, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (rec.isNotBlank()) {
                                 TagPill("推荐 ${ProviderProtocol.of(rec).shortLabel}", fg = G.accent, bg = G.accentContainer)
                             }
@@ -298,8 +295,7 @@ internal fun ProviderMatrixProbeDialog(
                                 val label = if (ok) "${proto.shortLabel} ✓ ${ms}ms" else "${proto.shortLabel} × ${if (code > 0) code else "ERR"}"
                                 Text(
                                     label,
-                                    fontFamily = Mono,
-                                    fontSize = 10.sp,
+                                    style = SolTextRole.CodeCaption.style(),
                                     color = if (ok) G.success else G.inkSubtle,
                                     modifier = Modifier
                                         .clip(D.chipShape)

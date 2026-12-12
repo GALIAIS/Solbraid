@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.background
@@ -26,10 +27,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -44,7 +41,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.SshHostConfig
 import com.galiais.agent.engine.SshKeyInfo
 import com.galiais.agent.engine.ssh.NativeSshEngine
@@ -61,16 +57,16 @@ fun SshPromptDialogHost(sshEngine: NativeSshEngine) {
         is PendingSshPrompt.HostKeyVerify -> {
             GaliaisAlertDialog(
                 onDismissRequest = { sshEngine.respondHostKey(p.id, false) },
-                title = if (p.isChangedMismatch) "警告：SSH 主机密钥已变更" else "确认 SSH 主机指纹",
+                title = if (p.isChangedMismatch) "SSH 主机密钥已变更，请核实" else "确认 SSH 主机指纹",
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             if (p.isChangedMismatch) {
-                                "远端主机 ${p.host}:${p.port} 返回了与历史记录不一致的公钥！这可能意味着服务器重装，也可能存在中间人攻击（MITM）。请务必核对指纹后再决定。"
+                                "${p.host}:${p.port} 的主机公钥已更改。可能是服务器重装或中间人攻击。请通过可信渠道核对指纹再连接。"
                             } else {
                                 "首次连接 ${p.host}:${p.port}。请核对以下服务器公钥指纹，确认无误后将写入本机 known_hosts："
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = if (p.isChangedMismatch) G.danger else G.inkMuted,
                         )
                         Box(
@@ -82,10 +78,10 @@ fun SshPromptDialogHost(sshEngine: NativeSshEngine) {
                                 .padding(10.dp),
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("算法：${p.keyType}", fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted)
-                                Text(p.fingerprintSha256, fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.ink)
+                                Text("算法：${p.keyType}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted)
+                                Text(p.fingerprintSha256, style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.ink)
                                 if (!p.existingFingerprint.isNullOrBlank()) {
-                                    Text("原记录：${p.existingFingerprint}", fontFamily = Mono, fontSize = 11.sp, color = G.danger)
+                                    Text("原记录：${p.existingFingerprint}", style = SolTextRole.CodeCaption.style(), color = G.danger)
                                 }
                             }
                         }
@@ -107,7 +103,7 @@ fun SshPromptDialogHost(sshEngine: NativeSshEngine) {
                 title = p.title,
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(p.prompt, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text(p.prompt, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         GaliaisTextField(
                             value = answer,
                             onValueChange = { answer = it },
@@ -161,7 +157,7 @@ fun QuickConnectSshDialog(
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 SegmentedPillBar(
@@ -179,7 +175,7 @@ fun QuickConnectSshDialog(
                     GaliaisTextField(
                         value = password,
                         onValueChange = { password = it },
-                        label = { Text("密码（可留空，连接时交互输入）") },
+                        label = { Text("密码，留空时连接后输入") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         shape = D.fieldShape,
@@ -193,9 +189,9 @@ fun QuickConnectSshDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     GaliaisCheckbox(checked = saveToBook, onCheckedChange = { saveToBook = it })
-                    Text("同时保存到 SSH 主机簿", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                    Text("同时保存到 SSH 主机簿", style = SolTheme.typography.bodySmall, color = G.ink)
                 }
-                error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+                error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
             }
         },
         confirmButton = {
@@ -243,14 +239,14 @@ fun TerminalSnippetsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("命令片段", style = MaterialTheme.typography.titleMedium, color = G.ink, modifier = Modifier.weight(1f))
+                Text("命令片段", style = SolTheme.typography.titleMedium, color = G.ink, modifier = Modifier.weight(1f))
                 CompactActionButton(if (adding) "返回列表" else "新建片段", icon = if (adding) null else GaliaisIcons.Add, tonal = true, onClick = { adding = !adding })
             }
             if (adding) {
                 GaliaisTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("名称（如 查看日志）") },
+                    label = { Text("名称") },
                     singleLine = true,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
@@ -264,12 +260,12 @@ fun TerminalSnippetsSheet(
                     maxLines = 4,
                     shape = D.fieldShape,
                     colors = galiaisTextFieldColors(),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GaliaisCheckbox(checked = autoEnter, onCheckedChange = { autoEnter = it })
-                    Text("发送后自动回车执行", style = MaterialTheme.typography.bodySmall, color = G.ink)
+                    Text("发送后自动回车执行", style = SolTheme.typography.bodySmall, color = G.ink)
                     Spacer(Modifier.weight(1f))
                     PrimaryPillButton("保存", enabled = title.isNotBlank() && cmd.isNotBlank(), onClick = {
                         onSave(TerminalSnippet("usr-${newId().take(8)}", title.trim(), cmd.trim(), autoEnter))
@@ -285,11 +281,11 @@ fun TerminalSnippetsSheet(
                         CrispCard(padding = PaddingValues(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), onClick = { onSend(item) }) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(item.title, style = MaterialTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(item.command, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.title, style = SolTheme.typography.titleSmall, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(item.command, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = { onDelete(item.id) }, modifier = Modifier.size(40.dp)) {
-                                    Icon(GaliaisIcons.Trash, contentDescription = "删除片段", tint = G.inkMuted, modifier = Modifier.size(15.dp))
+                                    SolIcon(GaliaisIcons.Trash, contentDescription = "删除片段", tint = G.inkMuted, modifier = Modifier.size(15.dp))
                                 }
                             }
                         }

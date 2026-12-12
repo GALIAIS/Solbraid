@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Solbraid Root chroot 系统级保活与低耗能治理中心（兼容 Android 9-16 / Magisk / KernelSU / APatch）
+# PurrCat Root chroot 系统级保活与低耗能治理中心（兼容 Android 9-16 / Magisk / KernelSU / APatch）
 # 核心能力：
 # 1) cgroup v2 / v1 全控制器逃逸（移出 uid_<app>/apps/background/frozen 组，免受 Android Freezer 冻结与划卡/killUid 连坐）；
 # 2) 内核 oom_score_adj 保护（守护进程 -500 / 守卫 -800，抗 lmkd 内存查杀且绝不威胁 system_server）；
@@ -1392,8 +1392,8 @@ apply_system_policy() {
                 }
                 old_max=$(printf '%s' "$_raw_max" | tr -d '\r\n ')
                 old_monitor=$(printf '%s' "$_raw_mon" | tr -d '\r\n ')
-                case "$old_max" in ''|null) old_max=null ;; *[!0-9]*) echo "无法读取原子进程上限($old_max)" >&2; return 1 ;; esac
-                case "$old_monitor" in ''|null) old_monitor=null ;; true|false|1|0) ;; *) echo "无法读取原子进程监控状态($old_monitor)" >&2; return 1 ;; esac
+                case "$old_max" in ''|null) old_max=null ;; *[!0-9]*) echo "无法读取原始子进程数上限 · $old_max" >&2; return 1 ;; esac
+                case "$old_monitor" in ''|null) old_monitor=null ;; true|false|1|0) ;; *) echo "无法读取原始子进程监控状态 · $old_monitor" >&2; return 1 ;; esac
                 (umask 077; printf '%s\n%s\n' "$old_max" "$old_monitor" > "$phantom_backup.tmp")
                 mv "$phantom_backup.tmp" "$phantom_backup"
             fi
@@ -1406,7 +1406,7 @@ apply_system_policy() {
             _cur_max=$(run_bounded 6 device_config get activity_manager max_phantom_processes 2>/dev/null | tr -d '\r\n ') || _cur_max=""
             _cur_mon=$(run_bounded 6 settings get global settings_enable_monitor_phantom_procs 2>/dev/null | tr -d '\r\n ') || _cur_mon=""
             [ "$_cur_max" = "2147483647" ] && [ "$_cur_mon" = "false" ] || {
-                echo "子进程策略未生效（max=$_cur_max, monitor=$_cur_mon），已保留原设置备份" >&2; return 1
+                echo "子进程策略未生效，已保留原设置备份 · max=$_cur_max, monitor=$_cur_mon" >&2; return 1
             }
             phantom_action="disabled"
             ;;
@@ -1548,10 +1548,10 @@ trusted_dir() {
 }
 
 verify_host_entries() {
-    trusted_dir "$local_dir" || { echo "不可信的 $local_dir 目录（$(stat -c '%u:%g:%a' "$local_dir" 2>/dev/null || echo missing)）" >&2; return 1; }
-    trusted_dir "$host_dir" || { echo "不可信的 $host_dir 目录（$(stat -c '%u:%g:%a' "$host_dir" 2>/dev/null || echo missing)）" >&2; return 1; }
+    trusted_dir "$local_dir" || { echo "不可信的 $local_dir 目录 · $(stat -c '%u:%g:%a' "$local_dir" 2>/dev/null || echo missing)" >&2; return 1; }
+    trusted_dir "$host_dir" || { echo "不可信的 $host_dir 目录 · $(stat -c '%u:%g:%a' "$host_dir" 2>/dev/null || echo missing)" >&2; return 1; }
     if [ "$script_dir" != "$host_dir" ]; then
-        echo "脚本执行目录异常（$script_dir != $host_dir）" >&2
+        echo "脚本执行目录异常 · $script_dir != $host_dir" >&2
         return 1
     fi
     for entry in "$host_dir/chroot-keepalive.sh" "$host_dir/run-linux.sh"; do
@@ -1563,7 +1563,7 @@ verify_host_entries() {
         case "$_vhe_stat" in
             0:0:700|0:0:0700) ;;
             *)
-                echo "宿主脚本权限异常：$entry（$_vhe_stat）" >&2
+                echo "宿主脚本权限异常：$entry · $_vhe_stat" >&2
                 return 1
                 ;;
         esac
@@ -1583,7 +1583,7 @@ migrate_boot_entries() {
         fi
     done
     [ "$_need_boot" = 1 ] || [ "$_need_mod" = 1 ] || return 0
-    trusted_dir "$adb_dir" || { echo "不可信的 $adb_dir 目录（$(stat -c '%u:%g:%a' "$adb_dir" 2>/dev/null || echo missing)）" >&2; return 1; }
+    trusted_dir "$adb_dir" || { echo "不可信的 $adb_dir 目录 · $(stat -c '%u:%g:%a' "$adb_dir" 2>/dev/null || echo missing)" >&2; return 1; }
     if [ "$_need_boot" = 1 ]; then
         install_boot_script migrate >/dev/null || return 1
     fi
@@ -1591,7 +1591,7 @@ migrate_boot_entries() {
         service="$module/service.sh"
         [ -f "$service" ] && grep -qF '/vm-runtime/' "$service" 2>/dev/null || continue
         trusted_dir "$(dirname "$module")" && trusted_dir "$module" && verify_host_entries || {
-            echo "不可信的系统模块目录：$module（$(stat -c '%u:%g:%a' "$module" 2>/dev/null || echo missing)）" >&2
+            echo "不可信的系统模块目录：$module · $(stat -c '%u:%g:%a' "$module" 2>/dev/null || echo missing)" >&2
             return 1
         }
         tmp_service=$(mktemp "$module/.service.XXXXXXXX") || return 1
@@ -1604,7 +1604,7 @@ emit_module_service() {
     cat <<EOF
 #!/system/bin/sh
 export SOLBRAID_APP_FILES="$base"
-# Solbraid Systemless 模块开机初始化脚本（在确认 boot_completed=1 后执行开机策略；无法阻止当次挂载）
+# PurrCat Systemless 模块开机初始化脚本（在确认 boot_completed=1 后执行开机策略；无法阻止当次挂载）
 MODDIR="\${0%/*}"
 (
     [ "\$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] && exit 0
@@ -1663,7 +1663,7 @@ install_boot_script() {
     [ "$(id -u)" = 0 ] || { echo '{"ok":false,"error":"需要 Root 权限"}' >&2; exit 1; }
     verify_zero_brick_invariants
     if [ ! -d "$boot_dir" ]; then
-        echo '{"ok":false,"error":"未检测到 /data/adb/service.d（仅 Magisk / KernelSU / APatch 支持开机自启脚本）"}' >&2
+        echo '{"ok":false,"error":"未找到 /data/adb/service.d，请检查 Magisk、KernelSU 或 APatch 的开机脚本支持"}' >&2
         exit 1
     fi
     trusted_dir "$adb_dir" && trusted_dir "$boot_dir" && verify_host_entries || {
@@ -1674,7 +1674,7 @@ install_boot_script() {
     cat > "$tmp_boot" <<EOF
 #!/system/bin/sh
 export SOLBRAID_APP_FILES="$base"
-# Solbraid Root chroot 开机低耗能预热脚本（含安全模式逃生与二次启动熔断防变砖保护）
+# PurrCat Root chroot 开机低耗能预热脚本（含安全模式逃生与二次启动熔断防变砖保护）
 (
     [ "\$(getprop persist.sys.safemode 2>/dev/null)" = "1" ] && exit 0
     [ "\$(getprop ro.boot.safemode 2>/dev/null)" = "1" ] && exit 0
@@ -1736,7 +1736,7 @@ install_system_module() {
         *) echo '{"ok":false,"error":"无效的系统化模式，仅支持 whitelist 或 privapp"}' >&2; exit 1 ;;
     esac
     if [ ! -d "$modules_dir" ]; then
-        echo '{"ok":false,"error":"未检测到 /data/adb/modules（需要 Magisk / KernelSU / APatch）"}' >&2
+        echo '{"ok":false,"error":"未找到 /data/adb/modules，需要 Magisk、KernelSU 或 APatch"}' >&2
         exit 1
     fi
     trusted_dir "$adb_dir" && trusted_dir "$modules_dir" && verify_host_entries || {
@@ -1759,11 +1759,11 @@ install_system_module() {
 
     cat > "$stage/module.prop" <<EOF || fail_stage "无法写入 module.prop"
 id=solbraid_systemize
-name=Solbraid System Resident
+name=PurrCat System Resident
 version=v1 ($mod_mode)
 versionCode=1
-author=Solbraid
-description=Systemless sysconfig whitelist ($mod_mode) for Solbraid. Reboot required after install, update, or removal.
+author=PurrCat
+description=Systemless sysconfig whitelist ($mod_mode) for PurrCat. Reboot required after install, update, or removal.
 EOF
     printf '%s\n' "$mod_mode" > "$stage/.solbraid-mode" || fail_stage "无法写入模块模式记录"
 
@@ -1783,7 +1783,7 @@ EOF
             apk_src="$custom_apk"
         else
             apk_src=$(pm path "$PKG" 2>/dev/null | sed -n 's/^package://p' | grep -E 'base\.apk$|\.apk$' | head -n 1 || true)
-            [ -n "$apk_src" ] && [ -r "$apk_src" ] || fail_stage "无法定位当前已安装的 Solbraid APK 路径"
+            [ -n "$apk_src" ] && [ -r "$apk_src" ] || fail_stage "无法定位当前已安装的 PurrCat APK 路径"
         fi
         abi_prop=$(getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r\n ' || true)
         case "$abi_prop" in

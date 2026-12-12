@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipData
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
@@ -10,7 +11,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -27,14 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,7 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.engine.ChatArtifact
 import com.galiais.agent.engine.ConversationKey
 import com.galiais.agent.engine.FileDiff
@@ -81,6 +73,7 @@ import com.galiais.agent.engine.TimelineItem
 import com.galiais.agent.ui.ds.solPressScale
 import com.galiais.agent.engine.extractArtifactsFromItems
 import com.galiais.agent.engine.isMidTurnTraceNotice
+import com.galiais.agent.engine.isSyntheticNonUserTimelineMessage
 import com.galiais.agent.engine.normalizeSoftErrorTimelineItems
 import com.galiais.agent.engine.stripSoftErrorPrefix
 import kotlinx.coroutines.delay
@@ -207,7 +200,25 @@ class TurnBlockIncrementalCache {
         running: Boolean,
         checkCancelled: () -> Unit = {},
     ): List<TurnBlock> {
-        if (items.isEmpty()) {
+        val visibleItems = if (items.any {
+                it is TimelineItem.UserMessage &&
+                    it.images.isEmpty() &&
+                    it.imageCount == 0 &&
+                    it.documents.isEmpty() &&
+                    isSyntheticNonUserTimelineMessage(it.text)
+            }
+        ) {
+            items.filterNot {
+                it is TimelineItem.UserMessage &&
+                    it.images.isEmpty() &&
+                    it.imageCount == 0 &&
+                    it.documents.isEmpty() &&
+                    isSyntheticNonUserTimelineMessage(it.text)
+            }
+        } else {
+            items
+        }
+        if (visibleItems.isEmpty()) {
             previous = emptyMap()
             return emptyList()
         }
@@ -215,32 +226,32 @@ class TurnBlockIncrementalCache {
         val nextCache = HashMap<String, CachedTurn>(cap)
         val out = ArrayList<TurnBlock>(cap)
         var cursor = 0
-        while (cursor < items.size) {
+        while (cursor < visibleItems.size) {
             checkCancelled()
             val idx = out.size
-            val user = items[cursor] as? TimelineItem.UserMessage
+            val user = visibleItems[cursor] as? TimelineItem.UserMessage
             if (user != null) cursor++
             val start = cursor
-            while (cursor < items.size && items[cursor] !is TimelineItem.UserMessage) cursor++
-            val inProgress = running && cursor == items.size
+            while (cursor < visibleItems.size && visibleItems[cursor] !is TimelineItem.UserMessage) cursor++
+            val inProgress = running && cursor == visibleItems.size
             val durMs = user?.durationMs
                 ?: user?.turnId?.let { turnDurations[it] }
                 ?: user?.id?.let { turnDurations[it] }
             val stableId = user?.id
-                ?: items.getOrNull(start)?.id?.let { "turn-head-$it" }
+                ?: visibleItems.getOrNull(start)?.id?.let { "turn-head-$it" }
                 ?: "turn-head-$idx"
             val prev = previous[stableId]
             val turn = if (prev != null && (prev.user === user || prev.user == user) && prev.inProgress == inProgress &&
                 prev.durationMs == durMs && prev.body.size == cursor - start &&
                 prev.body.indices.all {
                     val cached = prev.body[it]
-                    val current = items[start + it]
+                    val current = visibleItems[start + it]
                     cached === current || cached == current
                 }
             ) {
                 prev
             } else {
-                val body = items.subList(start, cursor).toList()
+                val body = visibleItems.subList(start, cursor).toList()
                 CachedTurn(stableId, user, body, durMs, inProgress, buildSingleTurnBlock(stableId, user, body, durMs, inProgress))
             }
             nextCache[stableId] = turn
@@ -540,7 +551,7 @@ fun LazyListScope.turnBlockItems(
                             )
                         } else {
                             SelectionContainer {
-                                Text(chunk, style = MaterialTheme.typography.bodyLarge, color = G.ink)
+                                Text(chunk, style = SolTheme.typography.bodyLarge, color = G.ink)
                             }
                         }
                     }
@@ -825,6 +836,29 @@ private fun CodexTurnTrace(
 internal fun TurnBlock.traceExpandedByDefault(expandByDefault: Boolean): Boolean =
     inProgress || expandByDefault || finalMessage == null
 
+internal fun formatTurnTraceStaticLabel(traceItems: List<TimelineItem>, durationMs: Long?): String {
+    var reasoningCount = 0
+    var actionCount = 0
+    for (item in traceItems) {
+        when (item) {
+            is TimelineItem.Reasoning -> if (item.summaryText.isNotBlank()) reasoningCount++
+            is TimelineItem.CommandRun,
+            is TimelineItem.FileEdit,
+            is TimelineItem.ToolCall,
+            is TimelineItem.Delegation -> actionCount++
+            else -> Unit
+        }
+    }
+    val parts = mutableListOf("执行记录")
+    when {
+        reasoningCount == 1 -> parts += "思考"
+        reasoningCount > 1 -> parts += "思考 ${reasoningCount} 次"
+    }
+    if (actionCount > 0) parts += "${actionCount} 步操作"
+    durationMs?.takeIf { it >= 1000L }?.let { parts += formatTurnDuration(it) }
+    return parts.joinToString(" · ")
+}
+
 @Composable
 private fun CodexTurnTraceHeader(
     block: TurnBlock,
@@ -839,7 +873,9 @@ private fun CodexTurnTraceHeader(
     }
     val durationMs = block.durationMs
     val hasDurationHeader = !block.inProgress && durationMs != null && durationMs >= 1000L
-    val staticHeaderLabel = listOfNotNull("执行记录", durationMs?.takeIf { it >= 1000L }?.let(::formatTurnDuration)).joinToString(" · ")
+    val staticHeaderLabel = remember(block.traceItems, durationMs) {
+        formatTurnTraceStaticLabel(block.traceItems, durationMs)
+    }
     Row(
         modifier = Modifier
             .testTag("trace-toggle-${block.id}")
@@ -851,7 +887,7 @@ private fun CodexTurnTraceHeader(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (!block.inProgress) {
-            Icon(
+            SolIcon(
                 if (hasDurationHeader) GaliaisIcons.Clock else GaliaisIcons.Sparkles,
                 contentDescription = null,
                 tint = G.inkSubtle,
@@ -937,7 +973,7 @@ private fun CompactTraceNoticeRow(item: TimelineItem.Notice) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(
+            SolIcon(
                 if (item.error) GaliaisIcons.AlertTriangle else GaliaisIcons.Info,
                 contentDescription = null,
                 tint = if (item.error) G.danger else G.inkSubtle,
@@ -945,7 +981,7 @@ private fun CompactTraceNoticeRow(item: TimelineItem.Notice) {
             )
             Text(
                 text = oneLinePreview,
-                fontSize = 12.sp,
+                style = SolTextRole.Supporting.style(),
                 color = if (item.error) G.danger else G.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -975,7 +1011,7 @@ private fun CompactTraceNoticeRow(item: TimelineItem.Notice) {
                     SelectionContainer(modifier = Modifier.weight(1f)) {
                         Text(
                             text = fullText,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = if (item.error) G.danger else G.inkMuted,
                         )
                     }
@@ -993,7 +1029,7 @@ private fun CompactTraceNoticeRow(item: TimelineItem.Notice) {
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
+                            SolIcon(
                                 if (copied) GaliaisIcons.Check else GaliaisIcons.Copy,
                                 contentDescription = null,
                                 tint = if (copied) G.success else if (item.error) G.danger.copy(alpha = 0.72f) else G.inkSubtle,
@@ -1010,14 +1046,6 @@ private fun CompactTraceNoticeRow(item: TimelineItem.Notice) {
 @Composable
 private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?) {
     var showOutput by rememberSaveable(item.id) { mutableStateOf(false) }
-    var expandFullCommand by remember(item.id) { mutableStateOf(false) }
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    var copiedKind by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(copiedKind) { if (copiedKind != null) { delay(1200); copiedKind = null } }
-
-    val cmdLines = remember(item.command) { item.command.lines() }
-    val isLongCommand = remember(item.command) { cmdLines.size > 2 || item.command.length > 140 }
     val failed = item.isFailedExecution()
     val oneLinePreview = remember(item.command, item.actionSummary, failed) {
         item.actionSummary?.takeIf { !failed && it.isNotBlank() }
@@ -1035,7 +1063,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (item.status == ItemStatus.RUNNING) PulsingDot(G.warning, size = 6.dp)
-            Icon(
+            SolIcon(
                 commandRunIcon(item),
                 contentDescription = null,
                 tint = if (failed) G.danger else if (item.status == ItemStatus.RUNNING) G.warning else G.inkSubtle,
@@ -1043,8 +1071,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             )
             Text(
                 text = oneLinePreview,
-                fontFamily = Mono,
-                fontSize = 12.sp,
+                style = SolTextRole.Code.style(),
                 color = if (showOutput) G.ink else G.inkMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1052,7 +1079,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
             )
             AnimatedChevron(expanded = showOutput, tint = G.inkSubtle, size = 12.5.dp)
             item.durationMs?.takeIf { it >= 200L }?.let { ms ->
-                Text(formatCompactDuration(ms), fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle, maxLines = 1, softWrap = false)
+                Text(formatCompactDuration(ms), style = SolTextRole.CodeCaption.style(), color = G.inkSubtle, maxLines = 1, softWrap = false)
             }
             if (failed) TagPill(item.exitCode?.let { "退出码 $it" } ?: "失败", fg = G.danger, bg = G.dangerTint)
         }
@@ -1063,123 +1090,7 @@ private fun CompactCommandRow(item: TimelineItem.CommandRun, sessionCwd: String?
                 color = G.codeBg,
                 border = BorderStroke(D.borderWidth, G.codeBorder),
             ) {
-                Column {
-                    // 命令预览区：默认有界最多 2 行省略，长命令仅在用户主动点「展开命令」后在有界滚动框内查看，彻底防止刷屏。
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(G.codeHeader)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text("$", fontFamily = Mono, fontSize = 11.sp, color = G.codeCodex, fontWeight = FontWeight.Bold)
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .let { m -> if (expandFullCommand) m.heightIn(max = 132.dp).verticalScroll(rememberScrollState()) else m },
-                        ) {
-                            Text(
-                                text = item.command,
-                                fontFamily = Mono,
-                                fontSize = 11.sp,
-                                lineHeight = 15.5.sp,
-                                color = G.codeInk,
-                                maxLines = if (expandFullCommand) Int.MAX_VALUE else 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isLongCommand) {
-                            Text(
-                                if (expandFullCommand) "收起" else if (cmdLines.size > 1) "展开(${cmdLines.size}行)" else "展开",
-                                fontSize = 11.sp,
-                                color = G.codeAccent,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                softWrap = false,
-                                modifier = Modifier
-                                    .clip(D.shape(4.dp))
-                                    .clickable { expandFullCommand = !expandFullCommand }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.clip(D.shape(4.dp)).clickable {
-                                scope.launch {
-                                    clipboard.setClipEntry(ClipData.newPlainText("cmd", item.command).toClipEntry())
-                                    copiedKind = "cmd"
-                                }
-                            }.padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Icon(if (copiedKind == "cmd") GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copiedKind == "cmd") G.codeSuccess else G.codeMuted, modifier = Modifier.size(11.dp))
-                            Text(if (copiedKind == "cmd") "已复制" else "复制", fontSize = 11.sp, color = if (copiedKind == "cmd") G.codeSuccess else G.codeMuted, maxLines = 1, softWrap = false)
-                        }
-                    }
-                    Box(Modifier.fillMaxWidth().height(D.hairline).background(G.codeBorder.copy(alpha = 0.65f)))
-                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val showMetaRow = (!item.cwd.isNullOrBlank() && item.cwd != sessionCwd) || item.output.isNotBlank() || item.exitCode != null
-                        if (showMetaRow) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val cwdHint = item.cwd?.takeIf { it.isNotBlank() && it != sessionCwd }?.let { stripCwdPrefix(it, sessionCwd) }
-                                if (cwdHint != null) {
-                                    Text(cwdHint, fontFamily = Mono, fontSize = 10.sp, color = G.codeMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                } else {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                                item.exitCode?.let { code ->
-                                    Text(
-                                        "exit $code",
-                                        fontFamily = Mono,
-                                        fontSize = 10.sp,
-                                        color = if (code == 0) G.codeSuccess else G.codeDanger,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                                if (item.output.isNotBlank()) {
-                                    Row(
-                                        modifier = Modifier.clip(D.shape(4.dp)).clickable {
-                                            scope.launch {
-                                                clipboard.setClipEntry(ClipData.newPlainText("output", item.output).toClipEntry())
-                                                copiedKind = "out"
-                                            }
-                                        }.padding(horizontal = 5.dp, vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Icon(if (copiedKind == "out") GaliaisIcons.Check else GaliaisIcons.Copy, contentDescription = null, tint = if (copiedKind == "out") G.codeSuccess else G.codeMuted, modifier = Modifier.size(11.dp))
-                                        Text(if (copiedKind == "out") "已复制" else "复制输出", fontSize = 11.sp, color = if (copiedKind == "out") G.codeSuccess else G.codeMuted, maxLines = 1, softWrap = false)
-                                    }
-                                }
-                            }
-                        }
-                        val testReport = remember(item.command, item.output, item.exitCode) {
-                            parseTestBuildReport(item.command, item.output, item.exitCode)
-                        }
-                        if (testReport != null) {
-                            TestBuildReportCard(testReport)
-                        }
-                        if (item.output.isNotBlank()) {
-                            SelectionContainer {
-                                Text(
-                                    item.output.takeLast(12_000),
-                                    fontFamily = Mono,
-                                    fontSize = D.codeSize(11.5f),
-                                    lineHeight = D.codeSize(16f),
-                                    color = G.codeInk,
-                                    modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
-                                        .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState()),
-                                )
-                            }
-                        } else if (item.status == ItemStatus.RUNNING) {
-                            Text("等待输出…", fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted)
-                        } else {
-                            Text("（无标准输出）", fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted.copy(alpha = 0.7f))
-                        }
-                    }
-                }
+                CommandDetails(item, compact = true, sessionCwd = sessionCwd)
             }
         }
     }
@@ -1216,20 +1127,20 @@ private fun CompactFileEditRow(item: TimelineItem.FileEdit, cwd: String?) {
         ) {
             val rowIcon = if (item.changes.size == 1) fileDiffIcon(item.changes.first().kind) else GaliaisIcons.FilePen
             if (item.status == ItemStatus.RUNNING) PulsingDot(G.warning, size = 6.dp)
-            Icon(
+            SolIcon(
                 rowIcon,
                 contentDescription = null,
                 tint = if (item.status == ItemStatus.FAILED) G.danger else if (item.status == ItemStatus.RUNNING) G.warning else G.accent,
                 modifier = Modifier.size(13.5.dp),
             )
-            Text(names, fontFamily = Mono, fontSize = 12.sp, color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(names, style = SolTextRole.Code.style(), color = if (open) G.ink else G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
             if (item.isFailedExecution()) TagPill("失败", fg = G.danger, bg = G.dangerTint)
             if (stats.first > 0) {
-                Text("+${stats.first}", fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.diffAddedInk, maxLines = 1, softWrap = false, modifier = Modifier.clip(D.shape(4.dp)).background(G.diffAddedBg).padding(horizontal = 4.dp, vertical = 1.dp))
+                Text("+${stats.first}", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.diffAddedInk, maxLines = 1, softWrap = false, modifier = Modifier.clip(D.shape(4.dp)).background(G.diffAddedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
             if (stats.second > 0) {
-                Text("-${stats.second}", fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = G.diffRemovedInk, maxLines = 1, softWrap = false, modifier = Modifier.clip(D.shape(4.dp)).background(G.diffRemovedBg).padding(horizontal = 4.dp, vertical = 1.dp))
+                Text("-${stats.second}", style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.SemiBold, color = G.diffRemovedInk, maxLines = 1, softWrap = false, modifier = Modifier.clip(D.shape(4.dp)).background(G.diffRemovedBg).padding(horizontal = 4.dp, vertical = 1.dp))
             }
         }
         AnimatedExpandable(expanded = open) {
@@ -1262,7 +1173,7 @@ private fun CompactToolRow(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             if (item.status == ItemStatus.RUNNING) PulsingDot(G.warning, size = 6.dp)
-            Icon(
+            SolIcon(
                 meta.icon(),
                 contentDescription = null,
                 tint = when (item.status) {
@@ -1272,8 +1183,8 @@ private fun CompactToolRow(
                 },
                 modifier = Modifier.size(13.5.dp),
             )
-            Text(meta.badge, style = MaterialTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
-            Text(summary, fontFamily = Mono, fontSize = 12.sp, color = if (open) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Text(meta.badge, style = SolTheme.typography.labelSmall, color = G.inkSubtle, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+            Text(summary, style = SolTextRole.Code.style(), color = if (open) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             AnimatedChevron(expanded = open, tint = G.inkSubtle, size = 12.5.dp)
             if (widgetArtifact != null && onOpenArtifact != null) {
                 CompactActionButton(text = "预览", tonal = true, onClick = { onOpenArtifact(widgetArtifact) })
@@ -1307,13 +1218,13 @@ private fun CompactToolRow(
             ) {
                 Text(
                     "↩ 召回",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = if (item.status == ItemStatus.FAILED) G.danger else G.claude,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     recallPreview,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = SolTheme.typography.bodySmall,
                     color = G.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1358,20 +1269,20 @@ fun EditedFilesSummaryCard(
                     .border(0.75.dp, G.border, D.shape(9.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(17.dp))
+                SolIcon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(17.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     "已编辑 ${files.size} 个文件",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("+$totalAdded", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.success, maxLines = 1, softWrap = false)
-                    Text("-$totalRemoved", fontFamily = Mono, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = G.danger, maxLines = 1, softWrap = false)
+                    Text("+$totalAdded", style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.success, maxLines = 1, softWrap = false)
+                    Text("-$totalRemoved", style = SolTextRole.Code.style(), fontWeight = FontWeight.SemiBold, color = G.danger, maxLines = 1, softWrap = false)
                 }
             }
             if (onUndo != null) {
@@ -1383,8 +1294,8 @@ fun EditedFilesSummaryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(GaliaisIcons.Undo, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(13.5.dp))
-                    Text("撤销", style = MaterialTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+                    SolIcon(GaliaisIcons.Undo, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(13.5.dp))
+                    Text("撤销", style = SolTheme.typography.labelMedium, color = G.inkMuted, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
                 }
             }
             TagPill("查看变更", fg = G.ink, bg = G.surfaceSubtle, border = G.borderStrong, onClick = onViewAll)
@@ -1413,10 +1324,10 @@ fun EditedFilesSummaryCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                            SolIcon(GaliaisIcons.FileDiff, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
                             Text(
                                 "在改动总览中查看全部 ${files.size} 个文件",
-                                style = MaterialTheme.typography.labelMedium,
+                                style = SolTheme.typography.labelMedium,
                                 color = G.accent,
                                 modifier = Modifier.weight(1f),
                             )
@@ -1434,7 +1345,7 @@ fun EditedFilesSummaryCard(
                 ) {
                     Text(
                         if (expanded) "收起文件列表" else "再显示 ${partition.inlineOverflow.size} 个文件",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         color = G.inkMuted,
                     )
                     AnimatedChevron(expanded = expanded, tint = G.inkMuted, size = 14.dp)
@@ -1463,7 +1374,7 @@ private fun EditedFileSummaryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(
+        SolIcon(
             fileDiffIcon(primaryDiffKind),
             contentDescription = null,
             tint = when (primaryDiffKind) {
@@ -1480,8 +1391,7 @@ private fun EditedFileSummaryRow(
             if (dir.isNotEmpty()) {
                 Text(
                     text = dir,
-                    fontFamily = Mono,
-                    fontSize = 12.sp,
+                    style = SolTextRole.Code.style(),
                     color = G.inkSubtle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1490,8 +1400,7 @@ private fun EditedFileSummaryRow(
             }
             Text(
                 text = name,
-                fontFamily = Mono,
-                fontSize = 12.sp,
+                style = SolTextRole.Code.style(),
                 fontWeight = FontWeight.Medium,
                 color = G.ink,
                 maxLines = 1,
@@ -1499,8 +1408,8 @@ private fun EditedFileSummaryRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text("+${file.added}", fontFamily = Mono, fontSize = 12.sp, color = G.success)
-        Text("-${file.removed}", fontFamily = Mono, fontSize = 12.sp, color = G.danger)
+        Text("+${file.added}", style = SolTextRole.Code.style(), color = G.success)
+        Text("-${file.removed}", style = SolTextRole.Code.style(), color = G.danger)
     }
 }
 
@@ -1551,14 +1460,14 @@ private fun TurnFooterActionBar(
                     label = "turnFooterCopy",
                 ) { isCopied ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Icon(
+                        SolIcon(
                             if (isCopied) GaliaisIcons.Check else GaliaisIcons.Copy,
                             contentDescription = null,
                             tint = if (isCopied) G.success else G.inkSubtle,
                             modifier = Modifier.size(15.dp),
                         )
                         if (isCopied) {
-                            Text("已复制", style = MaterialTheme.typography.labelSmall, color = G.success, maxLines = 1, softWrap = false)
+                            Text("已复制", style = SolTheme.typography.labelSmall, color = G.success, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1603,8 +1512,8 @@ private fun TurnFooterActionBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(GaliaisIcons.Refresh, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
-                    Text("重试", style = MaterialTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
+                    SolIcon(GaliaisIcons.Refresh, contentDescription = null, tint = G.accent, modifier = Modifier.size(14.dp))
+                    Text("重试", style = SolTheme.typography.labelSmall, color = G.accent, fontWeight = FontWeight.SemiBold)
                 }
             } else {
                 TurnFooterIconButton(
@@ -1632,8 +1541,8 @@ private fun TurnFooterActionBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
-                    Text(slot.label.ifBlank { slot.id }, style = MaterialTheme.typography.labelSmall, color = G.accent, maxLines = 1)
+                    SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
+                    Text(slot.label.ifBlank { slot.id }, style = SolTheme.typography.labelSmall, color = G.accent, maxLines = 1)
                 }
             }
         }
@@ -1658,7 +1567,7 @@ private fun TurnFooterIconButton(
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
+        SolIcon(icon, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(15.dp))
     }
 }
 

@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.mobile
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
@@ -39,7 +40,7 @@ internal object MobileUseIntentOps {
             "start_activity" -> startActivity(app, backend, hasPriv, params, privilegedExec)
             "broadcast" -> sendBroadcastOp(backend, hasPriv, params, privilegedExec)
             else -> throw IllegalArgumentException(
-                "不支持的 intent 操作：$op（可选 open_url / open_settings / dial / sms_draft / email_draft / set_alarm / set_timer / share_file / start_activity / broadcast）",
+                "不支持的 intent 操作：$op。可选 open_url / open_settings / dial / sms_draft / email_draft / set_alarm / set_timer / share_file / start_activity / broadcast",
             )
         }
     }
@@ -52,7 +53,7 @@ internal object MobileUseIntentOps {
     private suspend fun openUrl(app: Application, params: JSONObject): JSONObject {
         val url = params.optString("url").trim()
         require(url.isNotEmpty() && "://" in url || url.startsWith("tel:") || url.startsWith("mailto:") || url.startsWith("geo:")) {
-            "请提供合法的 URL 或 URI Scheme（如 https://...、weixin://、geo:31.2,121.5）"
+            "请填写有效的 URL 或 URI，如 https://example.com 或 geo:31.2,121.5"
         }
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         val pkg = params.optString("packageName").trim()
@@ -123,8 +124,8 @@ internal object MobileUseIntentOps {
     private suspend fun setAlarm(app: Application, params: JSONObject): JSONObject {
         val hour = params.optInt("hour", -1)
         val minute = params.optInt("minute", 0)
-        require(hour in 0..23 && minute in 0..59) { "请提供合法的 hour (0-23) 与 minute (0-59)" }
-        val msg = params.optString("message", "Solbraid 闹钟")
+        require(hour in 0..23 && minute in 0..59) { "hour 应为 0 至 23，minute 应为 0 至 59" }
+        val msg = params.optString("message", "$APP_NAME 闹钟")
         val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
             putExtra(AlarmClock.EXTRA_HOUR, hour)
             putExtra(AlarmClock.EXTRA_MINUTES, minute)
@@ -137,7 +138,7 @@ internal object MobileUseIntentOps {
 
     private suspend fun setTimer(app: Application, params: JSONObject): JSONObject {
         val seconds = params.optInt("seconds", 0).coerceIn(1, 86400)
-        val msg = params.optString("message", "Solbraid 倒计时")
+        val msg = params.optString("message", "$APP_NAME 倒计时")
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, seconds)
             putExtra(AlarmClock.EXTRA_MESSAGE, msg)
@@ -236,7 +237,7 @@ internal object MobileUseIntentOps {
             if (data.isNotEmpty()) this.data = Uri.parse(data)
             if (component.isNotEmpty()) {
                 val cn = ComponentName.unflattenFromString(component)
-                    ?: throw IllegalArgumentException("组件名格式无效（应为 pkg/cls）：$component")
+                    ?: throw IllegalArgumentException("组件名须使用包名/类名格式 · $component")
                 this.component = cn
             } else if (pkg.isNotEmpty()) {
                 setPackage(pkg)

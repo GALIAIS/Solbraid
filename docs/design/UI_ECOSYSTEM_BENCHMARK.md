@@ -1,12 +1,12 @@
-# Solbraid UI 参考生态全景调研与架构整理（9 站对标）
+# PurrCat UI 参考生态全景调研与架构整理（9 站对标）
 
-> 本文档整理了 9 个现代前端与 AI-Native UI 参考站点的一手架构、组件清单、动效与设计哲学，并将其映射到 Solbraid 的 **Jetpack Compose + 语义令牌（`G` / `D`）+ VSync 共享动效时钟 + 原生 SDUI** 体系中，作为内置组件库 `com.galiais.agent.ui.ds` 的设计依据。
+> 本文档整理了 9 个现代前端与 AI-Native UI 参考站点的一手架构、组件清单、动效与设计哲学，并将其映射到 PurrCat 的 **Jetpack Compose + 语义令牌（`G` / `D`）+ VSync 共享动效时钟 + 原生 SDUI** 体系中，作为内置组件库 `com.galiais.agent.ui.ds` 的设计依据。
 
 ---
 
 ## 一、9 大参考站全景速览矩阵
 
-| # | 站点 | 核心定位 | 规模与形态 | 授权 / 接入方式 | Solbraid 核心吸收点 |
+| # | 站点 | 核心定位 | 规模与形态 | 授权 / 接入方式 | PurrCat 核心吸收点 |
 |---|---|---|---|---|---|
 | 1 | **Base UI** (`base-ui.com`) | 无样式、无障碍 Headless 交互原语底座（Radix / Floating UI / MUI 核心作者打造） | 37 个无样式组件 + 4 个工具（`mergeProps` / `useRender` / `DirectionProvider` / `CSPProvider`） | MIT / `@base-ui/react` | **行为与样式彻底解耦**；Compound Parts 复合结构；显式状态契约；可中途平滑取消的过渡态（`starting-style` / `ending-style`）；无障碍与 RTL 一等公民 |
 | 2 | **shadcn/ui** (`ui.shadcn.com`) | 代码自有型（Open Code）组件分布平台 + 语义令牌体系 + AI Elements | 64+ 基础组件 + 22 AI Elements + `Typeset` 排版系统 + Registry JSON Schema & MCP | MIT / CLI 源码落库 | **Open Code 代码自有**；成对语义色令牌（`surface` / `onSurface`、`primary` / `onPrimary`）；确定性 `Variant × Size × Tone` 变体矩阵；**机器可读 Registry 清单**；AI Elements 完整组件分类 |
@@ -81,7 +81,7 @@
 ### 8. Libraries.dev (`libraries.dev`) — AI 特效微库与投放节制法则
 - **定位**：9 个 MIT 单一职责视觉特效包（覆盖 React / SwiftUI / Android）+ 3 个端侧感知模型（`Mood Recognition`、`Voice Position`、`Magnetic UI`）。
 - **9 大特效原语**：`Border Beam`、`Thinking Orbs`、`Gooey`、`Voice Glow`、`Voice Ring`、`Distortion Waves`、`Bot Avatars`、`Liquid Metal`、`Image FX`。
-- **黄金节制投放法则（直接内化为 Solbraid `SolAiEffectPolicy`）**：
+- **黄金节制投放法则（直接内化为 PurrCat `SolAiEffectPolicy`）**：
   1. 等待 `< 2 秒`：**不触发任何环境特效**；
   2. 等待 `≥ 2 秒`：显示 **Thinking Indicator（Orbs / Working Arc）**；
   3. 等待 `> 3 秒`：允许在**当前活跃工作容器**上叠加轻量 **Border Beam**；
@@ -89,13 +89,13 @@
 
 ### 9. Inspora (`inspora.design`) — 前沿视觉品味与交互风向标
 - **定位**：按小时更新的手工精选视觉/产品/品牌/动效/3D 灵感归档库（非组件代码库）。
-- **高频交互风向参考**：`Hold to Delete`（长按防误触，与 Solbraid 长按 3 秒停止一脉相承）、`Dense AI Agent Dashboard`（高信息密度 Agent 看板）、`UI Simplification Time-lapse`（信息减法）、`Dynamic Island`、`Voice Orb / Orbs Components`、`Linked Panels`、`Source Map Component`、`Deployment Deck Cards`。
+- **高频交互风向参考**：`Hold to Delete`（长按防误触，与 PurrCat 长按 3 秒停止一脉相承）、`Dense AI Agent Dashboard`（高信息密度 Agent 看板）、`UI Simplification Time-lapse`（信息减法）、`Dynamic Island`、`Voice Orb / Orbs Components`、`Linked Panels`、`Source Map Component`、`Deployment Deck Cards`。
 
 ---
 
-## 三、从 Web 范式到 Solbraid Jetpack Compose / SDUI 的映射总表
+## 三、从 Web 范式到 PurrCat Jetpack Compose / SDUI 的映射总表
 
-| Web 生态范式 | 代表来源 | Solbraid 原生 Compose / SDUI 对应落点 |
+| Web 生态范式 | 代表来源 | PurrCat 原生 Compose / SDUI 对应落点 |
 |---|---|---|
 | Headless 状态 + Compound Parts | Base UI / Cilo | `com.galiais.agent.ui.ds.SolPrimitives`（状态对象 + 纯判定函数 + 具名槽位 Lambda） |
 | OKLCH 成对语义 CSS 变量 | shadcn/ui | `G: GaliaisColors` + `D: GaliaisDesign` + `resolveToneColors(tone, variant)` |

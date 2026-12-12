@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.content.ClipData
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -18,12 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -174,7 +169,7 @@ fun DebugToolboxScreen(
             healthBusy = true
             runCatching { app.debugToolbox.runHealthCheck(target) }
                 .onSuccess { cache.healthByTarget[reqId] = it }
-                .onFailure { app.conversations.notify("体检失败：${it.message}") }
+                .onFailure { app.conversations.notify("检查失败 · ${it.message}") }
             healthBusy = false
         }
     }
@@ -200,7 +195,7 @@ fun DebugToolboxScreen(
             logs = cache.logsByKey[logKey].orEmpty(),
         )
         scope.launch {
-            clipboard.setClipEntry(ClipData.newPlainText("solbraid-diagnostic-report", report).toClipEntry())
+            clipboard.setClipEntry(ClipData.newPlainText("$APP_NAME-diagnostic-report", report).toClipEntry())
             app.conversations.notify("已复制脱敏诊断报告")
         }
     }
@@ -240,7 +235,7 @@ fun DebugToolboxScreen(
 
     val modules = remember {
         listOf(
-            "doctor" to "全景体检",
+            "doctor" to "运行检查",
             "perf" to "性能能耗",
             "logs" to "实时日志",
             "proc" to "进程端口",
@@ -258,7 +253,7 @@ fun DebugToolboxScreen(
         contentPadding = PaddingValues(0.dp),
         actions = {
             IconButton(onClick = { copyRedactedReport() }) {
-                Icon(GaliaisIcons.Copy, contentDescription = "复制脱敏诊断报告", tint = G.inkMuted, modifier = Modifier.size(19.dp))
+                SolIcon(GaliaisIcons.Copy, contentDescription = "复制脱敏诊断报告", tint = G.inkMuted, modifier = Modifier.size(19.dp))
             }
         },
     ) {
@@ -297,134 +292,122 @@ fun DebugToolboxScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(Modifier.size(6.dp).clip(CircleShape).background(if (t.online) G.success else G.inkSubtle))
-                                Icon(icon, contentDescription = null, tint = if (selected) G.onAccentContainer else G.inkMuted, modifier = Modifier.size(14.dp))
+                                SolIcon(icon, contentDescription = null, tint = if (selected) G.onAccentContainer else G.inkMuted, modifier = Modifier.size(14.dp))
                                 Text(
                                     text = "${t.title} · ${t.osKind.label}",
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = SolTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = if (selected) G.onAccentContainer else G.ink,
                                     maxLines = 1,
                                 )
                                 if (t.latencyMs != null) {
-                                    Text("${t.latencyMs}ms", fontFamily = Mono, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("${t.latencyMs}ms", fontFamily = Mono, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                 }
                             }
                         }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    modules.forEach { (id, label) ->
-                        val active = activeModule == id
-                        Surface(
-                            shape = D.chipShape,
-                            color = if (active) G.accent else G.surfaceElevated,
-                            border = BorderStroke(0.85.dp, if (active) G.accent else G.border),
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = if (active) G.onAccent else G.inkMuted,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .clickable { activeModule = id }
-                                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
-                }
+                GaliaisScrollableTabBar(
+                    options = modules,
+                    selected = activeModule,
+                    onSelect = { activeModule = it },
+                )
             }
             Hairline()
 
-            // 独立虚拟化内容视口：每模块自带 LazyColumn 与缓存状态，瞬时切换零闪烁
-            val activeListState = cache.listStateFor(
-                if (activeModule in setOf("doctor", "perf", "logs", "proc", "net", "device")) activeModule else "internals",
-            )
-            Box(Modifier.weight(1f).fillMaxWidth().solLazyListEdgeFade(activeListState)) {
-                val activeMetrics = cache.metricsByTarget[activeTarget.id]
-                val activeChecks = cache.healthByTarget[activeTarget.id].orEmpty()
-                val activeLogs = cache.logsByKey["${activeTarget.id}:$selectedLogSource"].orEmpty()
-                when (activeModule) {
-                    "doctor" -> DebugDoctorPanel(
-                        target = activeTarget,
-                        metrics = activeMetrics,
-                        checks = activeChecks,
-                        running = healthBusy,
-                        listState = cache.listStateFor("doctor"),
-                        onRunCheck = { runHealth(activeTarget) },
-                        onCopyReport = { copyRedactedReport() },
-                    )
-                    "perf" -> DebugPerfPanel(
-                        app = app,
-                        target = activeTarget,
-                        metrics = activeMetrics,
-                        currentHistory = cache.androidCurrentHistory,
-                        listState = cache.listStateFor("perf"),
-                        onRefresh = { refreshMetricsFor(activeTarget) },
-                    )
-                    "logs" -> DebugLogsPanel(
-                        app = app,
-                        target = activeTarget,
-                        logs = activeLogs,
-                        loading = logsBusy,
-                        selectedSource = selectedLogSource,
-                        listState = cache.listStateFor("logs"),
-                        onSelectSource = { src ->
-                            logSourceByTarget[activeTarget.id] = src
-                            if (cache.logsByKey["${activeTarget.id}:$src"] == null) {
-                                refreshLogs(activeTarget, src)
-                            }
-                        },
-                        onRefresh = { refreshLogs(activeTarget, selectedLogSource) },
-                        onCopyLogs = { list ->
-                            val text = list.joinToString("\n") { "${it.timestamp} [${it.level}/${it.tag}] ${it.message}".trim() }
-                            scope.launch {
-                                clipboard.setClipEntry(ClipData.newPlainText("solbraid-debug-logs", text).toClipEntry())
-                                app.conversations.notify("已复制 ${list.size} 条脱敏日志")
-                            }
-                        },
-                    )
-                    "proc" -> DebugProcPortPanel(
-                        app = app,
-                        target = activeTarget,
-                        cache = cache,
-                        listState = cache.listStateFor("proc"),
-                        onProbePort = { port ->
-                            val hostAddr = when (activeTarget.kind) {
-                                DebugTargetKind.SSH_HOST -> activeTarget.sshHost?.host ?: "127.0.0.1"
-                                DebugTargetKind.PC_AGENT -> activeTarget.pcHost?.address?.ifBlank { "127.0.0.1" } ?: "127.0.0.1"
-                                else -> "127.0.0.1"
-                            }
-                            networkPrefill = "http://$hostAddr:$port"
-                            activeModule = "net"
-                        },
-                        onOpenSshWorkspace = { onNavigate("tab/ssh") },
-                    )
-                    "net" -> DebugNetworkPanel(
-                        app = app,
-                        target = activeTarget,
-                        cache = cache,
-                        initialInput = networkPrefill,
-                        listState = cache.listStateFor("net"),
-                    )
-                    "device" -> DebugDeviceOsPanel(
-                        app = app,
-                        target = activeTarget,
-                        cache = cache,
-                        listState = cache.listStateFor("device"),
-                        onOpenTerminal = { onOpenTerminal(settings.defaultCwd, activeTarget.sshHost) },
-                    )
-                    else -> DebugInternalsPanel(
-                        app = app,
-                        target = activeTarget,
-                        cache = cache,
-                        listState = cache.listStateFor("internals"),
-                        onOpenTerminal = { onOpenTerminal(settings.defaultCwd, activeTarget.sshHost) },
-                    )
+            // 独立虚拟化保活内容视口：每模块自带 LazyColumn 与缓存状态，Shared X-Axis 方向感知丝滑切换
+            val moduleOrder = remember(modules) { modules.map { it.first } }
+            KeepAliveTabHost(
+                activeTab = activeModule,
+                tabOrder = moduleOrder,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { moduleId ->
+                val tabListState = cache.listStateFor(
+                    if (moduleId in setOf("doctor", "perf", "logs", "proc", "net", "device")) moduleId else "internals",
+                )
+                Box(Modifier.fillMaxSize().solLazyListEdgeFade(tabListState)) {
+                    val activeMetrics = cache.metricsByTarget[activeTarget.id]
+                    val activeChecks = cache.healthByTarget[activeTarget.id].orEmpty()
+                    val activeLogs = cache.logsByKey["${activeTarget.id}:$selectedLogSource"].orEmpty()
+                    when (moduleId) {
+                        "doctor" -> DebugDoctorPanel(
+                            target = activeTarget,
+                            metrics = activeMetrics,
+                            checks = activeChecks,
+                            running = healthBusy,
+                            listState = cache.listStateFor("doctor"),
+                            onRunCheck = { runHealth(activeTarget) },
+                            onCopyReport = { copyRedactedReport() },
+                        )
+                        "perf" -> DebugPerfPanel(
+                            app = app,
+                            target = activeTarget,
+                            metrics = activeMetrics,
+                            currentHistory = cache.androidCurrentHistory,
+                            listState = cache.listStateFor("perf"),
+                            onRefresh = { refreshMetricsFor(activeTarget) },
+                        )
+                        "logs" -> DebugLogsPanel(
+                            app = app,
+                            target = activeTarget,
+                            logs = activeLogs,
+                            loading = logsBusy,
+                            selectedSource = selectedLogSource,
+                            listState = cache.listStateFor("logs"),
+                            onSelectSource = { src ->
+                                logSourceByTarget[activeTarget.id] = src
+                                if (cache.logsByKey["${activeTarget.id}:$src"] == null) {
+                                    refreshLogs(activeTarget, src)
+                                }
+                            },
+                            onRefresh = { refreshLogs(activeTarget, selectedLogSource) },
+                            onCopyLogs = { list ->
+                                val text = list.joinToString("\n") { "${it.timestamp} [${it.level}/${it.tag}] ${it.message}".trim() }
+                                scope.launch {
+                                    clipboard.setClipEntry(ClipData.newPlainText("$APP_NAME-debug-logs", text).toClipEntry())
+                                    app.conversations.notify("已复制 ${list.size} 条脱敏日志")
+                                }
+                            },
+                        )
+                        "proc" -> DebugProcPortPanel(
+                            app = app,
+                            target = activeTarget,
+                            cache = cache,
+                            listState = cache.listStateFor("proc"),
+                            onProbePort = { port ->
+                                val hostAddr = when (activeTarget.kind) {
+                                    DebugTargetKind.SSH_HOST -> activeTarget.sshHost?.host ?: "127.0.0.1"
+                                    DebugTargetKind.PC_AGENT -> activeTarget.pcHost?.address?.ifBlank { "127.0.0.1" } ?: "127.0.0.1"
+                                    else -> "127.0.0.1"
+                                }
+                                networkPrefill = "http://$hostAddr:$port"
+                                activeModule = "net"
+                            },
+                            onOpenSshWorkspace = { onNavigate("tab/ssh") },
+                        )
+                        "net" -> DebugNetworkPanel(
+                            app = app,
+                            target = activeTarget,
+                            cache = cache,
+                            initialInput = networkPrefill,
+                            listState = cache.listStateFor("net"),
+                        )
+                        "device" -> DebugDeviceOsPanel(
+                            app = app,
+                            target = activeTarget,
+                            cache = cache,
+                            listState = cache.listStateFor("device"),
+                            onOpenTerminal = { onOpenTerminal(settings.defaultCwd, activeTarget.sshHost) },
+                        )
+                        else -> DebugInternalsPanel(
+                            app = app,
+                            target = activeTarget,
+                            cache = cache,
+                            listState = cache.listStateFor("internals"),
+                            onOpenTerminal = { onOpenTerminal(settings.defaultCwd, activeTarget.sshHost) },
+                        )
+                    }
                 }
             }
         }
@@ -460,11 +443,11 @@ internal fun DebugMetricsGridCard(metrics: DebugMetricSnapshot?, target: DebugTa
                     }
                     CrispCard(modifier = Modifier.weight(1f).height(76.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(c.label, style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1)
+                            Text(c.label, style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1)
                             Text(
                                 text = c.value,
                                 fontFamily = Mono,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = SolTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = valueColor,
                                 maxLines = 1,
@@ -472,7 +455,7 @@ internal fun DebugMetricsGridCard(metrics: DebugMetricSnapshot?, target: DebugTa
                             )
                             Text(
                                 text = c.sub.ifBlank { " " },
-                                style = MaterialTheme.typography.labelSmall,
+                                style = SolTheme.typography.labelSmall,
                                 color = G.inkSubtle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,

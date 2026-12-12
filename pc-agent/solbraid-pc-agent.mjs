@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Solbraid 跨平台电脑端 Computer Use 守护代理（Windows 10/11 + macOS + Linux，零第三方依赖）
+// PurrCat 跨平台电脑端 Computer Use 守护代理（Windows 10/11 + macOS + Linux，零第三方依赖）
 // 支持：LAN 直连 / USB adb reverse / SSH 端口转发 / 公网 TLS / 反连中继（--relay）
 // 安全：256-bit 配对令牌 + HMAC-SHA256 时间戳/Nonce 防重放 + 三档权限护栏 + 急停文件 STOP + 审计日志
 import fs from "node:fs";
@@ -172,14 +172,14 @@ export function createPcAgentApp(options = {}) {
   function executeOperation(req, method, params) {
     if (!req.opId) return dispatchRpc(method, params);
     if (typeof req.opId !== "string" || req.opId.length > 128 || (req.instanceId && req.instanceId !== instanceId)) {
-      throw new Error("执行结果未知（电脑代理实例已变化或操作标识无效）");
+      throw new Error("执行结果未知，电脑代理已切换或操作标识无效");
     }
     const now = Date.now();
     for (const [key, entry] of operations) if (entry.expires <= now) operations.delete(key);
     const fingerprint = createHash("sha256").update(JSON.stringify([method, params])).digest("hex");
     const cached = operations.get(req.opId);
     if (method === "agent/operationResult") {
-      if (!cached || req.instanceId !== instanceId) throw new Error("执行结果未知（操作记录不可用）");
+      if (!cached || req.instanceId !== instanceId) throw new Error("执行结果未知，找不到操作记录");
       return cached.result.catch(cause => { throw Object.assign(new Error(cause.message, {cause}), {status: cause.status, cachedOperationError: true}); });
     }
     if (cached) {
@@ -197,15 +197,15 @@ export function createPcAgentApp(options = {}) {
     const tsRaw = String(headers["x-solbraid-timestamp"] || "").trim();
     const nonce = String(headers["x-solbraid-nonce"] || "").trim();
     const sig = String(headers["x-solbraid-signature"] || "").trim().toLowerCase();
-    if (!tsRaw || !nonce || !sig) return {ok: false, status: 401, error: "缺少 Solbraid HMAC 认证头"};
+    if (!tsRaw || !nonce || !sig) return {ok: false, status: 401, error: "缺少 PurrCat HMAC 认证头"};
     const ts = Number(tsRaw);
     const now = Date.now();
     if (!Number.isFinite(ts) || Math.abs(now - ts) > 120_000) {
-      return {ok: false, status: 401, error: "请求时间戳超出允许窗口（±120s）"};
+      return {ok: false, status: 401, error: "请求时间与本机时间相差超过 120 秒"};
     }
     pruneNonces(now);
     if (seenNonces.has(nonce)) {
-      return {ok: false, status: 401, error: "检测到重放请求（重复 nonce）"};
+      return {ok: false, status: 401, error: "检测到重复 nonce，已拒绝重放请求"};
     }
     const bodyHash = createHash("sha256").update(rawBody, "utf8").digest("hex");
     const expected = createHmac("sha256", config.token).update(`${tsRaw}.${nonce}.${bodyHash}`).digest("hex");
@@ -239,7 +239,7 @@ export function createPcAgentApp(options = {}) {
 
   async function dispatchRpc(method, params = {}) {
     if (fs.existsSync(stopFile) && method !== "agent/ping") {
-      throw Object.assign(new Error(`电脑端急停文件生效中（${stopFile}），删除该文件后恢复操控`), {status: 403});
+      throw Object.assign(new Error(`电脑端已急停。删除 ${stopFile} 后可恢复操控`), {status: 403});
     }
     checkDesktopAppTier(method, params);
     if (method.startsWith("workspace/")) {
@@ -514,8 +514,8 @@ export function createPcAgentApp(options = {}) {
             port: actualPort,
             onDetected: dev => {
               const label = dev.model || dev.serial;
-              const desc = dev.solbraidRunning ? "检测到运行中的 Solbraid，已自动唤醒识别" : "已建立 USB 直连通道";
-              console.log(`[USB] 已识别手机 ${label} (${dev.serial})：${desc} (127.0.0.1:${actualPort})`);
+              const desc = dev.solbraidRunning ? "检测到运行中的 PurrCat，已自动唤醒识别" : "已建立 USB 直连通道";
+              console.log(`[USB] 已识别手机 ${label} · ${dev.serial}：${desc} · 127.0.0.1:${actualPort}`);
             },
           });
           usbWatcher.start();
@@ -550,11 +550,11 @@ if (isMain) {
     const sys = collectSystemInfo();
     const lanIp = sys.networks[0]?.address || "127.0.0.1";
     console.log("========================================");
-    console.log("Solbraid PC Agent 已启动");
-    console.log(`平台: ${process.platform} (${process.arch}) | 主机: ${os.hostname()}`);
+    console.log("PurrCat PC Agent 已启动");
+    console.log(`平台: ${process.platform} · ${process.arch} | 主机: ${os.hostname()}`);
     console.log(`监听: ${tlsEnabled ? "https" : "http"}://${host}:${port} | 权限档位: ${config.permissionLevel}`);
     if (tlsFingerprint) console.log(`TLS SHA-256 指纹: ${tlsFingerprint}`);
-    if (sys.networks[0]?.mac) console.log(`局域网 IP / MAC (WoL): ${lanIp} / ${sys.networks[0].mac}`);
+    if (sys.networks[0]?.mac) console.log(`局域网 IP / MAC · WoL: ${lanIp} / ${sys.networks[0].mac}`);
     console.log("配置文件:", path.join(cli.configDir || CONFIG_DIR, "config.json"));
     console.log(`急停方式: 创建 ${app.stopFile} 或按 Ctrl+C`);
     console.log("----------------------------------------");
@@ -585,11 +585,11 @@ if (isMain) {
       pairPayload.tls = true;
       if (tlsFingerprint) pairPayload.tlsFingerprint = tlsFingerprint;
     }
-    console.log("手机端一键配对参数:");
+    console.log("手机配对参数");
     console.log(JSON.stringify(pairPayload));
     console.log("========================================");
   }).catch(err => {
-    console.error("Solbraid PC Agent 启动失败:", err.message);
+    console.error("PurrCat PC Agent 启动失败:", err.message);
     process.exit(1);
   });
 }

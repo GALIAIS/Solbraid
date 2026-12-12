@@ -86,7 +86,7 @@ class SolbraidNotificationListenerService : NotificationListenerService() {
 
     fun replyToNotification(key: String, replyText: String): JSONObject {
         val sbn = activeNotifications?.firstOrNull { it.key == key }
-            ?: throw IllegalStateException("未找到对应通知（可能已被划除）：$key")
+            ?: throw IllegalStateException("未找到通知 $key，可能已被清除")
         val actions = sbn.notification?.actions.orEmpty()
         for ((idx, action) in actions.withIndex()) {
             val inputs = action.remoteInputs
@@ -106,7 +106,7 @@ class SolbraidNotificationListenerService : NotificationListenerService() {
                     .put("repliedLength", replyText.length)
             }
         }
-        throw IllegalStateException("该通知不支持直接内联回复（未声明 RemoteInput）")
+        throw IllegalStateException("该通知不支持直接回复")
     }
 
     fun triggerAction(key: String, actionIndex: Int): JSONObject {
@@ -114,7 +114,7 @@ class SolbraidNotificationListenerService : NotificationListenerService() {
             ?: throw IllegalStateException("未找到对应通知：$key")
         val actions = sbn.notification?.actions.orEmpty()
         val action = actions.getOrNull(actionIndex)
-            ?: throw IllegalArgumentException("通知动作索引越界：$actionIndex（共 ${actions.size} 项）")
+            ?: throw IllegalArgumentException("通知仅有 ${actions.size} 个操作，索引 $actionIndex 超出范围")
         val pi = action.actionIntent ?: throw IllegalStateException("该通知动作无可执行 Intent")
         pi.send()
         return JSONObject()

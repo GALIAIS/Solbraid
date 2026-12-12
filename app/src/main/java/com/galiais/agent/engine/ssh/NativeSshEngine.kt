@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.ssh
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.app.Application
 import android.util.Base64
 import com.galiais.agent.LinuxRuntime
@@ -165,7 +166,7 @@ class NativeSshEngine(
         val existing = tunnelMonitorTask
         if (existing != null && !existing.isCancelled && !existing.isDone) return
         val exec = tunnelMonitorExecutor?.takeIf { !it.isShutdown } ?: Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "Solbraid-SshTunnelMonitor").apply { isDaemon = true }
+            Thread(r, "$APP_NAME-SshTunnelMonitor").apply { isDaemon = true }
         }.also { tunnelMonitorExecutor = it }
         tunnelMonitorTask = exec.scheduleWithFixedDelay({
             if (nativeTunnels.isNotEmpty()) runCatching { publishNativeTunnels() }
@@ -417,7 +418,7 @@ class NativeSshEngine(
                 val out = Array(prompts.size) { "" }
                 for (i in prompts.indices) {
                     val isSecret = !(echo?.getOrNull(i) ?: false)
-                    val title = name?.takeIf { it.isNotBlank() } ?: "SSH 交互认证（2FA / PAM）"
+                    val title = name?.takeIf { it.isNotBlank() } ?: "SSH 交互认证"
                     val detail = listOfNotNull(instruction?.takeIf { it.isNotBlank() }, prompts[i]).joinToString("\n")
                     val ans = runBlocking { askAuthChallenge(title, detail, secret = isSecret) } ?: return null
                     out[i] = ans
@@ -611,7 +612,7 @@ class NativeSshEngine(
 
     suspend fun generateKey(name: String, type: String = "ed25519", comment: String = "solbraid-mobile", passphrase: String = ""): SshKeyInfo = withContext(Dispatchers.IO) {
         val safe = name.trim()
-        require(SAFE_KEY_NAME_RE.matches(safe)) { "密钥名称无效（仅支持字母数字开头，1–48 位字母/数字/._-）" }
+        require(SAFE_KEY_NAME_RE.matches(safe)) { "密钥名称须以字母或数字开头，长度为 1 至 48 个字符，仅支持字母、数字、点、下划线和连字符" }
         val privFile = File(keysDir, safe)
         require(!privFile.exists()) { "密钥 $safe 已存在，请更换名称" }
         val jsch = JSch()
@@ -633,11 +634,11 @@ class NativeSshEngine(
 
     suspend fun importKey(name: String, privateKey: String, publicKey: String = "", passphrase: String = ""): SshKeyInfo = withContext(Dispatchers.IO) {
         val safe = name.trim()
-        require(SAFE_KEY_NAME_RE.matches(safe)) { "密钥名称无效（仅支持字母数字开头，1–48 位字母/数字/._-）" }
+        require(SAFE_KEY_NAME_RE.matches(safe)) { "密钥名称须以字母或数字开头，长度为 1 至 48 个字符，仅支持字母、数字、点、下划线和连字符" }
         val privFile = File(keysDir, safe)
         require(!privFile.exists()) { "密钥 $safe 已存在，请先删除原密钥或更换名称" }
         val privText = privateKey.trim() + "\n"
-        require(privText.contains("PRIVATE KEY")) { "私钥格式无效（需为 PEM / OpenSSH 私钥）" }
+        require(privText.contains("PRIVATE KEY")) { "请使用 PEM 或 OpenSSH 格式的私钥" }
         val jsch = JSch()
         val kp = KeyPair.load(jsch, privText.toByteArray(Charsets.UTF_8), publicKey.trim().takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8))
         try {

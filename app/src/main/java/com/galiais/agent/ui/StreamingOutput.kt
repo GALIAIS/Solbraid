@@ -17,10 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -1799,10 +1795,10 @@ fun StreamingAnimationPreviewCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
+                SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(13.dp))
                 Text(
                     "实时预览",
-                    style = MaterialTheme.typography.labelMedium,
+                    style = SolTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = G.ink,
                 )
@@ -1817,8 +1813,8 @@ fun StreamingAnimationPreviewCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Icon(GaliaisIcons.Refresh, contentDescription = "重播预览", tint = G.inkMuted, modifier = Modifier.size(11.dp))
-                    Text("重播", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                    SolIcon(GaliaisIcons.Refresh, contentDescription = "重播预览", tint = G.inkMuted, modifier = Modifier.size(11.dp))
+                    Text("重播", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                 }
             }
             Box(
@@ -1840,7 +1836,7 @@ fun StreamingAnimationPreviewCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TypingWaveDots(G.accent, dotSize = 4.5.dp)
-                        Text("正在生成…", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("正在生成…", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                     }
                 }
             }

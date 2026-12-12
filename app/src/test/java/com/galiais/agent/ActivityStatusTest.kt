@@ -2,8 +2,12 @@ package com.galiais.agent
 
 import com.galiais.agent.engine.ItemStatus
 import com.galiais.agent.engine.TimelineItem
+import com.galiais.agent.ui.ToolCallKind
+import com.galiais.agent.ui.classifyCommandRun
+import com.galiais.agent.ui.formatTurnTraceStaticLabel
 import com.galiais.agent.ui.groupIntoTurnBlocks
 import com.galiais.agent.ui.reasoningActivityLabel
+import com.galiais.agent.ui.reasoningCompletedTitle
 import com.galiais.agent.ui.turnActivityLabel
 import org.junit.Assert.*
 import org.junit.Test
@@ -25,9 +29,17 @@ class ActivityStatusTest {
     @Test fun aFinishedTrailingItemAndOldFocusDoNotHideAnActiveCommand() {
         val command = TimelineItem.CommandRun("command", "cat README.md", null, "", null, ItemStatus.RUNNING)
         val finished = TimelineItem.ToolCall("tool", "search", "{}", "Done", ItemStatus.COMPLETED)
-        assertEquals("正在读取文件", label(command, finished, focus = "Old plan focus"))
-        assertEquals("正在运行命令", label(command.copy(command = "npm test"), finished))
-        assertEquals("正在处理", label(command.copy(status = ItemStatus.COMPLETED), finished))
+        assertEquals("正在读取文件 · README.md", label(command, finished, focus = "Old plan focus"))
+        assertEquals("正在运行命令 · npm test", label(command.copy(command = "npm test"), finished))
+        assertEquals("正在读取文件 · README.md", label(command.copy(command = "/bin/bash -lc 'cat README.md'")))
+        assertEquals("已发送 · 等待首个事件", label(focus = "正在处理…"))
+        assertEquals("正在思考 · 42 tokens", label(focus = "正在思考 · 42 tokens"))
+        assertEquals("正在运行命令 · 参数已省略", label(command.copy(command = "curl -u example:demo https://example.invalid")))
+        assertEquals("等待响应 · 已完成 · README.md · 退出码 0",
+            label(command.copy(status = ItemStatus.COMPLETED, exitCode = 0), focus = "工具进度 · 读取中"))
+        assertTrue(label(command.copy(status = ItemStatus.COMPLETED), finished)!!.startsWith("等待响应 · 已完成"))
+        assertEquals("等待响应 · 执行失败 · npm test · 退出码 1", label(command.copy(command = "npm test", status = ItemStatus.FAILED, exitCode = 1), focus = "等待模型响应…"))
+        assertEquals("正在运行命令 · 参数已省略", label(command.copy(command = "curl -H 'Authorization: Bearer demo'")))
     }
 
     @Test fun currentActivitySupersedesReasoning() {
@@ -43,5 +55,22 @@ class ActivityStatusTest {
         assertEquals("等待确认", label(reasoning, paused = true))
         assertNull(label(reasoning, running = false))
         assertNull(label(reasoning, running = false, paused = true))
+    }
+
+    @Test fun completedPlainTextReasoningAndTraceHeadersShowMeaningfulSummaries() {
+        assertEquals("Inspecting files", reasoningCompletedTitle("**Inspecting files**\nDetails"))
+        assertEquals("先检查配置文件的默认参数", reasoningCompletedTitle("先检查配置文件的默认参数。然后比对线上返回值。"))
+        assertEquals("Inspecting config.json", reasoningCompletedTitle("- Inspecting `config.json`\nMore lines"))
+        assertNull(reasoningCompletedTitle("   "))
+
+        val traceItems = listOf(
+            TimelineItem.Reasoning("r1", "思考 1"),
+            TimelineItem.CommandRun("c1", "grep -rnE foo src/ 2>/dev/null", null, "", 0, ItemStatus.COMPLETED),
+            TimelineItem.Reasoning("r2", "思考 2"),
+            TimelineItem.ToolCall("t1", "Read", "{}", "ok", ItemStatus.COMPLETED),
+        )
+        assertEquals("执行记录 · 思考 2 次 · 2 步操作 · 3分钟 31秒", formatTurnTraceStaticLabel(traceItems, 211_000L))
+        assertEquals("执行记录 · 思考 · 12秒", formatTurnTraceStaticLabel(listOf(TimelineItem.Reasoning("r1", "ok")), 12_000L))
+        assertEquals(ToolCallKind.SEARCH_CODE, classifyCommandRun(traceItems[1] as TimelineItem.CommandRun))
     }
 }

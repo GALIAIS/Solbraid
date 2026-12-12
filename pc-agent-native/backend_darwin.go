@@ -270,7 +270,7 @@ func (b *darwinBackend) callSwiftHelper(payload map[string]any) (map[string]any,
 		line = res.line
 	case <-time.After(10 * time.Second):
 		b.closeHelperLocked()
-		return nil, fmt.Errorf("macOS Swift 辅助进程响应超时（10s）")
+		return nil, fmt.Errorf("macOS Swift 辅助进程在 10 秒内未响应")
 	}
 	var out map[string]any
 	if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &out); err != nil {
@@ -294,7 +294,7 @@ func (b *darwinBackend) CaptureScreen(params map[string]any) (*ScreenCaptureResu
 	}
 	args = append(args, tmp)
 	if out, err := exec.Command("screencapture", args...).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("screencapture 失败（请在 系统设置 → 隐私与安全性 → 录屏 授权）: %s", string(out))
+		return nil, fmt.Errorf("截屏失败，请在系统设置的「隐私与安全性」中授权录屏。%s", string(out))
 	}
 	raw, err := os.ReadFile(tmp)
 	if err != nil {
@@ -328,7 +328,7 @@ func (b *darwinBackend) MouseAction(params map[string]any) (map[string]any, erro
 	}
 	res, err := b.callSwiftHelper(req)
 	if err != nil {
-		return nil, fmt.Errorf("macOS 鼠标操控失败（需要 Xcode Command Line Tools 并授权辅助功能权限）: %w", err)
+		return nil, fmt.Errorf("鼠标操控失败，请安装 Xcode Command Line Tools 并授予辅助功能权限。%w", err)
 	}
 	return res, nil
 }

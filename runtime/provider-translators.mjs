@@ -1401,15 +1401,17 @@ export function responsesToAnthropicRequest(body, opts = {}) {
   if (body.reasoning?.effort) {
     const rawEff = String(body.reasoning.effort).trim();
     const eff = rawEff.toLowerCase();
+    const summaryMode = String(body.reasoning?.summary || "").trim().toLowerCase();
+    const display = summaryMode === "none" ? "omitted" : "summarized";
     if (eff === "none") {
       req.thinking = {type: "disabled"};
     } else if (VALID_EFFORTS.has(eff)) {
       const budget = budgetFromEffort(eff);
       if (req.max_tokens <= budget) req.max_tokens = Math.min(64000, budget + 4096);
-      req.thinking = {type: "enabled", budget_tokens: Math.min(budget, Math.max(1024, req.max_tokens - 1024))};
+      req.thinking = {type: "enabled", budget_tokens: Math.min(budget, Math.max(1024, req.max_tokens - 1024)), display};
       thinkingEnabled = true;
     } else if (rawEff) {
-      req.thinking = {type: "adaptive"};
+      req.thinking = {type: "adaptive", display};
       req.output_config = {...(req.output_config || {}), effort: rawEff};
       thinkingEnabled = true;
     }
@@ -1674,7 +1676,8 @@ export function anthropicToResponsesRequest(body, opts = {}) {
   if (body.top_p != null) req.top_p = body.top_p;
   const effort = effortFromAnthropicBody(body);
   if (effort && effort !== "none") {
-    req.reasoning = {effort, summary: "auto"};
+    const summary = body.thinking?.display === "omitted" ? "none" : "detailed";
+    req.reasoning = {effort, summary};
   }
   if (body.output_config?.format?.type === "json_schema" && body.output_config.format.schema) {
     req.text = {format: {type: "json_schema", name: "response", schema: body.output_config.format.schema}};
@@ -2897,7 +2900,7 @@ export function chatToResponsesRequest(body, opts = {}) {
   if (body.temperature != null) result.temperature = body.temperature;
   if (body.top_p != null) result.top_p = body.top_p;
   if (body.stop != null) result.stop = body.stop;
-  if (body.reasoning_effort) result.reasoning = {effort: body.reasoning_effort, summary: "auto"};
+  if (body.reasoning_effort) result.reasoning = {effort: body.reasoning_effort, summary: "detailed"};
   if (typeof body.service_tier === "string" && body.service_tier.trim()) result.service_tier = body.service_tier.trim();
   if (body.response_format) result.text = {format: body.response_format.type === "json_schema"
     ? {type: "json_schema", ...body.response_format.json_schema} : body.response_format};
@@ -3036,12 +3039,14 @@ export function geminiToResponsesRequest(body, model, opts = {}) {
   if (thinkCfg && typeof thinkCfg === "object") {
     const level = thinkCfg.thinkingLevel ?? thinkCfg.thinking_level;
     const budget = thinkCfg.thinkingBudget ?? thinkCfg.thinking_budget;
+    const includeThoughts = thinkCfg.includeThoughts ?? thinkCfg.include_thoughts;
+    const summary = includeThoughts === false ? "none" : "detailed";
     if (typeof level === "string" && level.trim()) {
-      result.reasoning = {effort: level.trim().toLowerCase(), summary: "auto"};
+      result.reasoning = {effort: level.trim().toLowerCase(), summary};
     } else if (budget != null && Number.isFinite(Number(budget))) {
       const b = Number(budget);
       if (b === 0) result.reasoning = {effort: "none"};
-      else result.reasoning = {effort: b < 0 ? "medium" : effortFromBudget(b), summary: "auto"};
+      else result.reasoning = {effort: b < 0 ? "medium" : effortFromBudget(b), summary};
     }
   }
   if (respMime === "application/json") result.text = {format: respSchema

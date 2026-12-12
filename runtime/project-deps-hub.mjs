@@ -263,7 +263,7 @@ export async function scanProjectDeps({home, cwd} = {}) {
 
   for (const d of checkDirs) {
     const rel = d === dir ? "." : path.relative(dir, d).replace(/\\/g, "/");
-    const suffix = rel === "." ? "" : ` (${rel})`;
+    const suffix = rel === "." ? "" : ` · ${rel}`;
 
     const pkgPath = path.join(d, "package.json");
     if (fss.existsSync(pkgPath)) {
@@ -469,7 +469,7 @@ async function projectDepAction({home, cwd, ecosystem, action = "install", packa
     const uvBin = path.join(home, ".galiais", "toolchains", "python", "bin", "uv");
     const hasUv = fss.existsSync(uvBin);
     if (!fss.existsSync(venvPy)) {
-      onProgress({id: "python", stage: "deps", percent: 15, message: "正在初始化项目隔离虚拟环境 (.venv)…"});
+      onProgress({id: "python", stage: "deps", percent: 15, message: "正在初始化项目虚拟环境 .venv…"});
       const mk = hasUv
         ? await runProcess(uvBin, ["venv", venvDir], {cwd: dir, env})
         : await runProcess("python3", ["-m", "venv", venvDir], {cwd: dir, env});
@@ -492,7 +492,7 @@ async function projectDepAction({home, cwd, ecosystem, action = "install", packa
     cmd = "mvn";
     if (act === "install") args = ["dependency:resolve"];
     else if (act === "outdated") args = ["versions:display-dependency-updates"];
-    else throw new Error("Maven 生态仅支持同步依赖（install）与检查更新（outdated）");
+    else throw new Error("Maven 仅支持 install 同步依赖和 outdated 检查更新");
   } else if (eco === "dart") {
     cmd = "dart";
     if (act === "install") args = ["pub", "get"];
@@ -512,7 +512,7 @@ async function projectDepAction({home, cwd, ecosystem, action = "install", packa
   if (!cmd || !args.length) throw new Error(`不支持的依赖操作：${eco}/${act}`);
   onProgress({id: eco, stage: "deps", percent: 30, message: `执行 ${path.basename(cmd)} ${args.join(" ")}`});
   const res = await runProcess(cmd, args, {cwd: dir, env, onLine: l => onProgress({id: eco, stage: "deps", percent: 65, message: "依赖处理中…", logLine: l})});
-  onProgress({id: eco, stage: "deps", percent: 100, message: res.ok ? `完成 (${res.ms}ms)` : `退出码 ${res.exitCode}`});
+  onProgress({id: eco, stage: "deps", percent: 100, message: res.ok ? `完成 · ${res.ms} ms` : `退出码 ${res.exitCode}`});
   return {...res, command: `${path.basename(cmd)} ${args.join(" ")}`, cwd: dir, ecosystem: eco, action: act};
 }
 
@@ -550,7 +550,7 @@ async function aptAction({home, action = "list", query = "", packages = [], onPr
   if (act === "remove") {
     const blocked = pkgs.filter(p => PROTECTED_APT_PKGS.has(p.toLowerCase()));
     if (blocked.length) {
-      throw new Error(`安全拦截：禁止卸载系统基础运行包（${blocked.join(", ")}），以免破坏容器运行环境`);
+      throw new Error(`禁止卸载容器依赖的系统包 ${blocked.join(", ")}`);
     }
   }
   if (!["update", "install", "remove"].includes(act)) throw new Error(`未知 APT 动作：${act}`);
@@ -558,7 +558,7 @@ async function aptAction({home, action = "list", query = "", packages = [], onPr
   const direct = await isAptDirectlyWritable();
   if (!direct) {
     if (typeof onAptExec !== "function") {
-      throw new Error("当前免 Root 模式无系统 APT 写权限，仅支持查询；请使用免 Root 托管编译器（Go / Zig / Rust / Python / Node / JDK）");
+      throw new Error("免 Root 模式仅支持查询 APT 软件包。可使用托管的 Go、Zig、Rust、Python、Node 或 JDK 工具链");
     }
     onProgress({id: "apt", stage: "apt", percent: 25, message: `通过 Root 通道执行 apt-get ${act} ${pkgs.join(" ")}…`});
     const hostRes = await onAptExec({action: act, packages: pkgs});
@@ -663,7 +663,7 @@ async function compileProject({home, cwd, ecosystem = "auto", command = "", args
     cmdArgs = [...picked.args];
   }
   if (!ALLOWED_COMPILE_CMDS.has(cmd)) {
-    throw new Error(`安全拦截：编译命令不在允许的编译器白名单内（${cmd}）`);
+    throw new Error(`编译命令 ${cmd} 不在允许列表中`);
   }
   if (cmdArgs.some(a => a.includes("\0"))) {
     throw new Error("编译参数包含非法 NUL 字符");
@@ -671,7 +671,7 @@ async function compileProject({home, cwd, ecosystem = "auto", command = "", args
 
   // CMake 两段式：先 configure（如尚未生成 build 目录），再 build，零 sh -c 风险
   if (cmd === "cmake" && !fss.existsSync(path.join(dir, "build", "CMakeCache.txt"))) {
-    onProgress({id: "compile", stage: "compile", percent: 20, message: "正在执行 CMake Configure (cmake -B build)…"});
+    onProgress({id: "compile", stage: "compile", percent: 20, message: "正在执行 cmake -B build…"});
     const cfgRes = await runProcess("cmake", ["-B", "build"], {cwd: dir, env, onLine: l => onProgress({id: "compile", stage: "compile", percent: 35, message: "CMake 配置中…", logLine: l})});
     if (!cfgRes.ok) return {...cfgRes, command: "cmake -B build", cwd: dir, artifactPath: "", artifactSize: 0};
   }
@@ -714,6 +714,6 @@ async function compileProject({home, cwd, ecosystem = "auto", command = "", args
   if (resolvedOut && fss.existsSync(resolvedOut)) {
     try { artifactSize = (await fs.stat(resolvedOut)).size; } catch {}
   }
-  onProgress({id: "compile", stage: "compile", percent: 100, message: res.ok ? `编译通过 (${res.ms}ms)` : `编译失败 (exit ${res.exitCode})`});
+  onProgress({id: "compile", stage: "compile", percent: 100, message: res.ok ? `编译通过 · ${res.ms} ms` : `编译失败 · exit ${res.exitCode}`});
   return {...res, command: `${cmd} ${cmdArgs.join(" ")}`, cwd: dir, artifactPath: artifactSize > 0 ? resolvedOut : "", artifactSize};
 }

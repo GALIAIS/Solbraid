@@ -88,14 +88,21 @@ class AgentProfileManager(
             createdAt = System.currentTimeMillis(),
         ).normalized()
 
-        withContext(Dispatchers.IO) { hostDirFor(profile.id).mkdirs() }
-        if (runtime.hubAvailable) {
-            runtime.hubRequest("profiles/clone", jsonOf(
-                "profileId" to profile.id,
-                "baseEngineId" to profile.baseEngineId,
-                "sourceProfileId" to sourceProfileId,
-                "options" to options.toJson(),
-            ), timeoutMs = 60_000)
+        check(runtime.hubAvailable) { "请先启动运行环境，再创建分身" }
+        withContext(Dispatchers.IO) {
+            check((profilesHostRoot.isDirectory || profilesHostRoot.mkdirs()) && profilesHostRoot.canWrite()) {
+                "应用分身目录不可写，请重启运行环境以修复权限"
+            }
+            check(!hostDirFor(profile.id).exists()) { "分身目录已存在，请重试" }
+        }
+        runtime.hubRequest("profiles/clone", jsonOf(
+            "profileId" to profile.id,
+            "baseEngineId" to profile.baseEngineId,
+            "sourceProfileId" to sourceProfileId,
+            "options" to options.toJson(),
+        ), timeoutMs = 60_000)
+        withContext(Dispatchers.IO) {
+            check(File(hostDirFor(profile.id), "profile.meta.json").isFile) { "分身目录未正确挂载，请重启运行环境" }
         }
         settings.saveAgentProfile(profile)
         syncCatalogAndHub()

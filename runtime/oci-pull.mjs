@@ -167,14 +167,14 @@ export async function resolveLxcRootfsUrl(indexUrl) {
   const clean = String(indexUrl || "").trim();
   if (!clean.endsWith("/")) return clean;
   const res = await fetch(clean, {redirect: "follow"});
-  if (!res.ok) throw new Error(`拉取发行版镜像目录失败 (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(`拉取发行版镜像目录失败 · HTTP ${res.status}`);
   const html = await res.text();
   const dirs = parseLxcBuildDirsHtml(html);
   if (!dirs.length) throw new Error("未在镜像目录中找到可用发行版构建版本");
   const latest = dirs[dirs.length - 1];
   const base = `${clean}${latest}/`;
   const subRes = await fetch(base, {redirect: "follow"});
-  if (!subRes.ok) throw new Error(`拉取版本目录失败 (HTTP ${subRes.status})`);
+  if (!subRes.ok) throw new Error(`拉取版本目录失败 · HTTP ${subRes.status}`);
   const subHtml = await subRes.text();
   for (const name of ["rootfs.tar.xz", "rootfs.tar.gz", "rootfs.tar.zst"]) {
     if (subHtml.includes(name)) return `${base}${name}`;
@@ -241,7 +241,7 @@ export async function pullOciImageToRootfs({imageRef, destDir, arch = "arm64", t
   onProgress(`正在查询镜像清单 ${ref.registry}/${ref.repo}:${ref.reference} ...`);
   const manifestUrl = `https://${ref.registry}/v2/${ref.repo}/manifests/${encodeURIComponent(ref.reference)}`;
   let mRes = await fetchRegistry(manifestUrl, {Accept: acceptIndex}, tokenRef);
-  if (!mRes.ok) throw new Error(`获取 OCI 清单失败 (HTTP ${mRes.status}): ${await mRes.text().catch(() => "")}`);
+  if (!mRes.ok) throw new Error(`获取 OCI 清单失败 · HTTP ${mRes.status}: ${await mRes.text().catch(() => "")}`);
   async function readManifest(response, digest) {
     const bytes = Buffer.from(await response.arrayBuffer());
     if (digest && "sha256:" + createHash("sha256").update(bytes).digest("hex") !== digest) throw new Error("manifest digest 不匹配");
@@ -254,7 +254,7 @@ export async function pullOciImageToRootfs({imageRef, destDir, arch = "arm64", t
     if (!/^sha256:[0-9a-f]{64}$/.test(picked.digest)) throw new Error("平台清单的 digest 无效");
     onProgress(`已匹配 ${picked.platform?.architecture || arch} 清单，正在拉取层信息...`);
     mRes = await fetchRegistry(`https://${ref.registry}/v2/${ref.repo}/manifests/${picked.digest}`, {Accept: acceptIndex}, tokenRef);
-    if (!mRes.ok) throw new Error(`获取架构清单失败 (HTTP ${mRes.status})`);
+    if (!mRes.ok) throw new Error(`获取架构清单失败 · HTTP ${mRes.status}`);
     manifest = await readManifest(mRes, picked.digest);
   }
 
@@ -273,9 +273,9 @@ export async function pullOciImageToRootfs({imageRef, destDir, arch = "arm64", t
         throw new Error("OCI layer digest / size 描述无效");
       }
       const blobFile = path.join(blobs, `layer-${i}.tar`);
-      onProgress(`正在下载并解压层 ${i + 1}/${layers.length} (${Math.round((layer.size || 0) / 1024)} KB)...`);
+      onProgress(`正在下载并解压层 ${i + 1}/${layers.length} · ${Math.round((layer.size || 0) / 1024)} KB...`);
       const bRes = await fetchRegistry(`https://${ref.registry}/v2/${ref.repo}/blobs/${digest}`, {}, tokenRef);
-      if (!bRes.ok || !bRes.body) throw new Error(`下载镜像层 ${i + 1} 失败 (HTTP ${bRes.status})`);
+      if (!bRes.ok || !bRes.body) throw new Error(`下载镜像层 ${i + 1} 失败 · HTTP ${bRes.status}`);
       const hash = createHash("sha256");
       let size = 0;
       await pipeline(Readable.fromWeb(bRes.body), async function* (source) {

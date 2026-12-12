@@ -11,7 +11,7 @@ const SAFE_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
  * 物理隔离目录：/opt/solbraid-profiles/<profileId>（映射到 Android filesDir/ap/<profileId>），
  * 严禁反向写入默认基准三 Agent（codex / claude / antigravity）的任何配置文件或会话。
  */
-export function resolveProfilePaths(profileId, {baseHome = process.env.HOME || "/home/agent", profilesRoot = "/opt/solbraid-profiles"} = {}) {
+export function resolveProfilePaths(profileId, {baseHome = process.env.HOME || "/home/agent", profilesRoot = process.env.SOLBRAID_PROFILES_ROOT || "/opt/solbraid-profiles"} = {}) {
   const id = String(profileId || "").trim().toLowerCase();
   if (!id || BASE_IDS.has(id)) {
     return {
@@ -115,14 +115,26 @@ export async function cloneAgentProfile({
   sourceProfileId = baseEngineId,
   options = {},
   baseHome = process.env.HOME || "/home/agent",
-  profilesRoot = "/opt/solbraid-profiles",
+  profilesRoot = process.env.SOLBRAID_PROFILES_ROOT || "/opt/solbraid-profiles",
 }) {
   const base = String(baseEngineId || "").toLowerCase();
   if (!BASE_IDS.has(base)) throw new Error(`不支持的基础引擎: ${baseEngineId}`);
-  const dst = await ensureProfileLayout(profileId, {baseHome, profilesRoot});
+  const dst = resolveProfilePaths(profileId, {baseHome, profilesRoot});
   if (dst.isBase) throw new Error("禁止覆盖默认基准三 Agent");
   const src = resolveProfilePaths(sourceProfileId || base, {baseHome, profilesRoot});
+  await fs.mkdir(profilesRoot, {recursive: true, mode: 0o700});
+  // Only a caller that created the directory may roll it back.
+  await fs.mkdir(dst.root, {mode: 0o700});
+  try {
+    await ensureProfileLayout(profileId, {baseHome, profilesRoot});
+    return await populateProfile(base, dst, src, options);
+  } catch (err) {
+    await fs.rm(dst.root, {recursive: true, force: true}).catch(() => {});
+    throw err;
+  }
+}
 
+async function populateProfile(base, dst, src, options) {
   const copyConfig = options.copyConfig !== false;
   const copyExtensions = options.copyExtensions !== false;
   const copyAuth = Boolean(options.copyAuth);
@@ -204,7 +216,7 @@ export async function cloneAgentProfile({
 }
 
 /** 彻底删除克隆分身全部目录与数据（严禁删除默认三 Agent）。 */
-export async function deleteAgentProfile({profileId, profilesRoot = "/opt/solbraid-profiles"}) {
+export async function deleteAgentProfile({profileId, profilesRoot = process.env.SOLBRAID_PROFILES_ROOT || "/opt/solbraid-profiles"}) {
   const id = String(profileId || "").trim().toLowerCase();
   if (!id || BASE_IDS.has(id) || !SAFE_ID_RE.test(id)) throw new Error(`拒绝删除受保护或非法分身: ${profileId}`);
   const target = path.join(profilesRoot, id);
@@ -420,7 +432,7 @@ export async function copySessionAcrossProfiles({
   includeImages = true,
   stripThinkingSignatures = true,
   baseHome = process.env.HOME || "/home/agent",
-  profilesRoot = "/opt/solbraid-profiles",
+  profilesRoot = process.env.SOLBRAID_PROFILES_ROOT || "/opt/solbraid-profiles",
 }) {
   if (typeof sourceSessionId !== "string" || !/^[a-zA-Z0-9_-]+$/.test(sourceSessionId)) throw new Error("源会话标识无效");
   const srcBase = String(sourceBaseEngineId || "").toLowerCase();
@@ -552,7 +564,7 @@ export async function copySessionAcrossProfiles({
     profilesRoot,
   });
   const bridgePrompt = portable.summaryText
-    ? `[跨环境会话迁移上下文 · 来源 ${src.id}/${sourceSessionId}]\n以下是此前对话的关键记录，请在此基础上无缝继续：\n\n${portable.summaryText}`
+    ? `会话来源 · ${src.id}/${sourceSessionId}\n请根据以下对话记录继续处理。\n\n${portable.summaryText}`
     : "";
   if (!bridgePrompt && dstBase !== "antigravity") throw new Error("源会话没有可迁移的对话上下文");
   const bridgeDir = path.join(dst.root, "session-bridges");

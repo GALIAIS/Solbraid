@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,10 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,7 +82,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: Exception) {
-                if (!silent) app.conversations.notify("工具链体检失败：${e.message}")
+                if (!silent) app.conversations.notify("工具链检查失败 · ${e.message}")
             } finally {
                 if (!silent) busyLabel = null
             }
@@ -116,19 +113,19 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TagPill(
-                        text = if (saved.enabled) "已启用" else "已关闭（默认）",
+                        text = if (saved.enabled) "已启用" else "已关闭",
                         fg = if (saved.enabled) G.accent else G.inkMuted,
                         bg = if (saved.enabled) G.accentContainer else G.surfaceSubtle,
                     )
                     TagPill(
-                        text = if (saved.watchdogEnabled) "看门狗 ${saved.watchdogTimeoutSec}s" else "无看门狗",
+                        text = if (saved.watchdogEnabled) "启动检查 · ${saved.watchdogTimeoutSec} 秒" else "启动检查已关闭",
                         fg = if (saved.watchdogEnabled) G.success else G.warning,
                         bg = if (saved.watchdogEnabled) G.successTint else G.warningTint,
                     )
                 }
                 SettingsToggleRow(
                     title = "启用本机构建与更新",
-                    subtitle = "使用本机 JDK 与 Android SDK 编译安装 APK，崩溃自动回滚",
+                    subtitle = "使用本机 JDK 和 Android SDK 编译、安装 APK",
                     checked = saved.enabled,
                     onCheckedChange = { enabled -> persistAndSync(saved.copy(enabled = enabled)) },
                     icon = GaliaisIcons.Cpu,
@@ -160,7 +157,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text("安装确认策略", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                                Text("安装确认策略", style = SolTheme.typography.labelMedium, color = G.ink)
                                 SegmentedPillBar(
                                     options = listOf(
                                         com.galiais.agent.engine.SELF_BUILD_CONFIRM_DIALOG to "弹窗确认",
@@ -173,13 +170,13 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 Text(
                                     when (saved.installConfirmMode) {
                                         com.galiais.agent.engine.SELF_BUILD_CONFIRM_AUTO ->
-                                            "校验通过并等待当前回复结束后自动安装重启。"
+                                            "校验通过后，将在当前回复结束时自动安装并重启。"
                                         com.galiais.agent.engine.SELF_BUILD_CONFIRM_MANUAL ->
                                             "仅保留编译后的 APK，需手动触发安装。"
                                         else ->
                                             "编译完成后弹窗确认，再执行安装重启。"
                                     },
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = G.inkMuted,
                                 )
                             }
@@ -202,24 +199,24 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 }
 
                 // 3. 构建与看门狗参数
-                SectionLabel("构建与看门狗参数")
+                SectionLabel("构建与启动检查参数")
                 CrispCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("目标 ABI 架构", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                        Text("目标 ABI 架构", style = SolTheme.typography.labelMedium, color = G.ink)
                         SegmentedPillBar(
                             options = listOf("arm64-v8a" to "仅 arm64-v8a", "arm64-v8a,x86_64" to "arm64 + x86_64"),
                             selected = saved.targetAbis,
                             onSelect = { persistAndSync(saved.copy(targetAbis = it)) },
                         )
                         Hairline()
-                        Text("构建变体（Variant）", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                        Text("构建变体", style = SolTheme.typography.labelMedium, color = G.ink)
                         SegmentedPillBar(
                             options = listOf("debug" to "Debug 调试版", "release" to "Release 发布版"),
                             selected = saved.variant,
                             onSelect = { persistAndSync(saved.copy(variant = it)) },
                         )
                         Hairline()
-                        Text("Gradle JVM 堆内存上限", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                        Text("Gradle JVM 堆内存上限", style = SolTheme.typography.labelMedium, color = G.ink)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SELF_BUILD_HEAP_OPTIONS.sorted().forEach { mb ->
                                 SelectableChip(
@@ -230,7 +227,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             }
                         }
                         Hairline()
-                        Text("看门狗心跳超时（10–120 秒）", style = MaterialTheme.typography.labelMedium, color = G.ink)
+                        Text("启动检查超时，范围为 10 至 120 秒", style = SolTheme.typography.labelMedium, color = G.ink)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(10, 20, 30, 60).forEach { sec ->
                                 SelectableChip(
@@ -246,21 +243,21 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         GaliaisTextField(
                             value = timeoutText,
                             onValueChange = { s -> timeoutText = s.filter { it.isDigit() }.take(3) },
-                            label = { Text("自定义看门狗超时（秒）") },
+                            label = { Text("自定义超时秒数") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = customGradleArgs,
                             onValueChange = { customGradleArgs = it },
-                            label = { Text("附加 Gradle 参数（可选，如 --offline --stacktrace）") },
+                            label = { Text("附加 Gradle 参数") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -279,45 +276,45 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             colors = galiaisTextFieldColors(),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Text("签名配置文件（含 storeFile、密码与别名）请存放在项目外私有目录，安装前校验证书。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                        Text("请将含密钥库路径、密码和别名的签名配置保存在项目外的私有目录，安装前核对证书。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         GaliaisTextField(
                             value = repoDir,
                             onValueChange = { repoDir = it },
-                            label = { Text("Solbraid 源码仓库目录") },
+                            label = { Text("$APP_NAME 源码仓库目录") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = androidHome,
                             onValueChange = { androidHome = it },
-                            label = { Text("Android SDK 目录（ANDROID_HOME）") },
+                            label = { Text("Android SDK 目录") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = javaHome,
                             onValueChange = { javaHome = it },
-                            label = { Text("JDK 17 目录（留空自动检测）") },
+                            label = { Text("JDK 17 目录，留空自动检测") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         GaliaisTextField(
                             value = aapt2Path,
                             onValueChange = { aapt2Path = it },
-                            label = { Text("原生 ARM64 aapt2 路径（留空自动检测）") },
+                            label = { Text("ARM64 aapt2 路径，留空自动检测") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -351,7 +348,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
         }
 
         // 5. 本机工具链体检与手动运维
-        SectionLabel("工具链体检与手动操作")
+        SectionLabel("工具链检查与手动操作")
         CrispCard {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 val st = statusJson
@@ -363,7 +360,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 !runtime.ready -> "运行环境未启动，启动后可检测工具链并编译。"
                                 else -> "服务暂未连接，请重启运行环境。"
                             },
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                             modifier = Modifier.weight(1f),
                         )
@@ -394,8 +391,8 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                         modifier = Modifier.padding(top = 1.dp),
                                     )
                                     Column(Modifier.weight(1f)) {
-                                        Text(label, style = MaterialTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
-                                        Text(detail, style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                        Text(label, style = SolTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
+                                        Text(detail, style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                     }
                                 }
                             }
@@ -418,13 +415,13 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             val hbPid = hbObj?.optInt("pid", 0) ?: 0
                             val wdLogTail = st.optString("watchdogLogTail", "").trim()
                             Hairline()
-                            Text("启动看门狗与回滚状态", style = MaterialTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
+                            Text("启动检查与回滚状态", style = SolTheme.typography.labelSmall, color = G.ink, fontWeight = FontWeight.Medium)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 TagPill(
-                                    text = if (wdActive) "看门狗运行中 · PID $wdActivePid" else "看门狗就绪",
+                                    text = if (wdActive) "更新服务运行中 · PID $wdActivePid" else "更新服务就绪",
                                     fg = if (wdActive) G.accent else G.success,
                                     bg = if (wdActive) G.accentContainer else G.successTint,
                                 )
@@ -480,14 +477,14 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                 if (metaParts.isNotEmpty()) {
                                     Text(
                                         metaParts.joinToString(" · "),
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = SolTheme.typography.labelSmall,
                                         fontFamily = Mono,
                                         color = G.inkSubtle,
                                     )
                                 }
                                 Text(
                                     wdDetail,
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     color = when {
                                         wdObj?.optBoolean("rolledBack") == true -> G.warning
                                         wdObj?.optBoolean("ok") == true -> G.success
@@ -499,12 +496,12 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             if (hbVerCode > 0L || hbPid > 0) {
                                 Text(
                                     buildString {
-                                        append("当前心跳：")
-                                        if (hbVerName.isNotBlank()) append("$hbVerName ")
-                                        if (hbVerCode > 0L) append("(v$hbVerCode)")
+                                        append("当前心跳")
+                                        if (hbVerName.isNotBlank()) append(" · $hbVerName")
+                                        if (hbVerCode > 0L) append(" · 版本号 $hbVerCode")
                                         if (hbPid > 0) append(" · PID $hbPid")
                                     },
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = SolTheme.typography.labelSmall,
                                     fontFamily = Mono,
                                     color = G.inkSubtle,
                                 )
@@ -515,7 +512,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text("看门狗运行日志", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("更新服务日志", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                     TagPill(
                                         text = if (showWatchdogLog) "收起日志" else "展开日志",
                                         fg = G.accent,
@@ -531,7 +528,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                     ) {
                                         Text(
                                             wdLogTail,
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = SolTheme.typography.labelSmall,
                                             fontFamily = Mono,
                                             color = G.codeInk,
                                             modifier = Modifier.padding(8.dp),
@@ -543,7 +540,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     }
                 }
                 if (busyLabel != null) {
-                    Text(busyLabel!!, style = MaterialTheme.typography.bodySmall, color = G.accent)
+                    Text(busyLabel!!, style = SolTheme.typography.bodySmall, color = G.accent)
                 }
                 val canOperate = saved.enabled && runtime.ready && app.runtime.hubAvailable && busyLabel == null
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -553,7 +550,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                         enabled = canOperate,
                         onClick = {
                             scope.launch {
-                                busyLabel = "正在本地编译并通过校验后自动触发安装…"
+                                busyLabel = "正在编译，校验通过后将提交安装请求…"
                                 try {
                                     val res = app.runtime.hubRequest(
                                         "selfBuild/buildAndApply",
@@ -563,7 +560,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                     lastApkPath = res.optString("apkPath").takeIf { it.isNotBlank() }
                                     lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
                                     val sec = (res.optLong("durationMs") / 1000L).coerceAtLeast(1)
-                                    app.conversations.notify(res.optString("message").ifBlank { "编译成功（${sec}s），正在触发安装…" })
+                                    app.conversations.notify(res.optString("message").ifBlank { "编译完成，耗时 ${sec} 秒。正在安装" })
                                 } catch (cancel: CancellationException) {
                                     throw cancel
                                 } catch (e: Exception) {
@@ -591,7 +588,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                                         lastApkPath = res.optString("apkPath").takeIf { it.isNotBlank() }
                                         lastOutputTail = res.optString("outputTail").takeIf { it.isNotBlank() }
                                         val sec = (res.optLong("durationMs") / 1000L).coerceAtLeast(1)
-                                        app.conversations.notify("本地编译成功（耗时 ${sec}s）：${lastApkPath ?: "已输出"}")
+                                        app.conversations.notify("编译完成 · ${sec} 秒 · ${lastApkPath ?: "已输出"}")
                                     } catch (cancel: CancellationException) {
                                         throw cancel
                                     } catch (e: Exception) {
@@ -626,7 +623,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             modifier = Modifier.weight(1f),
                         )
                         SecondaryPillButton(
-                            text = "刷新体检",
+                            text = "重新检查",
                             enabled = runtime.ready && app.runtime.hubAvailable && busyLabel == null,
                             onClick = { refreshStatus(silent = false) },
                             modifier = Modifier.weight(0.85f),
@@ -653,23 +650,23 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                             }
                             if (settings.effectiveRuntimeMode != com.galiais.agent.engine.RUNTIME_MODE_PROOT) {
                                 SecondaryPillButton(
-                                    text = "清理看门狗缓存",
+                                    text = "清理更新缓存",
                                     enabled = canOperate,
                                     onClick = {
                                         scope.launch {
-                                            busyLabel = "正在清理看门狗残留事务与孤儿备份…"
+                                            busyLabel = "正在清理更新记录和无关联的备份…"
                                             try {
                                                 val res = app.runtime.hubRequest("selfBuild/cleanup", jsonOf(), timeoutMs = 20_000)
                                                 val freeMb = res.optLong("diskFreeMb", 0L)
                                                 app.conversations.notify(
-                                                    if (freeMb > 0L) "已清理看门狗残留目录（可用空间 %.1f GB）".format(freeMb / 1024.0)
-                                                    else "已清理看门狗残留目录",
+                                                    if (freeMb > 0L) "已清理更新缓存 · 剩余 %.1f GB".format(freeMb / 1024.0)
+                                                    else "更新缓存已清理",
                                                 )
                                                 refreshStatus(silent = true)
                                             } catch (cancel: CancellationException) {
                                                 throw cancel
                                             } catch (e: Exception) {
-                                                app.conversations.notify("清理看门狗缓存失败：${e.message}")
+                                                app.conversations.notify("清理更新缓存失败 · ${e.message}")
                                             } finally {
                                                 busyLabel = null
                                             }
@@ -682,13 +679,13 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                     }
                 }
                 if (!saved.enabled) {
-                    Text("请先开启上方总开关。", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                    Text("请先开启上方总开关。", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                 }
                 if (!lastOutputTail.isNullOrBlank()) {
                     Surface(Modifier.fillMaxWidth(), shape = D.shape(8.dp), color = G.surfaceSubtle) {
                         Text(
                             lastOutputTail!!.takeLast(900),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             fontFamily = Mono,
                             color = G.inkMuted,
                             modifier = Modifier.padding(8.dp),
@@ -707,7 +704,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 "将通过系统安装器安装：$lastApkPath"
             } else {
                 "将安装 $lastApkPath 并重启应用。" +
-                    if (saved.watchdogEnabled) "已启用自动回滚（${saved.watchdogTimeoutSec}s）。"
+                    if (saved.watchdogEnabled) "已启用自动回滚，启动超时为 ${saved.watchdogTimeoutSec} 秒。"
                     else "当前未启用自动回滚，异常时需手动回滚。"
             },
             confirmText = if (isProot) "打开系统安装器" else "确认安装并重启",
@@ -715,13 +712,13 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 val apk = lastApkPath!!
                 confirmDialog = null
                 scope.launch {
-                    busyLabel = if (isProot) "正在调起 Android 系统安装器…" else "正在移交独立看门狗安装 APK…"
+                    busyLabel = if (isProot) "正在打开 Android 系统安装器…" else "正在提交 APK 安装请求…"
                     try {
                         val res = app.runtime.hubRequest("selfBuild/apply", jsonOf("apkPath" to apk, "confirmInstall" to true), timeoutMs = 30_000)
                         val mode = res.optString("mode")
                         app.conversations.notify(
                             if (mode == "android_system_installer") "已调起 Android 系统安装器，请在弹窗中确认安装"
-                            else "已移交看门狗安装，应用即将自动重启…",
+                            else "已提交安装请求，应用即将重启…",
                         )
                     } catch (cancel: CancellationException) {
                         throw cancel
@@ -739,7 +736,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
     if (confirmDialog == "rollback") {
         GaliaisConfirmDialog(
             title = "确认回滚到上一稳定版本？",
-            message = "将使用 last-known-good.apk 覆盖安装当前版本并重启 Solbraid。",
+            message = "将使用 last-known-good.apk 覆盖安装当前版本并重启 $APP_NAME。",
             confirmText = "确认回滚",
             danger = true,
             onConfirm = {
@@ -778,7 +775,7 @@ fun SelfBuildSettingsScreen(app: GaliaisApplication, snackbar: SnackbarHostState
                 signingPropertiesPath = def.signingPropertiesPath
                 timeoutText = def.watchdogTimeoutSec.toString()
                 customGradleArgs = def.customGradleArgs
-                persistAndSync(def, toast = "已恢复默认配置（默认关闭）")
+                persistAndSync(def, toast = "已恢复默认设置并关闭自动回滚")
             },
             onDismiss = { confirmDialog = null },
         )

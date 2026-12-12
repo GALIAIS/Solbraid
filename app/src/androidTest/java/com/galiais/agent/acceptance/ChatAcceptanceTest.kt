@@ -1,8 +1,8 @@
 package com.galiais.agent.acceptance
 
+import com.galiais.agent.ui.SnackbarHostState
 import android.graphics.Bitmap
 import android.view.KeyEvent
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -75,9 +75,9 @@ class ChatAcceptanceTest {
                 ChatScreen(app, key, SnackbarHostState(), onBack = {}, onOpenConversation = {})
             }
         }
-        compose.onNodeWithText("计划模式").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("计划模式，审批：", substring = true).assertIsDisplayed().performClick()
         compose.onNodeWithText("执行模式").performClick()
-        compose.onNodeWithText("完全访问").assertIsDisplayed()
+        compose.onNodeWithContentDescription("权限模式：完全访问").assertIsDisplayed()
         assertEquals("default", app.conversations.state(key)?.collaborationMode)
         assertEquals("never", app.conversations.state(key)?.approvalPolicy)
 
@@ -96,8 +96,8 @@ class ChatAcceptanceTest {
                     CodexTurnMode(sentMode, "plan")
             }
             event("turn/started", JSONObject().put("threadId", key.id).put("turn", JSONObject().put("id", "turn-$sentMode")))
-            compose.onNodeWithText(if (sentMode == "plan") "计划模式" else "完全访问").performClick()
-            compose.onNodeWithText("工作模式（下轮生效）").assertIsDisplayed()
+            compose.onNodeWithContentDescription(if (sentMode == "plan") "计划模式，审批：" else "权限模式：", substring = true).performClick()
+            compose.onNodeWithText("工作模式 · 下轮生效").assertIsDisplayed()
             compose.onNodeWithText(if (nextMode == "plan") "计划模式" else "执行模式").performClick()
             event("thread/settings/updated", JSONObject().put("threadId", key.id).put("threadSettings", JSONObject()
                 .put("collaborationMode", JSONObject().put("mode", sentMode))))
@@ -189,7 +189,7 @@ class ChatAcceptanceTest {
         compose.onNode(hasSetTextAction()).assertTextContains("while waiting", substring = true)
         assertAnimation("chat-plan", moving = false)
         screenshot("${kind.id}-approval-keyboard")
-        compose.onNodeWithText("允许本次").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("允许本次").assertIsDisplayed().performClick()
         compose.waitUntil(5000) { app.conversations.requests.value.isEmpty() }
         compose.waitUntil(5000) { fixture.reply("approve-1") != null }
         settleUi()
@@ -220,12 +220,12 @@ class ChatAcceptanceTest {
         compose.onNodeWithText("›").performClick()
         settleUi()
         compose.onNodeWithText("2/2").assertIsDisplayed()
-        compose.onNodeWithText("允许本次").performScrollTo().performClick()
+        compose.onNodeWithText("允许本次").assertIsDisplayed().performClick()
         compose.waitUntil(5000) { fixture.reply("approve-3") != null }
         settleUi()
-        compose.onNodeWithText("拒绝", useUnmergedTree = true).performScrollTo().performClick()
+        compose.onNodeWithText("拒绝", useUnmergedTree = true).assertIsDisplayed().performClick()
         settleUi()
-        compose.onNodeWithText("拒绝并让其继续").performScrollTo().performClick()
+        compose.onNodeWithText("拒绝并让其继续").assertIsDisplayed().performClick()
         compose.waitUntil(5000) { fixture.reply("approve-2") != null }
         val denied = fixture.reply("approve-2")!!.getJSONObject("result")
         when (kind.id) {
@@ -374,6 +374,7 @@ class ChatAcceptanceTest {
                 .put("options", JSONArray().put(JSONObject().put("optionId", "once").put("name", "允许本次").put("kind", "allow_once"))), id)
         }
         compose.waitUntil(5000) { app.conversations.requests.value.any { it.requestId == id } }
+        settleUi()
     }
 
     private fun updatePlan(statuses: List<String>) {
@@ -402,7 +403,7 @@ class ChatAcceptanceTest {
             }
         }
         compose.waitUntil(5000) { app.conversations.state(key)?.plan?.map { it.status } == statuses }
-        compose.waitForIdle()
+        settleUi()
     }
 }
 
@@ -410,7 +411,7 @@ class ChatAcceptanceTest {
 internal class ProtocolFixture(private val app: GaliaisApplication, private val ready: Boolean = false) : AutoCloseable {
     private val service = VmRuntimeService()
     private val output = ByteArrayOutputStream()
-    private val connections = listOf("engine", "claude", "agentHub").map { field ->
+    private val connections = listOf("engine", "claude", "agentHub", "gateway").map { field ->
         CliRpcConnection(app, {}, {}).also { connection ->
             setField(connection, "process", object : Process() {
                 override fun getOutputStream() = output
@@ -425,6 +426,7 @@ internal class ProtocolFixture(private val app: GaliaisApplication, private val 
     }
     init {
         if (ready) {
+            setField(app.conversations.codex, "cachedOpenAiCatalog", null)
             android.content.ContextWrapper::class.java.getDeclaredField("mBase").apply { isAccessible = true }.set(service, app)
             android.app.Service::class.java.getDeclaredField("mApplication").apply { isAccessible = true }.set(service, app)
             service.onCreate()
@@ -452,7 +454,7 @@ internal class ProtocolFixture(private val app: GaliaisApplication, private val 
         if (error == null) packet.put("result", result)
         else packet.put("error", JSONObject().put("code", -32000).put("message", error))
         CliRpcConnection::class.java.getDeclaredMethod("receive", JSONObject::class.java).apply { isAccessible = true }
-            .invoke(connections.first(), packet)
+            .invoke(if (request.optString("method").startsWith("providers/")) connections.last() else connections.first(), packet)
     }
     override fun close() {
         connections.forEach { it.close() }

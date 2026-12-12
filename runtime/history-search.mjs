@@ -7,6 +7,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {createInterface} from "node:readline";
+import {isSyntheticInterruptMessageText, isSyntheticNonUserMessageText} from "./acp-driver.mjs";
 
 const STAGE1_BYTES = 64 * 1024;
 const STAGE2_BYTES = 512 * 1024;
@@ -558,7 +559,8 @@ export function extractSessionLinks(text) {
 function isCodexSystemWrapperText(text) {
   const t = String(text || "").trim();
   if (!t) return true;
-  return /^(?:<environment_context>|<skills_instructions>|<permissions instructions>|<collaboration_mode>|<multi_agent_|# AGENTS\.md instructions)/i.test(t);
+  if (isSyntheticNonUserMessageText(t)) return true;
+  return /^(?:<environment_context>|<skills_instructions>|<permissions instructions>|<collaboration_mode>|<multi_agent_|<turn_aborted>|<subagent_notification>|<user_shell_command>|<hook_prompt\b|<recommended_plugins_instructions>|<agent_message_board_notification>|<internal_model_context>|<user_instructions>|# AGENTS\.md instructions)/i.test(t);
 }
 
 function extractFastJsonStringField(headText, fieldName) {
@@ -873,7 +875,18 @@ async function readClaudeSessionFile(filePath, {includeTools = false, includeTho
       if (!line || line[0] !== "{") continue;
       let obj;
       try { obj = JSON.parse(line); } catch { continue; }
-      if (obj.isMeta === true) continue;
+      if (
+        obj.isMeta === true ||
+        obj.is_meta === true ||
+        obj.isSynthetic === true ||
+        obj.isCompactSummary === true ||
+        obj.isVisibleInTranscriptOnly === true ||
+        obj.isSidechain === true ||
+        obj.isVirtual === true ||
+        obj.isCompletedLocalCommand === true ||
+        obj.interruptedByShutdown === true ||
+        obj.isApiErrorMessage === true
+      ) continue;
       if (!title && typeof obj.summary === "string" && obj.summary.trim()) title = obj.summary.trim();
       if (!cwd && typeof obj.cwd === "string" && obj.cwd.trim()) cwd = obj.cwd.trim();
       const ts = obj.timestamp ? Date.parse(obj.timestamp) || 0 : 0;
@@ -882,13 +895,19 @@ async function readClaudeSessionFile(filePath, {includeTools = false, includeTho
       if (role !== "user" && role !== "assistant") continue;
       if (typeof content === "string") {
         const text = content.trim();
-        if (text) messages.push({role, text, ts});
+        if (!text) continue;
+        if (role === "user" && isSyntheticNonUserMessageText(text)) continue;
+        if (role === "assistant" && isSyntheticInterruptMessageText(text)) continue;
+        messages.push({role, text, ts});
       } else if (Array.isArray(content)) {
         const textParts = [];
         for (const blk of content) {
           if (!blk || typeof blk !== "object") continue;
           if (blk.type === "text" && typeof blk.text === "string" && blk.text.trim()) {
-            textParts.push(blk.text.trim());
+            const bt = blk.text.trim();
+            if (role === "user" && isSyntheticNonUserMessageText(bt)) continue;
+            if (role === "assistant" && isSyntheticInterruptMessageText(bt)) continue;
+            textParts.push(bt);
           } else if (blk.type === "thinking" && includeThoughts && typeof blk.thinking === "string" && blk.thinking.trim()) {
             messages.push({role: "thought", text: blk.thinking.trim(), ts});
           } else if (blk.type === "tool_use" && includeTools) {
@@ -899,7 +918,10 @@ async function readClaudeSessionFile(filePath, {includeTools = false, includeTho
             messages.push({role: "tool", text: compactToolSummary("tool_result", detail, blk.is_error ? "error" : "done"), ts});
           }
         }
-        if (textParts.length) messages.push({role, text: textParts.join("\n"), ts});
+        const joined = textParts.join("\n").trim();
+        if (joined && !(role === "user" && isSyntheticNonUserMessageText(joined)) && !(role === "assistant" && isSyntheticInterruptMessageText(joined))) {
+          messages.push({role, text: joined, ts});
+        }
       }
     }
   } finally {
@@ -1546,7 +1568,7 @@ export async function readAntigravityNativeTranscript(home, targetId, opts = {})
         }
       } else if (typ === "PLANNER_RESPONSE") {
         if (opts.includeThoughts && typeof obj.thinking === "string" && obj.thinking.trim()) {
-          messages.push({role: "thought", name: "推理过程", text: obj.thinking.trim().slice(0, 3000), ts});
+          messages.push({role: "thought", name: "推理摘要", text: obj.thinking.trim().slice(0, 3000), ts});
         }
         const txt = String(obj.response || obj.content || obj.text || "").trim();
         if (txt) messages.push({role: "assistant", text: txt.slice(0, 4000), ts});
@@ -1640,7 +1662,7 @@ export async function readCrossEngineSession({
 } = {}) {
   const parsed = parseSessionRef(ref || sessionId, engine);
   if (!parsed) {
-    return {ok: false, error: "无效的会话引用（支持 solbraid://session/<engine>/<id>、engine:id 或会话 ID）"};
+    return {ok: false, error: "会话引用无效，请输入 solbraid://session/<engine>/<id>、engine:id 或会话 ID"};
   }
   const targetEngine = parsed.engine;
   const targetId = parsed.sessionId;
@@ -1716,7 +1738,7 @@ export async function readCrossEngineSession({
         return {
           ok: false,
           ambiguous: true,
-          error: `会话 ID 匹配到多个 Codex 会话文件（${exactMetaMatches.length} 项），请检查会话目录`,
+          error: `会话 ID 匹配到 ${exactMetaMatches.length} 个 Codex 会话文件，请检查会话目录`,
         };
       } else if (prefixMatches.length === 1) {
         matchFile = prefixMatches[0];
@@ -1725,7 +1747,7 @@ export async function readCrossEngineSession({
         return {
           ok: false,
           ambiguous: true,
-          error: `会话 ID 前缀「${targetId}」匹配到 ${prefixMatches.length} 个 Codex 会话（${sample}），请提供更完整的会话 ID`,
+          error: `会话 ID 前缀「${targetId}」匹配到 ${prefixMatches.length} 个 Codex 会话，包括 ${sample}，请提供更完整的会话 ID`,
         };
       }
     }
@@ -1748,7 +1770,7 @@ export async function readCrossEngineSession({
         return {
           ok: false,
           ambiguous: true,
-          error: `会话 ID 前缀「${targetId}」匹配到 ${prefixMatches.length} 个 Claude 会话（${sample}），请提供更完整的会话 ID`,
+          error: `会话 ID 前缀「${targetId}」匹配到 ${prefixMatches.length} 个 Claude 会话，包括 ${sample}，请提供更完整的会话 ID`,
         };
       }
     }
@@ -1774,7 +1796,7 @@ export async function readCrossEngineSession({
   if (!resolved) {
     return {
       ok: false,
-      error: `未找到会话：${parsed.sessionLink || targetId}（可先运行 solbraid session list 查看可用会话链接）`,
+      error: `未找到会话 ${parsed.sessionLink || targetId}。请运行 solbraid session list 查看会话链接`,
     };
   }
 
@@ -1806,7 +1828,7 @@ export async function readCrossEngineSession({
   let truncatedByBudget = false;
   if (useOffset) {
     for (const item of windowSlice) {
-      const clippedText = item.text.length > perMsgCap ? `${item.text.slice(0, perMsgCap)}\n…(已截断，原长 ${item.text.length} 字符)` : item.text;
+      const clippedText = item.text.length > perMsgCap ? `${item.text.slice(0, perMsgCap)}\n已截断，原长 || 字符)=> 个字符${item.text.length} 字符)` : item.text;
       if (selected.length > 0 && usedChars + clippedText.length > charBudget) {
         truncatedByBudget = true;
         break;
@@ -1817,7 +1839,7 @@ export async function readCrossEngineSession({
   } else {
     for (let i = windowSlice.length - 1; i >= 0; i--) {
       const item = windowSlice[i];
-      const clippedText = item.text.length > perMsgCap ? `${item.text.slice(0, perMsgCap)}\n…(已截断，原长 ${item.text.length} 字符)` : item.text;
+      const clippedText = item.text.length > perMsgCap ? `${item.text.slice(0, perMsgCap)}\n已截断，原长 || 字符)=> 个字符${item.text.length} 字符)` : item.text;
       if (selected.length > 0 && usedChars + clippedText.length > charBudget) {
         truncatedByBudget = true;
         break;

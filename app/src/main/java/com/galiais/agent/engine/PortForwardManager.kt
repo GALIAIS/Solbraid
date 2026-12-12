@@ -193,7 +193,7 @@ class PortForwardManager(private val hub: AgentHubController) {
             hub.repo.runtime.hubRequest("tcp/end", jsonOf("connId" to connId), 10_000)
             receiver.join()
         } catch (e: Exception) {
-            Log.d("GALIAIS", "本地端口转发连接结束 ($vmPort): ${e.message}")
+            Log.d("GALIAIS", "本地端口 $vmPort 转发已结束 · ${e.message}")
         } finally {
             closeConn(connId, notifyRemote = true)
             receiver.cancel()

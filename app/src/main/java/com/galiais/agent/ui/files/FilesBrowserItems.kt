@@ -1,11 +1,29 @@
 package com.galiais.agent.ui.files
 
+import com.galiais.agent.ui.IconButton
+import com.galiais.agent.ui.SolTheme
+import com.galiais.agent.ui.Surface
+import com.galiais.agent.ui.Text
+import com.galiais.agent.ui.SolIcon
+import com.galiais.agent.ui.LocalReducedMotion
+import com.galiais.agent.ui.ds.SolIconButton
+import com.galiais.agent.ui.ds.SolButtonVariant
+import com.galiais.agent.ui.ds.SolSize
+import com.galiais.agent.ui.ds.SolTone
+import com.galiais.agent.ui.ds.SolTouchTargets
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
+import com.galiais.agent.ui.ds.SolTextRole
 import com.galiais.agent.ui.CompactActionButton
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -33,11 +51,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,7 +69,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.fs.ExternalStorageBridge
 import com.galiais.agent.engine.fs.FileNode
@@ -73,11 +85,11 @@ import com.galiais.agent.engine.fs.formatFileSize
 import com.galiais.agent.ui.D
 import com.galiais.agent.ui.G
 import com.galiais.agent.ui.ds.SolLinearProgress
+import com.galiais.agent.ui.ds.solAnimatedSurface
 import com.galiais.agent.ui.GaliaisCheckbox
 import com.galiais.agent.ui.GaliaisDropdownMenu
 import com.galiais.agent.ui.GaliaisIcons
 import com.galiais.agent.ui.GaliaisMenuRow
-import com.galiais.agent.ui.Mono
 import com.galiais.agent.ui.SegmentedPillBar
 import com.galiais.agent.ui.SelectableChip
 import com.galiais.agent.ui.StatusGlyph
@@ -115,7 +127,7 @@ internal fun TabCounterButton(count: Int, onClick: () -> Unit) {
         modifier = Modifier
             .size(38.dp)
             .clip(CircleShape)
-            .semantics { contentDescription = "标签页 ($count)" }
+            .semantics { contentDescription = "标签页 · $count" }
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -129,9 +141,7 @@ internal fun TabCounterButton(count: Int, onClick: () -> Unit) {
             Text(
                 text = count.coerceAtMost(9).toString(),
                 color = if (count > 1) G.accent else G.inkMuted,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontFamily = Mono,
-                    fontSize = 10.sp,
+                style = SolTextRole.CodeCaption.style().copy(
                     fontWeight = FontWeight.Bold,
                     platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
                 ),
@@ -184,37 +194,48 @@ internal fun ScopeSegmentedHeader(
                     val active = tab.id == activeTabId
                     val tabTitle = tab.displayTitle(safTrees)
                     val label = if (tabTitle == tab.scope.shortLabel) "${tab.scope.shortLabel}:/" else "${tab.scope.shortLabel}:$tabTitle"
-                    Surface(
-                        onClick = { onSelectTab(tab.id) },
-                        shape = D.shape(8.dp),
-                        color = if (active) G.surface else Color.Transparent,
-                        border = BorderStroke(if (active) 0.85.dp else 0.5.dp, if (active) G.accent.copy(alpha = 0.65f) else G.border),
+                    val pillShape = D.controlShape
+                    val bgState = animateColorAsState(
+                        targetValue = if (active) G.surface else Color.Transparent,
+                        animationSpec = tween(if (LocalReducedMotion.current) 0 else 140),
+                        label = "fileTabBg",
+                    )
+                    val borderState = animateColorAsState(
+                        targetValue = if (active) G.accent.copy(alpha = 0.65f) else G.border,
+                        animationSpec = tween(if (LocalReducedMotion.current) 0 else 140),
+                        label = "fileTabBorder",
+                    )
+                    Row(
+                        modifier = Modifier
+                            .solAnimatedSurface(
+                                shape = pillShape,
+                                backgroundColor = bgState,
+                                borderColor = borderState,
+                                borderWidth = 0.85.dp,
+                            )
+                            .padding(start = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Box(
+                            Modifier.widthIn(min = 44.dp, max = 188.dp)
+                                .selectable(selected = active, role = Role.Tab) { onSelectTab(tab.id) }
+                                .heightIn(min = SolTouchTargets.CompactMinHeight).padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(label, fontFamily = Mono, fontSize = 11.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal, color = if (active) G.ink else G.inkMuted, maxLines = 1)
-                            Box(
-                                modifier = Modifier.size(28.dp).clip(CircleShape).clickable { onCloseTab(tab.id) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(GaliaisIcons.Close, contentDescription = "关闭标签", tint = G.inkSubtle, modifier = Modifier.size(12.dp))
-                            }
+                            Text(
+                                label, style = SolTextRole.CodeCaption.style(), fontWeight = FontWeight.Medium,
+                                color = if (active) G.ink else G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
                         }
+                        SolIconButton(
+                            GaliaisIcons.Close, "关闭标签 $label", onClick = { onCloseTab(tab.id) }, size = SolSize.Xs,
+                        )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(D.shape(8.dp))
-                        .background(G.accentContainer)
-                        .clickable(onClick = onOpenNewTab),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(GaliaisIcons.Add, contentDescription = "新建标签", tint = G.accent, modifier = Modifier.size(13.dp))
-                }
+                SolIconButton(
+                    GaliaisIcons.Add, "新建标签", onClick = onOpenNewTab, variant = SolButtonVariant.Tonal, tone = SolTone.Accent,
+                    size = SolSize.Sm, hapticFeedback = true, shape = D.controlShape,
+                )
             }
         }
     }
@@ -286,8 +307,7 @@ internal fun PathAndUtilityBar(
                     val isLast = idx == segments.lastIndex
                     Text(
                         label,
-                        fontFamily = Mono,
-                        fontSize = 12.sp,
+                        style = SolTextRole.Code.style(),
                         fontWeight = if (isLast) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (isLast) G.ink else G.inkMuted,
                         maxLines = 1,
@@ -297,11 +317,11 @@ internal fun PathAndUtilityBar(
                             .padding(horizontal = 3.dp, vertical = 1.dp),
                     )
                     if (!isLast && label != "/") {
-                        Text("/", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                        Text("/", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                     }
                 }
             }
-            Icon(GaliaisIcons.Edit, contentDescription = "跳转路径", tint = G.inkSubtle, modifier = Modifier.size(12.dp))
+            SolIcon(GaliaisIcons.Edit, contentDescription = "跳转路径", tint = G.inkSubtle, modifier = Modifier.size(12.dp))
         }
         // 筛选与排序抽屉开关
         Box(
@@ -313,7 +333,7 @@ internal fun PathAndUtilityBar(
                 .clickable(onClick = onToggleFilterTray),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(GaliaisIcons.Filter, contentDescription = null, tint = if (filterActive || filterExpanded) G.accent else G.inkMuted, modifier = Modifier.size(16.dp))
+            SolIcon(GaliaisIcons.Filter, contentDescription = null, tint = if (filterActive || filterExpanded) G.accent else G.inkMuted, modifier = Modifier.size(16.dp))
         }
         // 视图循环切换（详细 / 紧凑 / 缩略图网格）
         val viewIcon = when (viewMode) {
@@ -335,7 +355,7 @@ internal fun PathAndUtilityBar(
                 .clickable(onClick = onCycleViewMode),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(viewIcon, contentDescription = null, tint = if (viewMode == ViewMode.GRID) G.accent else G.inkMuted, modifier = Modifier.size(16.dp))
+            SolIcon(viewIcon, contentDescription = null, tint = if (viewMode == ViewMode.GRID) G.accent else G.inkMuted, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -376,7 +396,7 @@ internal fun SafMountStrip(
         ) {
             Text(
                 "内部存储",
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 fontWeight = if (internalActive) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (internalActive) G.accent else G.inkMuted,
                 maxLines = 1,
@@ -400,7 +420,7 @@ internal fun SafMountStrip(
                             }
                             .padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     ) {
-                        Icon(
+                        SolIcon(
                             GaliaisIcons.Folder,
                             contentDescription = null,
                             tint = if (active) G.accent else G.codex,
@@ -408,7 +428,7 @@ internal fun SafMountStrip(
                         )
                         Text(
                             tree.displayName,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             color = if (active) G.accent else G.ink,
                             maxLines = 1,
@@ -429,7 +449,7 @@ internal fun SafMountStrip(
                                 .clickable { menuTreeId = tree.id },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
+                            SolIcon(
                                 GaliaisIcons.MoreHoriz,
                                 contentDescription = "管理挂载目录 ${tree.displayName}",
                                 tint = if (active) G.accent else G.inkSubtle,
@@ -443,7 +463,7 @@ internal fun SafMountStrip(
                     onDismissRequest = { menuTreeId = null },
                 ) {
                     Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        GaliaisMenuRow("同步到 Linux 工作区（供 AI 使用）", icon = GaliaisIcons.Download, onClick = {
+                        GaliaisMenuRow("同步到 Linux 工作区", icon = GaliaisIcons.Download, onClick = {
                             menuTreeId = null; onSyncToWorkspace(tree)
                         })
                         if (!tree.workspaceMirrorPath.isNullOrBlank()) {
@@ -475,8 +495,8 @@ internal fun SafMountStrip(
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
-                Icon(GaliaisIcons.Add, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.dp))
-                Text("挂载", style = MaterialTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1)
+                SolIcon(GaliaisIcons.Add, contentDescription = null, tint = G.inkMuted, modifier = Modifier.size(12.dp))
+                Text("挂载", style = SolTheme.typography.labelSmall, color = G.inkMuted, maxLines = 1)
             }
         }
     }
@@ -506,7 +526,7 @@ internal fun SafActiveBridgeBar(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     if (hasMirror) "已关联工作区镜像 · 可供 AI/终端读写" else "外部 SAF 直读目录 · 同步后可供 AI/终端使用",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = SolTheme.typography.labelSmall,
                     color = G.ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -514,8 +534,7 @@ internal fun SafActiveBridgeBar(
                 if (hasMirror) {
                     Text(
                         tree.workspaceMirrorPath.orEmpty().replaceFirst("/home/agent", "~"),
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         color = G.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -555,7 +574,7 @@ internal fun SafWorkspaceMirrorBar(
         ) {
             Text(
                 "外部镜像 · ${tree.displayName}",
-                style = MaterialTheme.typography.labelSmall,
+                style = SolTheme.typography.labelSmall,
                 fontWeight = FontWeight.Medium,
                 color = G.ink,
                 maxLines = 1,
@@ -634,7 +653,7 @@ internal fun CompactRootStatusBar(
     val bg = if (writeUnlocked) G.dangerTint else G.warningTint
     val summary = buildString {
         append("uid=0")
-        mountInfo?.let { m -> append(" · ${m.mountPoint} (${m.fsType} ${if (m.readOnly) "ro" else "rw"})") }
+        mountInfo?.let { m -> append(" · ${m.mountPoint} · ${m.fsType} ${if (m.readOnly) "ro" else "rw"}") }
             ?: append(if (scope == FileScope.HOST_ROOT) " · 宿主 Root" else " · 容器 Root")
     }
     Row(
@@ -655,8 +674,7 @@ internal fun CompactRootStatusBar(
         )
         Text(
             summary,
-            fontFamily = Mono,
-            fontSize = 11.sp,
+            style = SolTextRole.CodeCaption.style(),
             color = if (writeUnlocked) G.danger else G.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -670,7 +688,7 @@ internal fun CompactRootStatusBar(
                     .clickable(onClick = onToggleUnlock)
                     .padding(horizontal = 7.dp, vertical = 2.dp),
             ) {
-                Text(if (writeUnlocked) "系统可写" else "只读锁", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = if (writeUnlocked) G.onAccent else G.warning)
+                Text(if (writeUnlocked) "系统可写" else "只读锁", style = SolTextRole.Metadata.style(), fontWeight = FontWeight.SemiBold, color = if (writeUnlocked) G.onAccent else G.warning)
             }
         }
         Box(
@@ -680,7 +698,7 @@ internal fun CompactRootStatusBar(
                 .clickable(onClick = onToggleBackup)
                 .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
-            Text(if (backupOnEdit) ".bak 开" else ".bak 关", fontSize = 10.sp, color = G.inkMuted)
+            Text(if (backupOnEdit) ".bak 开" else ".bak 关", style = SolTextRole.Metadata.style(), color = G.inkMuted)
         }
     }
 }
@@ -704,9 +722,9 @@ internal fun TransferDock(
             ) {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(job.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(job.title, style = SolTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (job.active) {
-                            if (job.speedBytesPerSec > 0L) Text("${formatFileSize(job.speedBytesPerSec)}/s", fontFamily = Mono, fontSize = 11.sp, color = G.accent)
+                            if (job.speedBytesPerSec > 0L) Text("${formatFileSize(job.speedBytesPerSec)}/s", style = SolTextRole.CodeCaption.style(), color = G.accent)
                             CompactActionButton(text = "取消", danger = true, onClick = { onCancel(job.id) })
                         } else {
                             CompactActionButton(text = "关闭", onClick = { onDismiss(job.id) })
@@ -716,10 +734,10 @@ internal fun TransferDock(
                         val p = job.progress
                         SolLinearProgress(progress = p, modifier = Modifier.fillMaxWidth(), color = G.accent, trackColor = G.surfaceSubtle, height = 3.dp)
                         if (job.currentItem.isNotBlank()) {
-                            Text("${job.doneItems}/${job.totalItems} · ${job.currentItem}", fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${job.doneItems}/${job.totalItems} · ${job.currentItem}", style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     } else {
-                        job.error?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = G.danger) }
+                        job.error?.let { Text(it, style = SolTheme.typography.labelSmall, color = G.danger) }
                     }
                 }
             }
@@ -764,13 +782,13 @@ internal fun FileListRow(
                 .background(iconBg),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(if (compact) 15.dp else 17.dp))
+            SolIcon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(if (compact) 15.dp else 17.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     node.name,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = SolTheme.typography.bodyMedium,
                     fontWeight = if (node.isDirectory) FontWeight.SemiBold else FontWeight.Medium,
                     color = if (node.isBrokenSymlink) G.danger else G.ink,
                     maxLines = 1,
@@ -780,7 +798,7 @@ internal fun FileListRow(
                 if (node.isSymlink) {
                     Text(
                         if (node.isBrokenSymlink) "断链" else "软链",
-                        fontSize = 10.sp,
+                        style = SolTextRole.Metadata.style(),
                         fontWeight = FontWeight.SemiBold,
                         color = if (node.isBrokenSymlink) G.danger else G.accent,
                         modifier = Modifier
@@ -797,8 +815,7 @@ internal fun FileListRow(
                     }
                     Text(
                         st,
-                        fontFamily = Mono,
-                        fontSize = 10.sp,
+                        style = SolTextRole.CodeCaption.style(),
                         fontWeight = FontWeight.Bold,
                         color = fg,
                         modifier = Modifier.clip(D.shape(4.dp)).background(bg).padding(horizontal = 4.dp, vertical = 1.dp),
@@ -820,7 +837,7 @@ internal fun FileListRow(
                     }
                 }
                 if (sub.isNotBlank()) {
-                    Text(sub, fontFamily = Mono, fontSize = 11.sp, color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sub, style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -829,7 +846,7 @@ internal fun FileListRow(
                 onClick = onOpenActions,
                 modifier = Modifier.size(38.dp),
             ) {
-                Icon(GaliaisIcons.MoreHoriz, contentDescription = "操作 ${node.name}", tint = G.inkSubtle, modifier = Modifier.size(16.dp))
+                SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "操作 ${node.name}", tint = G.inkSubtle, modifier = Modifier.size(16.dp))
             }
         } else {
             Spacer(Modifier.width(8.dp))
@@ -894,7 +911,7 @@ internal fun MediaGridTile(
                 if (thumb != null) {
                     Image(bitmap = thumb!!.asImageBitmap(), contentDescription = node.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
-                    Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(26.dp))
+                    SolIcon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(26.dp))
                 }
                 if (selectionMode) {
                     Box(Modifier.align(Alignment.TopEnd).padding(4.dp)) { GaliaisCheckbox(selected) }
@@ -909,15 +926,15 @@ internal fun MediaGridTile(
                             .clickable(onClick = onOpenActions),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(GaliaisIcons.MoreHoriz, contentDescription = "操作", tint = Color.White, modifier = Modifier.size(12.dp))
+                        SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "操作", tint = Color.White, modifier = Modifier.size(12.dp))
                     }
                 }
                 if (isVid) {
                     Box(Modifier.align(Alignment.BottomEnd).padding(4.dp)) { TagPill("视频", fg = Color.White, bg = Color.Black.copy(alpha = 0.65f)) }
                 }
             }
-            Text(node.name, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(if (node.isDirectory) "文件夹" else formatFileSize(node.size), fontFamily = Mono, fontSize = 10.sp, color = G.inkMuted, maxLines = 1)
+            Text(node.name, style = SolTheme.typography.labelSmall, fontWeight = FontWeight.Medium, color = G.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (node.isDirectory) "文件夹" else formatFileSize(node.size), style = SolTextRole.CodeCaption.style(), color = G.inkMuted, maxLines = 1)
         }
     }
 }
@@ -942,7 +959,6 @@ internal fun MultiSelectActionBar(
         shape = D.shape(18.dp),
         color = G.surfaceElevated,
         shadowElevation = 0.dp,
-        tonalElevation = 0.dp,
         border = BorderStroke(D.borderWidth, G.borderStrong.copy(alpha = if (G.dark) 0.72f else 0.62f)),
     ) {
         Row(
@@ -955,7 +971,7 @@ internal fun MultiSelectActionBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                CompactActionButton(text = "复制 ($count)", primary = true, onClick = onCopy)
+                CompactActionButton(text = "复制 · $count", primary = true, onClick = onCopy)
                 CompactActionButton(text = "移动", onClick = onCut)
                 if (canDiffTwo) {
                     TagPill("对比差异", fg = G.artifact, bg = G.artifactTint, onClick = onDiffTwo)
@@ -964,7 +980,7 @@ internal fun MultiSelectActionBar(
             }
             Box {
                 IconButton(onClick = { moreOpen = true }, modifier = Modifier.size(38.dp)) {
-                    Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多批量操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
+                    SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多批量操作", tint = G.inkMuted, modifier = Modifier.size(18.dp))
                 }
                 GaliaisDropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                     Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

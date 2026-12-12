@@ -168,9 +168,18 @@ class AgentHubController(val repo: ConversationRepository) {
     private val authStatesFlow = MutableStateFlow<Map<String, AgentAuthState>>(emptyMap())
     val authStates: StateFlow<Map<String, AgentAuthState>> = authStatesFlow.asStateFlow()
 
-    private val authCompletedVersionFlow = MutableStateFlow(0)
-    /** 任意 CLI 交互式 OAuth 授权成功后递增，驱动界面隐藏登录面板并刷新账号与模型目录。 */
-    val authCompletedVersion: StateFlow<Int> = authCompletedVersionFlow.asStateFlow()
+    private val authVersions = java.util.concurrent.ConcurrentHashMap<String, MutableStateFlow<Int>>()
+    private val refreshedVersions = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val statusProbeTimes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun authCompletedVersion(id: String): StateFlow<Int> = authVersions.getOrPut(id) { MutableStateFlow(0) }
+    fun needsAuthRefresh(id: String, version: Int) = version > (refreshedVersions[id] ?: 0)
+    fun markAuthRefreshed(id: String, version: Int) {
+        refreshedVersions.merge(id, version, ::maxOf)
+    }
+    fun statusExpired(id: String): Boolean {
+        val last = statusProbeTimes[id] ?: return true
+        return android.os.SystemClock.elapsedRealtime() - last >= 60_000L
+    }
 
     private val usageLedgerVersionFlow = MutableStateFlow(0L)
     /** 账本任意新请求落盘（直连 Codex/Claude/Antigravity/外部 Agent 或本地网关跨进程写入）后立即递增。 */
@@ -459,6 +468,7 @@ class AgentHubController(val repo: ConversationRepository) {
             val current = next[id]
             if (current?.installation?.phase?.active == true && current.installation.operationId != result.installation?.operationId) continue
             next[id] = result
+            statusProbeTimes[id] = android.os.SystemClock.elapsedRealtime()
         }
         statusesFlow.value = next
     }
@@ -481,7 +491,7 @@ class AgentHubController(val repo: ConversationRepository) {
             val st = parseStatus(res)
             if (statusesFlow.value[manifest.id]?.installation?.operationId == progress.operationId)
                 statusesFlow.value = statusesFlow.value + (manifest.id to st)
-            repo.notify("${manifest.name} 安装完成（${st.version ?: "已就绪"}）")
+            repo.notify("${manifest.name} 安装完成 · ${st.version ?: "已就绪"}")
             st
         } catch (cancel: CancellationException) { throw cancel }
         catch (e: Exception) {
@@ -1602,7 +1612,7 @@ class AgentHubController(val repo: ConversationRepository) {
     }
 
     private fun appendUserChunk(key: ConversationKey, id: String, text: String) {
-        if (isSyntheticNetworkContinuationPrompt(text)) return
+        if (isSyntheticNonUserTimelineMessage(text)) return
         repo.appendStreamingDelta(key, id, text, "user") { TimelineItem.UserMessage(id, "") }
     }
 
@@ -1808,7 +1818,7 @@ class AgentHubController(val repo: ConversationRepository) {
                             runCatching {
                                 runtime.hubRespond(
                                     reqId,
-                                    JSONObject().put("ok", false).put("error", "安全拦截：禁止卸载核心系统包（${blocked.joinToString(", ")}）"),
+                                    JSONObject().put("ok", false).put("error", "安全拦截：禁止卸载核心系统包 · ${blocked.joinToString(", ")}"),
                                 )
                             }
                             return@launch
@@ -1899,8 +1909,8 @@ class AgentHubController(val repo: ConversationRepository) {
                                     .put("ok", false)
                                     .put("exitCode", -1)
                                     .put("ms", System.currentTimeMillis() - started)
-                                    .put("error", "APT 执行超时（超过 300 秒），已自动中止并清理子进程组")
-                                    .put("stderr", "APT 执行超时（超过 300 秒），已自动中止并清理子进程组")
+                                    .put("error", "APT 执行超过 300 秒，已停止并清理子进程")
+                                    .put("stderr", "APT 执行超过 300 秒，已停止并清理子进程")
                             } else {
                                 runCatching { readerThread.join(1500L) }
                                 val code = proc.exitValue()
@@ -2228,7 +2238,16 @@ class AgentHubController(val repo: ConversationRepository) {
                             addTurnNotice(key, TimelineItem.Notice("hub-failure-${turnId ?: newId()}", cleanErr, error = true))
                             turnTracker.failClaimed(key, EngineException(-32000, cleanErr))
                         } else {
-                            if (shouldSynthesizeCompletedAgentMessage(repo.state(key)?.items.orEmpty(), finalText)) {
+                            if (stopReason == "cancelled") {
+                                repo.findItem(key, "")
+                                repo.update(key) { st ->
+                                    val cleaned = stripCurrentTurnInterruptAgentMessages(st.items)
+                                    if (cleaned === st.items) st else st.copy(items = cleaned)
+                                }
+                            }
+                            val suppressFinalText = isSyntheticInterruptMarkerText(finalText) ||
+                                (stopReason == "cancelled" && isSoftAgentErrorMessage(finalText))
+                            if (!suppressFinalText && shouldSynthesizeCompletedAgentMessage(repo.state(key)?.items.orEmpty(), finalText)) {
                                 normalizeSoftErrorAgentMessage("agent-" + newId(), finalText).forEach { synthesized ->
                                     if (synthesized is TimelineItem.Notice) addTurnNotice(key, synthesized)
                                     else repo.upsertItem(key, synthesized)
@@ -2285,7 +2304,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 val ok = if (params.has("ok")) params.optBoolean("ok") else null
                 if (done && ok == true) {
                     authStatesFlow.value = authStatesFlow.value - id
-                    authCompletedVersionFlow.value++
+                    authVersions.getOrPut(id) { MutableStateFlow(0) }.value++
                     val label = when (id) {
                         "claude" -> "Claude Code"
                         "codex" -> "Codex"
@@ -2383,7 +2402,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 val maxAttempts = params.optInt("maxAttempts", 3)
                 val delaySec = ((params.optLong("delayMs", 2000L) + 500L) / 1000L).coerceAtLeast(1L)
                 val reason = params.str("reason").orEmpty().ifBlank { "网络波动" }
-                val statusText = params.str("focus") ?: "${reason}，${delaySec}秒后自动重试（第 ${attempt}/${maxAttempts} 次）…"
+                val statusText = params.str("focus") ?: "${reason}，${delaySec} 秒后重试 · 第 ${attempt}/${maxAttempts} 次"
                 val endedAt = System.currentTimeMillis()
                 repo.update(key) { state ->
                     val rolledBack = if (clearPartialThought || discardUncommittedStep) {
@@ -2449,8 +2468,8 @@ class AgentHubController(val repo: ConversationRepository) {
             "agent_message_chunk" -> {
                 val text = update.optJSONObject("content")?.optString("text") ?: update.optString("text")
                 if (text.isEmpty()) return
-                if (activeStreamMsgId[key] == null && isSoftAgentErrorMessage(text)) {
-                    // 兜底拦截未升级或直连驱动发出的单块软错误文本，避免在正文区闪现黑色 `⚠ ...` 气泡。
+                if (activeStreamMsgId[key] == null && (isSoftAgentErrorMessage(text) || isSyntheticInterruptMarkerText(text))) {
+                    // 兜底拦截未升级或直连驱动发出的单块软错误/合成中断占位文本，避免在正文区闪现多余气泡。
                     return
                 }
                 if (text.isNotBlank() && !text.trim().startsWith("⚠")) {
@@ -2832,7 +2851,7 @@ class AgentHubController(val repo: ConversationRepository) {
                 isAgy && windows.isNotEmpty() ->
                     "以上为 Antigravity CLI 实时返回的各模型组 5 小时 / 7 天滚动限额窗口。"
                 isAgy ->
-                    "当前已展示本地实时上下文/Token 统计。未获取到云端配额（可能未登录官方账号或使用自定义服务商）。"
+                    "仅显示本地用量。未获取到云端配额，请检查账号和服务商设置。"
                 else ->
                     "当前展示该外部 Agent 会话的本地累计 Token 统计。"
             },
@@ -2870,11 +2889,11 @@ class AgentHubController(val repo: ConversationRepository) {
             appendLine("=== Version ===")
             appendLine(res.optString("versionOutput"))
             appendLine("\n=== Agents ===")
-            appendLine(res.optString("agentsOutput").ifBlank { "(none)" })
+            appendLine(res.optString("agentsOutput").ifBlank { "无" })
             appendLine("\n=== MCP ===")
-            appendLine(res.optString("mcpOutput").ifBlank { "(none)" })
+            appendLine(res.optString("mcpOutput").ifBlank { "无" })
             appendLine("\n=== Plugins ===")
-            appendLine(res.optString("pluginsOutput").ifBlank { "(none)" })
+            appendLine(res.optString("pluginsOutput").ifBlank { "无" })
             val convs = res.optString("conversationsOutput").trim()
             if (convs.isNotEmpty()) {
                 appendLine("\n=== Conversations ===")
@@ -2886,8 +2905,8 @@ class AgentHubController(val repo: ConversationRepository) {
             ok = res.optBoolean("ok", false),
             version = res.str("version"),
             summary = if (res.optBoolean("ok", false)) {
-                "Antigravity CLI 正常" + if (loggedIn) "（已登录：$method）" else "（未登录或使用自定义网关）"
-            } else "Antigravity CLI 体检异常",
+                "Antigravity CLI 正常" + if (loggedIn) " · 已登录 $method" else " · 未登录或使用自定义网关"
+            } else "Antigravity CLI 检查异常",
             metrics = listOfNotNull(
                 res.str("version")?.let { "CLI 版本" to it },
                 "认证状态" to if (loggedIn) (email ?: method) else "未登录",
@@ -2943,7 +2962,7 @@ class AgentHubController(val repo: ConversationRepository) {
         val res = runtime.hubRequest("sessions/addDir", jsonOf("agentId" to key.engine.id, "sessionId" to key.id, "dir" to dir))
         val updated = res.arr("additionalDirectories").strings()
         repo.update(key) { it.copy(additionalDirectories = updated) }
-        repo.notify("已附加工作区目录 $dir（下次发送自动生效）")
+        repo.notify("已添加工作目录 $dir，下次发送时生效")
     }
 
     /** 同步原生 `agy` TUI 创建的持久化会话到 Solbraid 列表。 */
@@ -3010,7 +3029,7 @@ class AgentHubController(val repo: ConversationRepository) {
             val customName = m.cleanStr("name")
             val title = when (roleName) {
                 "user" -> customName ?: "任务指令"
-                "thought" -> customName ?: "推理过程"
+                "thought" -> customName ?: "推理摘要"
                 "tool" -> customName?.let { "工具 · $it" } ?: "工具输出"
                 else -> customName ?: "子代理回复"
             }
@@ -3263,7 +3282,8 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                     val text = m.optString("text")
                     when (m.optString("role")) {
                         "user" -> {
-                            if (!isSyntheticNetworkContinuationPrompt(text)) {
+                            val hasImages = m.optInt("imageCount") > 0 || m.arr("images").length() > 0
+                            if (hasImages || !isSyntheticNonUserTimelineMessage(text)) {
                                 add(repo.restoreHistoryMessage(key, hubUserMessage(m)))
                             }
                         }
@@ -3605,7 +3625,16 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                 hub.addTurnNotice(key, TimelineItem.Notice("hub-failure-${turnId ?: newId()}", cleanErr, error = true))
                 throw TurnFailedAfterDeliveryException(cleanErr, EngineException(-32000, cleanErr))
             }
-            if (shouldSynthesizeCompletedAgentMessage(repo.state(key)?.items.orEmpty(), finalText)) {
+            if (stopReason == "cancelled") {
+                repo.findItem(key, "")
+                repo.update(key) { st ->
+                    val cleaned = stripCurrentTurnInterruptAgentMessages(st.items)
+                    if (cleaned === st.items) st else st.copy(items = cleaned)
+                }
+            }
+            val suppressFinalText = isSyntheticInterruptMarkerText(finalText) ||
+                (stopReason == "cancelled" && isSoftAgentErrorMessage(finalText))
+            if (!suppressFinalText && shouldSynthesizeCompletedAgentMessage(repo.state(key)?.items.orEmpty(), finalText)) {
                 normalizeSoftErrorAgentMessage("agent-" + newId(), finalText).forEach { synthesized ->
                     if (synthesized is TimelineItem.Notice) hub.addTurnNotice(key, synthesized)
                     else repo.upsertItem(key, synthesized)
@@ -3632,6 +3661,11 @@ class UniversalAgentAdapter(private val hub: AgentHubController, override val ki
                     return null
                 }
                 TurnSubmitFailureAction.FAIL_AFTER_DELIVERY -> {
+                    repo.findItem(key, "")
+                    repo.update(key) { st ->
+                        val cleaned = stripCurrentTurnSoftErrorAgentMessages(st.items, errMsg)
+                        if (cleaned === st.items) st else st.copy(items = cleaned)
+                    }
                     hub.addTurnNotice(key, TimelineItem.Notice("error-" + newId(), errMsg, error = true))
                     if (repo.state(key)?.running == true) hub.finishTurn(key, null)
                     throw TurnFailedAfterDeliveryException(errMsg, e)

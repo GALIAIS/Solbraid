@@ -1,5 +1,6 @@
 package com.galiais.agent.engine
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import androidx.compose.runtime.Immutable
 
 import com.galiais.agent.newId
@@ -669,13 +670,13 @@ class SuperAgentCoordinator internal constructor(
     }
 
     private fun buildOrchestratorPlanPrompt(goal: String, repoCwd: String): String = buildString {
-        appendLine("你是 Solbraid Super-Agent 的「总控规划」架构师，当前工作目录：`$repoCwd`。")
+        appendLine("你是 $APP_NAME Super-Agent 的「总控规划」架构师，当前工作目录：`$repoCwd`。")
         appendLine("请只读分析项目结构，将用户目标拆解为 1~5 个边界清晰、尽量可并行执行且减少文件冲突的子工单。切勿直接修改代码文件。")
         appendLine("请只输出一个 JSON 代码块，结构严格如下：")
         appendLine("```json")
         appendLine("""{"summary":"一句话总体方案","tasks":[{"title":"简短标题","task":"明确改动范围、目标与验证方式","role":"worker","dependsOn":null}]}""")
         appendLine("```")
-        appendLine("说明：role 可选 worker 或 reviewer；若某任务依赖前面某项完成，dependsOn 填该项在 tasks 中的 0 起始下标，否则填 null。")
+        appendLine("role 可选 worker 或 reviewer。有前置任务时，dependsOn 填写该任务在 tasks 中的索引，从 0 开始。没有依赖时填 null。")
         appendLine()
         appendLine("用户目标：")
         append(goal)
@@ -890,17 +891,17 @@ class SuperAgentCoordinator internal constructor(
     }
 
     private fun buildWorkerPrompt(ticket: WorkTicket): String = buildString {
-        appendLine("你正在作为 Solbraid「${roleDisplayName(ticket.role)}」执行独立工单：${ticket.title}")
+        appendLine("你正在作为 $APP_NAME「${roleDisplayName(ticket.role)}」执行独立工单：${ticket.title}")
         if (ticket.isolated && ticket.branch != null) {
             appendLine("你运行在隔离的 Git Worktree 分支 `${ticket.branch}` 中，可放心完成修改与验证，但不要自行切换主分支或推送远程。")
         }
         val dep = ticket.dependsOnTicketId?.let { id -> ticketsFlow.value.firstOrNull { it.id == id } }
         if (dep != null) {
-            appendLine("前置依赖工单「${dep.title}」已完成（阶段：${dep.stage.label}）。")
+            appendLine("前置工单「${dep.title}」已完成，阶段为${dep.stage.label}。")
             if (dep.summary.isNotBlank()) appendLine("前置工单摘要：${dep.summary}")
             if (dep.filesChanged.isNotEmpty()) appendLine("前置涉及文件：${dep.filesChanged.take(12).joinToString("、")}")
         }
-        appendLine("请直接聚焦任务完成改动与必要验证，完成后给出简洁的结果摘要（改了什么、验证了什么、是否存在未解决阻塞）。")
+        appendLine("完成任务并验证，简述改动、验证结果和未解决的问题。")
         appendLine()
         append(ticket.task)
     }
@@ -991,7 +992,7 @@ class SuperAgentCoordinator internal constructor(
                         "baseBranch" to cur.baseBranch,
                         "baseCommit" to cur.baseCommit,
                         "squash" to squash,
-                        "commitMessage" to "Solbraid(${cur.id}): ${cur.title}",
+                        "commitMessage" to "$APP_NAME(${cur.id}): ${cur.title}",
                     ),
                     timeoutMs = 240_000,
                 )
@@ -1009,7 +1010,7 @@ class SuperAgentCoordinator internal constructor(
                 host.notify(if (cleanupPending) msg else "已合并工单：${cur.title}")
             } else {
                 val conflicts = res.arr("conflicts").strings()
-                val detail = if (conflicts.isNotEmpty()) "$msg（冲突文件：${conflicts.joinToString("、")}）" else msg
+                val detail = if (conflicts.isNotEmpty()) "$msg · 冲突文件 ${conflicts.joinToString("、")}" else msg
                 upsert(cur.copy(error = detail, updatedAt = System.currentTimeMillis()))
                 host.notify(detail)
             }
@@ -1196,12 +1197,12 @@ class SuperAgentCoordinator internal constructor(
     }
 
     private fun buildReviewerPrompt(ticket: WorkTicket): String = buildString {
-        appendLine("你是 Solbraid Super-Agent 的「代码审查」工程师，请对以下工单改动进行严格但务实的交叉审查，切勿修改工作区文件。")
+        appendLine("你是 $APP_NAME Super-Agent 的「代码审查」工程师，请对以下工单改动进行严格但务实的交叉审查，切勿修改工作区文件。")
         appendLine("工单标题：${ticket.title}")
         appendLine("原始任务：${ticket.task}")
         if (ticket.summary.isNotBlank()) appendLine("实现摘要：${ticket.summary}")
         if (ticket.filesChanged.isNotEmpty()) {
-            appendLine("改动文件（+${ticket.addedLines} / -${ticket.removedLines}）：${ticket.filesChanged.joinToString("、")}")
+            appendLine("改动文件 +${ticket.addedLines} / -${ticket.removedLines} · ${ticket.filesChanged.joinToString("、")}")
         }
         ticket.diffWarning?.takeIf { it.isNotBlank() }?.let { appendLine("变更采集提示：$it") }
         val diff = ticket.diffText.trim()
@@ -1210,7 +1211,7 @@ class SuperAgentCoordinator internal constructor(
             appendLine("Git Diff：")
             appendLine("```diff")
             appendLine(diff.take(24_000))
-            if (diff.length > 24_000) appendLine("... (diff 已截断，共 ${diff.length} 字符，必要时可在当前目录只读查看对应文件)")
+            if (diff.length > 24_000) appendLine("差异已截断，共 ${diff.length} 个字符。需要时可在当前目录以只读方式查看文件")
             appendLine("```")
         } else {
             appendLine("当前未采集到 Diff 文本，请在工作目录 `${ticket.targetCwd}` 中只读检查改动并核对是否完成任务目标。")
@@ -1218,7 +1219,7 @@ class SuperAgentCoordinator internal constructor(
         appendLine()
         appendLine("请按以下格式输出审查结论：")
         appendLine("第一行固定输出：VERDICT: APPROVE 或 VERDICT: CHANGES_REQUESTED 或 VERDICT: COMMENT")
-        appendLine("随后分条列出核心结论、潜在缺陷、边界遗漏或返工建议（尽量简明直接）。")
+        appendLine("分条简述结论、缺陷、遗漏的边界情况和修改建议。")
     }
 
     /** 批量清理已合并或已丢弃的完结工单记录。 */

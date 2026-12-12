@@ -1,4 +1,4 @@
-// Solbraid Host 插件微内核（借鉴 Cordis Generation 生命周期 + Community Fabric Capability Broker）。
+// PurrCat Host 插件微内核（借鉴 Cordis Generation 生命周期 + Community Fabric Capability Broker）。
 // 职责：静态 Manifest 校验、能力协商与授权、资源归属（effect/dispose）、故障隔离、安全模式与 Last-Known-Good 回滚。
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -169,7 +169,7 @@ export function validatePluginManifest(raw, {allowCore = false} = {}) {
     return {ok: false, errors: ["Manifest 必须是 JSON 对象"], manifest: null};
   }
   const id = String(raw.id || "").trim();
-  if (!PLUGIN_ID_RE.test(id)) errors.push(`无效插件 ID：${id || "(空)"}`);
+  if (!PLUGIN_ID_RE.test(id)) errors.push(`无效插件 ID：${id || "空"}`);
   const name = String(raw.name || "").trim();
   if (!name || name.length > 80) errors.push("插件名称必填且不超过 80 字符");
   const version = String(raw.version || "1.0.0").trim();
@@ -177,7 +177,7 @@ export function validatePluginManifest(raw, {allowCore = false} = {}) {
   const manifestVersion = String(raw.manifestVersion || "1.0.0").trim();
   if (!manifestVersion.startsWith("1.")) errors.push(`不支持的 manifestVersion：${manifestVersion}`);
   const apiVersion = String(raw.apiVersion || ">=1.0.0 <2.0.0").trim();
-  if (!apiVersion.includes("1.")) errors.push(`不兼容的 apiVersion：${apiVersion}（宿主当前为 ${HOST_API_VERSION}）`);
+  if (!apiVersion.includes("1.")) errors.push(`插件 apiVersion 为 ${apiVersion}，与宿主版本 ${HOST_API_VERSION} 不兼容`);
 
   const kindRaw = String(raw.kind || "local").trim().toLowerCase();
   const allowedKinds = allowCore ? ["core", "builtin", "community", "local"] : ["builtin", "community", "local"];
@@ -266,7 +266,7 @@ export function validateSduiTree(tree) {
     if (!node || typeof node !== "object" || Array.isArray(node)) { errors.push(`${loc} 必须是节点对象`); return; }
     const t = String(node.type || "");
     if (!ALLOWED_SDUI_TYPES.has(t)) {
-      errors.push(`${loc} 存在未知节点类型：${t || "(空)"}`);
+      errors.push(`${loc} 存在未知节点类型：${t || "空"}`);
       return;
     }
     checkAction(node.action, loc);
@@ -341,13 +341,13 @@ function deepFreeze(value) {
 function withTimeout(promise, ms, label) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} 超时（>${ms}ms）`)), ms);
+    timer = setTimeout(() => reject(new Error(`${label} 超时，已超过 ${ms} 毫秒`)), ms);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 /**
- * Solbraid Host 插件微内核：管理单代 Generation 生命周期、服务总线、事件观察流、
+ * PurrCat Host 插件微内核：管理单代 Generation 生命周期、服务总线、事件观察流、
  * 插件隔离容错、安全模式与 Last-Known-Good 自动快照回滚。
  */
 export class PluginKernel {
@@ -756,7 +756,7 @@ export class PluginKernel {
           const realTarget = await resolveContainedRealPath(
             targetDir || workspaceRoot,
             homeRoot,
-            "禁止越界读取工作区之外路径（含符号链接重定向）",
+            "禁止读取工作区外的路径，包括指向外部的符号链接",
           );
           const list = await fs.readdir(realTarget, {withFileTypes: true});
           return list.map(e => ({name: e.name, isDirectory: e.isDirectory(), isFile: e.isFile()}));
@@ -765,7 +765,7 @@ export class PluginKernel {
           const realTarget = await resolveContainedRealPath(
             filePath,
             homeRoot,
-            "禁止越界读取工作区之外路径（含符号链接重定向）",
+            "禁止读取工作区外的路径，包括指向外部的符号链接",
           );
           const limit = Math.max(1, Math.min(2 * 1024 * 1024, Number(maxBytes) || 128 * 1024));
           const fh = await fs.open(realTarget, "r");
@@ -786,7 +786,7 @@ export class PluginKernel {
           const realTarget = await resolveContainedRealPath(
             filePath,
             workspaceRoot,
-            "workspace.write 仅允许写入 ~/workspace 目录内真实路径（禁止符号链接越界）",
+            "workspace.write 只能写入 ~/workspace 内的真实路径，禁止通过符号链接越界",
           );
           const content = String(text ?? "");
           if (Buffer.byteLength(content, "utf8") > 512 * 1024) throw new Error("单次写入超过 512 KB 上限");
@@ -795,7 +795,7 @@ export class PluginKernel {
           await resolveContainedRealPath(
             realTarget,
             workspaceRoot,
-            "workspace.write 仅允许写入 ~/workspace 目录内真实路径（禁止符号链接越界）",
+            "workspace.write 只能写入 ~/workspace 内的真实路径，禁止通过符号链接越界",
           );
           await fs.writeFile(realTarget, content, "utf8");
           return {ok: true, path: realTarget, bytes: Buffer.byteLength(content, "utf8")};
@@ -825,7 +825,7 @@ export class PluginKernel {
         uiApi.registerSlot = spec => {
           const slotName = String(spec?.slot || "").trim();
           if (!ALLOWED_UI_SLOTS.includes(slotName)) {
-            throw new Error(`不支持的原生挂载槽位：${slotName}（可选：${ALLOWED_UI_SLOTS.join(", ")}）`);
+            throw new Error(`不支持槽位 ${slotName}，可选 ${ALLOWED_UI_SLOTS.join(", ")}`);
           }
           const sid = String(spec?.id || `${slotName}-${randomUUID().slice(0, 6)}`).trim();
           const label = String(spec?.label || "").trim().slice(0, 40);
@@ -1136,7 +1136,7 @@ export class PluginKernel {
         if (m.executionTier === "worker-isolated") {
           await this.#activateInWorker(rec, entryReal, neg.granted);
           rec.status = "active";
-          this.#pushLog(rec, "info", `已在隔离线程（${this.generationId}）激活`);
+          this.#pushLog(rec, "info", `已在隔离线程 ${this.generationId} 中激活`);
           return;
         }
         const entryRel = path.relative(dirReal, entryReal);
@@ -1405,7 +1405,7 @@ export class PluginKernel {
 
   async createLocalPlugin({id, name, description = "", executionTier = "worker-isolated", template = "basic"}) {
     const cleanId = String(id || "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
-    if (!PLUGIN_ID_RE.test(cleanId)) throw new Error("插件 ID 仅支持小写字母、数字、点、短横线或下划线（2~64位）");
+    if (!PLUGIN_ID_RE.test(cleanId)) throw new Error("插件 ID 必须为 2 至 64 个字符，仅限小写字母、数字、点、短横线和下划线");
     if (this.records.has(cleanId)) throw new Error(`插件 ID 已存在：${cleanId}`);
     const cleanName = String(name || cleanId).trim().slice(0, 60);
     const tier = executionTier === "trusted-in-process" ? "trusted-in-process" : "worker-isolated";
@@ -1556,7 +1556,7 @@ export class PluginKernel {
       id: cleanId,
       name: cleanName,
       version: "0.1.0",
-      description: String(description || "本地 Solbraid 扩展插件").trim(),
+      description: String(description || "本地 PurrCat 扩展插件").trim(),
       kind: "local",
       executionTier: tier,
       entrypoint: "index.mjs",
@@ -1609,7 +1609,7 @@ export class PluginKernel {
     const sec = scanStaticSecurity({id: m.id, kind: "host_plugin", name: m.name, version: m.version, payload: {manifest: m, files}});
     const blockers = (sec.findings || []).filter(f => f.severity === "critical" || f.severity === "high");
     if (blockers.length > 0) {
-      throw new Error(`静态安全门禁拦截：${blockers.map(b => `${b.ruleId}: ${b.title}`).join("; ")}`);
+      throw new Error(`静态安全检查未通过 · ${blockers.map(b => `${b.ruleId}: ${b.title}`).join("; ")}`);
     }
     const dir = path.join(this.pluginsRoot, m.id);
     await fs.rm(dir, {recursive: true, force: true});
@@ -1804,10 +1804,10 @@ export class PluginKernel {
     const checkedFiles = [];
 
     const id = String(pluginId || rawManifest?.id || "").trim();
-    if (!PLUGIN_ID_RE.test(id)) errors.push(`无效插件 ID：${id || "(空)"}`);
+    if (!PLUGIN_ID_RE.test(id)) errors.push(`无效插件 ID：${id || "空"}`);
     const existingBuiltin = this.builtinMap.get(id);
     if (existingBuiltin?.manifest?.kind === "core" || String(rawManifest?.kind || "").toLowerCase() === "core") {
-      errors.push(`安全红线拦截：核心内核插件不可被覆写或伪造（${id}）`);
+      errors.push(`禁止覆盖或冒用核心插件 ${id}`);
     }
 
     const effectiveRaw = {...(rawManifest && typeof rawManifest === "object" ? rawManifest : {}), id};
@@ -1818,7 +1818,7 @@ export class PluginKernel {
     if (!mCheck.ok) errors.push(...mCheck.errors);
 
     const fileEntries = Object.entries(files && typeof files === "object" ? files : {});
-    if (fileEntries.length > 32) errors.push("插件文件数量超过上限（最多 32 个文件）");
+    if (fileEntries.length > 32) errors.push("插件最多包含 32 个文件");
 
     const cleanFiles = {};
     for (const [rawRel, rawContent] of fileEntries) {
@@ -1850,9 +1850,9 @@ export class PluginKernel {
     });
     for (const f of sec.findings || []) {
       if (f.severity === "critical" || f.severity === "high") {
-        errors.push(`[安全拦截:${f.ruleId}] ${f.title}（${f.location}）`);
+        errors.push(`[安全拦截:${f.ruleId}] ${f.title} · ${f.location}`);
       } else {
-        warnings.push(`[安全提示:${f.ruleId}] ${f.title}（${f.location}）`);
+        warnings.push(`[安全提示:${f.ruleId}] ${f.title} · ${f.location}`);
       }
     }
 
@@ -1870,7 +1870,7 @@ export class PluginKernel {
             checkedFiles.push(rel);
           } catch (synErr) {
             const msg = String(synErr?.stderr || synErr?.message || "语法检查失败").trim().slice(0, 320);
-            errors.push(`语法错误（${rel}）：${msg}`);
+            errors.push(`${rel} 语法错误 · ${msg}`);
           }
         }
       } finally {
@@ -2076,7 +2076,7 @@ export class PluginKernel {
     await fs.mkdir(this.pluginsRoot, {recursive: true});
     const dir = path.join(this.pluginsRoot, cleanId);
     const existedBefore = await fs.stat(dir).then(s => s.isDirectory()).catch(() => false);
-    const snapshotId = existedBefore ? await this.createSourceSnapshot(cleanId, note || "自动快照（升级前）") : null;
+    const snapshotId = existedBefore ? await this.createSourceSnapshot(cleanId, note || "升级前自动快照") : null;
 
     const hasExplicitPkgJson = Object.prototype.hasOwnProperty.call(validation.cleanFiles, "package.json");
     const manifestToWrite = {
@@ -2104,7 +2104,7 @@ export class PluginKernel {
         ok: false,
         rolledBack: false,
         snapshotId,
-        error: `写入暂存目录失败（原插件未受影响）：${writeErr?.message || writeErr}`,
+        error: `暂存失败，原插件未更改。${writeErr?.message || writeErr}`,
         validation,
       };
     }
@@ -2164,7 +2164,7 @@ export class PluginKernel {
     const rec = this.records.get(cleanId);
     if (!rec) throw new Error(`未找到插件：${cleanId}`);
     if (rec.status !== "active") {
-      return {ok: false, kind, target, durationMs: 0, error: `插件当前未激活（status=${rec.status}）：${rec.error || ""}`, recentLogs: rec.logs.slice(-15)};
+      return {ok: false, kind, target, durationMs: 0, error: `插件当前未激活 · status=${rec.status}：${rec.error || ""}`, recentLogs: rec.logs.slice(-15)};
     }
     const started = Date.now();
     try {
@@ -2450,7 +2450,7 @@ export class PluginKernel {
       runUnitTests: true,
       watchdogEnabled: true,
       watchdogTimeoutSec: 20,
-      repoDir: "/home/agent/workspace/Solbraid",
+      repoDir: "/home/agent/workspace/PurrCat",
       androidHome: "/home/agent/android-sdk",
       javaHome: "",
       aapt2Path: "",
@@ -2584,8 +2584,8 @@ export class PluginKernel {
           watchdogAvailable: hasWatchdog,
           readyForLocalBuild: false,
           note: cfg.enabled
-            ? "本机 APK 自迭代脚本运行于手机端 Linux (ARM64) 容器内"
-            : "本机 APK 自迭代当前已关闭（默认关闭），可在「设置 → 本机 APK 自迭代」中启用与配置",
+            ? "本机构建脚本在手机的 ARM64 Linux 容器中运行"
+            : "本机构建当前已关闭。请在「设置 → 本机构建 APK」中启用本机构建与更新",
         };
       }
       const args = [scriptPath, "status", ...(effectiveRepo ? [effectiveRepo] : [])];
@@ -2613,12 +2613,12 @@ export class PluginKernel {
     }
 
     if (!cfg.enabled) {
-      throw new Error("本机 ARM64 APK 自迭代功能当前已关闭（默认关闭），请先在「设置 → 本机 APK 自迭代」中启用");
+      throw new Error("本机构建当前已关闭。请在「设置 → 本机构建 APK」中启用本机构建与更新");
     }
 
     if (act === "bootstrap") {
       if (source === "agent") {
-        throw new Error("初始化编译工具链请在「设置 → 本机 APK 自迭代」中由用户手动触发");
+        throw new Error("请由用户在「设置 → 本机构建 APK」中手动初始化工具链");
       }
       if (process.platform === "win32") throw new Error("self-build-apk.sh 仅在 Android 端 Linux 容器内执行");
       const started = Date.now();
@@ -2677,28 +2677,28 @@ export class PluginKernel {
       if (!realApk) throw new Error(`候选 APK 不存在：${cleanApk}`);
       const st = await fs.stat(realApk).catch(() => null);
       if (!st?.isFile()) throw new Error(`候选路径不是有效文件：${cleanApk}`);
-      if (process.platform === "win32") throw new Error("自动启动看门狗安装仅支持 Android Root 环境");
+      if (process.platform === "win32") throw new Error("自动安装仅支持 Android Root 环境");
       if (typeof onHostInstallApk !== "function") throw new Error("Android 安装服务未连接，请重新连接应用");
       return await onHostInstallApk(realApk, {requireConfirmation, details, deferUntilIdle});
     };
 
     if (act === "build") {
       if (source === "agent" && !cfg.allowAgentBuild) {
-        throw new Error("当前未允许 Agent 触发本机 APK 编译，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发本地编译」");
+        throw new Error("未允许 Agent 触发本机 APK 编译。请在「设置 → 本机构建 APK」中开启「允许 Agent 触发编译」");
       }
       return await runLocalBuild();
     }
 
     if (act === "build_and_apply") {
       if (source === "agent" && !cfg.allowAgentBuild) {
-        throw new Error("当前未允许 Agent 触发本机 APK 编译，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发本地编译」");
+        throw new Error("未允许 Agent 触发本机 APK 编译。请在「设置 → 本机构建 APK」中开启「允许 Agent 触发编译」");
       }
       const buildRes = await runLocalBuild();
       if (source === "agent" && !cfg.allowAgentApply) {
         return {
           ...buildRes,
           applied: false,
-          message: "本地编译已完成；当前未允许 Agent 触发安装，产物已保留，可在设置页手动安装。",
+          message: "编译完成。Agent 无权发起安装，已保留 APK，可在设置中手动安装。",
         };
       }
       if (source === "agent" && cfg.installConfirmMode === "manual" && confirmInstall !== true) {
@@ -2706,15 +2706,15 @@ export class PluginKernel {
           ...buildRes,
           applied: false,
           awaitingManualInstall: true,
-          message: "本地编译已完成；当前安装确认策略为「仅手动确认」，产物已保留，请确认后再安装。",
+          message: "编译完成。已按手动安装设置保留 APK。",
         };
       }
       const sizeMb = buildRes.size ? `${(Number(buildRes.size) / (1024 * 1024)).toFixed(1)} MB` : "";
       const durSec = Math.max(1, Math.round((buildRes.durationMs || 0) / 1000));
       const summaryLine = [path.basename(String(buildRes.apkPath || "app.apk")), sizeMb, `编译 ${durSec}s`].filter(Boolean).join(" · ");
       const watchdogHint = cfg.watchdogEnabled
-        ? `已启用首帧心跳看门狗（${cfg.watchdogTimeoutSec}s），若启动异常将自动回滚上一稳定版本。`
-        : "注意：当前看门狗已关闭，安装将重启应用。";
+        ? `已启用启动保护。若 ${cfg.watchdogTimeoutSec} 秒内未收到首帧心跳，将自动回滚至上一稳定版本。`
+        : "启动保护已关闭，安装后应用将重启。";
       const requireConfirmation = source === "agent" && cfg.installConfirmMode === "dialog";
       const deferUntilIdle = source === "agent";
       try {
@@ -2730,8 +2730,8 @@ export class PluginKernel {
           deferredUntilTurnIdle: isDeferred,
           applyResult: applyRes,
           message: applyRes?.message || (isDeferred
-            ? "已编译并通过签名校验，将在本轮回复结束后自动触发看门狗安装并重启；请直接完成本轮总结回复。"
-            : "已编译并通过校验，正在安装并重启 Solbraid…"),
+            ? "编译和签名校验已完成。本轮回复结束后将按设置自动安装或请求确认。"
+            : "已编译并通过校验，正在安装并重启 PurrCat…"),
         };
       } catch (applyErr) {
         const msg = String(applyErr?.message || applyErr || "");
@@ -2740,7 +2740,7 @@ export class PluginKernel {
             ...buildRes,
             applied: false,
             userDeclined: true,
-            message: `本地编译已完成（APK 已保留），${msg}`,
+            message: `本地编译已完成，APK 已保留。${msg}`,
           };
         }
         throw applyErr;
@@ -2749,16 +2749,16 @@ export class PluginKernel {
 
     if (act === "apply") {
       if (source === "agent" && !cfg.allowAgentApply) {
-        throw new Error("当前未允许 Agent 触发本机 APK 安装，请在「设置 → 本机 APK 自迭代」中开启「允许 Agent 触发看门狗安装」");
+        throw new Error("未允许 Agent 触发本机 APK 安装。请在「设置 → 本机构建 APK」中开启「允许 Agent 触发安装」");
       }
       if (cfg.installConfirmMode !== "auto" && confirmInstall !== true) {
-        throw new Error("安全护栏：安装新 APK 将重启 Solbraid 并中断当前会话，请由用户明确确认后传入 confirmInstall: true");
+        throw new Error("安装 APK 将重启 PurrCat 并中断当前会话。用户明确确认后方可传入 confirmInstall: true");
       }
       const requireConfirmation = source === "agent" && cfg.installConfirmMode === "dialog";
       const deferUntilIdle = source === "agent";
       const watchdogHint = cfg.watchdogEnabled
-        ? `已启用首帧心跳看门狗（${cfg.watchdogTimeoutSec}s），若启动异常将自动回滚上一稳定版本。`
-        : "注意：当前看门狗已关闭，安装将重启应用。";
+        ? `已启用启动保护。若 ${cfg.watchdogTimeoutSec} 秒内未收到首帧心跳，将自动回滚至上一稳定版本。`
+        : "启动保护已关闭，安装后应用将重启。";
       return await runHostApply(apkPath, {
         requireConfirmation,
         details: `${path.basename(String(apkPath || "app.apk"))}\n${watchdogHint}`,
@@ -2768,23 +2768,23 @@ export class PluginKernel {
 
     if (act === "rollback") {
       if (source === "agent") {
-        throw new Error("版本回滚请在「设置 → 本机 APK 自迭代」中由用户手动触发");
+        throw new Error("请由用户在「设置 → 本机构建 APK」中手动回滚版本");
       }
       if (confirmRollback !== true) {
-        throw new Error("安全护栏：回滚上一稳定版本将重启 Solbraid，请确认后传入 confirmRollback: true");
+        throw new Error("回滚将重启 PurrCat。确认后请传入 confirmRollback: true");
       }
-      if (process.platform === "win32") throw new Error("看门狗回滚仅支持 Android Root 环境");
+      if (process.platform === "win32") throw new Error("版本回滚仅支持 Android Root 环境");
       if (typeof onHostRollbackApk !== "function") throw new Error("Android 回滚服务未连接，请重新连接应用");
       return await onHostRollbackApk();
     }
 
     if (act === "cleanup") {
-      if (process.platform === "win32") throw new Error("清理看门狗缓存仅支持 Android Root 环境");
-      if (typeof onHostCleanup !== "function") throw new Error("Android 看门狗维护服务未连接，请重新连接应用");
+      if (process.platform === "win32") throw new Error("清理更新缓存仅支持 Android Root 环境");
+      if (typeof onHostCleanup !== "function") throw new Error("Android 更新服务未连接，请重新连接应用");
       return await onHostCleanup();
     }
 
-    throw new Error(`不支持的自构建动作：${act}（可选 status | bootstrap | build | apply | rollback | cleanup）`);
+    throw new Error(`不支持的自构建动作：${act}，可选 status | bootstrap | build | apply | rollback | cleanup`);
   }
 
   /** 安全管理 Artifact Studio 渲染器热覆写（~/.galiais/studio-overrides/）：白名单 + 语法校验 + 自动快照与一键恢复原版。 */
@@ -2909,7 +2909,7 @@ export class PluginKernel {
         name: m.name,
         version: m.version,
         description: m.description,
-        author: m.author || "Solbraid",
+        author: m.author || "PurrCat",
         kind: m.kind,
         overriddenBuiltin: Boolean(rec.overriddenBuiltin),
         executionTier: m.executionTier,
@@ -3176,7 +3176,7 @@ export async function startPluginControlServer(kernel, options = {}) {
       case "mobileFiles":
       case "mobileHost": {
         if (typeof options.onMobileUse !== "function") {
-          throw new Error("Android 手机操控桥接通道未就绪，请确认运行环境已连接到 Solbraid 宿主");
+          throw new Error("Android 手机操控桥接通道未就绪，请确认运行环境已连接到 PurrCat 宿主");
         }
         const mobileActionMap = {
           mobileStatus: "status",
@@ -3267,12 +3267,12 @@ export async function startPluginControlServer(kernel, options = {}) {
       case "jobStart": {
         const targetAction = String(params.action || "").trim();
         if (!targetAction || targetAction.startsWith("job")) {
-          throw new Error(`无效的异步目标动作：${targetAction || "(空)"}`);
+          throw new Error(`无效的异步目标动作：${targetAction || "空"}`);
         }
         let runningCount = 0;
         for (const j of asyncJobs.values()) if (j.status === "running") runningCount++;
         if (runningCount >= 16) {
-          throw new Error("同时运行中的异步控制任务已达上限（16 个），请等待现有任务完成");
+          throw new Error("最多同时运行 16 个异步控制任务，请等待现有任务完成");
         }
         const targetParams = params.params && typeof params.params === "object" ? params.params : {};
         const jobId = `job-${randomBytes(6).toString("hex")}`;

@@ -1,5 +1,14 @@
 package com.galiais.agent.ui.ds
 
+import com.galiais.agent.ui.SolTheme
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.foundation.layout.absoluteOffset
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,16 +21,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,14 +123,15 @@ fun computeSolWaterfallBars(
 ): List<SolWaterfallBar> {
     if (spans.isEmpty()) return emptyList()
     val minStart = spans.minOf { it.startMs }
-    val maxEnd = spans.maxOf { it.startMs + it.durationMs.coerceAtLeast(0L) }
-    val totalMs = (maxEnd - minStart).coerceAtLeast(1L).toFloat()
-    val safeMinW = minWidthFraction.coerceIn(0.01f, 0.25f)
+    // Unsigned subtraction preserves short deltas near Long.MAX_VALUE and the entire signed range.
+    fun elapsed(start: Long) = (start.toULong() - minStart.toULong()).toDouble()
+    val totalMs = spans.maxOf { elapsed(it.startMs) + it.durationMs.coerceAtLeast(0L) }.coerceAtLeast(1.0)
+    val safeMinW = minWidthFraction.takeIf { it.isFinite() }?.coerceIn(0.01f, 0.25f) ?: 0.03f
     return spans.map { span ->
-        val rawStart = ((span.startMs - minStart).toFloat() / totalMs).coerceIn(0f, 1f - safeMinW)
+        val rawStart = (elapsed(span.startMs) / totalMs).toFloat().coerceIn(0f, 1f - safeMinW)
         val maxW = (1f - rawStart).coerceAtLeast(0f)
         val loW = minOf(safeMinW, maxW)
-        val rawWidth = (span.durationMs.coerceAtLeast(0L).toFloat() / totalMs).coerceIn(loW, maxW)
+        val rawWidth = (span.durationMs.coerceAtLeast(0L) / totalMs).toFloat().coerceIn(loW, maxW)
         SolWaterfallBar(span = span, startFraction = rawStart, widthFraction = rawWidth)
     }
 }
@@ -159,8 +167,8 @@ fun clampSolCanvasViewport(
     maxScale: Float = 2.2f,
     maxPanPx: Float = 1_200f,
 ): SolCanvasViewport {
-    val safeMin = if (minScale.isFinite()) minScale else 0.5f
-    val safeMax = if (maxScale.isFinite()) maxScale else 2.2f
+    val safeMin = if (minScale.isFinite() && minScale > 0f) minScale else 0.5f
+    val safeMax = if (maxScale.isFinite() && maxScale > 0f) maxScale else 2.2f
     val loScale = minOf(safeMin, safeMax)
     val hiScale = maxOf(safeMin, safeMax)
     val panBound = if (maxPanPx.isFinite()) maxPanPx.coerceAtLeast(0f) else 1_200f
@@ -205,8 +213,13 @@ fun SolAgentBranchGraph(
                 .height(rowHeight * layoutItems.size),
         ) {
             val rowPx = rowHeight.toPx()
-            val lanePx = laneWidth.toPx()
-            val xOf = { laneIdx: Int -> 12.dp.toPx() + laneIdx * lanePx }
+            val lanes = layoutItems.first().laneCount
+            val inset = minOf(12.dp.toPx(), size.width / 2f)
+            val lanePx = minOf(laneWidth.toPx(), (size.width - 2 * inset) / (lanes - 1).coerceAtLeast(1))
+            val xOf = { laneIdx: Int ->
+                val x = inset + laneIdx * lanePx
+                if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
+            }
             val yOf = { rowIdx: Int -> rowIdx * rowPx + rowPx / 2f }
 
             layoutItems.forEach { item ->
@@ -258,6 +271,7 @@ fun SolAgentBranchGraph(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(rowHeight)
+                        .semantics { stateDescription = node.status.accessibleLabel }
                         .clip(d.shape(9.dp))
                         .let { if (onSelectNode != null) it.clickable(role = Role.Button) { onSelectNode(node) } else it }
                         .padding(horizontal = 6.dp),
@@ -272,15 +286,16 @@ fun SolAgentBranchGraph(
                     SolSingleLineText(
                         text = node.label,
                         color = g.ink,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = if (node.isCheckpoint) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
                     if (node.meta.isNotBlank()) {
                         SolSingleLineText(
                             text = node.meta,
+                            modifier = Modifier.widthIn(max = 64.dp),
                             color = g.inkSubtle,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             tabularNumbers = true,
                         )
                     }
@@ -325,13 +340,14 @@ fun SolTraceWaterfall(
             val tone = solStatusTone(span.status)
             val fillColor = rememberSolToneColors(tone = tone, variant = SolButtonVariant.Solid).container
             val indentDp = (span.depth.coerceIn(0, 4) * 10).dp
-            val durationLabel = if (span.durationMs < 1_000L) "${span.durationMs}ms" else formatSolElapsedShort(span.durationMs)
+            val durationLabel = if (span.durationMs < 1_000L) "${span.durationMs.coerceAtLeast(0)} ms" else formatSolElapsedShort(span.durationMs)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(d.shape(9.dp))
                     .background(g.surfaceSubtle.copy(alpha = if (g.dark) 0.45f else 0.55f))
+                    .semantics { stateDescription = span.status.accessibleLabel }
                     .let { if (onSelectSpan != null) it.clickable(role = Role.Button) { onSelectSpan(span) } else it }
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -345,17 +361,17 @@ fun SolTraceWaterfall(
                     SolSingleLineText(
                         text = span.label,
                         color = g.ink,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
                     if (span.category.isNotBlank()) {
-                        SolBadge(text = span.category, tone = SolTone.Neutral)
+                        SolBadge(text = span.category, tone = SolTone.Neutral, modifier = Modifier.widthIn(max = 72.dp))
                     }
                     SolSingleLineText(
                         text = durationLabel,
                         color = g.inkMuted,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = SolTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         tabularNumbers = true,
                     )
@@ -388,7 +404,21 @@ fun computeSolFlowEdgePoint(
     density: Float,
     scale: Float,
     panPx: Float,
-): Float = (nodeDp + offsetDp) * density * scale + panPx
+): Float {
+    val x = nodeDp.takeIf { it.isFinite() } ?: 0f
+    return ((x + offsetDp) * density * scale + panPx).takeIf { it.isFinite() } ?: 0f
+}
+
+internal fun transformSolViewport(
+    current: SolCanvasViewport, centerX: Float, centerY: Float, zoom: Float, dx: Float, dy: Float,
+): SolCanvasViewport {
+    val from = clampSolCanvasViewport(current)
+    val scale = (from.scale * (zoom.takeIf { it.isFinite() && it > 0f } ?: 1f)).coerceIn(0.5f, 2.2f)
+    val ratio = scale / from.scale
+    return clampSolCanvasViewport(SolCanvasViewport(
+        scale, centerX + (from.offsetX - centerX) * ratio + dx, centerY + (from.offsetY - centerY) * ratio + dy,
+    ))
+}
 
 /**
  * 可缩放平移的工作流节点画布（对标 Beautiful UI `16 Flowchart`）：
@@ -406,32 +436,40 @@ fun SolFlowchartCanvas(
     val d = D
     val density = LocalDensity.current.density
     val haptics = rememberSolbraidHaptics()
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
+    var viewport by remember { mutableStateOf(SolCanvasViewport()) }
+    val (scale, offsetX, offsetY) = viewport
+    fun adjust(zoom: Float = 1f, x: Float = 0f, y: Float = 0f): Boolean {
+        val next = transformSolViewport(viewport, 0f, 0f, zoom, x * density, y * density)
+        if (next == viewport) return false
+        viewport = next
+        return true
+    }
     val nodeMap = remember(nodes) { nodes.associateBy { it.id } }
     val shape = d.cardShape
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(heightDp.dp)
+            .height(heightDp.coerceIn(96, 2048).dp)
             .clip(shape)
             .background(g.surfaceSubtle.copy(alpha = if (g.dark) 0.55f else 0.65f))
             .border(d.borderWidth, g.border, shape)
             .clipToBounds()
+            .semantics {
+                stateDescription = "缩放 ${(scale * 100).roundToInt()}%"
+                customActions = listOf(
+                    CustomAccessibilityAction("放大") { adjust(zoom = 1.25f) },
+                    CustomAccessibilityAction("缩小") { adjust(zoom = 0.8f) },
+                    CustomAccessibilityAction("向左移动") { adjust(x = -64f) },
+                    CustomAccessibilityAction("向右移动") { adjust(x = 64f) },
+                    CustomAccessibilityAction("向上移动") { adjust(y = -64f) },
+                    CustomAccessibilityAction("向下移动") { adjust(y = 64f) },
+                    CustomAccessibilityAction("重置视角") { viewport = SolCanvasViewport(); true },
+                )
+            }
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val next = clampSolCanvasViewport(
-                        SolCanvasViewport(
-                            scale = scale * zoom,
-                            offsetX = offsetX + pan.x,
-                            offsetY = offsetY + pan.y,
-                        ),
-                    )
-                    scale = next.scale
-                    offsetX = next.offsetX
-                    offsetY = next.offsetY
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    viewport = transformSolViewport(viewport, centroid.x, centroid.y, zoom, pan.x, pan.y)
                 }
             },
     ) {
@@ -471,10 +509,12 @@ fun SolFlowchartCanvas(
             val cardShape = d.shape(10.dp)
             Row(
                 modifier = Modifier
-                    .offset {
+                    .align(AbsoluteAlignment.TopLeft)
+                    .semantics { stateDescription = node.status.accessibleLabel }
+                    .absoluteOffset {
                         IntOffset(
-                            (node.x * density * scale + offsetX).roundToInt(),
-                            (node.y * density * scale + offsetY).roundToInt(),
+                            computeSolFlowEdgePoint(node.x, 0f, density, scale, offsetX).roundToInt(),
+                            computeSolFlowEdgePoint(node.y, 0f, density, scale, offsetY).roundToInt(),
                         )
                     }
                     .graphicsLayer {
@@ -483,12 +523,12 @@ fun SolFlowchartCanvas(
                         scaleY = scale
                     }
                     .width(136.dp)
-                    .defaultMinSize(minHeight = 56.dp)
+                    .defaultMinSize(minHeight = 46.dp)
                     .clip(cardShape)
                     .background(g.surface)
                     .border(d.borderWidth, accent.copy(alpha = 0.55f), cardShape)
                     .let { if (onSelectNode != null) it.clickable(role = Role.Button) { haptics.clockTick(); onSelectNode(node) } else it }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -497,14 +537,14 @@ fun SolFlowchartCanvas(
                     SolSingleLineText(
                         text = node.title,
                         color = g.ink,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = SolTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (node.subtitle.isNotBlank()) {
                         SolSingleLineText(
                             text = node.subtitle,
                             color = g.inkMuted,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                         )
                     }
                 }
@@ -514,7 +554,7 @@ fun SolFlowchartCanvas(
         if (scale != 1f || offsetX != 0f || offsetY != 0f) {
             SolButton(
                 text = "重置视角",
-                onClick = { scale = 1f; offsetX = 0f; offsetY = 0f },
+                onClick = { viewport = SolCanvasViewport() },
                 variant = SolButtonVariant.Tonal,
                 tone = SolTone.Neutral,
                 size = SolSize.Xs,

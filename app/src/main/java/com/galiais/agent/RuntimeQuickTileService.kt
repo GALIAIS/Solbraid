@@ -2,6 +2,7 @@ package com.galiais.agent
 
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -73,7 +74,8 @@ class RuntimeQuickTileService : TileService() {
     private fun syncTileState(snap: RuntimeSnapshot?) {
         val tile = qsTile ?: return
         val state = snap?.state ?: "stopped"
-        tile.label = "Solbraid 环境"
+        tile.icon = Icon.createWithResource(this, statusIcon())
+        tile.label = getString(R.string.runtime_tile_label)
         when {
             snap?.ready == true -> {
                 tile.state = Tile.STATE_ACTIVE

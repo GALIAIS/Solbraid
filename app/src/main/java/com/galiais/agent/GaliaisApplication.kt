@@ -21,15 +21,24 @@ import com.galiais.agent.engine.LinuxEnvManager
 import com.galiais.agent.engine.RemoteConnectionRepository
 import com.galiais.agent.engine.RuntimeClient
 import com.galiais.agent.engine.SuperAgentCoordinator
+import com.galiais.agent.engine.ThemeConfig
 import com.galiais.agent.engine.ToolchainRepository
 import com.galiais.agent.engine.UsbPcBridgeReceiver
 import com.galiais.agent.engine.debug.DebugToolboxRepository
+import com.galiais.agent.engine.fs.PasswordVault
+import com.galiais.agent.engine.fs.RemoteStorageStore
+import com.galiais.agent.engine.fs.RemoteVfsClient
 import com.galiais.agent.engine.fs.UnifiedFileRepository
+import com.galiais.agent.engine.mobile.DevFloatingToolsController
 import com.galiais.agent.engine.mobile.MobileUseEngine
+import com.galiais.agent.engine.server.MobileServerCoordinator
 import com.galiais.agent.island.DynamicIslandCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -103,11 +112,21 @@ class GaliaisApplication : Application() {
     val agentProfiles: AgentProfileManager by nonReentrantLazy("agentProfiles") { AgentProfileManager(this, runtime, settings, conversations) }
     val dynamicIsland: DynamicIslandCoordinator by nonReentrantLazy("dynamicIsland") { DynamicIslandCoordinator(this, settings, conversations) }
     val debugToolbox: DebugToolboxRepository by nonReentrantLazy("debugToolbox") { DebugToolboxRepository(this) }
+    val mobileServers: MobileServerCoordinator by nonReentrantLazy("mobileServers") { MobileServerCoordinator.get(this) }
+    val remoteStorageStore: RemoteStorageStore by nonReentrantLazy("remoteStorageStore") { RemoteStorageStore(File(filesDir, "remote-mounts.json")) }
+    val remoteVfs: RemoteVfsClient by nonReentrantLazy("remoteVfs") { RemoteVfsClient(envSsh, File(cacheDir, "remote-vfs")) }
+    val passwordVault: PasswordVault by nonReentrantLazy("passwordVault") { PasswordVault(File(filesDir, "archive-passwords.json")) }
+    val devFloatingTools: DevFloatingToolsController by nonReentrantLazy("devFloatingTools") { DevFloatingToolsController(this) }
     var network: VmNetworkBroker? = null
         private set
     var networkError: String? = null
         private set
     private val ceInitialized = AtomicBoolean(false)
+    internal val yarnIconsEnabled: Boolean
+        get() {
+            val theme = if (ceInitialized.get()) settings.state.value.theme else ThemeConfig.DEFAULT
+            return theme.illustrationStyle == ThemeConfig.YARN_CAT
+        }
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     override fun onCreate() {
@@ -144,6 +163,14 @@ class GaliaisApplication : Application() {
         // 后台异步修剪超额文件预览暂存与过期临时包，避免阻塞冷启动同时根治 cache/file-viewer 失控膨胀
         kotlin.concurrent.thread(start = true, isDaemon = true, name = "solbraid-cache-prune") {
             runCatching { LinuxRuntime.pruneTransientAppCaches(this@GaliaisApplication) }
+            runCatching {
+                com.galiais.agent.ui.SyntaxHighlight.reloadCustomGrammars(
+                    listOf(
+                        File(filesDir, "syntaxes"),
+                        File(filesDir, "linux/home/agent/workspace/.galiais/syntaxes"),
+                    ),
+                )
+            }
         }
         // 原生 Root / PRoot 模式已脱离旧 QEMU 方案，不再冷启动常驻 VmNetworkBroker 线程与抽象 Socket。
         runtime.bind()
@@ -152,6 +179,12 @@ class GaliaisApplication : Application() {
         appScope.launch {
             dynamicIsland.isAppForeground.collect { fg ->
                 runtime.setAppForeground(fg)
+            }
+        }
+        appScope.launch {
+            settings.state.map { it.theme.illustrationStyle }.distinctUntilChanged().drop(1).collect {
+                RuntimeQuickTileService.requestRefresh(this@GaliaisApplication)
+                VmRuntimeService.refreshStatusIcon()
             }
         }
         registerUsbAutoDetectReceiver()

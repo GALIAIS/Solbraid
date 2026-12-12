@@ -1,5 +1,6 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.ui.ds.SolTextRole
 import android.content.ClipboardManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,10 +13,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -31,7 +28,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.galiais.agent.GaliaisApplication
 import com.galiais.agent.engine.ManagedMcpServer
 import com.galiais.agent.engine.ManagedSkill
@@ -54,7 +50,7 @@ internal fun TargetAgentsPicker(
     selectedTargets: Set<String>,
     onChange: (Boolean, Set<String>) -> Unit,
 ) {
-    Text("生效 Agent", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+    Text("生效 Agent", style = SolTheme.typography.labelMedium, color = G.inkMuted)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         SelectableChip("全部 Agent", selected = targetAll, onClick = { onChange(true, selectedTargets) })
         listOf("codex" to "Codex", "claude" to "Claude Code", "antigravity" to "Antigravity", "pi" to "Pi").forEach { (id, label) ->
@@ -77,7 +73,7 @@ internal fun ScopePicker(
     val isProject = scope.startsWith("project:")
     val projPath = if (isProject) scope.removePrefix("project:") else defaultCwd
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("生效作用域", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+        Text("生效作用域", style = SolTheme.typography.labelMedium, color = G.inkMuted)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SelectableChip("全局生效", selected = !isProject, onClick = { onChange("global") })
             SelectableChip("仅指定项目", selected = isProject, onClick = { onChange("project:$projPath") })
@@ -94,11 +90,11 @@ internal fun ScopePicker(
             GaliaisTextField(
                 value = projPath,
                 onValueChange = { onChange("project:${it.trim()}") },
-                label = { Text("项目绝对路径（Linux 路径）") },
+                label = { Text("Linux 项目绝对路径") },
                 singleLine = true,
                 shape = D.fieldShape,
                 colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -143,10 +139,10 @@ internal fun PasteImportSheet(
             maxLines = 16,
             shape = D.fieldShape,
             colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
             modifier = Modifier.fillMaxWidth(),
         )
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+        error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
     }
 }
 
@@ -239,7 +235,7 @@ internal fun McpEditorSheet(
         },
     ) {
         if (initial == null) {
-            Text("快捷模板", style = MaterialTheme.typography.labelMedium, color = G.inkMuted)
+            Text("快捷模板", style = SolTheme.typography.labelMedium, color = G.inkMuted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 CompactActionButton(text = "npx Stdio", tonal = true, onClick = {
                     transport = "stdio"; command = "npx"; argsText = "-y @modelcontextprotocol/server-filesystem /home/agent/workspace"
@@ -263,53 +259,62 @@ internal fun McpEditorSheet(
         )
         GaliaisTextField(
             value = name, onValueChange = { name = it },
-            label = { Text("名称（如 Context7 / GitHub）") }, singleLine = true,
+            label = { Text("名称") }, singleLine = true,
             shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
         )
         if (initial == null) {
             GaliaisTextField(
                 value = idDraft, onValueChange = { idDraft = it.trim() },
-                label = { Text("标识 ID（可选，留空自动生成）") }, singleLine = true,
+                label = { Text("ID，留空自动生成") }, singleLine = true,
                 shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (transport == "stdio") {
-            GaliaisTextField(
-                value = command, onValueChange = { command = it },
-                label = { Text("启动命令（如 npx / uvx / node）") }, singleLine = true,
-                shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
-            )
-            GaliaisTextField(
-                value = argsText, onValueChange = { argsText = it },
-                label = { Text("参数列表（空格分隔）") }, singleLine = true,
-                shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            GaliaisTextField(
-                value = url, onValueChange = { url = it.trim() },
-                label = { Text("MCP 服务 URL (https://...)") }, singleLine = true,
-                shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
-            )
+        AnimatedTabContent(
+            targetState = transport,
+            tabOrder = listOf("stdio", "http"),
+            modifier = Modifier.fillMaxWidth(),
+            label = "mcpTransportMode",
+        ) { activeTransport ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (activeTransport == "stdio") {
+                    GaliaisTextField(
+                        value = command, onValueChange = { command = it },
+                        label = { Text("启动命令") }, singleLine = true,
+                        shape = D.fieldShape, colors = galiaisTextFieldColors(),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    )
+                    GaliaisTextField(
+                        value = argsText, onValueChange = { argsText = it },
+                        label = { Text("参数，用空格分隔") }, singleLine = true,
+                        shape = D.fieldShape, colors = galiaisTextFieldColors(),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    GaliaisTextField(
+                        value = url, onValueChange = { url = it.trim() },
+                        label = { Text("MCP 服务地址") }, singleLine = true,
+                        shape = D.fieldShape, colors = galiaisTextFieldColors(),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         }
         GaliaisTextField(
             value = envText, onValueChange = { envText = it },
-            label = { Text(if (transport == "http") "普通请求头（每行 KEY=VALUE）" else "普通环境变量（每行 KEY=VALUE）") },
+            label = { Text(if (transport == "http") "普通请求头，每行填写 KEY=VALUE" else "普通环境变量，每行填写 KEY=VALUE") },
             minLines = 2, maxLines = 4,
             shape = D.fieldShape, colors = galiaisTextFieldColors(),
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
         )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                if (transport == "http") "加密 Header 密钥 (${secretRows.size})" else "加密环境变量密钥 (${secretRows.size})",
-                style = MaterialTheme.typography.labelMedium,
+                if (transport == "http") "加密 Header 密钥 · ${secretRows.size}" else "加密环境变量密钥 · ${secretRows.size}",
+                style = SolTheme.typography.labelMedium,
                 color = G.inkMuted,
                 modifier = Modifier.weight(1f),
             )
-            CompactActionButton("+ 添加密钥", onClick = { secretRows.add(SecretDraftRow()) })
+            CompactActionButton("添加密钥", icon = GaliaisIcons.Key, onClick = { secretRows.add(SecretDraftRow()) })
         }
         secretRows.forEachIndexed { idx, row ->
             CrispCard(background = G.surfaceSubtle, padding = PaddingValues(10.dp)) {
@@ -318,21 +323,21 @@ internal fun McpEditorSheet(
                         GaliaisTextField(
                             value = row.key,
                             onValueChange = { secretRows[idx] = row.copy(key = it.trim()) },
-                            label = { Text(if (transport == "http") "Header 名（如 Authorization）" else "变量名（如 GITHUB_TOKEN）") },
+                            label = { Text(if (transport == "http") "请求头名称" else "变量名") },
                             singleLine = true,
                             shape = D.fieldShape,
                             colors = galiaisTextFieldColors(),
-                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono),
+                            textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono),
                             modifier = Modifier.weight(1f),
                         )
                         IconButton(onClick = { secretRows.removeAt(idx) }, modifier = Modifier.size(38.dp)) {
-                            Icon(GaliaisIcons.Close, contentDescription = "移除密钥", tint = G.danger, modifier = Modifier.size(16.dp))
+                            SolIcon(GaliaisIcons.Close, contentDescription = "移除密钥", tint = G.danger, modifier = Modifier.size(16.dp))
                         }
                     }
                     GaliaisTextField(
                         value = row.value,
                         onValueChange = { secretRows[idx] = row.copy(value = it) },
-                        label = { Text(if (row.alreadySaved) "密钥值（Keystore 已保存，留空不变）" else "密钥值（Keystore AES-GCM 加密）") },
+                        label = { Text(if (row.alreadySaved) "密钥已保存，留空不变" else "密钥值") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         shape = D.fieldShape,
@@ -344,7 +349,7 @@ internal fun McpEditorSheet(
         }
         ScopePicker(scopeVal, projects, defaultCwd) { scopeVal = it }
         TargetAgentsPicker(targetAll, selectedTargets) { all, set -> targetAll = all; selectedTargets = set }
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+        error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
     }
 }
 
@@ -361,7 +366,7 @@ internal fun McpToolsDialog(
         else probe.toolDetails.filter { it.name.lowercase().contains(q) || it.description.lowercase().contains(q) }
     }
     GaliaisSheetScaffold(
-        title = "$serverName · 工具清单 (${probe.toolDetails.size})",
+        title = "$serverName · 工具清单 · ${probe.toolDetails.size}",
         subtitle = if (probe.ok) "探测延迟 ${probe.latencyMs}ms · ${probe.message}" else probe.message,
         onDismiss = onDismiss,
         footer = {
@@ -376,7 +381,7 @@ internal fun McpToolsDialog(
             )
         }
         if (filtered.isEmpty()) {
-            CrispCard { Text("未匹配到 MCP 工具", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+            CrispCard { Text("未匹配到 MCP 工具", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
         } else {
             CrispCard(padding = PaddingValues(0.dp)) {
                 filtered.forEachIndexed { idx, tool ->
@@ -384,9 +389,9 @@ internal fun McpToolsDialog(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
-                        Text(tool.name, fontFamily = Mono, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                        Text(tool.name, fontFamily = Mono, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                         if (tool.description.isNotBlank()) {
-                            Text(tool.description, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                            Text(tool.description, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                         }
                     }
                     if (idx < filtered.lastIndex) Hairline()
@@ -419,7 +424,7 @@ internal fun SkillEditorSheet(
     var error by remember { mutableStateOf<String?>(null) }
 
     GaliaisSheetScaffold(
-        title = if (initial == null) "新建技能 (SKILL.md)" else "编辑技能 · ${initial.name}",
+        title = if (initial == null) "新建技能" else "编辑技能 · ${initial.name}",
         subtitle = "技能以 SKILL.md 保存，并同步到所选 Agent。",
         onDismiss = onDismiss,
         footer = {
@@ -480,36 +485,45 @@ internal fun SkillEditorSheet(
             selected = if (previewMode) "preview" else "edit",
             onSelect = { previewMode = it == "preview" },
         )
-        if (!previewMode) {
-            GaliaisTextField(
-                value = name, onValueChange = { name = it },
-                label = { Text("技能名称（建议英文短横线，如 compose-audit）") }, singleLine = true,
-                shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
-            )
-            GaliaisTextField(
-                value = desc, onValueChange = { desc = it },
-                label = { Text("触发描述（告诉 Agent 何时调用该技能）") }, singleLine = true,
-                shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
-            )
-            GaliaisTextField(
-                value = body, onValueChange = { body = it },
-                label = { Text("技能正文（Markdown 规范与步骤）") }, minLines = 6, maxLines = 12,
-                shape = D.fieldShape, colors = galiaisTextFieldColors(),
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
-            )
-            ScopePicker(scopeVal, projects, defaultCwd) { scopeVal = it }
-            TargetAgentsPicker(targetAll, selectedTargets) { all, set -> targetAll = all; selectedTargets = set }
-        } else {
-            CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(name.ifBlank { "(未命名技能)" }, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
-                    if (desc.isNotBlank()) Text(desc, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
-                    Hairline()
-                    Markdown(text = body.ifBlank { "*暂无技能正文*" }, compact = true)
+        AnimatedTabContent(
+            targetState = previewMode,
+            tabOrder = listOf(false, true),
+            modifier = Modifier.fillMaxWidth(),
+            label = "skillPreviewMode",
+        ) { isPreview ->
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!isPreview) {
+                    GaliaisTextField(
+                        value = name, onValueChange = { name = it },
+                        label = { Text("技能名称") }, singleLine = true,
+                        shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
+                    )
+                    GaliaisTextField(
+                        value = desc, onValueChange = { desc = it },
+                        label = { Text("技能调用条件") }, singleLine = true,
+                        shape = D.fieldShape, colors = galiaisTextFieldColors(), modifier = Modifier.fillMaxWidth(),
+                    )
+                    GaliaisTextField(
+                        value = body, onValueChange = { body = it },
+                        label = { Text("Markdown 技能说明") }, minLines = 6, maxLines = 12,
+                        shape = D.fieldShape, colors = galiaisTextFieldColors(),
+                        textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono), modifier = Modifier.fillMaxWidth(),
+                    )
+                    ScopePicker(scopeVal, projects, defaultCwd) { scopeVal = it }
+                    TargetAgentsPicker(targetAll, selectedTargets) { all, set -> targetAll = all; selectedTargets = set }
+                } else {
+                    CrispCard(background = G.surfaceSubtle, padding = PaddingValues(12.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(name.ifBlank { "未命名技能" }, style = SolTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = G.ink)
+                            if (desc.isNotBlank()) Text(desc, style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                            Hairline()
+                            Markdown(text = body.ifBlank { "*暂无技能正文*" }, compact = true)
+                        }
+                    }
                 }
             }
         }
-        error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = G.danger) }
+        error?.let { Text(it, style = SolTheme.typography.bodySmall, color = G.danger) }
     }
 
     if (confirmDelete && initial != null) {
@@ -548,9 +562,9 @@ internal fun SkillFilesDialog(
         footer = { SecondaryPillButton("关闭", modifier = Modifier.fillMaxWidth(), onClick = onDismiss) },
     ) {
         if (loading) {
-            Text("正在扫描技能目录文件…", style = MaterialTheme.typography.bodySmall, color = G.inkSubtle)
+            Text("正在扫描技能目录文件…", style = SolTheme.typography.bodySmall, color = G.inkSubtle)
         } else if (files.isEmpty()) {
-            CrispCard { Text("目录下未发现可查看文件", style = MaterialTheme.typography.bodySmall, color = G.inkMuted) }
+            CrispCard { Text("目录下未发现可查看文件", style = SolTheme.typography.bodySmall, color = G.inkMuted) }
         } else {
             CrispCard(padding = PaddingValues(0.dp)) {
                 files.forEachIndexed { idx, f ->
@@ -566,9 +580,9 @@ internal fun SkillFilesDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
-                        Text(f.relPath, fontFamily = Mono, style = MaterialTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (f.size >= 1024) "${f.size / 1024} KB" else "${f.size} B", fontFamily = Mono, fontSize = 11.sp, color = G.inkSubtle)
+                        SolIcon(GaliaisIcons.FileLines, contentDescription = null, tint = G.accent, modifier = Modifier.size(16.dp))
+                        Text(f.relPath, fontFamily = Mono, style = SolTheme.typography.bodySmall, color = G.ink, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (f.size >= 1024) "${f.size / 1024} KB" else "${f.size} B", style = SolTextRole.CodeCaption.style(), color = G.inkSubtle)
                     }
                     if (idx < files.lastIndex) Hairline()
                 }
@@ -599,8 +613,8 @@ internal fun PluginSecretsDialog(
             GaliaisTextField(
                 value = values[spec.key] ?: "",
                 onValueChange = { values[spec.key] = it },
-                label = { Text(if (saved) "${spec.label}（已保存，留空不变）" else spec.label) },
-                supportingText = if (spec.hint.isNotBlank()) ({ Text(spec.hint, style = MaterialTheme.typography.labelSmall) }) else null,
+                label = { Text(if (saved) "${spec.label} · 已保存，留空不变" else spec.label) },
+                supportingText = if (spec.hint.isNotBlank()) ({ Text(spec.hint, style = SolTheme.typography.labelSmall) }) else null,
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 shape = D.fieldShape,

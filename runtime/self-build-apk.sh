@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Solbraid 本机纯本地 ARM64 APK 自迭代构建流水线
+# PurrCat 本机纯本地 ARM64 APK 自迭代构建流水线
 # 能力：
 #   1. status    : 检测本机 ARM64 JDK 17 / Android SDK (android-36) / 原生 aapt2 / 签名密钥 / 源码目录就绪度
 #   2. bootstrap : 配置 ARM64 依赖并复用离线组件；签名密钥必须由用户提供原版本密钥
@@ -136,7 +136,7 @@ detect_aapt2() {
 
 detect_repo_dir() {
     local explicit="${1:-}"
-    for d in "$explicit" "${SOLBRAID_REPO_DIR:-}" "$HOME_DIR/workspace/Solbraid" "$HOME_DIR/workspace/GALIAIS" "$PWD"; do
+    for d in "$explicit" "${SOLBRAID_REPO_DIR:-}" "$HOME_DIR/workspace/PurrCat" "$HOME_DIR/workspace/Solbraid" "$HOME_DIR/workspace/GALIAIS" "$PWD"; do
         if [ -n "$d" ] && [ -f "$d/gradlew" ] && [ -f "$d/app/build.gradle.kts" ]; then
             (cd "$d" && pwd)
             return
@@ -417,14 +417,14 @@ cmd_bootstrap() {
                 local actual_sha
                 actual_sha="$(sha256sum "$tmp_aapt2" | awk '{print $1}')"
                 if [ "$actual_sha" != "$expected_sha" ]; then
-                    echo "ERROR: 下载的 aapt2 SHA-256 校验失败（预期 $expected_sha，实际 $actual_sha）" >&2
+                    echo "ERROR: 下载的 aapt2 SHA-256 校验失败，预期 $expected_sha，实际 $actual_sha" >&2
                     rm -f "$tmp_aapt2"
                     exit 1
                 fi
             fi
             chmod 755 "$tmp_aapt2"
             if ! "$tmp_aapt2" version >/dev/null 2>&1; then
-                echo "ERROR: 下载的 aapt2 冒烟校验失败（非可执行 ARM64 二进制）" >&2
+                echo "ERROR: aapt2 校验失败，请检查是否为可执行的 ARM64 文件" >&2
                 rm -f "$tmp_aapt2"
                 exit 1
             fi
@@ -530,8 +530,8 @@ cmd_build() {
     repo_dir="$(detect_repo_dir "$repo_arg" || true)"
 
     [ -n "$java_home" ] || { echo "ERROR: 未找到 JDK 17+，请先运行 self-build-apk.sh bootstrap 或在工具链中心安装 Java 17+" >&2; exit 1; }
-    [ -f "$android_home/platforms/android-36/android.jar" ] || { echo "ERROR: 未找到 Android SDK platforms/android-36 ($android_home)" >&2; exit 1; }
-    [ -n "$repo_dir" ] || { echo "ERROR: 未找到 Solbraid 源码仓库（请传入 --repo <path>）" >&2; exit 1; }
+    [ -f "$android_home/platforms/android-36/android.jar" ] || { echo "ERROR: 未找到 Android SDK platforms/android-36 · $android_home" >&2; exit 1; }
+    [ -n "$repo_dir" ] || { echo "ERROR: 未找到 PurrCat 源码仓库，请传入 --repo <path>" >&2; exit 1; }
     local release_signing=""
     if [ "$variant" = "release" ]; then
         for cand_sig in "${SOLBRAID_RELEASE_SIGNING_PROPERTIES:-}" "$repo_dir/release-signing.properties" "$HOME_DIR/.galiais/release-signing.properties" "$SIGNING_PROPERTIES"; do
@@ -540,7 +540,7 @@ cmd_build() {
                 break
             fi
         done
-        [ -n "$release_signing" ] || { echo "ERROR: 正式 Release 构建缺少签名配置文件（release-signing.properties 或 SOLBRAID_RELEASE_SIGNING_PROPERTIES）" >&2; exit 1; }
+        [ -n "$release_signing" ] || { echo "ERROR: Release 构建缺少签名配置，请提供 release-signing.properties 或设置 SOLBRAID_RELEASE_SIGNING_PROPERTIES" >&2; exit 1; }
     else
         [ -r "$SIGNING_PROPERTIES" ] || { echo "ERROR: 请先配置已安装版本的原签名密钥" >&2; exit 1; }
     fi
@@ -622,7 +622,7 @@ cmd_build() {
     [ -f "$out_apk" ] || { echo "ERROR: 编译完成但未找到产物 APK：$out_apk" >&2; exit 1; }
     local size sha
     size="$(stat -c %s "$out_apk" 2>/dev/null || wc -c < "$out_apk")"
-    [ "${size:-0}" -gt 1024 ] || { echo "ERROR: 产物 APK 大小异常（${size:-0} B）：$out_apk" >&2; exit 1; }
+    [ "${size:-0}" -gt 1024 ] || { echo "ERROR: APK 大小异常 · ${size:-0} B · $out_apk" >&2; exit 1; }
     sha="$(sha256sum "$out_apk" | awk '{print $1}')"
     printf 'SOLBRAID_SELF_BUILD_RESULT:{"ok":true,"apkPath":"%s","size":%s,"sha256":"%s","variant":"%s","abis":"%s"}\n' \
         "$(json_escape "$out_apk")" "$size" "$sha" "$variant" "$abis"

@@ -1,5 +1,6 @@
 package com.galiais.agent.engine.fs
 
+import com.galiais.agent.BuildConfig.APP_NAME
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -17,7 +18,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Android 外部存储双向互传桥：
- * - 支持一键保存到 `Download/Solbraid`（Android 10+ 走 MediaStore 免存储权限）与系统相册（图片/视频）；
+ * - 支持一键保存到 `Download/PurrCat`（Android 10+ 走 MediaStore 免存储权限）与系统相册（图片/视频）；
  * - 支持 SAF 单文件另存为、多文件上传与整文件夹树递归上传；
  * - 支持 FileProvider 安全调起系统分享、`ACTION_VIEW`（用其他应用打开）以及 APK 安装器。
  */
@@ -171,7 +172,7 @@ object ExternalStorageBridge {
         }.getOrDefault(-1L)
     }
 
-    /** 一键将任意本地可读文件保存到手机 `Download/Solbraid/`（Android 10+ 零额外权限）。 */
+    /** 一键将任意本地可读文件保存到手机 `Download/PurrCat/`（Android 10+ 零额外权限）。 */
     fun saveToDownloads(
         context: Context,
         sourceFile: File,
@@ -188,7 +189,7 @@ object ExternalStorageBridge {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
                 put(MediaStore.Downloads.MIME_TYPE, storeMime)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Solbraid")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$APP_NAME")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
@@ -201,13 +202,13 @@ object ExternalStorageBridge {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                return "Download/Solbraid/$safeName"
+                return "Download/$APP_NAME/$safeName"
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
         } else {
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Solbraid").apply { mkdirs() }
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), APP_NAME).apply { mkdirs() }
             val dst = uniqueFile(dir, safeName)
             sourceFile.inputStream().use { input ->
                 dst.outputStream().use { out -> copyStream(input, out, cancelled, onBytes) }
@@ -216,7 +217,7 @@ object ExternalStorageBridge {
         }
     }
 
-    /** 一键保存图片或视频到系统相册（Pictures/Solbraid 或 Movies/Solbraid）。 */
+    /** 一键保存图片或视频到系统相册（Pictures/PurrCat 或 Movies/PurrCat）。 */
     fun saveToGallery(
         context: Context,
         sourceFile: File,
@@ -226,7 +227,7 @@ object ExternalStorageBridge {
     ): String {
         val safeName = sanitizeFilename(displayName)
         val collection = if (isVideo) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val relDir = if (isVideo) "${Environment.DIRECTORY_MOVIES}/Solbraid" else "${Environment.DIRECTORY_PICTURES}/Solbraid"
+        val relDir = if (isVideo) "${Environment.DIRECTORY_MOVIES}/$APP_NAME" else "${Environment.DIRECTORY_PICTURES}/$APP_NAME"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)

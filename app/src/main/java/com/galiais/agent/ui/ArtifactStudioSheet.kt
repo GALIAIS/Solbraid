@@ -1,5 +1,7 @@
 package com.galiais.agent.ui
 
+import com.galiais.agent.BuildConfig.APP_NAME
+import com.galiais.agent.ui.ds.SolTextRole
 import androidx.compose.foundation.lazy.LazyColumn
 import android.annotation.SuppressLint
 import android.content.ClipData
@@ -14,8 +16,15 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import com.galiais.agent.ui.ds.SolMotionTokens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -43,11 +52,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -89,8 +93,10 @@ import com.galiais.agent.engine.VisualArtifactTemplate
 import com.galiais.agent.engine.WorkspaceFiles
 import com.galiais.agent.engine.visualArtifactTemplates
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -140,13 +146,13 @@ fun InlineArtifactCard(
                         ArtifactKind.CHART, ArtifactKind.SDUI -> GaliaisIcons.Sparkles
                         else -> GaliaisIcons.Code
                     }
-                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
+                    SolIcon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     artifact.title,
-                    style = MaterialTheme.typography.titleSmall,
+                    style = SolTheme.typography.titleSmall,
                     color = G.ink,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -156,10 +162,10 @@ fun InlineArtifactCard(
                     TagPill(artifact.kind.label, fg = accent, bg = tint)
                     if (artifact.version > 1) TagPill("v${artifact.version}", fg = G.inkMuted, bg = G.surfaceSubtle)
                     if (artifact.streaming) {
-                        Text("生成中…", style = MaterialTheme.typography.labelSmall, color = accent)
+                        Text("生成中…", style = SolTheme.typography.labelSmall, color = accent)
                     } else {
                         val lines by rememberBackgroundValue<Int?>(null, artifact.content) { artifact.content.count { it == '\n' } + 1 }
-                        Text(lines?.let { "$it 行" } ?: "统计中…", style = MaterialTheme.typography.labelSmall, color = G.inkSubtle)
+                        Text(lines?.let { "$it 行" } ?: "统计中…", style = SolTheme.typography.labelSmall, color = G.inkSubtle)
                     }
                 }
             }
@@ -252,6 +258,8 @@ fun ArtifactStudioSheet(
     var consoleLogs by remember(current.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var draftSuggestion by remember(current.id) { mutableStateOf<String?>(null) }
     var showConsole by remember(current.id) { mutableStateOf(false) }
+    var showOutline by remember(current.id) { mutableStateOf(false) }
+    var outlineItems by remember(current.id) { mutableStateOf<List<Triple<String, Int, String>>>(emptyList()) }
     var renderNonce by remember { mutableIntStateOf(0) }
     val webViewHolder = remember { object { var view: WebView? = null; var seq = 0; var lastViewport = "auto" } }
     var pageLoaded by remember { mutableStateOf(false) }
@@ -431,10 +439,10 @@ fun ArtifactStudioSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     IconButton(onClick = onDismiss) {
-                        Icon(GaliaisIcons.Close, contentDescription = "关闭工作台", tint = G.ink, modifier = Modifier.size(20.dp))
+                        SolIcon(GaliaisIcons.Close, contentDescription = "关闭工作台", tint = G.ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text(current.title, style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current.title, style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             buildString {
                                 append(current.kind.label)
@@ -443,7 +451,7 @@ fun ArtifactStudioSheet(
                                     append(if (latexStatus?.nativeAvailable == true) " · 原生 ${latexStatus?.nativeEngine} + 离线渲染" else " · 内置离线 LaTeX 引擎")
                                 }
                             },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = SolTheme.typography.labelSmall,
                             color = G.inkMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -495,7 +503,7 @@ fun ArtifactStudioSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 if (supportsViewport) {
-                                    Text("视口", style = MaterialTheme.typography.labelSmall, color = G.inkMuted)
+                                    Text("视口", style = SolTheme.typography.labelSmall, color = G.inkMuted)
                                     SegmentedPillBar(
                                         options = listOf("auto" to "自适应", "mobile" to "手机", "desktop" to "桌面"),
                                         selected = viewport,
@@ -584,6 +592,53 @@ fun ArtifactStudioSheet(
                                                             }
                                                             "notify" -> if (text.isNotEmpty()) {
                                                                 latestNotifier?.invoke(text) ?: app.conversations.notify(text)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+
+                                                @JavascriptInterface
+                                                fun onBlobDownload(token: String?, filename: String?, mimeType: String?, dataUrl: String?) {
+                                                    val rawUrl = dataUrl.orEmpty()
+                                                    if (rawUrl.isEmpty() || rawUrl.length > 24 * 1024 * 1024) return
+                                                    post {
+                                                        if (!document.matches(token, latestCurrent) || webViewHolder.view !== this@apply) return@post
+                                                        scope.launch(Dispatchers.IO) {
+                                                            runCatching {
+                                                                val comma = rawUrl.indexOf(',')
+                                                                require(comma > 0) { "无效的导出数据" }
+                                                                val header = rawUrl.substring(0, comma)
+                                                                val payload = rawUrl.substring(comma + 1)
+                                                                val bytes = if (header.contains(";base64", ignoreCase = true)) {
+                                                                    android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                                                                } else {
+                                                                    java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                                                                }
+                                                                val cleanName = (filename ?: "artifact-export.bin")
+                                                                    .substringAfterLast('/')
+                                                                    .substringAfterLast('\\')
+                                                                    .replace(Regex("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]+"), "_")
+                                                                    .ifBlank { "artifact-export.bin" }
+                                                                val dlRoot = runCatching {
+                                                                    java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), APP_NAME).apply { mkdirs() }
+                                                                }.getOrNull()?.takeIf { it.isDirectory && it.canWrite() }
+                                                                    ?: java.io.File(context.filesDir, "exports").apply { mkdirs() }
+                                                                var target = java.io.File(dlRoot, cleanName)
+                                                                if (target.exists()) {
+                                                                    val stem = cleanName.substringBeforeLast('.', cleanName)
+                                                                    val ext = cleanName.substringAfterLast('.', "")
+                                                                    target = java.io.File(dlRoot, "${stem}_${System.currentTimeMillis()}" + if (ext.isNotEmpty()) ".$ext" else "")
+                                                                }
+                                                                target.writeBytes(bytes)
+                                                                target.absolutePath
+                                                            }.onSuccess { savedPath ->
+                                                                withContext(Dispatchers.Main) {
+                                                                    app.conversations.notify("已保存导出文件：$savedPath")
+                                                                }
+                                                            }.onFailure { err ->
+                                                                withContext(Dispatchers.Main) {
+                                                                    app.conversations.notify("文件导出失败：${err.message}")
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -697,30 +752,18 @@ fun ArtifactStudioSheet(
                             )
                             if (externalError != null) {
                                 Box(Modifier.fillMaxSize().background(cCanvas).padding(20.dp), contentAlignment = Alignment.Center) {
-                                    CrispCard { Text(externalError, color = G.danger, style = MaterialTheme.typography.bodyMedium) }
+                                    CrispCard { Text(externalError, color = G.danger, style = SolTheme.typography.bodyMedium) }
                                 }
                             }
                             }
                         }
                     }
-                    if (tab == 1) {
-                        Surface(
-                            modifier = Modifier.fillMaxSize().pointerInput(Unit) {},
-                            color = G.canvas,
-                        ) {
-                            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                GaliaisTextField(
-                                    value = editableContent,
-                                    onValueChange = { setEditableContent(it) },
-                                    label = { Text("${current.kind.label} 源码（可实时修改并切回预览）") },
-                                    shape = D.fieldShape,
-                                    colors = galiaisTextFieldColors(),
-                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = Mono, lineHeight = 18.sp),
-                                    modifier = Modifier.fillMaxWidth().weight(1f),
-                                )
-                            }
-                        }
-                    }
+                    ArtifactSourceOverlay(
+                        visible = tab == 1,
+                        kindLabel = current.kind.label,
+                        editableContent = editableContent,
+                        onContentChange = { setEditableContent(it) },
+                    )
                 }
 
                 if (showConsole) {
@@ -732,12 +775,12 @@ fun ArtifactStudioSheet(
                     ) {
                         Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("运行控制台（${consoleLogs.size}）", style = MaterialTheme.typography.labelSmall, color = G.codeMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                Text("运行控制台 · ${consoleLogs.size}", style = SolTheme.typography.labelSmall, color = G.codeMuted, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                 TagPill("清空", fg = G.codeMuted, bg = G.codeHeader, onClick = { consoleLogs = emptyList() })
                                 TagPill("收起", fg = G.codeMuted, bg = G.codeHeader, onClick = { showConsole = false })
                             }
                             if (consoleLogs.isEmpty()) {
-                                Text("暂无 console.log 或运行报错。", fontFamily = Mono, fontSize = 11.sp, color = G.codeMuted)
+                                Text("暂无 console.log 或运行报错。", style = SolTextRole.CodeCaption.style(), color = G.codeMuted)
                             } else {
                                 Column(Modifier.fillMaxWidth().heightIn(max = 128.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     consoleLogs.forEach { (lv, msg) ->
@@ -746,7 +789,7 @@ fun ArtifactStudioSheet(
                                             "warn" -> if (D.code.dark) DarkOverlayTokens.warning else G.warning
                                             else -> G.codeInk
                                         }
-                                        Text("[${lv.uppercase()}] $msg", fontFamily = Mono, fontSize = 11.sp, lineHeight = 15.sp, color = tint)
+                                        Text("[${lv.uppercase()}] $msg", style = SolTextRole.CodeCaption.style(), lineHeight = 15.sp, color = tint)
                                     }
                                 }
                             }
@@ -756,7 +799,7 @@ fun ArtifactStudioSheet(
 
                 compileLog?.let { log ->
                     Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), shape = D.shape(8.dp), color = G.codeBg, border = BorderStroke(0.75.dp, G.codeBorder)) {
-                        Text(log.takeLast(600), fontFamily = Mono, fontSize = 11.sp, color = G.codeInk, modifier = Modifier.padding(8.dp), maxLines = 6, overflow = TextOverflow.Ellipsis)
+                        Text(log.takeLast(600), style = SolTextRole.CodeCaption.style(), color = G.codeInk, modifier = Modifier.padding(8.dp), maxLines = 6, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -823,7 +866,7 @@ fun ArtifactStudioSheet(
                                 } else {
                                     runCatching {
                                         val pm = context.getSystemService(Context.PRINT_SERVICE) as PrintManager
-                                        val safeJob = current.title.replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]+"), "_").ifBlank { "Solbraid_Artifact" }
+                                        val safeJob = current.title.replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]+"), "_").ifBlank { "${APP_NAME}_Artifact" }
                                         val adapter = wv.createPrintDocumentAdapter(safeJob)
                                         pm.print(safeJob, adapter, PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build())
                                     }.onFailure { app.conversations.notify("导出 PDF 失败：${it.message}") }
@@ -844,7 +887,7 @@ fun ArtifactStudioSheet(
                     }
                     if (supportsConsole || consoleLogs.isNotEmpty()) {
                         TagPill(
-                            text = if (consoleLogs.isEmpty()) "控制台" else "控制台 (${consoleLogs.size})",
+                            text = if (consoleLogs.isEmpty()) "控制台" else "控制台 · ${consoleLogs.size}",
                             fg = if (errorLogCount > 0) G.danger else if (showConsole) G.accent else G.ink,
                             bg = if (errorLogCount > 0) G.dangerTint else if (showConsole) G.accentContainer else G.surfaceSubtle,
                             border = if (errorLogCount > 0 || showConsole) null else G.border,
@@ -854,7 +897,7 @@ fun ArtifactStudioSheet(
                     Spacer(Modifier.weight(1f))
                     Box {
                         IconButton(onClick = { moreActionsMenu = true }) {
-                            Icon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
+                            SolIcon(GaliaisIcons.MoreHoriz, contentDescription = "更多操作", tint = G.inkMuted, modifier = Modifier.size(20.dp))
                         }
                         GaliaisDropdownMenu(expanded = moreActionsMenu, onDismissRequest = { moreActionsMenu = false }) {
                             Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -879,6 +922,38 @@ fun ArtifactStudioSheet(
                                             renderNonce++
                                         },
                                     )
+                                    if (supportsConsole) {
+                                        GaliaisMenuRow(
+                                            title = "内嵌 DevTools 面板",
+                                            icon = GaliaisIcons.Terminal,
+                                            tintOverride = G.accent,
+                                            onClick = {
+                                                moreActionsMenu = false
+                                                webViewHolder.view?.evaluateJavascript("window.SolbraidStudio?.toggleDevTools();", null)
+                                            },
+                                        )
+                                    }
+                                    if (current.kind in setOf(ArtifactKind.MARKDOWN, ArtifactKind.LATEX)) {
+                                        GaliaisMenuRow(
+                                            title = "文档大纲目录",
+                                            icon = GaliaisIcons.FileLines,
+                                            onClick = {
+                                                moreActionsMenu = false
+                                                webViewHolder.view?.evaluateJavascript("JSON.stringify(window.SolbraidStudio?.getOutline?.() || [])") { raw ->
+                                                    val parsed = runCatching {
+                                                        val unquoted = org.json.JSONTokener(raw ?: "\"[]\"").nextValue() as? String ?: "[]"
+                                                        val arr = org.json.JSONArray(unquoted)
+                                                        (0 until arr.length()).mapNotNull { i ->
+                                                            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                                                            Triple(o.optString("id"), o.optInt("level", 1), o.optString("text"))
+                                                        }
+                                                    }.getOrDefault(emptyList())
+                                                    outlineItems = parsed
+                                                    showOutline = true
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                                 if (editableContent != current.content) {
                                     GaliaisMenuRow(
@@ -990,6 +1065,43 @@ fun ArtifactStudioSheet(
             }
         }
     }
+    if (showOutline) {
+        GaliaisAlertDialog(
+            onDismissRequest = { showOutline = false },
+            title = "文档大纲目录 · ${outlineItems.size}",
+            text = {
+                if (outlineItems.isEmpty()) {
+                    Text("当前文档未检测到标题层级。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        outlineItems.forEach { (hid, level, title) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showOutline = false
+                                        webViewHolder.view?.evaluateJavascript(
+                                            "window.SolbraidStudio?.scrollToHeading(${org.json.JSONObject.quote(hid)});",
+                                            null,
+                                        )
+                                    }
+                                    .padding(start = ((level - 1).coerceIn(0, 5) * 14).dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text("H$level", style = SolTextRole.CodeCaption.style(), color = G.accent, fontWeight = FontWeight.SemiBold)
+                                Text(title, style = SolTheme.typography.bodySmall, color = G.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { CompactActionButton(text = "关闭", primary = true, onClick = { showOutline = false }) },
+        )
+    }
     openingSlotSurface?.let { (pid, sid) ->
         PluginSduiSheet(
             app = app,
@@ -1020,11 +1132,6 @@ fun VisualTemplatePickerSheet(
         }
     }
 
-    val filtered = remember(selectedCategory) {
-        if (selectedCategory == "全部") visualArtifactTemplates
-        else visualArtifactTemplates.filter { it.category == selectedCategory }
-    }
-
     GaliaisSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -1036,10 +1143,10 @@ fun VisualTemplatePickerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
+                SolIcon(GaliaisIcons.Sparkles, contentDescription = null, tint = G.accent, modifier = Modifier.size(18.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("可视化与产物模板", style = MaterialTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold)
-                    Text("选择提示词模板，或打开离线 LaTeX 编译器。", style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                    Text("可视化与产物模板", style = SolTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold)
+                    Text("选择提示词模板，或打开离线 LaTeX 编译器。", style = SolTheme.typography.bodySmall, color = G.inkMuted)
                 }
             }
 
@@ -1051,13 +1158,13 @@ fun VisualTemplatePickerSheet(
                 borderColor = G.artifact.copy(alpha = 0.35f),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(GaliaisIcons.FileLines, contentDescription = null, tint = G.artifact, modifier = Modifier.size(20.dp))
+                    SolIcon(GaliaisIcons.FileLines, contentDescription = null, tint = G.artifact, modifier = Modifier.size(20.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("打开离线 LaTeX 编译器", style = MaterialTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
+                        Text("打开离线 LaTeX 编译器", style = SolTheme.typography.titleSmall, color = G.ink, fontWeight = FontWeight.SemiBold)
                         Text(
                             if (latexStatus?.nativeAvailable == true) "可用引擎：${latexStatus?.nativeEngine}、内置离线预览"
                             else "内置离线预览，可导出 PDF",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = SolTheme.typography.bodySmall,
                             color = G.inkMuted,
                         )
                     }
@@ -1071,32 +1178,85 @@ fun VisualTemplatePickerSheet(
                 onSelect = { selectedCategory = it },
             )
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                filtered.forEach { tpl ->
-                    CrispCard(
-                        onClick = { onDismiss(); onPickTemplate(tpl) },
-                        padding = PaddingValues(12.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(
-                                        tpl.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = G.ink,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    TagPill(tpl.kind.label, fg = G.accent, bg = G.accentContainer)
+            AnimatedTabContent(
+                targetState = selectedCategory,
+                tabOrder = categories,
+                modifier = Modifier.fillMaxWidth(),
+                label = "artifactTemplateCategory",
+            ) { activeCategory ->
+                val categoryItems = remember(activeCategory) {
+                    if (activeCategory == "全部") visualArtifactTemplates
+                    else visualArtifactTemplates.filter { it.category == activeCategory }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    categoryItems.forEach { tpl ->
+                        CrispCard(
+                            onClick = { onDismiss(); onPickTemplate(tpl) },
+                            padding = PaddingValues(12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            tpl.title,
+                                            style = SolTheme.typography.titleSmall,
+                                            color = G.ink,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        TagPill(tpl.kind.label, fg = G.accent, bg = G.accentContainer)
+                                    }
+                                    Text(tpl.subtitle, style = SolTheme.typography.bodySmall, color = G.inkMuted)
                                 }
-                                Text(tpl.subtitle, style = MaterialTheme.typography.bodySmall, color = G.inkMuted)
+                                SolIcon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
                             }
-                            Icon(GaliaisIcons.ChevronRight, contentDescription = null, tint = G.inkSubtle, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtifactSourceOverlay(
+    visible: Boolean,
+    kindLabel: String,
+    editableContent: String,
+    onContentChange: (String) -> Unit,
+) {
+    val reducedMotion = LocalReducedMotion.current
+    LaunchedEffect(visible) {
+        if (!reducedMotion) SmartRefreshRateController.boostInteractive()
+    }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = Modifier.fillMaxSize(),
+        enter = if (reducedMotion) EnterTransition.None else slideInHorizontally(
+            animationSpec = tween(230, easing = GaliaisMotion.QuartOutEasing),
+            initialOffsetX = { w -> (w * 0.12f).toInt().coerceAtLeast(32) },
+        ) + fadeIn(tween(170, easing = GaliaisMotion.QuartOutEasing)),
+        exit = if (reducedMotion) ExitTransition.None else slideOutHorizontally(
+            animationSpec = tween(190, easing = GaliaisMotion.QuartOutEasing),
+            targetOffsetX = { w -> (w * 0.12f).toInt().coerceAtLeast(32) },
+        ) + fadeOut(tween(140, easing = GaliaisMotion.SnappyEaseExit)),
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize().pointerInput(Unit) {},
+            color = G.canvas,
+        ) {
+            Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                GaliaisTextField(
+                    value = editableContent,
+                    onValueChange = onContentChange,
+                    label = { Text("$kindLabel 源码") },
+                    shape = D.fieldShape,
+                    colors = galiaisTextFieldColors(),
+                    textStyle = SolTheme.typography.bodySmall.copy(fontFamily = Mono, lineHeight = 18.sp),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                )
             }
         }
     }
@@ -1124,11 +1284,11 @@ fun ConversationArtifactsSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("会话产物（${artifacts.size}）", style = MaterialTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text("会话产物 · ${artifacts.size}", style = SolTheme.typography.titleMedium, color = G.ink, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 TagPill("LaTeX 编译器", fg = G.artifact, bg = G.artifactTint, onClick = { onDismiss(); onOpenLatexScratchpad() })
             }
             HeaderProgressSlot(loadingHistory)
-            if (loadingHistory) Text("正在读取更早产物 · 已检查 $historyPages 页", color = G.inkMuted, style = MaterialTheme.typography.bodySmall)
+            if (loadingHistory) Text("正在读取更早产物 · 已检查 $historyPages 页", color = G.inkMuted, style = SolTheme.typography.bodySmall)
             historyError?.let { error ->
                 Text(error, color = G.danger)
                 SecondaryPillButton("重试", onClick = onRetryHistory)

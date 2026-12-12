@@ -1,6 +1,6 @@
-# Solbraid 电脑代理
+# PurrCat 电脑代理
 
-通过 Solbraid 连接并控制 Windows、macOS 或 Linux 电脑。支持 **Go 原生单文件代理**（`pc-agent-native/`，零外部依赖、内置 Win32 系统托盘与开机自启）以及 **Node.js 代理**（需要 Node.js 18+，浏览器控制推荐 Node.js 22+）。
+通过 PurrCat 连接并控制 Windows、macOS 或 Linux 电脑。支持 **Go 原生单文件代理**（`pc-agent-native/`，零外部依赖、内置 Win32 系统托盘与开机自启）以及 **Node.js 代理**（需要 Node.js 18+，浏览器控制推荐 Node.js 22+）。
 
 ## 1. 一键安装：开机自启 + 后台驻留 + 最小化托盘 + USB 自动识别
 
@@ -28,7 +28,7 @@ powershell -ExecutionPolicy Bypass -File pc-agent/install-windows.ps1 -Uninstall
 ```
 
 - **系统托盘右键菜单**（Windows）：查看在线状态与已识别 USB 手机、一键复制配对 JSON、打开本地配对与状态页、立即重新识别 USB 手机、切换急停保护、切换开机自启、打开配置与日志目录、停止退出。
-- **插上运行 Solbraid 的手机自动识别**：代理内置零轮询 ADB `host:track-devices` 监听器；手机插线后自动建立 `adb reverse tcp:<port> -> tcp:<port>` 并唤醒手机端 Solbraid 识别：
+- **插上运行 PurrCat 的手机自动识别**：代理内置零轮询 ADB `host:track-devices` 监听器；手机插线后自动建立 `adb reverse tcp:<port> -> tcp:<port>` 并唤醒手机端 PurrCat 识别：
   - 已配对电脑：经 HMAC 校验后自动优先走零延迟 USB 通道（拔线后无缝回退原局域网/SSH/中继通道）；
   - 新电脑：手机端「电脑操控」顶部弹出识别卡片，一键预填配对信息。
 

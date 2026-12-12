@@ -18,6 +18,9 @@ import com.galiais.agent.ui.computeComposerState
 import com.galiais.agent.ui.findTurnSearchMatches
 import com.galiais.agent.ui.formatMultiImageImportNotice
 import com.galiais.agent.ui.mergeDraftAttachmentImages
+import com.galiais.agent.ui.resolveRunningDeliveryHint
+import com.galiais.agent.ui.shouldShowExternalQueueSteerDock
+import com.galiais.agent.ui.shouldShowInlineBlockBanner
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -535,5 +538,50 @@ class ChatComposerAndDraftTest {
         assertFalse(Regex("\\s{2,}|[\\r\\n\\t]").containsMatchIn(match.snippet))
         assertTrue(match.snippet.endsWith("…"))
         assertNull(ChatSearchMatch(0, "legacy", "compatible").itemId)
+    }
+
+    @Test fun externalQueueAndSteerDockVisibilityAndInlineBannerSuppression() {
+        assertFalse(shouldShowExternalQueueSteerDock(queuedCount = 0, canSteer = false, canQueue = false))
+        assertTrue(shouldShowExternalQueueSteerDock(queuedCount = 1, canSteer = false, canQueue = false))
+        assertTrue(shouldShowExternalQueueSteerDock(queuedCount = 0, canSteer = true, canQueue = false))
+        assertTrue(shouldShowExternalQueueSteerDock(queuedCount = 0, canSteer = false, canQueue = true))
+
+        assertEquals("本轮后发送，或立即引导", resolveRunningDeliveryHint(canQueue = true, canSteer = true))
+        assertEquals("本轮结束后自动发送", resolveRunningDeliveryHint(canQueue = true, canSteer = false))
+        assertEquals("立即插入当前任务", resolveRunningDeliveryHint(canQueue = false, canSteer = true))
+        assertEquals("", resolveRunningDeliveryHint(canQueue = false, canSteer = false))
+
+        // 运行中仅排队模式：外置托盘已承接提示与动作，输入框内不再重复渲染 RUNNING_NO_STEER 横幅
+        val runningQueueable = computeComposerState(running = true, canSteerMode = false, hasText = true)
+        assertTrue(runningQueueable.canQueue)
+        assertFalse(shouldShowInlineBlockBanner(pluginDriverMissing = false, hasPayload = true, composerState = runningQueueable))
+
+        // 运行中附带图片无法排队：保留内联阻塞提示
+        val runningWithImage = computeComposerState(running = true, canSteerMode = false, hasText = true, hasImages = true)
+        assertFalse(runningWithImage.canQueue)
+        assertTrue(shouldShowInlineBlockBanner(pluginDriverMissing = false, hasPayload = true, composerState = runningWithImage))
+
+        // 其余阻塞状态（如需要信任项目）依然显示
+        val needsTrust = computeComposerState(needsTrust = true, hasText = true)
+        assertTrue(shouldShowInlineBlockBanner(pluginDriverMissing = false, hasPayload = true, composerState = needsTrust))
+    }
+
+    @Test fun queueAndSteerDockLivesOutsideComposerAndAdaptsToActiveTheme() {
+        val repoRoot = listOf(File("."), File("..")).first { File(it, "app/src/main/java").isDirectory }
+        val chatSrc = File(repoRoot, "app/src/main/java/com/galiais/agent/ui/ChatScreen.kt").readText()
+        val dockIdx = chatSrc.indexOf("ChatQueueAndSteerDock(")
+        val composerShapeIdx = chatSrc.indexOf("shape = D.composerShape")
+        assertTrue("ChatQueueAndSteerDock must be mounted above composer Surface", dockIdx in 0 until composerShapeIdx)
+
+        val composerBody = chatSrc.substring(composerShapeIdx, chatSrc.indexOf("ComposerPrimaryActionSlot(", composerShapeIdx))
+        assertFalse("Composer box must not nest the legacy running steer/queue banner inside input", composerBody.contains("\"任务运行中\""))
+        assertFalse("Composer border must follow active theme accent instead of hardcoded engine color", chatSrc.substring(dockIdx, composerShapeIdx).contains("canSteer -> agentAccent("))
+
+        val barSrc = File(repoRoot, "app/src/main/java/com/galiais/agent/ui/ChatComposerBar.kt").readText()
+        val dockImpl = barSrc.substringAfter("internal fun ChatQueueAndSteerDock(")
+        val deliveryBar = dockImpl.substringAfter("if (showDeliveryBar)").substringBefore("private fun QueuedFollowUpRow")
+        assertTrue("Use the themed send icon for the delivery hint", deliveryBar.contains("GaliaisIcons.Send"))
+        assertTrue("ChatQueueAndSteerDock must use theme-adaptive SolButton", deliveryBar.contains("SolButton("))
+        assertFalse("ChatQueueAndSteerDock must not hardcode engine brand colors", dockImpl.contains("agentAccent(") || dockImpl.contains("agentTint("))
     }
 }
